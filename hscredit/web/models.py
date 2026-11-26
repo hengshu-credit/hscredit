@@ -260,7 +260,23 @@ class MinedRulesClassifier(_ConfiguredClassifier):
 
 
 def make_model(key, params, seed):
-    entry = model_catalog()[key]
+    """通过注册标识或原生类构造模型，保持相同的训练默认值。
+
+    :param key: 平台标识或 hscredit 已登记的模型类。
+    :param params: 用户覆盖的构造参数。
+    :param seed: 缺省随机种子。
+    :return: (估计器, 是否直接接收原始表格)。
+    :example: estimator, native = make_model("logistic", {"C": 0.5}, 42)
+    """
+    catalog = model_catalog()
+    native_class = key if isinstance(key, type) else None
+    if native_class is None:
+        entry = catalog[key]
+    else:
+        entry = next((info for info in catalog.values() if info["class_name"] == native_class.__name__
+                      and getattr(importlib.import_module(info["module"]), info["class_name"]) is native_class), None)
+        if entry is None:
+            raise ValueError("请选择目录中登记的 hscredit 模型类")
     if not entry["available"]:
         raise ValueError(entry["reason"])
     name = entry["class_name"]
@@ -269,7 +285,7 @@ def make_model(key, params, seed):
         return RawScoreCard(rounded=name == "RoundScoreCard", **settings), True
     if name == "RulesClassifier":
         return MinedRulesClassifier(**settings), True
-    cls = getattr(importlib.import_module(entry["module"]), name)
+    cls = native_class or getattr(importlib.import_module(entry["module"]), name)
     accepted = inspect.signature(cls).parameters
     if "random_state" in accepted:
         settings.setdefault("random_state", seed)

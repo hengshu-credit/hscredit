@@ -7,12 +7,14 @@ import {useTableFilters} from '../table-filters'
 import {datasetDraftKey,rememberForm} from '../form-drafts'
 import ColumnProfile from './ColumnProfile.vue'
 import TableFilters from './TableFilters.vue'
+import {pageSizes, useTablePagination} from '../table-pagination'
 
 const props = defineProps({dataset: {type:Object, required:true}, themeKey:String})
 const theme = inject('platformTheme')
 const fields = computed(() => props.dataset.columns.map(({name}) => ({key:name, label:name})))
 const {drafts, conditions} = useTableFilters()
-const page = ref(1), search = ref(''), keyword = ref('')
+const {page, pageSize} = useTablePagination()
+const search = ref(''), keyword = ref('')
 const preview = ref({rows:[], total:0}), loading = ref(false), error = ref(''), retry = ref(0)
 const revision = computed(() => props.dataset.revision || 1)
 function searchPreview() { keyword.value = search.value; page.value = 1 }
@@ -23,16 +25,20 @@ function loadValues(field, query, signal) {
 }
 watch(conditions, () => { page.value = 1 }, {flush:'sync'})
 rememberForm(datasetDraftKey(props.dataset,'preview'),
-  () => ({filters:drafts.value,search:search.value,keyword:keyword.value,page:page.value}),
-  saved => {drafts.value=saved.filters;search.value=saved.search;keyword.value=saved.keyword;page.value=saved.page})
-watch([page, conditions, keyword, retry], async (_, __, onCleanup) => {
+  () => ({filters:drafts.value,search:search.value,keyword:keyword.value,page:page.value,pageSize:pageSize.value}),
+  saved => {
+    drafts.value=saved.filters;search.value=saved.search;keyword.value=saved.keyword
+    if (pageSizes.includes(saved.pageSize)) pageSize.value=saved.pageSize
+    page.value=saved.page
+  })
+watch([page, pageSize, conditions, keyword, retry], async (_, __, onCleanup) => {
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   loading.value = true
   error.value = ''
   try {
     const filters = Object.fromEntries(conditions.value.map(({key,values}) => [key,values]))
-    const result = await api(`/datasets/${props.dataset.id}/preview?page=${page.value}&revision=${revision.value}`, {
+    const result = await api(`/datasets/${props.dataset.id}/preview?page=${page.value}&page_size=${pageSize.value}&revision=${revision.value}`, {
       method:'POST', signal:controller.signal, body:JSON.stringify({filters, query:keyword.value}),
     })
     if (!controller.signal.aborted) preview.value = result
@@ -69,7 +75,7 @@ watch([page, conditions, keyword, retry], async (_, __, onCleanup) => {
           </el-table-column>
         </el-table>
       </TableFrame>
-      <el-pagination v-model:current-page="page" :total="preview.total" :page-size="20" :pager-count="5" layout="total,prev,pager,next"/>
+      <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizes" :total="preview.total" :pager-count="5" layout="total,sizes,prev,pager,next"/>
     </template>
   </section>
 </template>

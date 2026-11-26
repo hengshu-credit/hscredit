@@ -1,5 +1,9 @@
 <script setup>
-import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {ElMessage} from 'element-plus'
+import {Brush,CopyDocument,MagicStick} from '@element-plus/icons-vue'
+import {api} from '../api'
+import {codeStyles,getCodeStyle,setCodeStyle,codeStyleEvent} from '../code-editor-style'
 
 const props = defineProps({
   modelValue: {type: String, default: ''},
@@ -8,50 +12,125 @@ const props = defineProps({
   rows: {type: Number, default: 4},
   placeholder: {type: String, default: ''},
   disabled: Boolean,
+  readOnly: Boolean,
+  fill: Boolean,
+  pythonContext: Object,
+  resize: {type:String, default:'vertical', validator:value=>['vertical','horizontal','both','none'].includes(value)},
   schema: Object,
   expressionContext: Object,
 })
 const emit = defineEmits(['update:modelValue'])
 const host = ref(null), fallback = ref(null), ready = ref(false), failed = ref(false)
+const formatting=ref(false),codeStyle=ref(getCodeStyle())
+const locked=computed(()=>props.disabled||props.readOnly)
+const syncCodeStyle=()=>{codeStyle.value=getCodeStyle()}
+async function copyCode(){
+  try{await navigator.clipboard.writeText(props.modelValue);ElMessage.success('已复制代码')}
+  catch{ElMessage.error('复制失败，请选中源码后复制')}
+}
+const showToolbar=computed(()=>props.language==='python'||props.language==='json'&&ready.value)
+let formatController
 const contentHeight = ref(0)
-const height = computed(() => Math.max(props.rows * 21 + 14, Math.min(contentHeight.value, 8 * 21 + 14)) + 'px')
-let editor, runtime, focusRequested = false
+const box=ref(null), surface=ref(null), chosenHeight=ref(null), chosenWidth=ref(null)
+const vertical=computed(()=>props.resize==='vertical'||props.resize==='both')
+const horizontal=computed(()=>props.resize==='horizontal'||props.resize==='both')
+const dimension=computed(()=>horizontal.value ? (vertical.value?'宽高':'宽度') : '高度')
+const height=computed(()=>vertical.value&&chosenHeight.value!==null ? chosenHeight.value+'px'
+  : `max(calc(${props.rows} * var(--code-line-height) + 14px), min(${contentHeight.value}px, calc(8 * var(--code-line-height) + 14px)))`)
+let drag=null
+function geometry(){
+  return {width:box.value.offsetWidth,height:surface.value.offsetHeight}
+}
+function adjust(start,dx,dy){
+  if(horizontal.value)chosenWidth.value=Math.max(120,Math.min(box.value.parentElement.clientWidth,start.width+dx))
+  if(vertical.value)chosenHeight.value=Math.max(35,start.height+dy)
+}
+function startResize(event){
+  if(event.button!==0||!event.isPrimary)return
+  drag={...geometry(),id:event.pointerId,x:event.clientX,y:event.clientY}
+  event.currentTarget.setPointerCapture(event.pointerId)
+  event.currentTarget.focus({preventScroll:true})
+  event.preventDefault()
+}
+function moveResize(event){
+  if(drag?.id===event.pointerId)adjust(drag,event.clientX-drag.x,event.clientY-drag.y)
+}
+function resetSize(){chosenHeight.value=null;chosenWidth.value=null}
+function resizeKey(event){
+  const delta={ArrowUp:[0,-16],ArrowDown:[0,16],ArrowLeft:[-16,0],ArrowRight:[16,0]}[event.key]
+  if(event.key==='Home')resetSize()
+  else if(delta && (delta[0]?horizontal.value:vertical.value))adjust(geometry(),...delta)
+  else return
+  event.preventDefault()
+  event.stopPropagation()
+}
+let editor, runtime, focusRequested = false, syncing = false
 
 function focus() {
   focusRequested = true
-  if (editor) editor.focus()
-  else fallback.value?.focus()
+  if (failed.value) fallback.value?.focus()
+  else editor?.focus()
 }
 defineExpose({focus})
 
+async function formatPython(model,token){
+  if(locked.value||formatting.value||!model.getValue().trim())return []
+  const version=model.getVersionId(),controller=new AbortController()
+  formatController=controller;formatting.value=true
+  const cancel=token.onCancellationRequested(()=>controller.abort())
+  try{
+    const result=await api('/code/format-python',{method:'POST',body:JSON.stringify({code:model.getValue()}),signal:controller.signal})
+    if(controller.signal.aborted||token.isCancellationRequested||model.isDisposed()||model.getVersionId()!==version||locked.value)return []
+    return [{range:model.getFullModelRange(),text:result.code}]
+  }catch(error){
+    if(!controller.signal.aborted&&!model.isDisposed())ElMessage.error(error.message)
+    return []
+  }finally{
+    cancel.dispose();formatting.value=false
+    if(formatController===controller)formatController=null
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener(codeStyleEvent,syncCodeStyle)
   try {
     runtime = await import('../code-editor.js')
     if (!host.value) return
     editor = runtime.createCodeEditor(host.value, {
       value: props.modelValue, language: props.language, ariaLabel: props.label,
-      placeholder: props.placeholder, readOnly: props.disabled,
+      placeholder: props.placeholder, readOnly: locked.value,tabFocusMode:!props.fill,
     })
     runtime.setEditorSchema(editor, props.schema)
     runtime.setExpressionContext(editor, props.expressionContext)
+    runtime.setPythonContext(editor, props.pythonContext)
+    if(props.language==='python')runtime.setPythonFormatter(editor,formatPython)
     contentHeight.value = editor.getContentHeight()
     editor.onDidContentSizeChange(event => { contentHeight.value = event.contentHeight })
-    editor.onDidChangeModelContent(() => emit('update:modelValue', editor.getValue()))
+    editor.onDidChangeModelContent(() => {if(!syncing&&!locked.value)emit('update:modelValue', editor.getValue())})
     ready.value = true
     if (focusRequested) editor.focus()
   } catch (error) {
     console.error('代码编辑器加载失败', error)
     failed.value = true
+    await nextTick()
+    if(focusRequested)fallback.value?.focus()
   }
 })
 watch(() => props.modelValue, value => {
-  if (editor && value !== editor.getValue()) editor.setValue(value)
+  if(!editor||value===editor.getValue())return
+  syncing=true
+  try{editor.setValue(value)}finally{syncing=false}
 })
-watch(() => props.disabled, readOnly => editor?.updateOptions({readOnly}))
+watch(() => props.pythonContext, context => { if (editor) runtime.setPythonContext(editor, context) })
+watch(() => props.placeholder, placeholder=>editor?.updateOptions({placeholder}))
+watch(locked, readOnly => editor?.updateOptions({readOnly}))
 watch(() => props.schema, schema => { if (editor) runtime.setEditorSchema(editor, schema) })
 watch(() => props.expressionContext, context => { if (editor) runtime.setExpressionContext(editor, context) })
 onBeforeUnmount(() => {
+  window.removeEventListener(codeStyleEvent,syncCodeStyle)
+  formatController?.abort()
   if (editor) {
+    runtime.setPythonFormatter(editor, null)
     runtime.setEditorSchema(editor, null)
     editor.dispose()
   }
@@ -59,29 +138,49 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="code-editor">
-    <div v-if="language === 'json' && ready" class="code-editor-toolbar">
-      <span>JSON</span>
-      <button type="button" :disabled="disabled" title="格式化 JSON（Shift + Alt + F）"
-              @click="editor.getAction('editor.action.formatDocument').run()">格式化</button>
+  <div ref="box" class="code-editor" :class="{'fill-editor':fill}" :style="{width:horizontal && chosenWidth!==null ? chosenWidth+'px' : undefined}">
+    <div v-if="showToolbar" class="code-editor-toolbar">
+      <span>{{language==='python'?'Python':'JSON'}}</span>
+      <div class="code-editor-tools">
+        <el-select class="compact-choice" size="small" :model-value="codeStyle" aria-label="代码样式"
+                   title="选择代码配色，应用于此浏览器的代码编辑器" @update:model-value="setCodeStyle">
+          <template #prefix><el-icon aria-hidden="true"><Brush/></el-icon></template>
+          <el-option v-for="(style,key) in codeStyles" :key="key" :value="key" :label="style.label"/>
+        </el-select>
+        <el-button v-if="!readOnly" size="small" class="code-format-button" :icon="MagicStick" :disabled="locked||!ready" :loading="formatting"
+                   :aria-label="language==='python'?'格式化 Python 代码':'格式化 JSON'" :title="'格式化 '+(language==='python'?'Python':'JSON')+'（Shift + Alt + F）'"
+                   @click="editor.getAction('editor.action.formatDocument').run()">格式化代码</el-button>
+        <slot name="actions"/>
+        <el-button v-if="readOnly&&!$slots.actions" size="small" :icon="CopyDocument" :aria-label="'复制'+label" @click="copyCode">复制代码</el-button>
+      </div>
     </div>
-    <div v-show="!failed" ref="host" class="code-editor-host" :style="{height}">
-      <span v-if="!ready" class="code-editor-loading" role="status">正在加载编辑器…</span>
+    <div v-if="failed" class="code-editor-toolbar" role="status">编辑器加载失败，当前以纯文本显示。</div>
+    <div ref="surface" class="code-editor-surface" :style="{height:fill?undefined:height}">
+      <div v-show="!failed" ref="host" class="code-editor-host">
+        <span v-if="!ready" class="code-editor-loading" role="status">正在加载编辑器…</span>
+      </div>
+      <textarea v-if="failed" ref="fallback" class="code-editor-fallback" :aria-label="label" :value="modelValue" :rows="rows" :placeholder="placeholder"
+                :disabled="disabled" :readonly="readOnly" spellcheck="false" @input="!locked&&emit('update:modelValue', $event.target.value)"/>
+      <div v-if="$slots.actions&&!showToolbar" class="editor-actions"><slot name="actions"/></div>
+      <button v-if="resize!=='none'" type="button" class="editor-resize-handle" :data-axis="resize"
+              :aria-label="'调整'+label+dimension" :title="'拖动或按方向键调整'+dimension+'，双击或按 Home 恢复默认大小'"
+              @pointerdown.stop="startResize" @pointermove="moveResize" @lostpointercapture="drag=null" @dblclick="resetSize" @keydown="resizeKey"/>
     </div>
-    <template v-if="failed">
-      <span role="status">编辑器加载失败，可继续以纯文本编辑。</span>
-      <textarea ref="fallback" :aria-label="label" :value="modelValue" :rows="rows" :placeholder="placeholder"
-                :disabled="disabled" @input="emit('update:modelValue', $event.target.value)"/>
-    </template>
   </div>
 </template>
 
 <style scoped>
-.code-editor{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--border);background:var(--surface);color:var(--text);line-height:normal;text-align:left}
+.code-editor{width:100%;max-width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--border);background:var(--surface);color:var(--text);line-height:normal;text-align:left}
 .code-editor:focus-within{border-color:var(--accent-text)}
-.code-editor-toolbar{display:flex;align-items:center;justify-content:space-between;padding:3px 8px 3px 10px;border-bottom:1px solid var(--line-soft);background:var(--soft);color:var(--muted);font-size:11px}
-.code-editor-toolbar button{border:0;background:transparent;color:var(--accent-text);padding:2px 4px;cursor:pointer;font-size:12px}
-.code-editor-host{position:relative;min-width:0;overflow:hidden}
-.code-editor-loading{position:absolute;inset:8px auto auto 10px;color:var(--muted);font-size:12px}
-.code-editor textarea{box-sizing:border-box;width:100%;background:var(--surface);color:var(--text)}
+.fill-editor{height:100%;display:flex;flex-direction:column}.fill-editor>.code-editor-surface{flex:1;min-height:0}
+.editor-actions{position:absolute;z-index:2;top:7px;right:14px}
+.code-editor-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;padding:3px 8px;border-bottom:1px solid var(--line-soft);background:var(--soft);color:var(--muted);font-size:var(--font-caption);line-height:1.5}
+.code-editor-tools{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;max-width:100%}.code-editor-tools :deep(.el-button+.el-button){margin-left:0}
+.code-editor-toolbar{flex-wrap:wrap;gap:4px}
+.code-format-button{min-width:8em}
+.code-editor-surface{position:relative;min-width:0}
+.code-editor-host{position:absolute;inset:0;overflow:hidden}
+.code-editor-loading{position:absolute;inset:8px auto auto 10px;color:var(--muted);font-size:var(--font-caption)}
+.code-editor-fallback{display:block;width:100%;height:100%;margin:0;padding:7px 12px;resize:none;border:0;border-radius:0;outline:none;background:var(--surface);color:var(--text);font:var(--font-body)/var(--code-line-height) var(--code-font);font-variation-settings:normal}
+.editor-resize-handle[data-axis=vertical]{cursor:ns-resize}.editor-resize-handle[data-axis=horizontal]{cursor:ew-resize}
 </style>

@@ -129,14 +129,20 @@ def _read_snapshot(db_type, sql, options, proxy):
         return stream.to_dataframe()
 
 
-async def import_database_dataset(workspace, request):
-    if not request.name.strip():
-        raise ValueError("请填写数据集名称")
+async def query_dataframe(request):
+    """用直连或 SSH 隧道执行只读查询，返回完整 DataFrame。"""
     sql = _select_query(request.sql, request.db_type)
     async with database_route(request) as (options, proxy):
         frame = await run_in_threadpool(_read_snapshot, request.db_type, sql, options, proxy)
     if frame.empty:
         raise ValueError("查询结果为空，请调整查询条件")
+    return frame
+
+
+async def import_database_dataset(workspace, request):
+    if not request.name.strip():
+        raise ValueError("请填写数据集名称")
+    frame = await query_dataframe(request)
     try:
         return await run_in_threadpool(workspace.add_dataset, frame, request.name)
     except (TypeError, OverflowError):

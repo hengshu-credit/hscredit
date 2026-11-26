@@ -9,8 +9,12 @@ import 'monaco-editor/esm/vs/editor/contrib/placeholderText/browser/placeholderT
 import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js'
 import 'monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetController2.js'
 import 'monaco-editor/esm/vs/language/json/monaco.contribution.js'
+import 'monaco-editor/esm/vs/basic-languages/python/python.contribution.js'
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker'
 import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker.js?worker'
+import {api} from './api.js'
+import {codeStyles,getCodeStyle,codeStyleEvent} from './code-editor-style.js'
+import {pythonSuggestions} from './python-suggestions.js'
 import {expressionSuggestions} from './expression-suggestions.js'
 
 self.MonacoEnvironment = {
@@ -73,7 +77,51 @@ export function setExpressionContext(editor, context) {
   contexts.set(editor.getModel(), context)
 }
 
+const pythonContexts=new WeakMap()
+const pythonFormatters=new WeakMap()
+export function setPythonFormatter(editor,formatter){
+  const model=editor.getModel()
+  if(formatter)pythonFormatters.set(model,formatter)
+  else pythonFormatters.delete(model)
+}
+monaco.languages.registerDocumentFormattingEditProvider('python',{
+  displayName:'Python 格式化',
+  provideDocumentFormattingEdits(model,options,token){
+    return pythonFormatters.get(model)?.(model,token)||[]
+  },
+})
+let pythonApi
+function loadPythonApi(){
+  if(!pythonApi)pythonApi=api('/flow/python-api').catch(()=>{pythonApi=null;return {}})
+  return pythonApi
+}
+export function setPythonContext(editor,context){
+  if(editor.getModel().getLanguageId()==='python')pythonContexts.set(editor.getModel(),context||{})
+}
+
+monaco.languages.registerCompletionItemProvider('python',{
+  triggerCharacters:['.', '(', ',', '"', "'"],
+  async provideCompletionItems(model,position,trigger,token){
+    const catalog=await loadPythonApi()
+    if(token.isCancellationRequested||model.isDisposed())return
+    const offset=model.getOffsetAt(position),text=model.getValue()
+    const result=pythonSuggestions(text,offset,catalog,pythonContexts.get(model))
+    if(!result?.items.length)return
+    if(trigger.triggerCharacter&&['(', ','].includes(trigger.triggerCharacter)&&!result.items.some(i=>i.detail==='函数参数'))return
+    const range=monaco.Range.fromPositions(model.getPositionAt(result.start),model.getPositionAt(result.end))
+    return {suggestions:result.items.map((i,index)=>{
+      const call=i.kind==='Method'&&text[result.end]!=='('
+      return {label:i.label,kind:monaco.languages.CompletionItemKind[i.kind],range,detail:i.detail,
+        documentation:i.doc,sortText:String(index).padStart(5,'0'),
+        insertText:call?i.insert+'($0)':i.insert,
+        insertTextRules:call?monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet:undefined,
+        command:call?{id:'editor.action.triggerSuggest',title:'显示函数参数'}:undefined}
+    })}
+  }
+})
+
 const themeName = 'hscredit'
+const editorTheme=()=>codeStyles[getCodeStyle()].theme
 function syncTheme() {
   const root = document.documentElement
   const style = getComputedStyle(root)
@@ -93,6 +141,10 @@ function syncTheme() {
       {token: 'function', foreground: accent.slice(1)},
       {token: 'number', foreground: color('--success').slice(1)},
       {token: 'operator', foreground: text.slice(1)},
+      {token: 'keyword.python', foreground: root.dataset.theme==='dark'?'C4ABFF':'7134A0',fontStyle:'bold'},
+      {token: 'string.python', foreground: root.dataset.theme==='dark'?'9DDDB6':'186746'},
+      {token: 'number.python', foreground: root.dataset.theme==='dark'?'F5BD87':'934500'},
+      {token: 'comment.python', foreground: muted.slice(1),fontStyle:'italic'},
     ],
     colors: {
       'editor.background': surface, 'editor.foreground': text,
@@ -108,28 +160,37 @@ function syncTheme() {
       'editorSuggestWidget.focusHighlightForeground': accent,
     },
   })
+  monaco.editor.setTheme(editorTheme())
 }
 syncTheme()
 window.addEventListener('hscredit-theme-change', syncTheme)
-if (import.meta.hot) import.meta.hot.dispose(() => window.removeEventListener('hscredit-theme-change', syncTheme))
+window.addEventListener(codeStyleEvent, syncTheme)
+if (import.meta.hot) import.meta.hot.dispose(() => {
+  window.removeEventListener('hscredit-theme-change', syncTheme)
+  window.removeEventListener(codeStyleEvent, syncTheme)
+})
 
 export function createCodeEditor(element, options) {
+  const style=getComputedStyle(element)
   const editor = monaco.editor.create(element, {
-    theme: themeName, automaticLayout: true, minimap: {enabled: false},
-    lineNumbersMinChars: 2, lineDecorationsWidth: 8, folding: false, glyphMargin: false,
-    fontFamily: 'Consolas, "Microsoft YaHei Mono", monospace', fontSize: 13, lineHeight: 21,
+    theme: editorTheme(), automaticLayout: true, minimap: {enabled: false},
+    lineNumbers: 'on', lineNumbersMinChars: 2, lineDecorationsWidth: 8, folding: false, glyphMargin: false,
+    fontFamily:style.getPropertyValue('--code-font').trim(),
+    fontSize:parseFloat(style.getPropertyValue('--font-body')), lineHeight:parseFloat(style.getPropertyValue('--code-line-height')),
     padding: {top: 7, bottom: 7}, wordWrap: 'on', scrollBeyondLastLine: false,
     scrollbar: {alwaysConsumeMouseWheel: false, verticalScrollbarSize: 8, horizontalScrollbarSize: 8},
     overviewRulerBorder: false, overviewRulerLanes: 0, stickyScroll: {enabled: false},
     contextmenu: false, tabFocusMode: true,
     quickSuggestions: {other: true, strings: true, comments: false}, wordBasedSuggestions: 'off',
-    fixedOverflowWidgets: true,
+    // 画布视图使用滑动变换。Python 候选框使用编辑器坐标，避免叠加画布的页面偏移。
+    fixedOverflowWidgets: options.language !== 'python',
     ...options,
   })
   editor.getModel().updateOptions({
-    tabSize: 2, insertSpaces: true,
+    tabSize: options.language === 'python' ? 4 : 2, insertSpaces: true,
     bracketColorizationOptions: {enabled: false, independentColorPoolPerBracketType: false},
   })
+  if(options.language==='python')loadPythonApi()
   if (options.language === 'json') {
     editor.onDidType(text => {
       if (['{', '[', ','].includes(text)) editor.trigger('keyboard', 'editor.action.triggerSuggest', {})

@@ -1,5 +1,7 @@
 # 独立 Notebook 教程
 
+流程画布的 159 个节点共用一套输入示例，可从[算子手册](flow-operators/index.md)进入，并下载配套的可执行 Notebook。
+
 每节下方的完整代码块都包含自己的 import、数据加载和实际调用，可直接复制到新的 Notebook 运行，不依赖前文变量或其他 Notebook。数据使用 `hscredit_dataset(columns=HSCREDIT_EXAMPLE_COLUMNS)` 全量按列加载，不做行采样。固定字段与选择口径见[演示字段集](examples-dataset.md)。原有其他 Notebook 和报告继续保留。
 
 | Notebook | 内容 |

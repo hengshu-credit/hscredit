@@ -198,6 +198,7 @@ else:
     from .model_selection import (
         time_train_test_split,
         oot_split,
+        partition_frame,
         group_train_test_split,
     )
 
@@ -422,6 +423,7 @@ else:
         "NumExprDerive",
         "time_train_test_split",
         "oot_split",
+        "partition_frame",
         "group_train_test_split",
         # 规则引擎
         "Rule",

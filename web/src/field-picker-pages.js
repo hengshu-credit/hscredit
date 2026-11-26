@@ -1,7 +1,7 @@
 // 手动跳页从目标页开始；用等高占位保留滚动位置，只挂载附近的字段行。
 import {computed, ref, watch} from 'vue'
+import {pageSizes} from './table-pagination.js'
 
-export const pageSizes = [10, 20, 50, 100]
 let preferredSize = 20
 
 export function useFieldPickerPages(fields) {
@@ -11,6 +11,7 @@ export function useFieldPickerPages(fields) {
   const rowHeight=ref(36)
   const start=computed(()=>Math.max(first.value,current.value-1))
   const end=computed(()=>Math.min(last.value,current.value+1))
+  const currentRows=computed(()=>fields.value.slice((current.value-1)*size.value,current.value*size.value))
   const rows = computed(() => fields.value.slice((start.value - 1) * size.value, end.value * size.value))
   const before=computed(()=>(start.value-first.value)*size.value*rowHeight.value)
   const after=computed(()=>Math.max(0,Math.min(fields.value.length,last.value*size.value)-end.value*size.value)*rowHeight.value)
@@ -47,6 +48,6 @@ export function useFieldPickerPages(fields) {
     if (current.value > count || first.value > count) jump(count)
     else last.value = Math.min(last.value, count)
   })
-  return {list, size, current, rows, before, after, jump, resize, scroll, wheel}
+  return {list, size, current, currentRows, rows, before, after, jump, resize, scroll, wheel}
 }
 

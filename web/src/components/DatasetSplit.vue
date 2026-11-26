@@ -83,7 +83,7 @@ async function apply(){
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" title="划分数据集" width="min(1320px, 97vw)" top="4vh" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @update:model-value="emit('update:modelValue',$event)">
+  <el-dialog class="workspace-dialog" :model-value="modelValue" title="划分数据集" width="min(1320px, 97vw)" top="4vh" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @update:model-value="emit('update:modelValue',$event)">
     <div class="split-source"><strong>{{dataset?.name}}</strong><el-tag effect="plain">版本 {{revision}}</el-tag><span class="muted">{{dataset?.rows.toLocaleString()}} 行 · {{columns.length}} 个字段</span></div>
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false"/>
     <el-form @submit.prevent label-position="top" :disabled="saving">
@@ -105,6 +105,7 @@ async function apply(){
       <el-collapse><el-collapse-item v-for="(part,index) in preview.parts" :key="index" :title="`${part.name} · 前 5 行样本`" :name="index"><DataTable :rows="part.preview" height="260"/><template v-if="part.strata"><h4>分层类别样本数（最多显示 50 类）</h4><DataTable :rows="part.strata" height="200"/></template></el-collapse-item></el-collapse>
     </section>
     <template #footer><div class="split-footer"><span v-if="groupPath" class="muted">正在编辑「{{dataset.name}}」分支，预览并保存后会更新「{{plan?.source_name}}」的整体划分。</span><span v-else class="muted">子集按行索引引用「{{dataset?.name}}」的版本 {{revision}}。可在源数据集下重新调整划分。</span><div><el-button :disabled="saving" @click="emit('update:modelValue',false)">取消</el-button><el-button type="primary" :disabled="!canSave" :loading="saving" @click="apply"><template v-if="groupPath">更新整体方案</template><template v-else>{{plan?'更新划分':'保存划分'}}（{{outputCount}} 个子集）</template></el-button></div></div></template>
+    <WindowResizeHandle/>
   </el-dialog>
 </template>
 

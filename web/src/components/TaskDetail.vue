@@ -23,6 +23,7 @@ watch([() => props.id, () => summary.value?.status, retry], async (_, __, onClea
 }, {immediate:true})
 const job = computed(() => detail.value?.result ? detail.value : summary.value || detail.value)
 const files = computed(() => job.value?.artifacts || [])
+const tuningTables=computed(()=>job.value?.kind==='flow'?Object.entries(job.value.result?.tables||{}).filter(([name])=>name.endsWith(' / 最佳参数')||name.endsWith(' / 搜索试验')):[])
 const images = computed(() => [...(job.value?.result?.images || []), ...Object.values(job.value?.result?.visuals || {}).flatMap(v => v.images || [])])
 async function save(file) {
   try { await download(props.id, file) } catch (e) { ElMessage.error(e.message) }
@@ -42,6 +43,9 @@ async function save(file) {
       <el-progress v-if="runningStatuses.includes(job.status)" :percentage="job.progress"/>
       <p v-if="job.status!=='成功'||job.message!=='任务完成'" role="status">{{job.message}}</p>
       <template v-if="job.status==='失败'"><div v-for="(rows,name) in job.result?.tables" :key="name"><h3>{{name}}</h3><DataTable :rows="rows"/></div></template>
+    </section>
+    <section v-if="job.status==='成功'&&tuningTables.length" class="panel"><h2>超参数搜索结果</h2>
+      <details v-for="[name,rows] in tuningTables" :key="name" :open="name.endsWith(' / 最佳参数')"><summary>{{name}}</summary><DataTable :rows="rows"/></details>
     </section>
     <WorkbookReport v-if="job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job"/>
     <section v-if="!embedded" class="panel"><el-collapse>

@@ -2,6 +2,9 @@
 
 import operator
 from math import isfinite
+from typing import Any, Dict, List, Literal, Optional, Union
+
+from pydantic import BaseModel, Field, root_validator, validator
 
 import pandas as pd
 
@@ -10,12 +13,113 @@ from hscredit.utils.overdue import apply_missing_target, overdue_label
 from hscredit.utils.targets import bind_targets
 
 
+class LabelField(BaseModel):
+    """页面中的字段引用或坏样本条件，在每份数据集上单独取值。"""
+
+    class Config:
+        extra = "forbid"
+
+    field: str = Field(min_length=1)
+    operator: Optional[Literal["==", "!=", ">", ">=", "<", "<="]] = None
+    value: Any = None
+
+
+LabelDictionary = Dict[str, Union[LabelField, List[Any]]]
+
+
+class TargetOptions(BaseModel):
+    """页面共用的标签来源、阈值与缺失处理。"""
+
+    label_mode: Literal["target", "overdue"] = "target"
+    overdue: List[str] = Field(default_factory=list)
+    dpds: List[float] = Field(default_factory=list, max_items=20)
+    overdue_operator: Literal[">", ">=", "<", "<="] = ">"
+    del_grey: bool = False
+    handle_missing_target: Literal["drop", "positive", "negative", "raise"] = "drop"
+    target_order: List[str] = Field(default_factory=list)
+
+    @root_validator(pre=True)
+    def infer_label_mode(cls, values):
+        target = values.get("target")
+        if isinstance(target, dict):
+            if not target or values.get("label_mode") == "overdue" or any(values.get(k) for k in ("overdue", "dpds", "targets", "evaluation_targets", "positive_labels")):
+                raise ValueError("请单独传入非空的 target 标签字典")
+            if values.get("kind") in {"interaction", "explain"}:
+                raise ValueError("此任务不接受目标标签字典")
+            for definition in target.values():
+                if isinstance(definition, list) and any(isinstance(v, (dict, list)) for v in definition):
+                    raise ValueError("字典中的标签向量必须是一维")
+            order = values.get("target_order") or list(target)
+            if not isinstance(order, list) or any(not isinstance(n, str) for n in order) or len(order) != len(target) or set(order) != set(target):
+                raise ValueError("标签顺序必须完整且与字典键一致")
+            return {**values, "target_order": order}
+        # 历史页面同时提交两个模式的草稿，以显式模式为准。
+        if "label_mode" not in values and (values.get("overdue") or values.get("dpds")):
+            if values.get("target") or values.get("targets") or values.get("evaluation_targets"):
+                raise ValueError("现有标签与逾期口径只能选择一种")
+            return {**values, "label_mode": "overdue"}
+        return values
+
+
+class LabelParams(TargetOptions):
+    label_mode: Literal["target","overdue","python"] = "target"
+    target_code: str = Field("",max_length=32000,title="Python 标签字典")
+    source_fields: List[str] = Field(default_factory=list,title="标签输入字段")
+    inferred_sources: List[str] = Field(default_factory=list,title="字典引用的字段")
+    opaque_sources: bool = False
+
+    @root_validator(skip_on_failure=True)
+    def native_dictionary(cls,values):
+        if values.get("label_mode")=="python":
+            if (values.get("task_type")=="regression" or values.get("target") is not None or
+                    any(values.get(k) for k in ("overdue","dpds","evaluation_targets","positive_labels"))):
+                raise ValueError("Python 标签字典用于分类，请单独配置")
+            from .flow_target_code import parse_target_program
+            program=parse_target_program(values["target_code"])
+            prior=values.get("target_order") or []
+            index=values.get("primary_index",0)
+            if prior and prior!=list(program.names) and index<len(prior):
+                values["primary_index"]=program.names.index(prior[index]) if prior[index] in program.names else 0
+            values.update(target_order=list(program.names),inferred_sources=list(program.sources),opaque_sources=program.opaque)
+        return values
+
+    task_type: Literal["classification","regression"] = Field("classification",title="任务类型")
+    target: Optional[Union[str,LabelDictionary]] = Field(None,title="标签定义")
+    primary_index: int = Field(0,ge=0,title="主标签位置")
+    positive_label: Any = 1
+    evaluation_targets: List[str] = Field(default_factory=list)
+    positive_labels: Dict[str,Any] = Field(default_factory=dict)
+    drop_missing: bool = Field(True,title="删除主标签缺失的行")
+
+    class Config:
+        extra = "forbid"
+
+    def recipe(self):
+        # 历史口径的标识保存在 DataFrame.attrs 中，未使用的编辑器字段不改变其身份。
+        exclude={"inferred_sources","opaque_sources"}
+        if self.label_mode!="python":
+            exclude.update({"target_code","source_fields"})
+        return self.dict(exclude=exclude)
+
+    @validator("overdue","dpds",pre=True)
+    def accept_scalar(cls,value):
+        return [value] if isinstance(value,(str,int,float)) else value
+
+
+class LabelLogicParams(LabelParams):
+    target: Optional[Union[str,Dict[str,LabelField]]] = Field(None,title="标签逻辑")
+    label_mode: Literal["target","dict","overdue","python"] = "target"
+
+
 def validate_columns(data, columns):
     if not columns or len(set(columns)) != len(columns) or any(c not in data for c in columns):
         raise ValueError("请选择数据集中存在且不重复的字段")
 
 
-def source_columns(config):
+def source_columns(config,columns=None):
+    if config.get("label_mode")=="python":
+        from .flow_target_code import input_fields
+        return input_fields(config,columns)
     if config.get("label_mode") == "overdue":
         return config.get("overdue", [])
     if isinstance(config.get("target"), dict):

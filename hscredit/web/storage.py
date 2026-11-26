@@ -38,6 +38,26 @@ def write_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def column_kind(col, series):
+    numeric = pd.api.types.is_numeric_dtype(series)
+    dates = pd.api.types.is_datetime64_any_dtype(series)
+    if not numeric and not dates and re.search(r"date|time|日期|时间", col, re.I):
+        sample = series.dropna().head(100)
+        dates = bool(len(sample) and pd.to_datetime(sample, errors="coerce").notna().mean() > 0.9)
+    return "date" if dates else "numeric" if numeric else "category"
+
+
+def dataset_columns(frame, *, index_examples=False):
+    """统计字段类型、缺失数和示例值，供快照与流程端口共用。"""
+    columns = []
+    for col in frame:
+        series = frame[col]
+        examples = series.drop_duplicates().head(50)
+        sample = {"example_indices": examples.index.tolist()} if index_examples else {"values": records(examples.to_frame("value"))}
+        columns.append({"name": col, "dtype": str(series.dtype), "kind": column_kind(col,series), "missing": int(series.isna().sum()), "unique": int(series.nunique()), **sample})
+    return columns
+
+
 class Workspace:
     """保存本地工作台的数据和任务。
 
@@ -56,7 +76,7 @@ class Workspace:
 
     def __init__(self, root=None):
         self.root = Path(root or Path.home() / ".hscredit" / "platform").expanduser().resolve()
-        for name in ("datasets", "jobs", "services"):
+        for name in ("datasets", "jobs", "services", "flows"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         from .subsets import SubsetStore
@@ -64,7 +84,7 @@ class Workspace:
         self.subsets = SubsetStore(self)
 
     def path(self, kind, identifier):
-        if kind not in {"datasets", "jobs", "services"} or not re.fullmatch(r"[0-9a-f]{32}", identifier):
+        if kind not in {"datasets", "jobs", "services", "flows"} or not re.fullmatch(r"[0-9a-f]{32}", identifier):
             raise ValueError("资源标识不合法")
         return self.root / kind / identifier
 
@@ -83,7 +103,7 @@ class Workspace:
                 if subset is not None:
                     return subset
             if not path.exists():
-                raise FileNotFoundError("数据集或任务不存在")
+                raise FileNotFoundError("流程不存在" if kind=="flows" else "数据集或任务不存在")
             return json.loads(path.read_text(encoding="utf-8"))
 
     def update(self, kind, identifier, **changes):
@@ -107,8 +127,8 @@ class Workspace:
             return value
 
     @staticmethod
-    def prepare_dataset(frame, *, index_examples=False):
-        """校验数据并统一生成字段统计，导入和加工使用同一口径。"""
+    def normalize_frame(frame):
+        """校验规模并统一字段名和行号，供导入和来源重放共用。"""
         if not isinstance(frame, pd.DataFrame) or frame.empty or len(frame.columns) == 0:
             raise ValueError("数据集必须是非空 DataFrame")
         if len(frame) > MAX_DATASET_ROWS or len(frame.columns) > MAX_DATASET_COLUMNS:
@@ -117,17 +137,13 @@ class Workspace:
         frame.columns = frame.columns.map(str)
         if not frame.columns.is_unique or any(not x.strip() for x in frame.columns):
             raise ValueError("字段名称必须非空且唯一")
-        columns = []
-        for col in frame:
-            series = frame[col]
-            numeric = pd.api.types.is_numeric_dtype(series)
-            dates = pd.api.types.is_datetime64_any_dtype(series)
-            if not numeric and not dates and re.search(r"date|time|日期|时间", col, re.I):
-                sample = series.dropna().head(100)
-                dates = bool(len(sample) and pd.to_datetime(sample, errors="coerce").notna().mean() > 0.9)
-            examples = series.drop_duplicates().head(50)
-            sample = {"example_indices": examples.index.tolist()} if index_examples else {"values": records(examples.to_frame("value"))}
-            columns.append({"name": col, "dtype": str(series.dtype), "kind": "date" if dates else "numeric" if numeric else "category", "missing": int(series.isna().sum()), "unique": int(series.nunique()), **sample})
+        return frame
+
+    @staticmethod
+    def prepare_dataset(frame, *, index_examples=False):
+        """校验数据并统一生成字段统计，导入和加工使用同一口径。"""
+        frame = Workspace.normalize_frame(frame)
+        columns = dataset_columns(frame,index_examples=index_examples)
         return frame, {"rows": len(frame), "columns": columns, "missing_rate": float(frame.isna().mean().mean()), "duplicates": int(frame.duplicated().sum())}
 
     @staticmethod
@@ -241,6 +257,8 @@ class Workspace:
         for job in self.list("jobs"):
             if job["status"] in {"排队中", "运行中", "停止中"}:
                 config = job["config"]
+                if job["kind"] == "flow" and any(n["params"].get("dataset_id")==identifier for n in config["flow_graph"]["nodes"]):
+                    return True
                 if identifier in {job["dataset_id"], (config.get("test_dataset") or {}).get("id"), (config.get("psi_dataset") or {}).get("id"), *(b["id"] for b in config.get("evaluation_datasets", []))}:
                     return True
         return False

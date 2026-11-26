@@ -71,6 +71,16 @@ def pivot_table(workspace, job, request):
     interaction = (job.get("result") or {}).get("interaction")
     if not interaction:
         raise ValueError("请选择已完成的组合探索任务")
+    fields = pivot_fields(interaction, request)
+    if request.target is not None:
+        fields.extend(source_columns(job["config"]))
+    data = workspace.read_dataset(job["dataset_id"], job["dataset_revision"], columns=list(dict.fromkeys(fields)))
+    if request.target is not None:
+        data = target_sample(data, job["config"], request.target, request.population)
+    return frame_pivot(data, interaction, job["config"]["bins"], request)
+
+
+def pivot_fields(interaction, request):
     dimensions = request.rows + request.columns
     available = {axis["name"] for axis in interaction["axes"]}
     if any(name not in available for name in dimensions) or (request.value is not None and request.value not in available):
@@ -86,20 +96,20 @@ def pivot_table(workspace, job, request):
         if not label:
             raise ValueError("该任务未设置分组标签")
         fields.append(label)
-    if request.target is not None:
-        fields.extend(source_columns(job["config"]))
-    data = workspace.read_dataset(job["dataset_id"], job["dataset_revision"], columns=list(dict.fromkeys(fields)))
-    if request.target is not None:
-        data = target_sample(data, job["config"], request.target, request.population)
+    return fields
+
+
+def frame_pivot(data, interaction, bins, request):
+    dimensions = request.rows + request.columns
     axes = {axis["name"]: axis for axis in interaction["axes"]} if request.buckets else {}
     codes, levels = {}, []
     for i, name in enumerate(dimensions):
-        codes[i], items = _dimension(data[name], axes.get(name), job["config"]["bins"])
+        codes[i], items = _dimension(data[name], axes.get(name), bins)
         levels.append(items)
     keys = pd.DataFrame(codes, index=data.index)
     valid = keys.ge(0).all(axis=1)
     if request.group is not None:
-        valid &= data[label].astype("string").fillna("（标签缺失）").eq(request.group)
+        valid &= data[interaction["target"]].astype("string").fillna("（标签缺失）").eq(request.group)
     keys = keys.loc[valid]
     split = len(request.rows)
     r, r0, row_keys, height = _page(keys.iloc[:, :split], levels[:split], request.page, 30)

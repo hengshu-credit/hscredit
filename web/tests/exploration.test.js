@@ -1,7 +1,39 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {ref} from 'vue'
-import {useExploration} from '../src/exploration.js'
+import {effectScope,nextTick,ref} from 'vue'
+import {useExploration,useFieldPreview} from '../src/exploration.js'
+
+test('预览保留已显示的图，只接受最新字段的响应，清空后取消未完成的请求',async t=>{
+  const request=ref(null),completed=ref(null),calls=[]
+  const scope=effectScope()
+  t.after(()=>scope.stop())
+  const api=(path,{body,signal})=>new Promise(resolve=>calls.push({path,body,signal,resolve}))
+  const preview=scope.run(()=>useFieldPreview({request,completed,api}))
+  const select=async name=>{
+    request.value={path:'/datasets/sample/explore-preview',body:{revision:1,features:[name]}}
+    await nextTick()
+    await new Promise(resolve=>setTimeout(resolve,140))
+  }
+  await select('评分')
+  calls[0].resolve({field:'评分'})
+  await nextTick()
+  await select('金额')
+  assert.equal(preview.view.value.interaction.field,'评分')
+  await select('期限')
+  calls[2].resolve({field:'期限'})
+  await nextTick()
+  calls[1].resolve({field:'金额'})
+  await nextTick()
+  assert.equal(preview.view.value.interaction.field,'期限')
+  assert.ok(calls[1].signal.aborted)
+  await select('渠道')
+  request.value=null
+  await nextTick()
+  calls[3].resolve({field:'渠道'})
+  await nextTick()
+  assert.equal(preview.view.value,null)
+  assert.ok(calls.every(call=>call.path.endsWith('/explore-preview')))
+})
 
 function setup(submitCheck=()=>{}){
   const config=ref({dataset_id:'数据甲',dataset_revision:1,feature:'评分',other:null,bins:20,targets:[],positive_labels:{}})

@@ -62,6 +62,7 @@ const percent=computed({get:()=>d.value.fraction == null ? null : Math.round(d.v
         </div>
         </div><p v-if="error" class="sample-error" role="alert">{{error}}</p></div>
       <template #footer><el-button @click="opened=false">取消</el-button><el-button type="primary" :disabled="!!error" @click="apply">应用配置</el-button></template>
+      <WindowResizeHandle/>
     </el-dialog>
   </section>
 </template>

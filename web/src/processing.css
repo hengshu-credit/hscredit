@@ -8,13 +8,13 @@
 .processing-steps>button.active{border-color:var(--el-color-primary-light-5);background:var(--el-color-primary-light-9)}
 .processing-steps>button>div{min-width:0}
 .processing-steps strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
-.processing-steps small{display:block;color:var(--muted);font-size:11px;margin-top:5px}
+.processing-steps small{display:block;color:var(--muted);font-size:var(--font-caption);margin-top:5px}
 .processing-step-number{display:grid;place-items:center;border:1px solid var(--border);border-radius:var(--radius);width:25px;height:25px;flex-shrink:0;color:var(--el-color-primary);background:var(--surface);font-size:12px}
 .processing-steps>.el-button{width:100%;margin-top:8px}
 .processing-editor{padding:20px;min-width:0;overflow:auto}
 .processing-rule-toolbar,.fx-toolbar,.processing-preview-toolbar,.processing-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .processing-rule-toolbar{margin-bottom:20px}
-.processing-rule-toolbar h3{margin:0;font-size:15px}
+.processing-rule-toolbar h3{margin:0;font-size:var(--font-section)}
 .processing-editor .form-grid{grid-template-columns:1fr 2fr}
 .processing-editor .span-two{grid-column:auto}
 .fx-toolbar{justify-content:flex-start;margin-bottom:10px}
@@ -27,7 +27,7 @@
 .fx-node-head>.el-input,.fx-node-head>.el-input-number{width:200px;max-width:100%;flex:1;min-width:100px}
 /* 字段采用原生输入框，节点本身只负责布局，不叠加输入框边框。 */
 .fx-field-input .el-input__wrapper,.fx-field-input .el-input__inner{cursor:pointer}
-.fx-field-tag{font-size:11px;color:var(--muted);margin-right:4px}
+.fx-field-tag{font-size:var(--font-caption);color:var(--muted);margin-right:4px}
 .fx-terms,.fx-arguments{--fx-remove-width:56px;--fx-row-gap:10px;margin-top:12px;padding-left:12px;border-left:2px solid var(--el-color-primary-light-7)}
 .fx-term{display:grid;grid-template-columns:170px minmax(0,1fr) var(--fx-remove-width);align-items:start;gap:var(--fx-row-gap);margin-bottom:12px}
 .fx-term>.fx-operator{width:100%;align-self:start}
@@ -37,7 +37,7 @@
 .fx-argument{display:grid;grid-template-columns:65px minmax(0,1fr) var(--fx-remove-width);align-items:start;gap:var(--fx-row-gap);margin-bottom:12px}
 .fx-argument>label{display:flex;align-items:center;min-height:var(--control-height);font-size:12px;color:var(--muted)}
 .fx-formula-preview{margin-top:18px;padding:14px;background:var(--page);border:1px solid var(--border);border-radius:var(--radius)}
-.fx-formula-preview>span{font-size:11px;color:var(--muted);display:block;margin-bottom:8px}
+.fx-formula-preview>span{font-size:var(--font-caption);color:var(--muted);display:block;margin-bottom:8px}
 .fx-formula-preview code,.fx-generated code{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--el-color-primary);line-height:1.8}
 .processing-preview-toolbar{margin-top:20px}
 .processing-preview{margin-top:20px;padding-top:20px;border-top:1px solid var(--border)}

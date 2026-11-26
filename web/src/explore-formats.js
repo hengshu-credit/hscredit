@@ -1,4 +1,5 @@
 // 每个字段和字段组合独立选择呈现方式，图与表共享同一次运行的计数。
+import {binLabel, distributionAxes} from './chart-labels.js'
 const formats={
   numeric:[['bar','直方图'],['box','箱线图'],['cumulative','累计占比曲线']],
   text:[['bar','长度直方图'],['box','长度箱线图'],['cumulative','长度累计占比']],
@@ -30,10 +31,10 @@ const category=names=>({type:'category',data:names,axisLabel:{hideOverlap:true,r
 const counts={type:'value',name:'样本数',minInterval:1}
 export function distributionRows(dist){
   const total=dist.distribution.reduce((n,r)=>n+r['样本数'],0)
-  return dist.distribution.map(r=>({...r,'占比（%）':total?r['样本数']/total*100:null}))
+  return dist.distribution.map(r=>({...r,'区间':binLabel(r['区间'],dist.kind),'占比（%）':total?r['样本数']/total*100:null}))
 }
 export function fieldChart(dist,format){
-  const names=dist.distribution.map(r=>r['区间']),values=dist.distribution.map(r=>r['样本数'])
+  const names=dist.distribution.map(r=>binLabel(r['区间'],dist.kind)),values=dist.distribution.map(r=>r['样本数'])
   if(format==='pie')return {legend:{type:'scroll',bottom:0},tooltip:{trigger:'item'},series:[{type:'pie',radius:['35%','63%'],label:{show:names.length<=8,formatter:'{b} {d}%'},data:names.map((name,i)=>({name,value:values[i]}))}]}
   if(format==='box')return {tooltip:{trigger:'item'},xAxis:category([dist.feature]),yAxis:{type:'value',scale:true,name:dist.kind==='text'?'字符数':''},series:[{name:'最小值 / Q1 / 中位数 / Q3 / 最大值',type:'boxplot',data:dist.five_number?.length?[dist.five_number]:[]}]}
   if(format==='rank')return {grid:{left:100},xAxis:counts,yAxis:{type:'category',inverse:true,data:names,axisLabel:{width:78,overflow:'truncate'}},series:[{type:'bar',name:'样本数',data:values}]}
@@ -43,7 +44,7 @@ export function fieldChart(dist,format){
     let sum=0
     data=values.map(n=>{sum+=n;return total?sum/total*100:null})
   }
-  return {xAxis:category(names),dataZoom:[{type:'inside'},{type:'slider',bottom:2,height:15,showDetail:false}],grid:{bottom:72},yAxis:format==='cumulative'?{type:'value',name:'累计占比（%）',max:100}:counts,
+  return {...distributionAxes(names),yAxis:format==='cumulative'?{type:'value',name:'累计占比（%）',max:100}:counts,
     series:[{name:format==='cumulative'?'累计占比（%）':'样本数',type:format==='bar'?'bar':'line',showSymbol:names.length<30,data}]}
 }
 function axis(a){
@@ -88,5 +89,5 @@ export function pairChart(pair,axes,format,group=null){
     return {legend,xAxis:category(xs),yAxis:counts,series:ys.map(name=>({name,stack:'频数',type:'bar',data:xs.map(x=>lookup.get(JSON.stringify([x,name]))||0)}))}
   }
   const ix=new Map(xs.map((x,i)=>[x,i])),iy=new Map(ys.map((y,i)=>[y,i]))
-  return {tooltip:{trigger:'item'},grid:{bottom:90},xAxis:category(xs),yAxis:category(ys),visualMap:{min:0,max:cells.reduce((m,r)=>Math.max(m,r.count),1),orient:'horizontal',bottom:0,left:'center'},series:[{type:'heatmap',name:'样本数',data:cells.map(r=>[ix.get(r.x),iy.get(r.y),r.count])}]}
+  return {tooltip:{trigger:'item'},grid:{bottom:90},xAxis:category(xs.map(x=>binLabel(x,a.kind))),yAxis:category(ys.map(y=>binLabel(y,b.kind))),visualMap:{min:0,max:cells.reduce((m,r)=>Math.max(m,r.count),1),orient:'horizontal',bottom:0,left:'center'},series:[{type:'heatmap',name:'样本数',data:cells.map(r=>[ix.get(r.x),iy.get(r.y),r.count])}]}
 }

@@ -54,7 +54,7 @@ async function loadPreview() {
         <template v-if="draft.mode==='target'">
           <label>标签字段 <small>必选 · 可多选</small><FieldSelect v-model="draft.fields" :fields="config.binary" multiple :limit="config.purpose==='explore'?30:11" label="标签字段" placeholder="选择二分类字段"/></label>
           <div v-if="draft.fields.length" class="value-list"><div class="value-head"><span>标签字段</span><span>坏样本取值 · 必选</span></div>
-            <div v-for="name in draft.fields" :key="name"><span>{{name}}</span><el-select v-model="draft.positives[name]" :aria-label="name+'的坏样本取值'" placeholder="选择一个值"><el-option v-for="v in config.values(name)" :key="v" :label="String(v)" :value="v"/></el-select></div>
+            <div v-for="name in draft.fields" :key="name"><span>{{name}}</span><el-select v-model="draft.positives[name]" :aria-label="name+'的坏样本取值'" :filterable="!!dataset.flowFields" :allow-create="dataset.flowFields&&config.binary.find(c=>c.name===name)?.unique==null" default-first-option placeholder="选择一个值"><el-option v-for="v in config.values(name)" :key="v" :label="String(v)" :value="v"/></el-select></div>
           </div>
         </template>
         <div v-if="draft.mode==='overdue'" class="target-grid">
@@ -72,7 +72,7 @@ async function loadPreview() {
         <el-select v-model="config.primary" filterable aria-label="训练主标签"><el-option v-for="c in config.conditions" :key="c" :value="c"/></el-select></section>
       <p v-if="config.error" class="target-error" role="status">{{config.error}}</p>
       <section v-else class="target-section"><div class="preview-heading"><h3>样本分布 <small>{{config.conditions.length}} 个口径</small></h3>
-        <el-button :loading="busy" @click="loadPreview">预览样本分布</el-button></div>
+        <el-button v-if="dataset.id" :loading="busy" @click="loadPreview">预览样本分布</el-button></div>
         <p v-if="message" class="target-error" role="alert">{{message}}</p>
         <TableFrame v-if="preview" max-height="240" v-slot="{tableSize}">
           <el-table v-bind="tableSize" :data="preview" stripe size="small">

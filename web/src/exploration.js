@@ -1,8 +1,38 @@
 // 探索结果独立于页面生命周期；字段概况只随数据版本、标签及坏样本取值失效。
-import {computed,ref,shallowRef} from 'vue'
+import {computed,ref,shallowRef,watch} from 'vue'
 import {submitDatasetRuns} from './dataset-runs.js'
 
 export const runningStatuses=['排队中','运行中','停止中']
+
+export function useFieldPreview({request, completed, api}){
+  const view=shallowRef(null), loading=ref(false), error=ref(''), retry=ref(0)
+  // 轮询刷新数据集对象时，仅在实际预览参数变化后重新请求。
+  const key=computed(()=>request.value && JSON.stringify(request.value))
+  watch([key,completed,retry],([current,report],_,cleanup)=>{
+    error.value='';loading.value=false
+    if(!current){view.value=null;return}
+    const preview=JSON.parse(current)
+    if(report){
+      view.value={...report,source:current}
+      return
+    }
+    if(view.value?.source===current && !view.value.job)return
+    const previous=view.value
+    if(previous?.job && (previous.job.datasetId!==preview.datasetId || previous.job.revision!==preview.body.revision))view.value=null
+    if(previous?.preview && (previous.preview.path!==preview.path || previous.preview.body.revision!==preview.body.revision))view.value=null
+    const controller=new AbortController()
+    loading.value=true
+    const timer=setTimeout(async()=>{
+      try{
+        const interaction=await api(preview.path,{method:'POST',body:JSON.stringify(preview.body),signal:controller.signal})
+        if(!controller.signal.aborted)view.value={interaction,preview,source:current}
+      }catch(e){if(!controller.signal.aborted)error.value=e.message}
+      finally{if(!controller.signal.aborted)loading.value=false}
+    },120)
+    cleanup(()=>{clearTimeout(timer);controller.abort()})
+  },{immediate:true})
+  return {view,loading,error,retry}
+}
 
 function summaryKey(config){
   const psi=config.psi_dataset?[config.psi_dataset.id,config.psi_dataset.revision]:null

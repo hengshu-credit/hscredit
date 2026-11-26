@@ -8,6 +8,10 @@ from hscredit.utils.arguments import analysis_inputs
 
 from typing import Optional, Tuple, Union
 
+import math
+
+from sklearn.model_selection import train_test_split
+
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit
@@ -217,7 +221,131 @@ def group_train_test_split(
     return X_train, X_test, _take(y, train_idx), _take(y, test_idx)
 
 
+def _partition_counts(total, ratios):
+    """最大余数法分配整数份额，避免逐次浮点取整放大偏差。"""
+    exact = np.asarray(ratios) * total
+    counts = np.floor(exact).astype(int)
+    order = np.argsort(-(exact - counts), kind="stable")
+    counts[order[: total - int(counts.sum())]] += 1
+    if (counts < 1).any():
+        raise ValueError("样本数或分组数不足，请减少数据集份数或调整比例、间隔")
+    return counts
+
+
+def partition_frame(
+    data,
+    names,
+    *,
+    ratios=None,
+    method="random",
+    random_state=42,
+    stratify=None,
+    time_col=None,
+    group_col=None,
+    time_mode="ratio",
+    cutoffs=None,
+    gap=0,
+    oot_start=None,
+    oot_end=None,
+):
+    """按有序名称生成多个分区，复用时间、OOT 和分组切分接口，保留原行索引。
+
+    :param data: 待切分 DataFrame。
+    :param names: 从前到后的分区名称，至少两份且名称唯一。
+    :param ratios: 与名称等长、和为 1 的比例，边界或 OOT 模式可省略。
+    :param method: random、time、group 或 oot。
+    :param random_state: 随机或分组抽样的种子。
+    :param stratify: 随机切分的分层列名。
+    :param time_col: 用于排序和日期边界的列名。
+    :param group_col: 不能跨分区的组标识列名。
+    :param time_mode: ratio 按比例，cutoff 按日期边界。
+    :param cutoffs: 按时间递增的相邻分区边界。
+    :param gap: 相邻时间分区间排除的行数。
+    :param oot_start: 时间外窗口起点。
+    :param oot_end: 可选的窗口终点。
+    :return: 按 names 顺序返回 (名称, DataFrame) 列表。
+    :example: train, test = partition_frame(data, ["训练", "评估"], ratios=[0.7, 0.3])
+    """
+    _validate_frame(data)
+    if names is None or isinstance(names, str):
+        raise ValueError("请使用分区名称列表")
+    try:
+        names = list(names)
+    except TypeError as exc:
+        raise ValueError("请使用分区名称列表") from exc
+    if not all(isinstance(name, str) for name in names):
+        raise ValueError("每个结果数据集名称必须是文本")
+    names = [name.strip() for name in names]
+    if len(names) < 2 or method not in {"random", "time", "group", "oot"} or time_mode not in {"ratio", "cutoff"} or gap < 0:
+        raise ValueError("请检查分区数量、划分方法、时间模式及间隔")
+    if any(not name for name in names) or len(set(names)) != len(names):
+        raise ValueError("每个结果数据集名称必须非空且互不重复")
+    field = time_col if method in {"time", "oot"} else group_col if method == "group" else stratify
+    if method != "random" and not field:
+        raise ValueError("请选择划分所需的时间或分组字段")
+    if field:
+        if field not in data:
+            raise ValueError(f"划分字段不存在：{field}")
+        if data[field].isna().any():
+            raise ValueError(f"划分字段「{field}」包含缺失值，请先通过字段加工处理")
+    # 保留原始日期字段，仅用切分器转换后的时间确定行归属。
+    if method in {"time", "oot"} and pd.api.types.is_numeric_dtype(data[field]):
+        raise ValueError("时间划分需要日期或日期文本字段，不能直接使用数值字段")
+    if stratify and method != "random":
+        raise ValueError("分层字段仅适用于随机划分")
+    parts = []
+    try:
+        if method == "oot":
+            if len(names) != 2 or not oot_start:
+                raise ValueError("时间外划分需要两个结果数据集及时间外起始时间")
+            parts = list(oot_split(data, field, oot_start, oot_end=oot_end, gap=gap))
+        else:
+            boundaries = None
+            if method == "time" and time_mode == "cutoff":
+                if len(cutoffs or []) != len(names) - 1:
+                    raise ValueError("时间边界数量必须比结果数据集数量少一个")
+                boundaries = [pd.Timestamp(value) for value in cutoffs]
+                if any(pd.isna(value) for value in boundaries) or any(a >= b for a, b in zip(boundaries, boundaries[1:])):
+                    raise ValueError("时间边界必须为有效时间，并按从早到晚的顺序填写")
+            else:
+                if ratios is None or len(ratios) != len(names):
+                    raise ValueError("分区比例须与名称逐一对应")
+                if any(value is None or not math.isfinite(value) or value <= 0 for value in ratios) or not math.isclose(
+                    sum(ratios), 1, rel_tol=0, abs_tol=1e-8
+                ):
+                    raise ValueError("每份比例必须大于 0，且合计为 100%")
+                total = data[field].nunique() if method == "group" else len(data) - (gap * (len(names) - 1) if method == "time" else 0)
+                if total < len(names):
+                    raise ValueError("样本数或分组数不足，请减少份数或时间间隔")
+                counts = _partition_counts(total, ratios)
+            remaining = data
+            # 从最后一份向前拆分，时间划分天然保持从早到晚的结果顺序。
+            for index in range(len(names) - 1, 0, -1):
+                if method == "time":
+                    kwargs = {"cutoff": boundaries[index - 1]} if boundaries is not None else {"test_size": int(counts[index])}
+                    remaining, part = time_train_test_split(remaining, field, gap=gap, **kwargs)
+                elif method == "group":
+                    remaining, part = group_train_test_split(
+                        remaining, groups=remaining[field], test_size=int(counts[index]), random_state=random_state
+                    )
+                else:
+                    remaining, part = train_test_split(
+                        remaining,
+                        test_size=int(counts[index]),
+                        random_state=random_state,
+                        stratify=remaining[field] if field else None,
+                    )
+                parts.insert(0, part)
+            parts.insert(0, remaining)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"无法按当前配置划分，请检查比例、时间边界、分层类别样本数或分组数：{exc}") from exc
+    if any(part.empty for part in parts):
+        raise ValueError("划分后存在空数据集，请调整配置")
+    return list(zip(names, parts))
+
+
 __all__ = [
+    "partition_frame",
     "time_train_test_split",
     "oot_split",
     "group_train_test_split",

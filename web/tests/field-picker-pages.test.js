@@ -18,10 +18,12 @@ test('滚动逐页接续且保留行序，页码跟随可见位置，手动跳�
     list.scrollTop = 150
     pages.scroll()
     assert.deepEqual(pages.rows.value, all.slice(0,20))
+    assert.deepEqual(pages.currentRows.value, all.slice(0,10))
     assert.equal(list.scrollTop,150)
     list.scrollTop = 320
     pages.scroll()
     assert.equal(pages.current.value,2)
+    assert.deepEqual(pages.currentRows.value, all.slice(10,20))
     list.scrollTop = 20
     pages.scroll()
     assert.equal(pages.current.value,1)
@@ -34,6 +36,7 @@ test('滚动逐页接续且保留行序，页码跟随可见位置，手动跳�
     list.scrollTop = list.scrollHeight-list.clientHeight
     pages.scroll()
     assert.equal(pages.current.value,5)
+    assert.deepEqual(pages.currentRows.value,all.slice(40))
     assert.deepEqual(pages.rows.value,all.slice(30))
 
     fields.value = all.slice(0,3)

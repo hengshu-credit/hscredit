@@ -48,7 +48,7 @@ function drop(event,key){
     <div class="board-main">
       <section class="panel field-layout" aria-label="字段布局">
         <header><h2>字段布局</h2><div class="board-actions"><slot name="actions"/></div></header>
-        <p class="muted board-hint">放入一个字段查看分布，放入两至三个字段可同时分析各对组合。点击位置打开内容选择器，已选字段可拖动换位。</p>
+        <p class="muted board-hint">选择一个字段可预览分布，选择两至三个字段可查看交叉分析。已选字段可拖动换位。点击「运行分析」生成报告。</p>
         <div class="field-shelves">
           <div v-for="role in roles" :key="role.key" class="field-shelf" :class="{active:active===role.key,hovered:over===role.key,filled:value(role.key)}"
             @dragover="dragOver($event,role.key)" @dragleave="!$event.currentTarget.contains($event.relatedTarget)&&(over=null)" @drop="drop($event,role.key)">
@@ -75,7 +75,9 @@ function drop(event,key){
 .board-main{min-width:0}.board-actions{flex-wrap:wrap}.board-hint{margin:6px 0 12px}
 .field-shelves{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:8px}
 .field-shelf{display:flex;flex-wrap:wrap;align-content:start;align-items:center;min-width:0;border:1px dashed var(--border);border-radius:var(--radius);color:var(--text)}
-.shelf-display{width:100%;padding:0 10px 8px}.shelf-display :deep(select){width:100%;padding:3px;background:var(--surface);color:var(--text);border:1px solid var(--border);font:inherit;font-size:12px}
+.shelf-display{width:100%;min-width:0;padding:0 10px 8px}.shelf-display :deep(.compact-choice){width:100%}
+.field-shelf:has(>.shelf-target:focus-visible){border-color:var(--accent-text);box-shadow:inset 0 0 0 1px var(--accent-text)}
+.field-shelf .shelf-target:focus-visible{outline:none}
 .field-shelf.filled{border-style:solid}.field-shelf.active{border-color:var(--accent)}.field-shelf.hovered{outline:2px solid var(--accent);background:var(--el-color-primary-light-9)}
 .shelf-target,.remove-field{background:transparent;border:0;color:inherit}.shelf-target{display:grid;gap:5px;text-align:left;flex:1;min-width:0;padding:9px 12px}
 .filled .shelf-target{cursor:pointer}.shelf-role{font-weight:600;font-size:12px}.shelf-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}.filled .shelf-value{color:var(--accent-text)}

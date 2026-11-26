@@ -65,6 +65,6 @@ onBeforeUnmount(()=>observer?.disconnect())
   </span>
 </template>
 <style scoped>
-.selected-names{display:block;flex:1;min-width:0;max-height:80px;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:20px;font-size:13px}
+.selected-names{display:block;flex:1;min-width:0;max-height:80px;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:20px;font-size:var(--font-body)}
 .names-window,.names-window>span{display:block}.selected-names>.muted{line-height:inherit}
 </style>

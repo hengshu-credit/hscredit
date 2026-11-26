@@ -135,6 +135,10 @@ export function readParameterDocument(text, specs, groups) {
 }
 
 function validateFormValue(s, value) {
+  if (s.type === 'cv') {
+    if (value !== null && (!Number.isInteger(value) || value < 2 || value > 10)) throw Error('交叉验证折数须为 2 至 10 的整数，关闭时填 null')
+    return
+  }
   if (s.jsonValue && value === null) return
   if (s.type === 'json') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error(`${s.label} 需要 JSON 对象`)

@@ -5,6 +5,7 @@ import {BarChart,LineChart,ScatterChart,HeatmapChart,PieChart,BoxplotChart} from
 import {GridComponent,TooltipComponent,LegendComponent,DataZoomComponent,VisualMapComponent,ToolboxComponent} from 'echarts/components'
 import {CanvasRenderer} from 'echarts/renderers'
 import {mix} from '../theme'
+import {plainNumber,tooltipText} from '../chart-labels'
 echarts.use([BarChart,LineChart,ScatterChart,HeatmapChart,PieChart,BoxplotChart,GridComponent,TooltipComponent,LegendComponent,DataZoomComponent,VisualMapComponent,ToolboxComponent,CanvasRenderer])
 const props=defineProps({option:Object,themeKey:String})
 const root=ref();let chart,resize
@@ -15,11 +16,27 @@ function draw(){
   const option=props.option||{}
   const mapColors=option.visualMap?.min<0 && option.visualMap?.max>0
     ? [token('--chart-negative'),token('--soft'),primary] : [mix(primary,text,.35),surface,secondary]
-  const axis=value=>value?{...value,axisLine:{...value.axisLine,lineStyle:{...value.axisLine?.lineStyle,color:border}},axisTick:{...value.axisTick,lineStyle:{...value.axisTick?.lineStyle,color:border}},axisLabel:{...value.axisLabel,color:muted},nameTextStyle:{...value.nameTextStyle,color:muted},splitLine:{...value.splitLine,lineStyle:{...value.splitLine?.lineStyle,color:border}}}:undefined
+  function axis(value) {
+    if(!value)return
+    const category=value.type==='category', numeric=value.type==='value'
+    const tick=category ? {width:96,overflow:'truncate',hideOverlap:true,formatter:v=>String(v).replace(/\s+/g,' ')} : numeric ? {formatter:plainNumber} : {}
+    return {...value,
+      ...(category||numeric ? {tooltip:{show:true,formatter:({value:v,name})=>tooltipText(numeric && v!=null ? plainNumber(v) : v??name)}} : {}),
+      ...(numeric ? {axisPointer:{...value.axisPointer,label:{formatter:({value:v})=>plainNumber(v),...value.axisPointer?.label}}} : {}),
+      axisLine:{...value.axisLine,lineStyle:{...value.axisLine?.lineStyle,color:border}},
+      axisTick:{...value.axisTick,lineStyle:{...value.axisTick?.lineStyle,color:border}},
+      axisLabel:{...tick,...value.axisLabel,color:muted},
+      nameTextStyle:{...value.nameTextStyle,color:muted},
+      splitLine:{...value.splitLine,lineStyle:{...value.splitLine?.lineStyle,color:border}},
+    }
+  }
+  const tipValue=v=>typeof v==='number'?plainNumber(v):v??'—'
   chart.setOption({
     ...option,backgroundColor:'transparent',color:[primary,mix(primary,text,.35),mix(secondary,surface,.25),secondary,mix(primary,surface,.4),mix(secondary,text,.45)],
     textStyle:{fontFamily:token('--app-font'),color:text},
-    tooltip:{trigger:'axis',confine:true,renderMode:'richText',...option.tooltip,backgroundColor:surface,borderColor:border,textStyle:{color:text}},
+    tooltip:{trigger:'axis',confine:true,renderMode:'html',className:'analysis-chart-tip',enterable:true,
+      ...(option.xAxis?.type!=='time' && option.yAxis?.type!=='time' ? {valueFormatter:v=>Array.isArray(v)?v.map(tipValue):tipValue(v)} : {}),
+      ...option.tooltip,backgroundColor:surface,borderColor:border,textStyle:{color:text}},
     ...(option.legend?{legend:{...option.legend,textStyle:{color:muted},inactiveColor:border}}:{}),
     grid:{left:65,right:30,top:35,bottom:70,...option.grid},
     xAxis:axis(option.xAxis),yAxis:axis(option.yAxis),
@@ -32,3 +49,6 @@ onMounted(()=>{chart=echarts.init(root.value);resize=new ResizeObserver(()=>char
 onBeforeUnmount(()=>{resize?.disconnect();window.removeEventListener('hscredit-theme-change',draw);chart?.dispose()})
 </script>
 <template><div ref="root" class="chart" role="img" aria-label="交互式分析图表"/></template>
+<style>
+.analysis-chart-tip{max-width:calc(100% - 8px);max-height:calc(100% - 8px);overflow:auto;overflow-wrap:anywhere;white-space:normal!important}
+</style>

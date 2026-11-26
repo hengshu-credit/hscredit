@@ -5,6 +5,8 @@
   --control-height:34px;--control-height-small:28px;--toolbar-control-height:30px;
   --table-header-height:34px;--table-row-height:36px;
   --app-font:AlimamaFangYuanTiVF,"PingFang SC","Microsoft YaHei",sans-serif;
+  --font-title:16px;--font-section:14px;--font-body:13px;--font-caption:12px;
+  --code-font:Consolas,"Microsoft YaHei Mono",monospace;--code-line-height:21px;
   font-family:var(--app-font);font-variation-settings:"wght" 600,"BEVL" 80;font-synthesis:none;
   --page:#f3f4f6;--surface:#ffffff;--text:#172033;--muted:#5b6678;--border:#cbd5e1;--line-soft:#e2e8f0;--soft:#f8fafc;--hover:#eef2f7;
   --accent:#2639e9;--accent-text:#2030bb;--brand:var(--accent);--on-brand:#ffffff;
@@ -30,6 +32,7 @@
 :root[data-sidebar=light]{--sidebar:var(--surface);--sidebar-text:var(--text);--nav-hover:var(--hover);--nav-muted:var(--muted);--brand-tagline:var(--accent-text)}
 :root,:root.dark{
   --el-font-family:var(--app-font);--el-border-radius-base:0px;--el-border-radius-small:0px;--el-border-radius-round:0px;
+  --el-font-size-large:var(--font-title);--el-font-size-medium:var(--font-section);--el-font-size-base:var(--font-body);--el-font-size-small:var(--font-caption);
   --el-component-size:var(--control-height);--el-component-size-large:var(--control-height);--el-component-size-small:var(--control-height-small);
   --el-bg-color:var(--surface);--el-bg-color-page:var(--page);--el-bg-color-overlay:var(--surface);
   --el-text-color-primary:var(--text);--el-text-color-regular:var(--text);--el-text-color-secondary:var(--muted);--el-text-color-placeholder:var(--muted);--el-text-color-disabled:var(--muted);
@@ -56,6 +59,18 @@ button:focus-visible,a:focus-visible,input:not([class^="el-"],[class*=" el-"]):f
 }
 .el-scrollbar__thumb{border-radius:0;background:var(--scrollbar-thumb);opacity:.7}
 .el-scrollbar__bar{border-radius:0}
+/* Monaco 的滚动条由 DOM 绘制，不使用原生 scrollbar 样式；所有代码配色共用全局滚动条令牌。 */
+.code-editor .monaco-editor,.code-editor .monaco-component{
+  --vscode-scrollbarSlider-background:var(--scrollbar-thumb);
+  --vscode-scrollbarSlider-hoverBackground:var(--accent-text);
+  --vscode-scrollbarSlider-activeBackground:var(--accent-text);
+  --vscode-scrollbar-shadow:var(--shadow);
+}
+.code-editor .monaco-scrollable-element>.scrollbar{background:var(--scrollbar-track);border-radius:0}
+.code-editor .monaco-scrollable-element>.scrollbar>.slider{border-radius:0}
+.compact-choice.el-select{width:148px;max-width:100%;min-width:0;vertical-align:middle}
+.el-select-dropdown__item.is-selected:not(.is-disabled){color:var(--accent-text);background:var(--accent-soft)}
+.picker-paging .compact-choice.el-select,.code-box .compact-choice.el-select{width:100px}
 .el-button:not(.is-link,.is-text){height:var(--control-height);padding-inline:12px}
 .el-button--small,.el-input--small,.el-select--small,.el-input-number--small{--control-height:var(--control-height-small)}
 .el-button--primary:not(.is-link,.is-text,.is-plain){background:var(--brand);border-color:transparent;color:var(--on-brand)}
@@ -116,7 +131,7 @@ button:focus-visible,a:focus-visible,input:not([class^="el-"],[class*=" el-"]):f
 .theme-swatches button{position:relative;min-width:0;padding:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);text-align:left}
 .theme-swatches button[aria-pressed=true]{border-color:var(--accent-text);box-shadow:0 0 0 1px var(--accent-text)}
 .theme-swatches span{display:block;height:36px;margin-bottom:8px}
-.theme-swatches small{font-size:11px}
+.theme-swatches small{font-size:var(--font-caption)}
 .theme-swatches b{position:absolute;right:6px;bottom:5px;color:var(--accent-text)}
 .theme-color-fields{display:flex;gap:12px}
 .theme-color-fields label{flex:1;min-width:0;font-size:12px;color:var(--muted)}
@@ -125,7 +140,7 @@ input[type=color]::-webkit-color-swatch{border:0;border-radius:0}
 .theme-gradient-preview{height:60px;margin:16px 0;border:1px solid var(--border)}
 .theme-setting input[type=range]{width:100%;accent-color:var(--accent-text);margin:10px 0 18px}
 .theme-toggle{display:flex;align-items:center;justify-content:space-between;margin-top:18px;font-size:13px}
-.theme-toggle small{display:block;color:var(--muted);font-size:11px;margin-top:6px}
+.theme-toggle small{display:block;color:var(--muted);font-size:var(--font-caption);margin-top:6px}
 .theme-footer{display:flex;justify-content:flex-end;gap:8px}
 .theme-footer .el-button{margin:0}
 .theme-footer .el-button:first-child{margin-right:auto}

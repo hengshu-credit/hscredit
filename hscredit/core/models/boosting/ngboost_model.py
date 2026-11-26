@@ -52,6 +52,33 @@ from ..base import BaseRiskModel
 _NGB_CLASSIFIER_INIT_EARLY_STOPPING_MIN_VERSION = Version("0.5.11")
 
 
+class _NGBoostConfig(dict):
+    """在写入 pickle 时按值保存动态生成的分布和评分规则。"""
+
+    def __reduce__(self):
+        import cloudpickle
+
+        native = self.get("_model")
+        options = (vars(native) if native is not None else {}, self.get("native_params_"), self.get("params"), self.get("kwargs"), self.get("_constructor_kwargs"))
+        names = {}
+        for params in filter(None, options):
+            for key in ("Score", "Dist"):
+                cls = params.get(key)
+                if isinstance(cls, type) and "<locals>" in cls.__qualname__:
+                    names[cls] = cls.__qualname__
+        return _restore_ngboost_config, (cloudpickle.dumps((dict(self), names)),)
+
+
+def _restore_ngboost_config(payload):
+    import cloudpickle
+
+    config, names = cloudpickle.loads(payload)
+    # 新进程中 cloudpickle 可能只恢复短类名；续训按完整类名校验分布和损失。
+    for cls, name in names.items():
+        cls.__qualname__ = name
+    return config
+
+
 def _classifier_init_supports_early_stopping() -> bool:
     """判断当前 NGBClassifier 是否在构造器中接收早停配置。"""
     raw_version = getattr(ngboost, "__version__", "")
@@ -247,6 +274,34 @@ class NGBoost(BaseRiskModel):
         self.base_min_samples_split = base_min_samples_split
         self.base_min_samples_leaf = base_min_samples_leaf
         self.natural_gradient = natural_gradient
+
+    def __getstate__(self):
+        state = super().__getstate__().copy()
+        native = state.get("_model")
+        constructor = state.get("_constructor_params", {})
+        native_options = (state.get("params"), state.get("kwargs"), state.get("_native_params"), state.get("_constructor_kwargs"), constructor.get("params"))
+        explicit_classes = any(options and ("Dist" in options or "Score" in options) for options in native_options)
+        custom_backend = native is not None and (getattr(native, "Score", None) is not LogScore or getattr(getattr(native, "Dist", None), "__name__", "") != "Categorical")
+        params = state.get("native_params_", {})
+        full_history = any(record.get("历史策略") == "full" for record in state.get("training_history_", ()))
+        if explicit_classes or custom_backend or full_history or params.get("Dist", Bernoulli) is not Bernoulli:
+            # Score 与 Dist 可能在原生模型、构造参数和损失闭包中相互引用。
+            keys = ("_model", "native_params_", "params", "kwargs", "_native_params", "_constructor_params", "_constructor_kwargs", "_boost_objective_", "_continuation_objective_", *constructor)
+            if full_history:
+                keys += ("training_history_", "training_summary_")
+            state["_ngboost_config"] = _NGBoostConfig((key, state.pop(key)) for key in keys if key in state)
+        elif "Dist" in params:
+            # 默认分类器自行重建 Bernoulli，参数快照在加载时用公开入口还原。
+            state["native_params_"] = {key: value for key, value in params.items() if key != "Dist"}
+            state["_ngboost_default_dist"] = True
+        return state
+
+    def __setstate__(self, state):
+        state = state.copy()
+        if state.pop("_ngboost_default_dist", False):
+            state["native_params_"] = {**state["native_params_"], "Dist": Bernoulli}
+        state.update(state.pop("_ngboost_config", {}))
+        super().__setstate__(state)
 
     @record_training
     def fit(

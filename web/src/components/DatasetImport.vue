@@ -1,12 +1,16 @@
 <script setup>
-import {computed, reactive, ref, shallowRef, watch} from 'vue'
+import {computed, h, reactive, ref, shallowRef, watch} from 'vue'
+import {ElDialog} from 'element-plus'
 import {Upload} from '@element-plus/icons-vue'
+import FilePickerButton from './FilePickerButton.vue'
 import {api} from '../api'
-import {rememberForm} from '../form-drafts'
+import {rememberForm,writeDraft} from '../form-drafts'
 
 const open = defineModel({type:Boolean})
+const InlineImport=(_, {slots})=>h('section',{class:'embedded-import'},[slots.default?.(),slots.footer?.()])
+const props=defineProps({embedded:Boolean,lockedSource:String,draftKey:{type:String,default:'dataset-import'},preset:Object})
 const emit = defineEmits(['imported'])
-const source = ref('file'), name = ref(''), file = ref(null), fileInput = ref(null)
+const source = ref(props.lockedSource||'file'), name = ref(''), file = ref(null), fileInput = ref(null)
 const encoding = ref('utf-8-sig'), sheet = ref(''), importing = ref(false), testing = ref(false), error = ref('')
 const busy = computed(() => importing.value || testing.value)
 const engines = {mysql:'MySQL / MariaDB', starrocks:'StarRocks', clickhouse:'ClickHouse', hive:'Hive', impala:'Impala', oracle:'Oracle', maxcompute:'MaxCompute'}
@@ -17,7 +21,7 @@ const hive = computed(() => ['hive','impala'].includes(engine.value))
 const server = computed(() => Object.hasOwn(ports, engine.value))
 const addressLabel = computed(() => ({oracle:'连接串（DSN）', maxcompute:'服务地址（Endpoint）'}[engine.value] || '主机地址'))
 const addressHint = computed(() => ({oracle:'host:1521/service_name', maxcompute:'https://…/api'}[engine.value] || '主机名或 IP'))
-const useTunnel = ref(false), keyFile = shallowRef(null), keyInput = ref(null), testMessage = ref('')
+const useTunnel = ref(false), keyFile = shallowRef(null), testMessage = ref('')
 const emptyTunnel = () => ({host:'', port:22, username:'', auth:'password', password:'', passphrase:'', host_fingerprint:''})
 const tunnel = reactive(emptyTunnel())
 const needsKey = computed(() => tunnel.auth !== 'password')
@@ -72,12 +76,14 @@ watch(engine, resetConnection,{flush:'sync'})
 watch(() => connection.secure, secure => {
   if (engine.value === 'clickhouse' && [8123,8443].includes(connection.port)) connection.port = secure ? 8443 : 8123
 })
-rememberForm('dataset-import', () => ({
+const safeSettings=() => ({
   source:source.value,name:name.value,sheet:sheet.value,encoding:encoding.value,engine:engine.value,sql:sql.value,
   connection:{address:connection.address,port:connection.port,database:connection.database,secure:connection.secure,auth_mechanism:connection.auth_mechanism},
   useTunnel:useTunnel.value,tunnel:{host:tunnel.host,port:tunnel.port,auth:tunnel.auth,host_fingerprint:tunnel.host_fingerprint},
-}), saved => {
-  source.value=saved.source;name.value=saved.name;sheet.value=saved.sheet;encoding.value=saved.encoding
+})
+if(props.preset?.db_type){engine.value=props.preset.db_type;sql.value=props.preset.sql||''}
+rememberForm(props.draftKey, safeSettings, saved => {
+  source.value=props.lockedSource||saved.source;name.value=saved.name;sheet.value=saved.sheet;encoding.value=saved.encoding
   engine.value=saved.engine;sql.value=saved.sql;useTunnel.value=saved.useTunnel
   Object.assign(connection,saved.connection)
   Object.assign(tunnel,saved.tunnel)
@@ -106,9 +112,14 @@ async function submit() {
       const body = {...await connectionBody(), name:name.value.trim(), sql:sql.value}
       dataset = await api('/datasets/database',{method:'POST',body:JSON.stringify(body)})
     }
+    const recipe=source.value==='database'?{db_type:engine.value,sql:sql.value}:{filename:file.value.name,encoding:encoding.value,sheet:sheet.value}
     file.value = null
-    open.value = false
-    emit('imported',dataset)
+    if(props.lockedSource)writeDraft('flow-import/'+dataset.id,safeSettings())
+    if(props.embedded){
+      connection.password = tunnel.password = tunnel.passphrase = ''
+      keyFile.value = null
+    }else open.value = false
+    emit('imported',dataset,recipe)
   } catch (e) {
     error.value = e.message
   } finally {
@@ -118,9 +129,9 @@ async function submit() {
 </script>
 
 <template>
-  <el-dialog v-model="open" title="导入数据集" width="min(640px, 94vw)" destroy-on-close
+  <component :is="embedded?InlineImport:ElDialog" :class="embedded?'':'workspace-dialog'" v-model="open" :title="lockedSource==='database'?'数据库直连取数':lockedSource==='file'?'pandas 读取文件':'导入数据集'" width="min(640px, 94vw)" destroy-on-close
     :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy">
-    <el-tabs v-model="source">
+    <el-tabs v-if="!lockedSource" v-model="source">
       <el-tab-pane label="本地文件" name="file" :disabled="busy"/>
       <el-tab-pane label="数据库查询" name="database" :disabled="busy"/>
     </el-tabs>
@@ -161,8 +172,7 @@ async function submit() {
             </el-select></el-form-item>
             <el-form-item v-if="needsPassword" label="SSH 登录密码"><el-input v-model="tunnel.password" type="password" show-password autocomplete="off"/></el-form-item>
             <el-form-item v-if="needsKey" label="SSH 私钥文件">
-              <el-button @click="keyInput.click()">{{keyFile?.name || '选择与公钥配对的私钥'}}</el-button>
-              <input ref="keyInput" type="file" hidden @change="keyFile=$event.target.files[0]"/>
+              <FilePickerButton v-model="keyFile" label="选择与公钥配对的私钥" :disabled="busy"/>
             </el-form-item>
             <el-form-item v-if="needsKey" label="私钥口令"><el-input v-model="tunnel.passphrase" type="password" show-password autocomplete="off" placeholder="仅加密私钥需要"/></el-form-item>
           </div>
@@ -172,23 +182,25 @@ async function submit() {
           <el-button :disabled="!canConnect || importing" :loading="testing" @click="testConnection">测试连接</el-button>
           <span v-if="testMessage" role="status">{{testMessage}}</span>
         </div>
-        <el-form-item label="查询 SQL"><el-input v-model="sql" type="textarea" :rows="4" placeholder="SELECT customer_id, score FROM risk_scores"/></el-form-item>
+        <el-form-item label="查询 SQL"><el-input v-model="sql" class="sql-input" type="textarea" resize="vertical" :rows="4" placeholder="SELECT customer_id, score FROM risk_scores"/></el-form-item>
         <p class="muted import-hint">使用只读账号。查询结果保存为本次分析的数据集快照，连接信息仅用于此次导入。</p>
       </template>
       <el-form-item label="数据集名称"><el-input v-model="name" :placeholder="source === 'file' ? '留空使用文件名' : '例如：授信评分样本'" maxlength="150"/></el-form-item>
     </el-form>
     <el-alert v-if="error" type="error" :closable="false" :title="error" show-icon/>
     <template #footer>
-      <el-button :disabled="busy" @click="open=false">取消</el-button>
-      <el-button type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : '导入并预览'}}</el-button>
+      <el-button v-if="!embedded" :disabled="busy" @click="open=false">取消</el-button>
+      <el-button type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : embedded?'导入并绑定':'导入并预览'}}</el-button>
     </template>
-  </el-dialog>
+    <WindowResizeHandle v-if="!embedded"/>
+  </component>
 </template>
 
 <style scoped>
 .import-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
 .import-fields .el-input-number{width:100%}
-.import-hint{margin:0 0 16px}
+.embedded-import .import-fields{grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))}.import-actions{display:flex;justify-content:flex-end;gap:8px}.import-hint{margin:0 0 16px}
+.sql-input :deep(textarea){font:var(--font-body)/var(--code-line-height) var(--code-font);font-variation-settings:normal}
 .ssh-settings{min-width:0;margin:0 0 16px;padding:12px 14px 0;border:1px solid var(--el-border-color);border-radius:var(--radius)}
 .ssh-settings legend{padding:0 6px;font-weight:600}
 .connection-test{display:flex;align-items:center;gap:12px;margin:0 0 16px}

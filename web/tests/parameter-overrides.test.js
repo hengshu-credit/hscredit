@@ -83,3 +83,9 @@ test('无效文档、重复键、错误类型和不适用于当前方法的参�
     assert.throws(()=>readParameterDocument(json,specs,groups))
   }
 })
+test('交叉验证 JSON 接受关闭和整数折数',()=>{
+  const specs=[{key:'cv',label:'CV 交叉验证',type:'cv',default:null}]
+  for(const cv of [null,2,3,10])assert.equal(readParameterDocument(JSON.stringify({cv}),specs,{}).values.cv,cv)
+  assert.equal(readParameterDocument('{}',specs,{}).values.cv,null)
+  for(const cv of [0,1,2.5,11,false,'3'])assert.throws(()=>readParameterDocument(JSON.stringify({cv}),specs,{}),/交叉验证折数/)
+})

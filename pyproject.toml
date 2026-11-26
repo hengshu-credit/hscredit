@@ -82,6 +82,8 @@ dependencies = [
 
 [project.optional-dependencies]
 web = [
+    "black>=24.10",
+    "httpx>=0.27,<1",
     "psutil>=5.9",
     "PySocks>=1.7.1,<2",
     "sqlglot>=26,<28",

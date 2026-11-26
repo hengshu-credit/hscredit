@@ -1,4 +1,5 @@
 <script setup>
+import {tooltipText} from '../chart-labels'
 import TableFrame from './TableFrame.vue'
 import {computed, inject, ref, shallowRef, watch} from 'vue'
 import {InfoFilled} from '@element-plus/icons-vue'
@@ -88,7 +89,7 @@ const chart = computed(() => {
   }
   return {
     animation:false,
-    tooltip:{trigger:'item',formatter:({value:[j,i,v]}) => `${rows[i]} × ${columns[j]}\n${method(rows[i],columns[j])}  ${display(v)}`},
+    tooltip:{trigger:'item',formatter:({value:[j,i,v]}) => tooltipText(`${rows[i]} × ${columns[j]}\n${method(rows[i],columns[j])}  ${display(v)}`)},
     grid:{left:8,right:16,top:10,bottom:46,containLabel:true},
     xAxis:{type:'category',data:columns,axisLabel:{rotate:columns.length>4?35:0,width:110,overflow:'truncate',hideOverlap:true}},
     yAxis:{type:'category',inverse:true,data:rows,axisLabel:{width:110,overflow:'truncate',hideOverlap:true}},
@@ -104,7 +105,8 @@ const chart = computed(() => {
       <h2>字段相关性 <span class="subtle">/ {{dataset.name}}</span></h2>
       <el-popover placement="bottom-end" trigger="click" :width="280">
         <template #reference><el-button link :icon="InfoFilled">计算说明</el-button></template>
-        每对字段使用共同有效的样本。数值之间用 Pearson r，类别之间用 Cramér’s V，类别与数值之间用相关比 η。日期按时间先后、布尔值按 0/1 计算。常量或有效样本不足时，图中留空，表中显示「—」。
+        <div class="popover-scroll">每对字段使用共同有效的样本。数值之间用 Pearson r，类别之间用 Cramér’s V，类别与数值之间用相关比 η。日期按时间先后、布尔值按 0/1 计算。常量或有效样本不足时，图中留空，表中显示「—」。</div>
+        <WindowResizeHandle/>
       </el-popover>
     </div>
     <div class="matrix-controls">

@@ -74,6 +74,37 @@ def test_preview_preserves_large_customer_identifiers(client, frame):
     assert stored["用户编码"].iloc[0] == 19859456400262761
 
 
+def test_explore_preview_uses_selected_version_without_creating_job(client, frame, monkeypatch):
+    ws = client.app.state.workspace
+    identifier = ws.add_dataset(frame, "探索预览")["id"]
+    ws.replace_dataset(identifier, frame.iloc[:10], expected_revision=1, processing={"description": "缩小样本"})
+    reads = []
+    read_dataset = ws.read_dataset
+
+    def projected_read(identifier, revision, *, columns):
+        reads.append((revision, set(columns)))
+        return read_dataset(identifier, revision, columns=columns)
+
+    monkeypatch.setattr(ws, "read_dataset", projected_read)
+    url = f"/api/datasets/{identifier}/explore-preview"
+    config = {"revision": 1, "features": ["评分", "金额"], "group": "渠道", "labels": {"targets": ["标签"]}}
+    response = client.post(url, json=config)
+    assert response.status_code == 200, response.text
+    charts = response.json()
+    assert charts["total"] == len(frame)
+    assert charts["distributions"][0]["five_number"] == pytest.approx(frame["评分"].quantile([0, .25, .5, .75, 1]))
+    assert charts["pairs"][0]["pearson"] == pytest.approx(frame["评分"].corr(frame["金额"]))
+    assert charts["target_counts"][0]["坏样本"] == frame["标签"].sum()
+    bad = client.post(url, params={"target": "标签", "population": "bad"}, json=config).json()
+    assert bad["total"] == frame["标签"].sum()
+    pivot = {"rows": ["评分"], "columns": ["金额"], "target": "标签", "population": "bad", "group": "线上"}
+    table = client.post(url, json={**config, "pivot": pivot}).json()
+    assert table["total"] == len(frame[(frame["标签"] == 1) & (frame["渠道"] == "线上")])
+    assert reads == [(1, {"评分", "金额", "渠道", "标签"})] * 3
+    assert client.get("/api/jobs").json() == []
+    assert not (ws.path("datasets", identifier) / "summary-cache").exists()
+
+
 def test_preview_filters_before_pagination_and_preserves_value_identity(client):
     workspace = client.app.state.workspace
     frame = pd.DataFrame({"编号": np.arange(150) + 2**54, "渠道": [None, "", "缺失值"] * 50, "标签": [True, False] * 75})
@@ -201,15 +232,19 @@ def test_strategy_real_bins_and_rules(client, frame, method):
     assert "rules.xlsx" in job["artifacts"]
 
 
-def test_model_search_holdout_and_export_prediction_semantics(client, frame, tmp_path):
+@pytest.mark.parametrize("folds", [3, None])
+def test_model_search_holdout_and_export_prediction_semantics(client, frame, tmp_path, folds):
     identifier = upload(client, frame)["id"]
-    job = run_job(client, identifier, "model", features=["评分", "渠道", "空字段"], models=["logistic", "random_forest"], search=True, n_iter=2, search_spaces={"logistic": {"C": [0.1, 1]}, "random_forest": {"n_estimators": [10, 20]}})
+    job = run_job(client, identifier, "model", features=["评分", "渠道", "空字段"], models=["logistic", "random_forest"], cv=folds, search=True, n_iter=2, search_spaces={"logistic": {"C": [0.1, 1]}, "random_forest": {"n_estimators": [10, 20]}})
     result = job["result"]
-    scores = result["cv_scores"]
+    scores = result["validation_scores"]
+    assert result["cv_scores"] == (scores if folds is not None else {})
     assert len(scores) == 2
     assert result["best_model"] == max(scores, key=scores.get)
     assert all(value > 0.85 for value in scores.values())
-    assert len(result["tables"]["交叉验证与搜索"]) == 4
+    title = "交叉验证" if folds is not None else "训练内单次验证"
+    trials = result["tables"][title + "与搜索"]
+    assert len(trials) == 4 and all(title + "AUC" in trial for trial in trials)
     assert result["tables"]["模型对比"]
     assert set(result["visuals"]) == {"logistic", "random_forest"}
     for visual in result["visuals"].values():

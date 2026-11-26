@@ -4,13 +4,14 @@ const recentByDataset = new Map()
 </script>
 <script setup>
 import {computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import {Check, Search} from '@element-plus/icons-vue'
+import {ArrowDown, Check, Search} from '@element-plus/icons-vue'
 import {fieldKind} from '../processing'
-import {pageSizes, useFieldPickerPages} from '../field-picker-pages'
+import {useFieldPickerPages} from '../field-picker-pages'
+import {pageSizes} from '../table-pagination'
 import FieldProfileFloat from './FieldProfileFloat.vue'
 import SelectedFieldNames from './SelectedFieldNames.vue'
 import ManualFieldSuggestions from './ManualFieldSuggestions.vue'
-import {addFields,fieldNameIndex,fieldTerms,resolveFieldTerms,suggestedFieldNames} from '../field-selection'
+import {addFields,bulkFieldState,fieldNameIndex,fieldTerms,resolveFieldTerms,suggestedFieldNames} from '../field-selection'
 
 const props = defineProps({
   modelValue: Boolean, fields: {type: Array, required: true}, selected: [String, Array],
@@ -19,10 +20,13 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'select'])
 const dataset = inject('fieldPickerDataset',ref(null))
 const search = ref(''), category = ref('all'), draft = ref([]), recent = ref([])
+const exactName=ref(null), selectedTypes=ref([]), typeQuery=ref('')
 const finder = ref(), workspace = ref(), preview = ref(null), pinned = ref(false)
 const floatLeft = ref(false), floatAbove = ref(false)
 const types = {numeric:'数值', string:'文本', boolean:'布尔', date:'日期', unknown:'待计算'}
 const typeOf = field => field.valueType || fieldKind(field)
+const dtypeOf = field => field.dtype || types[typeOf(field)] || '未知'
+const typeText = field => (dtypeOf(field)+' '+(types[typeOf(field)]||'')).toLowerCase()
 const byName = computed(() => new Map(props.fields.map(field => [field.name,field])))
 const selectedNames = computed(() => new Set(draft.value))
 const validDraft = computed(() => draft.value.filter(name => byName.value.has(name)))
@@ -42,28 +46,51 @@ const categories = computed(() => {
     ...(derived ? [['derived','前序步骤结果',derived]] : [])
   ]
 })
-const filtered = computed(() => {
-  const query = search.value.trim().toLowerCase()
-  const candidates = category.value === 'recent' ? recentFields.value :
-    category.value === 'selected' ? selectedPageNames.value.map(name => byName.value.get(name)).filter(Boolean) : props.fields
-  return candidates.filter(field => {
-    if (!field.name.toLowerCase().includes(query)) return false
-    switch (category.value) {
-      case 'all': case 'recent': case 'selected': return true
-      case 'derived': return field.derived
-      default: return typeOf(field) === category.value
-    }
-  })
+const categoryFields = computed(() => {
+  switch(category.value){
+    case 'all': return props.fields
+    case 'recent': return recentFields.value
+    case 'selected': return selectedPageNames.value.map(name=>byName.value.get(name)).filter(Boolean)
+    case 'derived': return props.fields.filter(field=>field.derived)
+    default: return props.fields.filter(field=>typeOf(field)===category.value)
+  }
 })
-const {list, size, current, rows, before, after, jump, resize, scroll, wheel} = useFieldPickerPages(filtered)
+const typeFragment=computed(()=>typeQuery.value.trim().toLowerCase())
+const typeOptions=computed(()=>[...new Set(categoryFields.value.filter(field=>typeText(field).includes(typeFragment.value)).map(dtypeOf))].sort())
+const activeTypeFragment=computed(()=>selectedTypes.value.length?'':typeFragment.value)
+const typedFields=computed(()=>{
+  if(selectedTypes.value.length)return categoryFields.value.filter(field=>selectedTypes.value.includes(dtypeOf(field)))
+  if(activeTypeFragment.value)return categoryFields.value.filter(field=>typeText(field).includes(activeTypeFragment.value))
+  return categoryFields.value
+})
+const nameIndex=computed(()=>fieldNameIndex(typedFields.value.map(field=>field.name)))
+function suggestNames(text,done){
+  const query=text.trim()
+  const names=query?suggestedFieldNames(query,nameIndex.value):[...nameIndex.value.exact]
+  done(names.slice(0,80).map(value=>({value})))
+}
+const filtered=computed(()=>{
+  if(exactName.value!==null)return typedFields.value.filter(field=>field.name===exactName.value)
+  const query=search.value.trim().toLowerCase()
+  return query?typedFields.value.filter(field=>field.name.toLowerCase().includes(query)):typedFields.value
+})
+const hasFilters=computed(()=>!!search.value || !!typeQuery.value || selectedTypes.value.length>0)
+function clearFilters(){search.value='';exactName.value=null;selectedTypes.value=[];typeQuery.value=''}
+const {list, size, current, currentRows, rows, before, after, jump, resize, scroll, wheel} = useFieldPickerPages(filtered)
 const canConfirm = computed(() => (props.multiple || props.clearable || validDraft.value.length > 0) &&
   (!props.limit || validDraft.value.length <= props.limit))
 const bulk = computed(()=>props.multiple && props.limit!==1)
-const selectedResultCount = computed(() => filtered.value.filter(field => selectedNames.value.has(field.name)).length)
-const allResultsSelected = computed(() => filtered.value.length > 0 && selectedResultCount.value === filtered.value.length)
-const someResultsSelected = computed(() => selectedResultCount.value > 0 && !allResultsSelected.value)
 const limitReached = computed(() => props.limit > 0 && validDraft.value.length >= props.limit)
-const clearResults = computed(() => allResultsSelected.value || (limitReached.value && someResultsSelected.value))
+function selectionScope(label,fields){
+  return {label,fields,...bulkFieldState(fields,selectedNames.value,limitReached.value)}
+}
+const pageScope=computed(()=>selectionScope('本页',currentRows.value))
+const bulkScopes=computed(()=>{
+  const scopes=[pageScope.value]
+  if(filtered.value.length!==categoryFields.value.length)scopes.push(selectionScope('筛选结果',filtered.value))
+  scopes.push(selectionScope('整个分类',categoryFields.value))
+  return scopes
+})
 const manual=ref(false), input=ref(''), writer=ref(), notice=ref('')
 const index=computed(()=>fieldNameIndex(byName.value.keys()))
 const terms=computed(()=>fieldTerms(input.value,index.value))
@@ -115,12 +142,15 @@ function changeMany(names, on) {
     notice.value=''
   }
 }
-function toggleResults(event) {
+function toggleScope(scope) {
   anchor = null
-  changeMany(filtered.value.map(field => field.name), !clearResults.value)
+  changeMany(scope.fields.map(field=>field.name), !scope.remove)
+}
+function togglePage(event) {
+  toggleScope(pageScope.value)
   // 浏览器点击后会重置半选标记；有选择上限时，结果可能仍为半选。
-  event.target.checked = allResultsSelected.value
-  event.target.indeterminate = someResultsSelected.value
+  event.target.checked = pageScope.value.checked
+  event.target.indeterminate = pageScope.value.partial
 }
 function enterManual(text=''){
   dismissProfile();drag.value=null;notice.value=''
@@ -132,7 +162,7 @@ function applyMatches(){
   if(!canMatch.value)return
   if(bulk.value)changeMany(matches.value.matched,true)
   else draft.value=matches.value.matched.slice()
-  input.value='';manual.value=false;category.value='selected';search.value='';anchor=null;jump()
+  input.value='';manual.value=false;category.value='selected';clearFilters();anchor=null;jump()
 }
 function pasteSearch(event){
   const text=event.clipboardData?.getData('text/plain')||''
@@ -241,11 +271,11 @@ watch(() => props.modelValue, open => {
   if (!open) return
   cursor.value=null;choices.value.clear()
   anchor=null;drag.value=null;notice.value='';manual.value=!!props.initialText;input.value=props.initialText
-  search.value = ''; category.value = 'all'; jump()
+  clearFilters(); category.value = 'all'; jump()
   draft.value = Array.isArray(props.selected) ? props.selected.slice() : props.selected ? [props.selected] : []
   recent.value = recentByDataset.get(dataset.value?.id) || []
 }, {immediate:true})
-watch([category,search], () => { anchor=null;cancelDrag();jump();hideTransient() })
+watch([category,search,exactName,selectedTypes,activeTypeFragment], () => { anchor=null;notice.value='';cancelDrag();jump();dismissProfile() })
 // 进入已选列表时固定行顺序，以便取消后仍能在原位置重新勾选。
 watch([category,manual], ([key, isManual]) => {
   if (key === 'selected' && !isManual) selectedPageNames.value = validDraft.value
@@ -284,19 +314,36 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
         </div>
       </section>
       <div v-else class="picker-main">
-        <div class="picker-search">
-          <el-input ref="finder" v-model="search" :prefix-icon="Search" placeholder="搜索字段名称" aria-label="搜索字段名称" clearable @paste="pasteSearch"/>
+        <div class="picker-filters" role="group" aria-label="字段筛选">
+          <el-autocomplete ref="finder" v-model="search" :fetch-suggestions="suggestNames" :debounce="0" :trigger-on-focus="false"
+            :prefix-icon="Search" placeholder="字段名称或片段" aria-label="筛选字段名称" clearable
+            @input="exactName=null" @select="item=>exactName=item.value" @clear="exactName=null" @paste="pasteSearch"/>
+          <el-select v-model="selectedTypes" multiple collapse-tags collapse-tags-tooltip clearable aria-label="筛选数据类型"
+            :placeholder="activeTypeFragment?'类型含「'+typeQuery.trim()+'」':'全部数据类型'" @change="typeQuery=''">
+            <template #header><el-input v-model="typeQuery" clearable placeholder="输入类型片段" aria-label="搜索数据类型"/></template>
+            <el-option v-for="dtype in typeOptions" :key="dtype" :label="dtype" :value="dtype"/>
+            <template #empty><p class="el-select-dropdown__empty">没有匹配的类型</p></template>
+          </el-select>
+          <el-button :disabled="!hasFilters" @click="clearFilters">清除筛选</el-button>
         </div>
         <div ref="list" class="picker-list" tabindex="0" aria-label="字段列表" :style="{'--batch-size':size}"
           @scroll.passive="scroll(); hideTransient()" @wheel.passive="wheel">
           <table aria-label="可选字段">
             <thead><tr>
               <th class="picker-name" scope="col"><div class="picker-name-heading">
-                <input v-if="bulk" type="checkbox" :checked="allResultsSelected" :indeterminate="someResultsSelected"
-                  :disabled="!filtered.length || (limitReached && !selectedResultCount)"
-                  :aria-label="clearResults ? '取消选中当前结果' : '选中全部当前结果'"
-                  :title="clearResults ? '取消选中当前结果' : '选中全部当前结果'" @change="toggleResults">
-                字段名称
+                <div v-if="bulk" class="picker-bulk-controls">
+                  <input type="checkbox" :checked="pageScope.checked" :indeterminate="pageScope.partial" :disabled="pageScope.disabled"
+                    :aria-label="pageScope.remove?'取消选中本页':'全选本页'" :title="pageScope.remove?'取消选中本页':'全选本页'" @change="togglePage">
+                  <el-dropdown trigger="click" @command="toggleScope">
+                    <button type="button" class="picker-scope-button" aria-label="批量选择范围" title="批量选择范围"><el-icon><ArrowDown/></el-icon></button>
+                    <template #dropdown><el-dropdown-menu>
+                      <el-dropdown-item v-for="scope in bulkScopes" :key="scope.label" :command="scope" :disabled="scope.disabled">
+                        {{scope.remove?'取消选中':'全选'}}{{scope.label}}（{{scope.fields.length}}）
+                      </el-dropdown-item>
+                    </el-dropdown-menu></template>
+                  </el-dropdown>
+                </div>
+                <span class="picker-name-label">字段名称</span>
               </div></th>
               <th class="picker-dtype" scope="col">数据类型</th><th class="picker-example" scope="col">示例值</th>
             </tr></thead>
@@ -308,10 +355,10 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
                 <td><button type="button" class="picker-option" :aria-disabled="atLimit(field.name)" :aria-pressed="selectedNames.has(field.name)"
                   :title="atLimit(field.name) ? '已达选择上限，取消一个已选字段后可更换' : field.name"
                   @focus="previewAt(field,$event)" @click.stop="select(field,$event)">
-                  <span class="picker-mark" :class="{multi:multiple}" aria-hidden="true"><el-icon v-if="selectedNames.has(field.name)"><Check/></el-icon></span>
-                  <span>{{field.name}}</span>
+                  <span class="picker-mark" :class="{multi:bulk}" aria-hidden="true"><el-icon v-if="selectedNames.has(field.name)"><Check/></el-icon></span>
+                  <span class="picker-name-label">{{field.name}}</span>
                 </button></td>
-                <td class="picker-dtype" :title="field.dtype">{{field.dtype}}</td>
+                <td class="picker-dtype" :title="dtypeOf(field)">{{dtypeOf(field)}}</td>
                 <td class="picker-example" :title="examples(field)">{{examples(field)}}</td>
               </tr>
               <tr v-if="after" class="field-spacer" aria-hidden="true"><td colspan="3" :style="{height:after+'px'}"/></tr>
@@ -322,9 +369,9 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
         <div class="picker-paging">
           <small v-if="bulk" class="picker-hint">拖选或 Shift 连选</small>
           <span>共 {{filtered.length}} 条</span>
-          <select :value="size" aria-label="每页字段数" @change="resize(Number($event.target.value)); hideTransient()">
-            <option v-for="n in pageSizes" :key="n" :value="n">{{n}} 条/页</option>
-          </select>
+          <el-select class="compact-choice" :model-value="size" aria-label="每页字段数" @update:model-value="resize(Number($event)); hideTransient()" size="small" :empty-values="[null, undefined]">
+            <el-option v-for="n in pageSizes" :key="n" :value="n" :label="n+' 条/页'"/>
+          </el-select>
           <el-pagination :current-page="current" :page-size="size" :total="filtered.length" :pager-count="5" size="small"
             layout="prev,pager,next" @update:current-page="jump($event); hideTransient()"/>
         </div>
@@ -340,6 +387,7 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
         <el-button @click="emit('update:modelValue',false)">取消</el-button><el-button type="primary" :disabled="!canConfirm" @click="confirm">{{confirmLabel}}</el-button>
       </div>
     </template>
+    <WindowResizeHandle/>
   </el-dialog>
 </template>
 <style>
@@ -348,7 +396,8 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
 .field-picker-dialog .el-dialog__title{margin:0 0 0 16px;white-space:nowrap}
 .picker-manual-button{justify-self:center}
 .field-picker-dialog .el-dialog__headerbtn{height:44px;width:44px}
-.field-picker-dialog .el-dialog__body{position:relative}
+.field-picker-dialog.el-dialog>.el-dialog__body{position:relative;overflow:visible;scrollbar-gutter:auto}
+.field-picker-dialog[data-window-sized] .picker-workspace{height:100%;min-height:0;max-height:none;resize:none}
 .picker-workspace{resize:vertical;overflow:hidden;min-height:170px;max-height:74dvh;display:grid;grid-template-columns:var(--picker-sidebar) minmax(0,1fr);height:var(--picker-height);color:var(--text)}
 .picker-categories{background:var(--soft);border-right:1px solid var(--border);padding:10px 6px;min-height:0;overflow:auto}
 .picker-categories button{width:100%;display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:35px;padding:6px 9px;
@@ -356,9 +405,14 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
 .picker-categories button:nth-child(4){margin-top:12px}
 .picker-categories button:hover{background:var(--hover)}
 .picker-categories button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-left-color:var(--accent);font-weight:600}
-.picker-categories small{font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}
-.picker-main{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0;padding:0 12px}
-.picker-search{padding:10px 0}
+.picker-categories small{font-size:var(--font-caption);font-variant-numeric:tabular-nums;color:var(--muted)}
+.picker-main{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0;padding:0 12px;container-type:inline-size}
+.picker-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.65fr) auto;align-items:center;gap:8px;padding:10px 0}
+.picker-filters>.el-autocomplete,.picker-filters>.el-select{min-width:0;width:100%}
+@container(max-width:430px){
+  .picker-filters{grid-template-columns:minmax(0,1fr) auto;gap:4px;padding:6px 0}
+  .picker-filters>.el-autocomplete{grid-column:1/-1}
+}
 .picker-workspace.manual-workspace{grid-template-columns:minmax(0,1fr)}
 .picker-manual{overflow:auto;padding:16px;min-width:0}.picker-manual>label{display:block;margin-bottom:8px;font-weight:600}.picker-manual .muted{margin:8px 0}
 .match-results>div{display:grid;grid-template-columns:minmax(100px,auto) minmax(0,1fr);align-items:start;gap:12px;padding:8px 0;border-top:1px solid var(--border);font-size:13px}
@@ -369,15 +423,18 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
 .picker-list th,.picker-list td{box-sizing:border-box;padding:4px 8px;height:var(--picker-row-height);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .picker-list th{position:sticky;top:0;z-index:1;border-top:2px solid var(--table-rule);background:var(--table-head);font-weight:600}
 .picker-name{width:36%}.picker-dtype{width:18%}
-.picker-name-heading{display:flex;align-items:center;gap:7px}
+.picker-name-heading,.picker-option{display:grid;grid-template-columns:1fr minmax(0,auto) 1fr;align-items:center}
+.picker-name-label{grid-column:2;text-align:center;overflow:hidden;text-overflow:ellipsis}
+.picker-bulk-controls{display:flex;align-items:center;gap:7px;padding-inline-end:7px}
+.picker-scope-button{display:grid;place-items:center;width:20px;height:22px;padding:0;margin-left:-5px;border:0;background:transparent;color:inherit;cursor:pointer}
+.picker-scope-button:is(:hover,:focus-visible){background:var(--accent-soft);color:var(--accent-text)}
 .picker-name-heading input{flex:none;width:14px;height:14px;margin:0;accent-color:var(--accent);cursor:pointer}
 .picker-name-heading input:disabled{cursor:not-allowed}
 .picker-list tbody tr{background:var(--table-row);cursor:pointer}
 .picker-list tbody tr:hover,.picker-list tbody tr:focus-within{background:var(--table-hover)}
 .picker-list tbody tr.chosen{background:var(--accent-soft)}
-.picker-option{width:100%;display:flex;align-items:center;gap:7px;background:transparent;border:0;color:inherit;font:inherit;padding:0;text-align:left;cursor:pointer}
+.picker-option{width:100%;grid-template-columns:14px minmax(0,1fr) 14px;column-gap:7px;background:transparent;border:0;color:inherit;font:inherit;padding:0;cursor:pointer}
 .picker-option[aria-disabled=true]{color:var(--muted);cursor:not-allowed}
-.picker-option>span:last-child{overflow:hidden;text-overflow:ellipsis}
 .picker-mark{width:14px;height:14px;flex:none;display:grid;place-items:center;color:var(--accent-text)}
 .picker-mark.multi{border:1px solid var(--border);border-radius:var(--radius)}
 .chosen .picker-mark.multi{background:var(--accent);color:var(--on-brand);border-color:var(--accent)}
@@ -391,8 +448,8 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
 .picker-actions{display:flex;align-items:center;gap:6px}.picker-actions .el-button+.el-button{margin:0}
 @media(max-width:640px){
   .field-picker-dialog.el-dialog{--picker-sidebar:88px}
-  .picker-categories{padding:6px 2px}.picker-categories button{padding:6px 4px;font-size:12px}.picker-categories small{font-size:10px}
-  .picker-main{padding:0 6px}.picker-search{padding:6px 0}
+  .picker-categories{padding:6px 2px}.picker-categories button{padding:6px 4px;font-size:12px}.picker-categories small{font-size:var(--font-caption)}
+  .picker-main{padding:0 6px}
   .picker-list table{min-width:410px}.picker-name{width:145px}.picker-dtype{width:92px}
   .picker-list td,.picker-list th{padding-inline:4px}
   .picker-paging{gap:4px}.picker-paging .el-pagination{margin-left:auto}

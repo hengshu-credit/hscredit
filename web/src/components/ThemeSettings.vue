@@ -28,5 +28,6 @@ const choices=[
     <section class="theme-section"><h3>页面布局</h3><div v-for="[key,label,options] in choices.slice(1)" :key="key" class="theme-setting"><label>{{label}}</label><div class="theme-choices" role="group" :aria-label="label"><button v-for="[value,name] in options" :key="value" :aria-pressed="theme[key]===value" @click="set(key,value)">{{name}}</button></div></div></section>
     <section class="theme-section"><h3>辅助选项</h3><div class="theme-toggle"><span>固定导航<small>滚动页面时保持菜单可见</small></span><el-checkbox class="option-toggle" :model-value="theme.fixedSidebar" aria-label="固定导航" @update:model-value="set('fixedSidebar',$event)">启用</el-checkbox></div><div class="theme-toggle"><span>色弱辅助<small>以灰度显示界面</small></span><el-checkbox class="option-toggle" :model-value="theme.weak" aria-label="色弱辅助" @update:model-value="set('weak',$event)">启用</el-checkbox></div></section>
     <template #footer><div class="theme-footer"><el-button @click="emit('preview',{...defaults})">恢复默认</el-button><el-button @click="emit('cancel')">取消</el-button><el-button type="primary" @click="emit('save')">保存主题</el-button></div></template>
+    <WindowResizeHandle/>
   </el-drawer>
 </template>

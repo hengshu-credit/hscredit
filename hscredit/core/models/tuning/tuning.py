@@ -220,6 +220,30 @@ class TuningSampler:
             "optunahub": list(cls.OPTUNAHUB_SAMPLERS.keys()),
         }
 
+    @classmethod
+    def from_hub(cls, package, class_name, *, allow_fallback=False, **kwargs):
+        """从 OptunaHub 加载并校验采样器，统一使用原生构造参数契约。
+
+        :param package: OptunaHub 包路径，例如 samplers/auto_sampler。
+        :param class_name: 包内的 BaseSampler 子类名称。
+        :param allow_fallback: 内置别名兼容旧包类名时，允许使用包内的 Sampler 类。
+        :param kwargs: 传给采样器构造函数的参数，包括可选 seed。
+        :return: 可直接传给 ModelTuner 的采样器实例。
+        :example: sampler = TuningSampler.from_hub("samplers/auto_sampler", "AutoSampler", seed=42)
+        """
+        try:
+            import optunahub
+        except ImportError as exc:
+            raise ImportError("使用 OptunaHub 采样器需要安装 optunahub（pip install hscredit[tune]）") from exc
+        module = optunahub.load_module(package)
+        sampler_cls = getattr(module, class_name, None)
+        if sampler_cls is None and allow_fallback:
+            sampler_cls = next((getattr(module, name) for name in dir(module) if name.endswith("Sampler")), None)
+        from optuna.samplers import BaseSampler
+        if not isinstance(sampler_cls, type) or not issubclass(sampler_cls, BaseSampler):
+            raise ValueError(f"OptunaHub 包 {package} 中没有指定的 BaseSampler 类 {class_name}")
+        return cls._instantiate(sampler_cls, kwargs)
+
     @staticmethod
     def _instantiate(sampler_cls: Type, kwargs: Dict[str, Any]) -> Any:
         """校验采样器参数后实例化；仅对不支持随机种子的采样器移除 seed。"""
@@ -288,22 +312,8 @@ class TuningSampler:
             return cls._instantiate(sampler_cls, kwargs)
 
         if key in cls.OPTUNAHUB_SAMPLERS:
-            try:
-                import optunahub
-            except ImportError:
-                raise ImportError(f"使用 '{sampler}' 采样器需要 optunahub，请使用 " f"pip install optunahub 安装（或 pip install hscredit[tune]）")
             package, class_name = cls.OPTUNAHUB_SAMPLERS[key]
-            module = optunahub.load_module(package)
-            sampler_cls = getattr(module, class_name, None)
-            if sampler_cls is None:
-                # 类名兜底：查找模块中以 Sampler 结尾的类
-                sampler_cls = next(
-                    (getattr(module, n) for n in dir(module) if n.endswith("Sampler")),
-                    None,
-                )
-            if sampler_cls is None:
-                raise ValueError(f"无法从 optunahub 包 '{package}' 中找到采样器类")
-            return cls._instantiate(sampler_cls, kwargs)
+            return cls.from_hub(package, class_name, allow_fallback=True, **kwargs)
 
         all_names = list(cls.BUILTIN_SAMPLERS) + list(cls.OPTUNAHUB_SAMPLERS)
         raise ValueError(f"未知采样器 '{sampler}'，可选: {all_names}")

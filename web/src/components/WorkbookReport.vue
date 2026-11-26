@@ -1,5 +1,5 @@
 <script setup>
-import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Document, Download, FullScreen, Grid, List} from '@element-plus/icons-vue'
 import {api, download} from '../api'
@@ -15,38 +15,59 @@ const readerHeight=ref(null)
 const path=computed(()=>'/jobs/'+props.job.id+'/workbooks/'+encodeURIComponent(file.value))
 // 一个窗口容纳常规订单与金额宽表，更宽的工作表仍按可见列加载。
 const windowSpan=64
-const {meta:preview,papers,offsets,wide,vw,currentPage,pending,error,open,clear,refresh,goTo,measure,scroll}=useWorkbookViewport(pane,async(page,col,signal)=>{
+async function fetchWindow(name,page,col,signal){
   const query=new URLSearchParams({page,first_col:col,column_count:windowSpan,column_page:Math.ceil(col/30),include_catalog:page===1&&col===1})
-  if(sheet.value)query.set('sheet',sheet.value)
+  if(name)query.set('sheet',name)
   const data=await api(path.value+'?'+query,{signal})
   if(data.first_col)return {...data,windowSpan}
   // 仍在运行的旧服务以每 30 列返回窗口，页面继续使用连续滚动。
   const cells=data.cells??data.rows.flatMap((row,i)=>row.flatMap((text,j)=>text===''?[]:[{text,row:data.first_row+i,col:col+j,colspan:1,rowspan:1}]))
   const pictures=data.pictures??(page===1&&col===1?Array.from({length:data.image_count},(_,index)=>({row:1,col:1,index})):[])
   return {...data,first_col:col,windowSpan:30,cells,pictures}
-})
+}
+const {meta:preview,papers,offsets,wide,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll}=useWorkbookViewport(
+  pane,(page,col,signal)=>fetchWindow(activeSheet.value,page,col,signal)
+)
 const sheets=computed(()=>preview.value?.sheets||[])
 const activeSheet=computed(()=>preview.value?.sheet)
+// 阅读器连续滚动，页码按所选行数跳转，复用已加载的工作表窗口。
+const rowPageSizes=[ROWS, ROWS*2, ROWS*4]
+const rowsPerPage=ref(ROWS)
+const readerPage=computed(()=>Math.floor((currentPage.value-1)*ROWS/rowsPerPage.value)+1)
+function goToReaderPage(number){return goTo((number-1)*rowsPerPage.value/ROWS+1)}
 function selectFile(value){file.value=value;sheet.value=''}
 watch([()=>props.job.id,()=>files.value.join('\n'),()=>props.preferredFile],()=>{
   selectFile(files.value.includes(props.preferredFile)?props.preferredFile:files.value[0])
 },{immediate:true})
+const opening=ref(false), openError=ref(''), retryOpen=ref(0)
 let destination=null
-watch([path,sheet,opened],async(_,__,onCleanup)=>{
-  let stale=false;onCleanup(()=>{stale=true})
-  if(!opened.value||!file.value){clear();return}
-  await open()
-  if(!stale&&preview.value&&destination?.sheet===activeSheet.value){
-    const link=destination;destination=null;await jump(link)
+watch([path,sheet,opened,retryOpen],async([filePath,name],previous,onCleanup)=>{
+  openError.value='';opening.value=false
+  if(!opened.value||!file.value||filePath!==previous[0]){
+    destination=null;clear()
   }
+  if(!opened.value||!file.value||name===activeSheet.value)return
+  const controller=new AbortController()
+  onCleanup(()=>controller.abort())
+  opening.value=true
+  try{
+    // 新表首页就绪前，滚动和分页仍读取当前显示的工作表。
+    const data=await fetchWindow(name,1,1,controller.signal)
+    if(controller.signal.aborted)return
+    await showSheet(data)
+    if(!controller.signal.aborted&&destination?.sheet===activeSheet.value){
+      const link=destination;destination=null;await jump(link)
+    }
+  }catch(e){if(!controller.signal.aborted)openError.value=e.message}
+  finally{if(!controller.signal.aborted)opening.value=false}
 },{immediate:true})
-function selectSheet(value){if(value!==activeSheet.value){destination=null;sheet.value=value}}
+function selectSheet(value){destination=null;sheet.value=value}
 function jump(link){
   const col=[...link.col].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)
   return goTo(Math.ceil(link.row/ROWS),col,link.row)
 }
 function follow(link){
-  if(activeSheet.value===link.sheet)return jump(link)
+  if(activeSheet.value===link.sheet){selectSheet(link.sheet);return jump(link)}
   destination=link;sheet.value=link.sheet
 }
 const vMeasure={
@@ -62,6 +83,10 @@ const vMeasure={
 }
 function blockStyle(block){
   if(!wide.value)return {}
+  if(block.type==='pictures'){
+    const offset=(block.left-1)*COLUMN_WIDTH
+    return {marginLeft:offset+'px',width:`min(${vw.value}px, calc(100% - ${offset}px))`}
+  }
   return {width:vw.value+'px',position:'sticky',left:'0px'}
 }
 function tableStyle(table,block){
@@ -70,7 +95,7 @@ function tableStyle(table,block){
   const start=previous?previous.left+previous.widths.length:1
   return {marginLeft:(table.left-start)*COLUMN_WIDTH+'px',width:table.widths.length*COLUMN_WIDTH+'px'}
 }
-function retry(){error.value='';if(preview.value)refresh();else open()}
+function retry(){if(openError.value)retryOpen.value++;else{error.value='';refresh()}}
 async function save() {
   saving.value = true
   try { await download(props.job.id,file.value) } catch (e) { ElMessage.error(e.message) }
@@ -108,11 +133,11 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
         <div class="sheet-list"><button v-for="name in sheets" :key="name" type="button" :aria-current="activeSheet===name?'page':undefined" :title="name" @click="selectSheet(name)">
           <el-icon><Grid/></el-icon><span>{{name}}</span>
         </button></div>
-        <el-select class="mobile-sheets" :model-value="activeSheet" aria-label="选择工作表" filterable :teleported="false" @change="selectSheet"><el-option v-for="name in sheets" :key="name" :value="name"/></el-select>
+        <el-select class="mobile-sheets" :model-value="sheet||activeSheet" aria-label="选择工作表" filterable :teleported="false" @change="selectSheet"><el-option v-for="name in sheets" :key="name" :value="name"/></el-select>
       </nav>
-      <div class="reader-main" :aria-busy="pending>0">
-        <div v-if="error" class="reader-error"><el-alert :title="error" type="error" :closable="false"/><el-button @click="retry">重新加载</el-button></div>
-        <div v-if="!preview&&!error" class="reader-feedback" role="status">正在读取工作表…</div>
+      <div class="reader-main" :aria-busy="opening||pending>0">
+        <div v-if="openError||error" class="reader-error"><el-alert :title="openError||error" type="error" :closable="false"/><el-button @click="retry">重新加载</el-button></div>
+        <div v-if="!preview&&!openError" class="reader-feedback" role="status">正在读取工作表…</div>
         <template v-if="preview">
           <div class="sheet-title"><h3>{{preview.sheet}}</h3>
             <el-select v-if="preview.outline?.length>1" class="chapter-picker" aria-label="跳至章节" placeholder="跳至章节" filterable
@@ -158,10 +183,11 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
           </article>
           </TableFrame>
           <footer class="reader-paging">
-            <span>行 {{(currentPage-1)*ROWS+1}}–{{Math.min(preview.height,currentPage*ROWS)}} / {{preview.height}}</span>
-            <span role="status" class="load-state">{{pending?'正在读取…':''}}</span>
-            <el-pagination v-if="preview.height>ROWS" :current-page="currentPage" :page-size="ROWS" :total="preview.height" :pager-count="5" size="small"
-              layout="prev,pager,next" aria-label="工作表行分页" @update:current-page="goTo($event)"/>
+            <span>行 {{(readerPage-1)*rowsPerPage+1}}–{{Math.min(preview.height,readerPage*rowsPerPage)}} / {{preview.height}}</span>
+            <span role="status" class="load-state">{{opening||pending?'正在读取…':''}}</span>
+            <el-pagination v-if="preview.height>ROWS" :current-page="readerPage" v-model:page-size="rowsPerPage" :page-sizes="rowPageSizes"
+              :total="preview.height" :pager-count="5" size="small" :teleported="false"
+              layout="sizes,prev,pager,next" aria-label="工作表行分页" @update:current-page="goToReaderPage"/>
           </footer>
         </template>
       </div>

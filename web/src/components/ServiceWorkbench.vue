@@ -1,75 +1,150 @@
 <script setup>
-import TableFrame from './TableFrame.vue'
-import {requestSchema, rulesSchema} from '../editor-context'
+import {computed, onMounted, reactive, ref, watch} from 'vue'
+import {ElMessage} from 'element-plus'
+import {rulesSchema} from '../editor-context'
 import CodeEditor from './CodeEditor.vue'
+import FilePickerButton from './FilePickerButton.vue'
 import ServiceCalls from './ServiceCalls.vue'
-import {ref,computed,onMounted,watch} from 'vue'
-import {readDraft,rememberForm,writeDraft} from '../form-drafts'
+import ServiceConsole from './ServiceConsole.vue'
+import {readDraft,rememberForm} from '../form-drafts'
 import {api} from '../api'
-const props = defineProps({dataset:Object, datasets:Array})
-const fieldSource = ref()
-watch(() => props.dataset?.id, (id,previous) => {
+import {taskName} from '../task-center'
+import {windowMessageBox} from '../window-message-box'
+
+const props=defineProps({dataset:Object,datasets:Array})
+const fieldSource=ref()
+watch(()=>props.dataset?.id,(id,previous)=>{
   if(fieldSource.value===previous || !props.datasets?.some(row=>row.id===fieldSource.value))fieldSource.value=id
 },{immediate:true})
-const ruleFields = computed(() => props.datasets?.find(d => d.id === fieldSource.value)?.columns || [])
-const publishing=ref(false), callService=ref(null), lastCallId=ref('')
-const services=ref([]),jobs=ref([]),source=ref('job'),name=ref(''),jobId=ref(''),file=ref('model.joblib'),upload=ref(null),trusted=ref(false),logic=ref('or'),rulesText=ref('[{"name":"高风险","expression":"评分 < 500"}]'),error=ref(''),busy=ref(false),issued=ref(null),schema=ref(null),active=ref(null),callToken=ref(''),requestText=ref('{"records":[]}'),response=ref('')
-const bodySchema = computed(() => requestSchema(active.value?.features || []))
+const ruleFields=computed(()=>props.datasets?.find(d=>d.id===fieldSource.value)?.columns||[])
+const publishing=ref(false), callService=ref(null), services=ref([]), jobs=ref([]), activeId=ref('')
+const source=ref('job'),name=ref(''),jobId=ref(''),file=ref('model.joblib'),upload=ref(null),trusted=ref(false),logic=ref('or'),rulesText=ref('[{"name":"高风险","expression":"评分 < 500"}]')
+const error=ref(''),publishError=ref(''),busy=ref(false),loading=ref(false)
+const sessions=reactive(new Map()), updating=reactive(new Set())
+const active=computed(()=>services.value.find(row=>row.id===activeId.value))
+const tab=ref('test')
+const selected=computed(()=>jobs.value.find(j=>j.id===jobId.value))
+const artifacts=job=>(job?.artifacts||[]).filter(f=>f.startsWith('model')&&f.endsWith('.joblib'))
+const files=computed(()=>artifacts(selected.value))
+const jobLabel=job=>[taskName(job),job.dataset_name,new Date(job.created_at).toLocaleString('zh-CN'),job.id.slice(0,8)].join(' · ')
+function fileLabel(f){
+  if(f!=='model.joblib')return f
+  return selected.value?.kind==='model'?'默认模型 · '+f:'规则集 · '+f
+}
+function sourceLabel(row){
+  if(!row.source)return '手写规则集'
+  if(row.source==='手工上传')return row.source
+  const job=jobs.value.find(j=>j.id===row.source)
+  return job?taskName(job)+' · '+job.dataset_name:'任务 '+row.source.slice(0,8)
+}
 rememberForm('publish-service',
-  () => ({source:source.value,name:name.value,jobId:jobId.value,file:file.value,logic:logic.value,rulesText:rulesText.value,fieldSource:fieldSource.value}),
-  saved => {
+  ()=>({source:source.value,name:name.value,jobId:jobId.value,file:file.value,logic:logic.value,rulesText:rulesText.value,fieldSource:fieldSource.value}),
+  saved=>{
     source.value=saved.source;name.value=saved.name;jobId.value=saved.jobId
     file.value=saved.file;logic.value=saved.logic;rulesText.value=saved.rulesText
     if(saved.fieldSource!==undefined)fieldSource.value=saved.fieldSource
   })
-const selected=computed(()=>jobs.value.find(j=>j.id===jobId.value))
-async function refresh(){try{services.value=await api('/services');jobs.value=(await api('/jobs')).filter(j=>j.status==='成功'&&j.artifacts.some(f=>f.startsWith('model')&&f.endsWith('.joblib')))}catch(e){error.value=e.message}}
-async function publish(){busy.value=true;error.value='';try{if(source.value==='upload'){const body=new FormData();body.append('file',upload.value);body.append('name',name.value);body.append('trusted',String(trusted.value));issued.value=await api('/services/upload',{method:'POST',body})}else{issued.value=await api('/services',{method:'POST',body:JSON.stringify({name:name.value,...(source.value==='job'?{source_job:jobId.value,model_file:file.value}:{rules:JSON.parse(rulesText.value),logic:logic.value})})})}callToken.value=issued.value.token;publishing.value=false;await refresh();await docs(issued.value)}catch(e){error.value=e.message}finally{busy.value=false}}
-async function toggle(row){try{await api(`/services/${row.id}`,{method:'PATCH',body:JSON.stringify({enabled:!row.enabled})});await refresh()}catch(e){error.value=e.message}}
-async function rotate(row){try{const result=await api(`/services/${row.id}/rotate-token`,{method:'POST'});issued.value={...row,...result};await docs(issued.value)}catch(e){error.value=e.message}}
-let docRequest=0,testRequest=0
-watch(requestText,text=>{if(active.value)writeDraft('service-request/'+active.value.id,text)}, {flush:'sync'})
-async function docs(row){
-  const current=++docRequest
-  if(active.value?.id!==row.id){
-    testRequest++
-    active.value=row
-    schema.value=null
-    callToken.value=issued.value?.id===row.id?issued.value.token:''
-    requestText.value=readDraft('service-request/'+row.id) ?? JSON.stringify({records:[Object.fromEntries(row.features.map(f=>[f,0]))]},null,2)
-    response.value='';lastCallId.value=''
-  }else if(issued.value?.id===row.id)callToken.value=issued.value.token
-  try{
-    const loaded=await api(`/services/${row.id}/schema`)
-    if(current===docRequest)schema.value=loaded
-  }catch(e){if(current===docRequest)error.value=e.message}
+watch(jobId,()=>{file.value='model.joblib'})
+watch(source,()=>{upload.value=null;trusted.value=false})
+watch(files,()=>{
+  if(selected.value && !files.value.includes(file.value))file.value=files.value[0]||''
+})
+function session(id){
+  if(!sessions.has(id))sessions.set(id,{token:'',issued:false,schema:null,method:'all',text:readDraft('service-request/'+id),result:null,error:'',running:false,request:0})
+  return sessions.get(id)
 }
-async function test(){
-  const current=++testRequest
-  try{
-    const body=JSON.stringify(JSON.parse(requestText.value))
-    const res=await fetch(active.value.endpoint,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${callToken.value}`},body})
-    const content=await res.text()
-    if(current===testRequest){lastCallId.value=res.headers.get('X-Request-ID')||'';response.value=content}
-  }catch(e){if(current===testRequest)error.value=e.message}
+function receiveToken(id,token){
+  const state=session(id)
+  Object.assign(state,{token,issued:true,result:null,error:'',running:false,request:state.request+1})
 }
-function exportSchema(){const url=URL.createObjectURL(new Blob([JSON.stringify(schema.value,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='openapi.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+let revision=0
+async function refresh(){
+  const seq=++revision
+  loading.value=true;error.value=''
+  try{
+    const [rows,tasks]=await Promise.all([api('/services'),api('/jobs')])
+    if(seq!==revision)return
+    services.value=rows;jobs.value=tasks.filter(j=>j.status==='成功'&&artifacts(j).length)
+    if(!active.value)activeId.value=rows[0]?.id||''
+  }catch(e){if(seq===revision)error.value=e.message}
+  finally{if(seq===revision)loading.value=false}
+}
+function openPublish(){publishError.value='';upload.value=null;trusted.value=false;publishing.value=true}
+async function publish(){
+  if(busy.value)return
+  busy.value=true;publishError.value=''
+  try{
+    let row
+    if(source.value==='upload'){
+      const body=new FormData();body.append('file',upload.value);body.append('name',name.value.trim());body.append('trusted',String(trusted.value))
+      row=await api('/services/upload',{method:'POST',body})
+    }else{
+      const binding=source.value==='job'?{source_job:jobId.value,model_file:file.value}:{rules:JSON.parse(rulesText.value),logic:logic.value}
+      row=await api('/services',{method:'POST',body:JSON.stringify({name:name.value.trim(),...binding})})
+    }
+    const {token,...service}=row
+    receiveToken(service.id,token)
+    services.value=[service,...services.value];activeId.value=service.id
+    publishing.value=false;name.value='';upload.value=null;trusted.value=false
+    await refresh()
+  }catch(e){publishError.value=e instanceof SyntaxError?'请填写有效的规则 JSON':e.message}
+  finally{busy.value=false}
+}
+async function manage(row,action){
+  if(updating.has(row.id))return
+  updating.add(row.id)
+  try{
+    if(action==='rotate'){
+      try{await windowMessageBox.confirm('重新生成后，调用「'+row.name+'」的客户端需要更新令牌。','重新生成令牌',{confirmButtonText:'重新生成',cancelButtonText:'取消'})}catch{return}
+      const result=await api('/services/'+row.id+'/rotate-token',{method:'POST'})
+      receiveToken(row.id,result.token)
+      ElMessage.success(row.name+' 的令牌已更新')
+    }else{
+      await api('/services/'+row.id,{method:'PATCH',body:JSON.stringify({enabled:!row.enabled})})
+      await refresh()
+    }
+  }catch(e){ElMessage.error(e.message)}
+  finally{updating.delete(row.id)}
+}
 onMounted(refresh)
 </script>
 <template>
   <el-alert v-if="error" :title="error" type="error" closable @close="error=''"/>
-  <section class="panel"><div class="panel-heading"><h2>已发布服务</h2><div><el-button @click="refresh">刷新</el-button><el-button type="primary" @click="publishing=true">发布服务</el-button></div></div><TableFrame v-slot="{tableSize}">
-  <el-table v-bind="tableSize" :data="services"><el-table-column prop="name" label="服务名称"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.enabled?'success':'info'">{{row.enabled?'已上线':'已下线'}}</el-tag></template></el-table-column><el-table-column prop="endpoint" label="预测API" min-width="224"/><el-table-column label="管理" min-width="320"><template #default="{row}"><el-button link type="primary" @click="callService=row">调用记录</el-button><el-button link @click="docs(row)">文档与调试</el-button><el-button link @click="toggle(row)">{{row.enabled?'下线':'上线'}}</el-button><el-button link @click="rotate(row)">重新生成令牌</el-button></template></el-table-column></el-table>
-</TableFrame></section>
-  <el-dialog v-model="publishing" title="发布推理服务" width="min(760px, 95vw)" :close-on-click-modal="!busy"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
-    <el-form @submit.prevent label-position="top"><div class="form-grid"><el-form-item label="服务名称"><el-input v-model="name" maxlength="100"/></el-form-item><el-form-item label="发布来源"><el-select v-model="source"><el-option label="策略／模型任务产物" value="job"/><el-option label="手工上传 hscredit 模型" value="upload"/><el-option label="手写 RuleSet" value="rules"/></el-select></el-form-item>
-      <template v-if="source==='job'"><el-form-item label="成功任务"><el-select v-model="jobId" filterable><el-option v-for="j in jobs" :key="j.id" :value="j.id" :label="`${j.dataset_name} · ${j.created_at}`"/></el-select></el-form-item><el-form-item label="模型文件"><el-select v-model="file"><el-option v-for="f in selected?.artifacts.filter(f=>f.startsWith('model')&&f.endsWith('.joblib'))||[]" :key="f" :value="f"/></el-select></el-form-item></template>
-      <template v-if="source==='upload'"><el-form-item label="模型文件（joblib / pickle，100 MB以内）"><input type="file" accept=".joblib,.pkl,.pickle" @change="upload=$event.target.files[0]"/></el-form-item><el-form-item label="文件来源"><el-checkbox v-model="trusted">我确认文件来自可信来源</el-checkbox><span class="form-help">pickle/joblib 反序列化可以执行代码，请仅导入您信任的模型。</span></el-form-item></template>
+  <div class="service-workbench">
+    <section class="panel service-list" aria-label="已发布服务">
+      <header class="panel-heading"><h2>已发布服务 <small>{{services.length}}</small></h2><el-button link :loading="loading" @click="refresh">刷新</el-button></header>
+      <el-button type="primary" class="publish-service" @click="openPublish">发布服务</el-button>
+      <nav aria-label="选择服务"><button v-for="row in services" :key="row.id" class="service-item" type="button"
+        :aria-current="row.id===activeId?'true':undefined" @click="activeId=row.id">
+        <span class="service-name"><strong>{{row.name}}</strong><el-tag size="small" :type="row.enabled?'success':'info'">{{row.enabled?'已上线':'已下线'}}</el-tag></span>
+        <small>{{sourceLabel(row)}}<template v-if="row.model_file"> · {{row.model_file}}</template></small>
+      </button></nav>
+    </section>
+    <ServiceConsole v-if="active" :key="active.id" v-model:tab="tab" :service="active" :session="session(active.id)" :source-label="sourceLabel(active)"
+      @calls="callService=active" @toggle="manage(active,'toggle')" @rotate="manage(active,'rotate')"/>
+    <section v-else class="panel"><p class="muted" role="status">{{loading?'正在读取服务…':'还没有已发布的服务。'}}</p></section>
+  </div>
+  <el-dialog v-model="publishing" destroy-on-close :show-close="!busy" :close-on-press-escape="!busy" title="发布推理服务" width="min(760px, 95vw)" :close-on-click-modal="!busy"><el-alert v-if="publishError" :title="publishError" type="error" :closable="false"/>
+    <el-form @submit.prevent label-position="top"><div class="form-grid"><el-form-item label="服务名称"><el-input aria-label="服务名称" v-model="name" maxlength="100"/></el-form-item><el-form-item label="发布来源"><el-select aria-label="发布来源" v-model="source"><el-option label="策略／模型任务产物" value="job"/><el-option label="手工上传 hscredit 模型" value="upload"/><el-option label="手写 RuleSet" value="rules"/></el-select></el-form-item>
+      <template v-if="source==='job'"><el-form-item label="成功任务"><el-select aria-label="成功任务" v-model="jobId" filterable><el-option v-for="j in jobs" :key="j.id" :value="j.id" :label="jobLabel(j)"/></el-select></el-form-item><el-form-item label="模型文件"><el-select aria-label="模型文件" v-model="file"><el-option v-for="f in files" :key="f" :value="f" :label="fileLabel(f)"/></el-select></el-form-item></template>
+      <template v-if="source==='upload'"><el-form-item label="模型文件（joblib / pickle，100 MB以内）"><FilePickerButton v-model="upload" label="选择模型文件" accept=".joblib,.pkl,.pickle" :disabled="busy"/></el-form-item><el-form-item label="文件来源"><el-checkbox v-model="trusted">我确认文件来自可信来源</el-checkbox><span class="form-help">pickle/joblib 反序列化可以执行代码，请仅导入您信任的模型。</span></el-form-item></template>
       <template v-if="source==='rules'"><el-form-item label="字段提示来源"><el-select v-model="fieldSource" clearable filterable placeholder="选择参考数据集"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name"/></el-select></el-form-item><el-form-item label="组合逻辑"><el-select v-model="logic"><el-option label="任一命中" value="or"/><el-option label="全部命中" value="and"/></el-select></el-form-item><el-form-item class="full-width" label="RuleSet 规则（JSON数组，包含 name 和 expression）"><CodeEditor v-model="rulesText" :schema="rulesSchema" :expression-context="{fields:ruleFields, embedded:true}" label="RuleSet 规则" :rows="5"/></el-form-item></template>
-    </div><div class="submit-bar"><p class="muted">发布到当前 FastAPI 实例，使用相同地址和端口；每个服务独立生成令牌。</p><el-button type="primary" :loading="busy" :disabled="!name||(source==='job'&&!jobId)||(source==='upload'&&(!upload||!trusted))" @click="publish">上线服务</el-button></div></el-form>
+    </div><div class="submit-bar"><p class="muted">发布到当前 FastAPI 实例，使用相同地址和端口；每个服务独立生成令牌。</p><el-button type="primary" :loading="busy" :disabled="!name.trim()||(source==='job'&&!files.includes(file))||(source==='upload'&&(!upload||!trusted))" @click="publish">上线服务</el-button></div></el-form>
+    <WindowResizeHandle/>
   </el-dialog>
-  <section v-if="issued" class="panel"><h2>服务令牌</h2><p class="muted">令牌仅在生成时显示，请保存；服务列表不返回明文。重新生成后旧令牌立即失效。</p><el-input :model-value="issued.token" readonly aria-label="新服务令牌"/><code>Authorization: Bearer {{issued.token}}</code></section>
-
-  <section v-if="schema" class="panel"><div class="panel-heading"><h2>{{active.name}} · API文档</h2><el-button @click="exportSchema">下载 OpenAPI 文档</el-button></div><p><code>POST {{active.endpoint}}</code> · JSON 请求 · 每次最多 10000 行</p><p>必填字段：{{active.features.join('、')||'由模型校验'}}。返回顺序与输入顺序一致；概率数组的类别顺序见 classes。</p><p><code>GET /services/{{active.id}}/openapi.json</code> 同样使用服务令牌鉴权。</p><div class="form-grid"><label>Authorization Bearer 令牌<el-input v-model="callToken" type="password" show-password/></label><div class="full-width">请求体<CodeEditor v-model="requestText" :schema="bodySchema" label="请求体" :rows="6"/></div></div><div class="download-bar"><el-button @click="test">发送测试请求</el-button></div><p v-if="lastCallId" class="muted">调用编号 {{lastCallId}}</p><pre v-if="response">{{response}}</pre><el-collapse><el-collapse-item title="OpenAPI Schema"><pre>{{JSON.stringify(schema,null,2)}}</pre></el-collapse-item></el-collapse></section>
   <ServiceCalls v-if="callService" :key="callService.id" :service="callService" @close="callService=null"/>
 </template>
+<style scoped>
+.service-workbench{display:grid;flex:1;min-height:0;grid-template-columns:clamp(230px,19%,300px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);align-items:stretch;gap:14px}
+.service-workbench>.panel{min-width:0;min-height:0;margin:0}
+.service-list{display:flex;flex-direction:column}.service-list h2{margin:0;font-size:var(--font-title)}.service-list h2 small{margin-left:3px;font-size:12px;color:var(--muted)}
+.publish-service{flex:none;width:100%;margin-bottom:12px}
+.service-list nav{display:grid;align-content:start;gap:3px;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.service-item{display:grid;gap:5px;text-align:left;width:100%;padding:10px;border:0;border-left:3px solid transparent;font:inherit;font-size:13px;color:var(--text);background:transparent;cursor:pointer}
+.service-item:hover{background:var(--hover)}.service-item[aria-current]{background:var(--accent-soft);border-color:var(--accent-text)}
+.service-name{display:flex;align-items:center;justify-content:space-between;gap:6px}.service-name strong,.service-item small{overflow-wrap:anywhere}.service-item small{color:var(--muted);font-size:12px;line-height:1.5}
+@media(max-width:900px){
+  .service-workbench{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}
+  .service-list nav{max-height:180px;flex:auto}
+}
+</style>

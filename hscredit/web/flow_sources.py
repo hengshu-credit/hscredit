@@ -1,0 +1,342 @@
+"""流程画布取数：读取表格、可信 pickle、内置样例及 HTTP 数据文件。"""
+
+import io
+import os
+from pathlib import Path
+from collections.abc import Mapping
+from typing import Literal
+from urllib.parse import urlsplit
+
+import httpx
+import pandas as pd
+from fastapi import File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
+
+from .demo import CONTEXT_COLUMNS, DEMO_TARGET, demo_frame
+
+MAX_BYTES = 100 * 1024 * 1024
+
+
+def read_table(content, filename, encoding="utf-8-sig", sheet=""):
+    """按文件名及编码读取 CSV、Excel 或 Parquet。
+
+    **参数**
+
+    :param content: 上传文件的字节内容。
+    :param filename: 输入文件名，用于选择读取器。
+    :param encoding: 读取 CSV 时使用的字符编码。
+    :param sheet: Excel 工作表名称或序号。
+
+    **输出结果**
+
+    保留字段名的 DataFrame。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        frame = read_table(content, "订单.csv", encoding="utf-8")
+    """
+    suffix = Path(filename).suffix.lower()
+    if encoding not in {"utf-8-sig", "utf-8", "gb18030"}:
+        raise ValueError("不支持该编码")
+    source = io.BytesIO(content)
+    try:
+        if suffix == ".csv":
+            return pd.read_csv(source, encoding=encoding)
+        if suffix == ".xlsx":
+            return pd.read_excel(source, sheet_name=sheet or 0)
+        if suffix == ".parquet":
+            return pd.read_parquet(source)
+    except Exception as exc:
+        raise ValueError("读取表格失败，请检查文件格式、编码或工作表") from exc
+    raise ValueError("支持 CSV、XLSX 和 Parquet 表格")
+
+
+class DownloadRequest(BaseModel):
+    """配置远程表格的地址、格式、编码和工作表。
+
+    **参数**
+
+    :param url: 远程表格地址。
+    :param format: 表格文件格式。
+    :param name: 结果名称或稳定的步骤标识。
+    :param encoding: 读取 CSV 时使用的字符编码。
+    :param sheet: Excel 工作表名称或序号。
+
+    **输出结果**
+
+    返回 DownloadRequest 配置实例，字段通过类型与取值校验。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        DownloadRequest(url="https://example.org/loans.csv", format="csv")
+    """
+    url: str = Field(min_length=1, max_length=8192)
+    format: Literal["auto", "csv", "xlsx", "parquet"] = "auto"
+    name: str = Field("", max_length=150)
+    encoding: str = "utf-8-sig"
+    sheet: str = ""
+
+    class Config:
+        """设置请求字段校验约束。
+
+        **参数**
+
+        无。
+
+        **输出结果**
+
+        Pydantic 读取该内部配置以拒绝未知字段。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            policy = DownloadRequest.Config.extra
+        """
+        extra = "forbid"
+
+
+def download_frame(request):
+    """获取 HTTP(S) 表格并按已配置的格式解析。
+
+    **参数**
+
+    :param request: 当前接口的请求配置。
+
+    **输出结果**
+
+    下载并解析的数据表。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        frame = download_frame(DownloadRequest(url=url, format="csv"))
+    """
+    url = request.url
+    with httpx.Client(timeout=30) as client:
+        try:
+            for _ in range(6):
+                parts = urlsplit(url)
+                if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+                    raise ValueError("请填写 HTTP 或 HTTPS 数据文件链接")
+                with client.stream("GET", url) as response:
+                    if response.is_redirect and response.next_request:
+                        url = str(response.next_request.url)
+                        continue
+                    response.raise_for_status()
+                    content = bytearray()
+                    for block in response.iter_bytes(65536):
+                        content.extend(block)
+                        if len(content) > MAX_BYTES:
+                            raise ValueError("下载文件不能超过 100 MB")
+                    filename = parts.path if request.format == "auto" else "data." + request.format
+                    return read_table(content, filename, request.encoding, request.sheet)
+        except httpx.HTTPError:
+            raise ValueError("下载失败，请检查链接、网络和下载权限") from None
+    raise ValueError("下载链接重定向次数过多")
+
+
+def load_datasets(key):
+    """按名称调用 hscredit 内置数据加载器。
+
+    **参数**
+
+    :param key: 已注册的算子、模型或数据集标识。
+
+    **输出结果**
+
+    所选样例的 DataFrame。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        frame = load_datasets("germancredit")
+    """
+    from hscredit.utils.datasets import germancredit, load_iris, load_titanic
+    loaders = {"hscredit_dataset": demo_frame, "germancredit": germancredit, "iris": load_iris, "titanic": load_titanic}
+    if key not in loaders:
+        raise ValueError("未知内置数据集")
+    return loaders[key]()
+
+
+def pickle_dataframe(file, *, source_name=None):
+    """将可信 Pickle 文件中的表、列或记录集合转换为 DataFrame。
+
+    **参数**
+
+    :param file: 可信来源的 Pickle 文件路径或文件对象。
+    :param source_name: 可选的原始文件名。
+
+    **输出结果**
+
+    原表或由支持的数据结构构造的表。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        frame = pickle_dataframe(path, source_name="样本.pkl")
+    """
+    from hscredit.utils.io import load_pickle
+    value = load_pickle(file, source_name=source_name)
+    if isinstance(value, pd.DataFrame):
+        return value
+    if isinstance(value, pd.Series):
+        return value.to_frame()
+    if isinstance(value, Mapping) or (isinstance(value, list) and all(isinstance(row, Mapping) for row in value)):
+        return pd.DataFrame(value)
+    raise ValueError("pickle 中需要 DataFrame、Series、按列字典或记录列表")
+
+
+def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acquisition=None, suffix="", frame=None):
+    """按版本读取数据；显式启用刷新时根据取数配置重新获取。
+
+    **参数**
+
+    :param workspace: 工作空间，负责按版本读取快照及定位资源。
+    :param dataset_id: 已登记数据集的内部标识。
+    :param revision: 要读取的数据集版本号。
+    :param source: 取数节点标识，控制刷新时读取数据的方式。
+    :param acquisition: 取数方式附带的文件、链接或查询配置。
+    :param suffix: 多来源场景下用于区分环境变量的后缀。
+    :param frame: 当前上游输入的数据表。
+
+    **输出结果**
+
+    统一规范化的快照表或刷新结果。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        frame = read_snapshot(workspace, asset["id"], asset["revision"])
+    """
+    if os.environ.get("HSCREDIT_FLOW_REFRESH")!="1":
+        return workspace.read_dataset(dataset_id,revision)
+    config=acquisition or {}
+    encoding=config.get("encoding","utf-8-sig")
+    sheet=config.get("sheet","")
+    if source=="load_datasets":
+        result=load_datasets(config.get("builtin","hscredit_dataset"))
+    elif source=="query_database":
+        import asyncio
+        import json
+        from .database_import import DatabaseImportRequest, query_dataframe
+        connection=json.loads(os.environ["HSCREDIT_FLOW_DB_CONNECTION"+suffix])
+        sql=config.get("sql") or os.environ["HSCREDIT_FLOW_SQL"+suffix]
+        result=asyncio.run(query_dataframe(DatabaseImportRequest(**connection,name="流程取数",sql=sql)))
+    elif source=="download_table":
+        url=os.environ.get("HSCREDIT_FLOW_URL"+suffix) or config.get("url","")
+        result=download_frame(DownloadRequest(url=url,format=config.get("format","auto"),encoding=encoding,sheet=sheet))
+    elif source=="pandas_frame" and frame is not None and not config.get("filename"):
+        result=frame
+    elif source in {"load_pickle","pandas_frame"}:
+        path=Path(os.environ.get("HSCREDIT_FLOW_FILE"+suffix) or config.get("filename") or os.environ["HSCREDIT_FLOW_FILE"+suffix])
+        result=pickle_dataframe(path) if source=="load_pickle" else read_table(path.read_bytes(),path.name,encoding=encoding,sheet=sheet)
+    else:
+        raise ValueError("未知的取数方式："+source)
+    return workspace.normalize_frame(result)
+
+
+def install_flow_sources(app, workspace):
+    """为平台应用注册内置、下载和可信文件的取数接口。
+
+    **参数**
+
+    :param app: 注册接口的 FastAPI 应用。
+    :param workspace: 工作空间，负责按版本读取快照及定位资源。
+
+    **输出结果**
+
+    None；导入成功的快照写入 workspace。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        install_flow_sources(app, workspace)
+    """
+    @app.post("/api/flow/sources/download")
+    def download(request: DownloadRequest):
+        """获取链接中的表格并登记为可重放的快照。
+
+        **参数**
+
+        :param request: 远程文件的 URL、格式、名称及解析设置。
+
+        **输出结果**
+
+        新数据集的元数据。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            asset = client.post("/api/flow/sources/download", json=config).json()
+        """
+        frame = download_frame(request)
+        return workspace.add_dataset(frame, request.name.strip() or "链接数据集")
+
+    @app.post("/api/flow/sources/pickle")
+    def pickle_frame(request: Request, file: UploadFile = File(...), trusted: bool = Form(False), name: str = Form("")):
+        """将本机已确认为可信的 Pickle 表格登记到数据工作空间。
+
+        **参数**
+
+        :param request: 用来读取客户端地址的请求对象。
+        :param file: 上传的 Pickle 文件。
+        :param trusted: 用户对文件来源的显式确认。
+        :param name: 数据集显示名，省略时取文件名。
+
+        **输出结果**
+
+        新数据集的元数据。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            asset = client.post("/api/flow/sources/pickle", files=files, data={"trusted": True}).json()
+        """
+        if not trusted or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+            raise ValueError("请在平台本机确认 pickle 来自可信来源后导入")
+        content = file.file.read(MAX_BYTES + 1)
+        if len(content) > MAX_BYTES:
+            raise HTTPException(413, "文件不能超过 100 MB")
+        try:
+            frame = pickle_dataframe(io.BytesIO(content), source_name=file.filename)
+        except Exception:
+            raise ValueError("无法读取为 DataFrame，请检查 pickle 文件内容和格式") from None
+        return workspace.add_dataset(frame, name.strip() or Path(file.filename or "pickle").stem)
+
+    @app.post("/api/flow/sources/builtin/{key}")
+    def builtin(key: Literal["hscredit_dataset", "germancredit", "iris", "titanic"]):
+        """载入指定内置数据集并附带默认字段配置。
+
+        **参数**
+
+        :param key: 内置数据集标识。
+
+        **输出结果**
+
+        已登记的数据集元数据。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            asset = client.post("/api/flow/sources/builtin/germancredit").json()
+        """
+        frame = load_datasets(key)
+        if key == "hscredit_dataset":
+            defaults = {"default_target": DEMO_TARGET, "default_features": [c for c in frame if c not in CONTEXT_COLUMNS and c != DEMO_TARGET],
+                        "default_date": "授信时间", "default_amount": "loan_amt"}
+            return workspace.add_dataset(frame, "衡枢现金贷样例", defaults=defaults)
+        target = {"germancredit": "class", "titanic": "survived", "iris": "target"}[key]
+        return workspace.add_dataset(frame, key, defaults={"default_target": target})

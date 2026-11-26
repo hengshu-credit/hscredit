@@ -33,7 +33,7 @@ def post(setup, action, payload):
 
 @pytest.mark.parametrize("method,options,engine", [("random", {"stratify": "标签"}, "train_test_split"), ("time", {"time_col": "日期"}, "time_train_test_split"), ("group", {"group_col": "客户"}, "group_train_test_split")])
 def test_multi_split_preserves_rows_and_uses_existing_engines(setup, monkeypatch, method, options, engine):
-    import hscredit.web.splitting as splitting
+    import hscredit.core.model_selection as splitting
 
     client, workspace, source, frame = setup
     calls = []
@@ -118,7 +118,7 @@ def test_time_ratios_gap_and_unsorted_duplicate_times(setup):
 
 
 def test_oot_calls_core_and_reports_exclusions(setup, monkeypatch):
-    import hscredit.web.splitting as splitting
+    import hscredit.core.model_selection as splitting
 
     original = splitting.oot_split
     calls = []

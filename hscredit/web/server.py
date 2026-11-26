@@ -2,7 +2,6 @@
 
 import asyncio
 import hmac
-import io
 import json
 import mimetypes
 import os
@@ -19,12 +18,12 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, root_validator
+from pydantic import BaseModel, Field, conint, root_validator
 
 from .parameters import OptimalBinning, parameter_catalog, validate_library_params
 from .analysis import MODEL_CATALOG
-from .targets import label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
-from .exploration import bind_psi_dataset, explore_dataset, explore_target_view
+from .targets import LabelDictionary, LabelField, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
+from .exploration import bind_psi_dataset, explore_dataset, explore_target_view, preview_exploration
 from .explore_time import exploration_offset
 from .storage import Workspace, now, write_json
 from .processing import DatasetConflict, FUNCTIONS, OPERATORS, compile_rules, parse_expression_text, process_frame, preview_result
@@ -36,54 +35,16 @@ from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
 from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager
+from .flow_field_preview import FramePortRequest, port_columns
+from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow_code, operator_catalog, plan_graph
 
 
-class LabelField(BaseModel):
-    """页面中的字段引用或坏样本条件，在每份数据集上单独取值。"""
-
-    class Config:
-        extra = "forbid"
-
-    field: str = Field(min_length=1)
-    operator: Optional[Literal["==", "!=", ">", ">=", "<", "<="]] = None
-    value: Any = None
+class LabelCodeRequest(BaseModel):
+    code: str = Field(max_length=32000)
 
 
-LabelDictionary = Dict[str, Union[LabelField, List[Any]]]
-
-
-class TargetOptions(BaseModel):
-    """页面共用的标签来源、阈值与缺失处理。"""
-
-    label_mode: Literal["target", "overdue"] = "target"
-    overdue: List[str] = Field(default_factory=list)
-    dpds: List[float] = Field(default_factory=list, max_items=20)
-    overdue_operator: Literal[">", ">=", "<", "<="] = ">"
-    del_grey: bool = False
-    handle_missing_target: Literal["drop", "positive", "negative", "raise"] = "drop"
-    target_order: List[str] = Field(default_factory=list)
-
-    @root_validator(pre=True)
-    def infer_label_mode(cls, values):
-        target = values.get("target")
-        if isinstance(target, dict):
-            if not target or values.get("label_mode") == "overdue" or any(values.get(k) for k in ("overdue", "dpds", "targets", "evaluation_targets", "positive_labels")):
-                raise ValueError("请单独传入非空的 target 标签字典")
-            if values.get("kind") in {"interaction", "explain"}:
-                raise ValueError("此任务不接受目标标签字典")
-            for definition in target.values():
-                if isinstance(definition, list) and any(isinstance(v, (dict, list)) for v in definition):
-                    raise ValueError("字典中的标签向量必须是一维")
-            order = values.get("target_order") or list(target)
-            if not isinstance(order, list) or any(not isinstance(n, str) for n in order) or len(order) != len(target) or set(order) != set(target):
-                raise ValueError("标签顺序必须完整且与字典键一致")
-            return {**values, "target_order": order}
-        # 历史页面同时提交两个模式的草稿，以显式模式为准。
-        if "label_mode" not in values and (values.get("overdue") or values.get("dpds")):
-            if values.get("target") or values.get("targets") or values.get("evaluation_targets"):
-                raise ValueError("现有标签与逾期口径只能选择一种")
-            return {**values, "label_mode": "overdue"}
-        return values
+class PythonFormatRequest(BaseModel):
+    code: str = Field(max_length=200000)
 
 
 class TargetPreviewRequest(TargetOptions):
@@ -116,13 +77,27 @@ class ExploreRequest(TargetPreviewRequest):
     freq: str = Field(default="M", min_length=1, max_length=32)
 
 
+class ExplorePreviewRequest(BaseModel):
+    class Config:
+        extra = "forbid"
+
+    revision: int = Field(ge=1)
+    features: List[str] = Field(min_items=1, max_items=3)
+    group: Optional[str] = None
+    bins: int = Field(default=20, ge=2, le=100)
+    freq: str = Field(default="M", min_length=1, max_length=32)
+    labels: TargetPreviewRequest = Field(default_factory=TargetPreviewRequest)
+    pivot: Optional[PivotRequest] = None
+
+
 class JobRequest(TargetOptions):
     """来自页面的受约束任务参数，拒绝任意代码与未知配置。"""
 
     class Config:
         extra = "forbid"
 
-    kind: Literal["strategy", "model", "third_party", "explore", "interaction", "ruleset", "explain"]
+    kind: Literal["strategy", "model", "third_party", "explore", "interaction", "ruleset", "explain", "flow"]
+    flow_graph: Optional[FlowGraph] = None
     primary_index: int = Field(default=0, ge=0)
     workflow: bool = False
     strategy_mode: Literal["single", "pair", "binary", "multiway"] = "single"
@@ -173,7 +148,7 @@ class JobRequest(TargetOptions):
     search_spaces: Dict[str, Dict[str, List[Any]]] = Field(default_factory=dict)
     search: bool = False
     n_iter: int = Field(default=10, ge=1, le=100)
-    cv: int = Field(default=3, ge=2, le=10)
+    cv: Optional[conint(strict=True, ge=2, le=10)] = None
     test_size: float = Field(default=0.25, ge=0.1, le=0.5)
     threshold: float = Field(default=0.5, gt=0, lt=1)
     random_state: int = Field(default=42, ge=0, le=2147483647)
@@ -341,8 +316,8 @@ def validate_job(data, config):
                 _validate_model_value(model, key, value)
 
 
-def _validate_model_value(model, key, value):
-    entry = MODEL_CATALOG[model]
+def _validate_model_value(model, key, value, entry=None):
+    entry = entry or MODEL_CATALOG[model]
     if key in entry["extra_params"]:
         # 可选参数常有联合类型，具体值交给当前版本的底层估计器校验。
         if key == "class_weight" and isinstance(value, dict) and not set(value) <= {"0", "1"}:
@@ -353,7 +328,7 @@ def _validate_model_value(model, key, value):
     if key == "min_samples_leaf" and type(value) is float and 0 < value <= 1:
         return
     default = entry["params"][key]
-    choices = MODEL_CATALOG[model]["choices"].get(key)
+    choices = entry["choices"].get(key)
     if choices:
         if value not in choices:
             raise ValueError(f"模型参数 {key} 不在可选值中")
@@ -480,24 +455,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
 
     @app.post("/api/datasets")
     def upload(file: UploadFile = File(...), name: str = Form(""), encoding: str = Form("utf-8-sig"), sheet: str = Form("")):
-        suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in {".csv", ".xlsx", ".parquet"}:
-            raise ValueError("仅支持 CSV、XLSX 和 Parquet 文件")
-        if encoding not in {"utf-8-sig", "utf-8", "gb18030"}:
-            raise ValueError("不支持该编码")
+        from .flow_sources import read_table
         content = file.file.read(100 * 1024 * 1024 + 1)
         if len(content) > 100 * 1024 * 1024:
             raise HTTPException(413, "文件大小不能超过 100 MB")
-        try:
-            source = io.BytesIO(content)
-            if suffix == ".csv":
-                data = pd.read_csv(source, encoding=encoding)
-            elif suffix == ".xlsx":
-                data = pd.read_excel(source, sheet_name=sheet or 0)
-            else:
-                data = pd.read_parquet(source)
-        except Exception as exc:
-            raise ValueError(f"读取文件失败，请检查文件内容、编码或工作表名称：{exc}") from exc
+        data = read_table(content, file.filename or "", encoding, sheet)
         return workspace.add_dataset(data, name.strip() or Path(file.filename).stem)
 
     @app.post("/api/datasets/database")
@@ -591,6 +553,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     @app.post("/api/datasets/{identifier}/explore")
     def configured_exploration(identifier: str, request: ExploreRequest):
         return explore_dataset(workspace, identifier, **request.dict())
+
+    @app.post("/api/datasets/{identifier}/explore-preview")
+    def field_preview(identifier: str, request: ExplorePreviewRequest, target: Optional[str] = None, population: Literal["valid", "good", "bad"] = "valid"):
+        labels = dict(request.labels.dict(), kind="explore")
+        return preview_exploration(workspace, identifier, request.revision, request.features, request.group, request.bins, request.freq, labels, target, population, request.pivot)
 
     def processing_input(identifier, request):
         with workspace.lock:
@@ -696,8 +663,68 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
             data = workspace.read_dataset(identifier, request.revision)
         return workspace.replace_dataset(identifier, data, expected_revision=request.expected_revision, processing={"description": f"恢复到版本 {request.revision}", "restored_revision": request.revision, "rules": [], "at": now()}, template=template)
 
+    from .flow_sources import install_flow_sources
+    install_flow_sources(app, workspace)
+    from .flow_library import install_flow_library
+    install_flow_library(app, workspace)
+
+    @app.get("/api/flow/operators")
+    def flow_operators():
+        return operator_catalog()
+
+    @app.post("/api/flow/label-dictionary")
+    def inspect_label_dictionary(request: LabelCodeRequest):
+        from .flow_target_code import parse_target_program
+        program=parse_target_program(request.code)
+        return {"names":program.names,"sources":program.sources,"opaque":program.opaque}
+
+    @app.post("/api/flow/fields")
+    def flow_fields_preview(request: FramePortRequest):
+        return {"columns":port_columns(workspace,request)}
+
+    @app.get("/api/flow/python-api")
+    def flow_python_api():
+        from .flow_python_api import completion_catalog
+        return completion_catalog()
+
+    @app.post("/api/code/format-python")
+    def format_python_code(request: PythonFormatRequest):
+        try:
+            import black
+        except ImportError:
+            raise HTTPException(status_code=503, detail='缺少 Python 格式化组件，请安装 "hscredit[web]"') from None
+        try:
+            code = black.format_file_contents(request.code, fast=False, mode=black.Mode())
+        except black.NothingChanged:
+            code = request.code
+        except black.InvalidInput as exc:
+            raise ValueError(f"Python 语法有误，无法格式化：{exc}") from None
+        return {"code": code}
+
+    @app.post("/api/flow/preview")
+    def preview_flow(request: FlowPreview):
+        source = workspace.dataset_version(request.dataset_id, request.dataset_revision, include_examples=False)
+        error = None
+        frame_fields = {}
+        try:
+            steps = plan_graph(request.flow_graph, {c["name"] for c in source["columns"]}, (request.dataset_id, request.dataset_revision), workspace,frame_fields=frame_fields)
+        except ValueError as exc:
+            error = str(exc)
+            frame_fields.clear()
+            steps = draft_steps(request.flow_graph)
+        steps=list(steps)
+        names=code_variable_names(steps)
+        frame_fields={names[key.split(".")[0]]+key[len(key.split(".")[0]):]:fields for key,fields in frame_fields.items()}
+        return {"error": error, "frame_fields":frame_fields, "code": flow_code(steps, workspace.root, request.dataset_id, request.dataset_revision, error)}
+
     def prepare_job(config, source):
         config["dataset_revision"] = source.get("revision", 1)
+        if config["kind"] == "flow":
+            if not config["flow_graph"]:
+                raise ValueError("请配置流程画布")
+            plan_graph(FlowGraph(**config["flow_graph"]), {c["name"] for c in source["columns"]}, (config["dataset_id"], config["dataset_revision"]), workspace)
+            return job_metadata({k: config[k] for k in ("kind", "dataset_id", "dataset_revision", "flow_graph")}, source)
+        config.pop("flow_graph", None)
         data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"])
         if config["kind"] == "ruleset":
             from .serving import validated_rules
@@ -738,9 +765,16 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
             from .serving import job_model_path
 
             job_model_path(workspace, config["source_job"], config["model_file"])
+        return job_metadata(config, source)
+
+    def job_metadata(config, source):
         return {"id": uuid4().hex, "kind": config["kind"], "dataset_id": source["id"], "dataset_revision": config["dataset_revision"], "dataset_name": source["name"], "status": "排队中", "progress": 0, "message": "等待执行", "created_at": now(), "config": config, "artifacts": []}
 
-    def create_jobs(request, bindings, *, batch=False):
+    def create_jobs(request, bindings, connection, *, batch=False):
+        if request.kind == "flow" and request.flow_graph and any(n.op.startswith("custom_") or n.params.get("label_mode")=="python" or
+                (n.op=="configure_search" and n.params.get("metric")=="custom") for n in request.flow_graph.nodes):
+            if not connection.client or connection.client.host not in {"127.0.0.1", "::1"}:
+                raise HTTPException(403, "请在平台所在的本机运行自定义 Python 算子、标签字典或选模指标")
         with workspace.lock:
             if manager.closed:
                 raise HTTPException(503, "任务执行器正在关闭，请重启服务后重试")
@@ -780,17 +814,17 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
             return jobs
 
     @app.post("/api/jobs/batch", status_code=202)
-    def submit_batch(request: BatchJobRequest):
+    def submit_batch(request: BatchJobRequest, connection: Request):
         bindings = [(item.id, item.revision) for item in request.datasets]
         if len({identifier for identifier, _ in bindings}) != len(bindings):
             raise ValueError("同一数据集不能在一批任务中重复选择")
         if request.config.dataset_id != bindings[0][0]:
             raise ValueError("配置使用的数据集必须是第一个选中的数据集")
-        return {"jobs": create_jobs(request.config, bindings, batch=True)}
+        return {"jobs": create_jobs(request.config, bindings, connection, batch=True)}
 
     @app.post("/api/jobs", status_code=202)
-    def submit(request: JobRequest):
-        return create_jobs(request, [(request.dataset_id, request.dataset_revision)])[0]
+    def submit(request: JobRequest, connection: Request):
+        return create_jobs(request, [(request.dataset_id, request.dataset_revision)], connection)[0]
 
     @app.get("/api/jobs")
     def jobs():
@@ -826,6 +860,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     def artifact_path(identifier, filename):
         metadata = workspace.get("jobs", identifier)
         directory = workspace.path("jobs", identifier)
+        path = directory / filename
         if filename == "report.xlsx" and legacy_report(metadata):
             from .job_reports import write_result_workbook
 
@@ -833,12 +868,15 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
             with report_lock:
                 if not path.is_file():
                     write_result_workbook(directory, json.loads((directory / "result.json").read_text(encoding="utf-8")), path.name)
-            return path
         elif metadata["status"] != "成功" or filename not in metadata["artifacts"]:
             raise HTTPException(404, "该任务没有可下载的文件")
-        path = directory / filename
         if not path.is_file():
             raise HTTPException(404, "任务文件不存在")
+        if filename == "report.xlsx" and metadata.get("kind") == "explore":
+            from .job_reports import exploration_report_path
+
+            with report_lock:
+                return exploration_report_path(path)
         return path
 
     def workbook_path(identifier, filename):

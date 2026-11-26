@@ -139,5 +139,20 @@ export function reportBlocks(page) {
     blocks.push({type:'pictures', row:page.first_row+page.rows.length,
       pictures:Array.from({length:page.image_count},(_,index)=>({index}))})
   }
+  // 章节内的图片沿用表格起始列；图片在表格前时，等首张表确定列号。
+  let tableLeft=null, leadingPictures=[]
+  for (const block of blocks) {
+    if (block.type==='heading') {
+      tableLeft=null
+      leadingPictures=[]
+    } else if (block.type==='pictures') {
+      block.left=tableLeft ?? Math.min(...block.pictures.map(p=>p.col ?? 1))
+      if (tableLeft===null) leadingPictures.push(block)
+    } else if (block.type==='table' || block.type==='parallel') {
+      tableLeft=block.type==='table' ? block.left : block.tables[0].left
+      for (const pictureGroup of leadingPictures) pictureGroup.left=tableLeft
+      leadingPictures=[]
+    }
+  }
   return blocks
 }

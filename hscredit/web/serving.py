@@ -3,17 +3,21 @@
 import ast
 import hashlib
 import hmac
+import json
 import secrets
 import shutil
+from pathlib import Path
 from uuid import uuid4
 
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field, conint
+from sklearn.pipeline import Pipeline
 from typing import Any, Dict, List, Literal, Optional
 
+from .prediction_schema import OUTPUT_FIELDS, prediction_document
 from .storage import now, write_json
 from .service_calls import RecordPrediction, ServiceCalls
 
@@ -90,21 +94,95 @@ class CallRetention(BaseModel):
     retention_days: Optional[conint(strict=True, ge=1, le=36500)] = Field(...)
 
 
+PredictionMethod = Literal["all", "predict", "predict_proba", "predict_score"]
+
+
+def model_methods(model):
+    estimator = model.steps[-1][1] if isinstance(model, Pipeline) else model
+    if getattr(estimator, "objective_", None) == "regression":
+        return ["predict"]
+    methods = [name for name in OUTPUT_FIELDS if callable(getattr(model, name, None))]
+    if isinstance(model, Pipeline) and "predict_score" not in methods and callable(getattr(model.steps[-1][1], "predict_score", None)):
+        methods.append("predict_score")
+    return methods
+
+
+def model_classes(model):
+    from hscredit.core.models import RulesClassifier
+
+    classes = getattr(model, "classes_", None)
+    estimator = model.steps[-1][1] if isinstance(model, Pipeline) else model
+    if classes is None and isinstance(estimator, RulesClassifier):
+        # 手写规则可在未 fit 时发布，概率两列固定为未命中、命中。
+        return [0, 1]
+    return classes
+
+
+def describe_model(model):
+    estimator = model.steps[-1][1] if isinstance(model, Pipeline) else model
+    classes = model_classes(model)
+    return {"model_type": type(estimator).__name__, "methods": model_methods(model), "classes": None if classes is None else np.asarray(classes).tolist()}
+
+
+def prediction_column(values, frame):
+    column = np.asarray(values)
+    if column.shape == (len(frame), 1):
+        column = column[:, 0]
+    if column.shape != (len(frame),) or (np.issubdtype(column.dtype, np.number) and not np.isfinite(column).all()):
+        raise ValueError("模型输出需要为每条记录返回一个有效的预测值")
+    return column
+
+
+def predict_records(model, frame, method, threshold):
+    methods = model_methods(model)
+    if method != "all" and method not in methods:
+        raise ValueError(f"此服务不支持 {method}，可用方法：{', '.join(methods)}")
+    outputs = methods if method == "all" else [method]
+    classes = model_classes(model)
+    use_threshold = "predict" in outputs and threshold is not None and "predict_proba" in methods
+    result = pd.DataFrame(index=frame.index)
+    if "predict_proba" in outputs or use_threshold:
+        probabilities = np.asarray(model.predict_proba(frame))
+        if probabilities.ndim != 2 or probabilities.shape[0] != len(frame) or not np.isfinite(probabilities).all():
+            raise ValueError("模型返回的概率矩阵无效")
+        if classes is None and threshold is not None and probabilities.shape[1] == 2:
+            classes = [0, 1]
+        if classes is not None and probabilities.shape[1] != len(classes):
+            raise ValueError("概率列数与模型类别数不一致")
+    if "predict" in outputs:
+        result[OUTPUT_FIELDS["predict"]] = (probabilities[:, list(classes).index(1)] >= threshold).astype(int) if use_threshold else prediction_column(model.predict(frame), frame)
+    if "predict_proba" in outputs:
+        result[OUTPUT_FIELDS["predict_proba"]] = probabilities.tolist()
+    if "predict_score" in outputs:
+        if callable(getattr(model, "predict_score", None)):
+            scores = model.predict_score(frame)
+        else:
+            inputs = model[:-1].transform(frame) if len(model.steps) > 1 else frame
+            scores = model.steps[-1][1].predict_score(inputs)
+        result[OUTPUT_FIELDS["predict_score"]] = prediction_column(scores, frame)
+    return {"classes": np.asarray(classes).tolist() if classes is not None else None, "predictions": result.to_dict(orient="records")}
+
+
 def install_serving(app, workspace):
     calls = ServiceCalls(workspace)
 
     def public(metadata):
         return {k: v for k, v in metadata.items() if k != "token_hash"}
 
-    def publish(name, model, *, source=None, input_fields=None, threshold=None):
-        if not callable(getattr(model, "predict", None)):
+    def publish(name, model, *, source=None, model_file=None, model_key=None, input_fields=None, field_types=None, threshold=None):
+        name = name.strip()
+        if not name:
+            raise ValueError("服务名称不能为空")
+        description = describe_model(model)
+        if not description["methods"]:
             raise ValueError("文件不包含可预测的模型")
         identifier, token = uuid4().hex, secrets.token_urlsafe(32)
         directory = workspace.path("services", identifier)
         directory.mkdir()
         try:
             joblib.dump(model, directory / "model.joblib")
-            features = list(input_fields if input_fields is not None else getattr(model, "feature_names_in_", []))
+            model_fields = getattr(model, "feature_names_in_", None)
+            features = list(model_fields) if model_fields is not None and len(model_fields) else list(input_fields or [])
             if not features and hasattr(model, "rules"):
                 from hscredit.core.rules.rule import get_columns_from_query
 
@@ -115,7 +193,8 @@ def install_serving(app, workspace):
 
                 components = model.rules if isinstance(model.rules, list) else [model.rules]
                 features = sorted(set(c for rule in components for c in dependencies(rule)))
-            metadata = {"id": identifier, "name": name, "created_at": now(), "enabled": True, "features": [str(f) for f in features], "source": source, "threshold": threshold, "endpoint": f"/services/{identifier}/predict", "token_hash": hashlib.sha256(token.encode()).hexdigest()}
+            metadata = {"id": identifier, "name": name, "created_at": now(), "enabled": True, "features": [str(f) for f in features], "source": source, "threshold": threshold, "endpoint": f"/services/{identifier}/predict", "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+                        **description, "model_file": model_file, "model_key": model_key, "field_types": {f: field_types[f] for f in features if field_types and f in field_types}}
             write_json(directory / "metadata.json", metadata)
         except Exception:
             shutil.rmtree(directory)
@@ -163,7 +242,27 @@ def install_serving(app, workspace):
             model = RulesClassifier(RuleSet(name=request.name, rules=validated_rules(request.rules), logic=request.logic, n_jobs=1), n_jobs=1)
         if request.source_job:
             job = workspace.get("jobs", request.source_job)
-            return publish(request.name, model, source=request.source_job, input_fields=job["config"]["features"] if job["kind"] == "model" else None, threshold=job["config"]["threshold"] if job["kind"] == "model" else None)
+            fields = job["config"]["features"] if job["kind"] == "model" else None
+            if job["kind"] == "flow" and not hasattr(model, "rules"):
+                result_file = workspace.path("jobs", request.source_job) / "result.json"
+                result = json.loads(result_file.read_text(encoding="utf-8")) if result_file.is_file() else {}
+                fields = result.get("model_features", {}).get(request.model_file)
+                if fields is None:
+                    fields = next((n["params"]["features"] for n in job["config"]["flow_graph"]["nodes"] if n["op"] == "read_source"), None)
+            try:
+                dataset = workspace.dataset_version(job["dataset_id"], job.get("dataset_revision"), include_examples=False)
+                types = {col["name"]: col["dtype"] for col in dataset["columns"]}
+            except (FileNotFoundError, ValueError):
+                types = {}
+            key = None
+            if job["kind"] == "model":
+                if request.model_file.startswith("model_"):
+                    key = request.model_file[6:-7]
+                elif "model_metadata.json" in job["artifacts"]:
+                    info = workspace.path("jobs", request.source_job) / "model_metadata.json"
+                    if info.is_file():
+                        key = json.loads(info.read_text(encoding="utf-8")).get("best_model")
+            return publish(request.name, model, source=request.source_job, model_file=request.model_file, model_key=key, input_fields=fields, field_types=types, threshold=job["config"]["threshold"] if job["kind"] == "model" else None)
         return publish(request.name, model)
 
     @app.post("/api/services/upload", status_code=201)
@@ -181,7 +280,7 @@ def install_serving(app, workspace):
             model = joblib.load(io.BytesIO(content))
         except Exception as exc:
             raise ValueError("无法读取模型，请上传 hscredit 导出的 pickle/joblib 推理对象") from exc
-        return publish(name, model, source="手工上传")
+        return publish(name, model, source="手工上传", model_file=Path((file.filename or "").replace("\\", "/")).name)
 
     @app.patch("/api/services/{identifier}")
     def update_service(identifier: str, request: ServiceState):
@@ -194,24 +293,14 @@ def install_serving(app, workspace):
         return {"token": token}
 
     @app.get("/api/services/{identifier}/schema")
-    def service_schema(identifier: str):
+    def service_schema(identifier: str, request: Request):
         metadata = public(workspace.get("services", identifier))
-        schema = PredictRequest.model_json_schema() if hasattr(PredictRequest, "model_json_schema") else PredictRequest.schema()
-        schema["properties"]["records"]["items"].update(properties={f: {} for f in metadata["features"]}, required=metadata["features"])
-        operation = {
-            "summary": "批量预测",
-            "security": [{"serviceToken": []}],
-            "requestBody": {"required": True, "content": {"application/json": {"schema": schema, "example": {"records": [{f: 0 for f in metadata["features"]}]}}}},
-            "responses": {
-                "200": {"description": "与输入顺序相同；概率按 classes 顺序排列", "content": {"application/json": {"schema": {"type": "object", "required": ["service_id", "classes", "predictions"], "properties": {"service_id": {"type": "string"}, "classes": {"type": ["array", "null"], "items": {}}, "predictions": {"type": "array", "items": {"type": "object", "required": ["预测"], "properties": {"预测": {}, "概率": {"type": "array", "items": {"type": "number"}}, "评分": {"type": "number"}}}}}}}}},
-                "401": {"description": "服务令牌无效"},
-                "422": {"description": "字段或数据类型不符合模型要求"},
-                "503": {"description": "服务已下线"},
-            },
-        }
-        for response in operation["responses"].values():
-            response["headers"] = {"X-Request-ID": {"description": "在平台调用记录中查询本次请求的编号", "schema": {"type": "string"}}}
-        return {"openapi": "3.1.0", "info": {"title": metadata["name"], "version": "1.0.0"}, "paths": {metadata["endpoint"]: {"post": operation}}, "components": {"securitySchemes": {"serviceToken": {"type": "http", "scheme": "bearer"}}}, "x-required-features": metadata["features"]}
+        # 旧服务没有记录制品类型和方法，从已部署的独立副本读取。
+        if "methods" not in metadata:
+            metadata.update(describe_model(joblib.load(workspace.path("services", identifier) / "model.joblib")))
+        if metadata.get("model_type") == "RulesClassifier" and metadata.get("classes") is None:
+            metadata["classes"] = [0, 1]
+        return prediction_document(metadata, PredictRequest, str(request.base_url).rstrip("/"))
 
     # 公开推理与文档共用启动端口；管理端不安装 CORS。
     from fastapi.middleware.cors import CORSMiddleware
@@ -221,12 +310,12 @@ def install_serving(app, workspace):
     app.mount("/services", RecordPrediction(inference, workspace, calls))
 
     @inference.get("/{identifier}/openapi.json")
-    def external_schema(identifier: str, authorization: Optional[str] = Header(None)):
+    def external_schema(identifier: str, request: Request, authorization: Optional[str] = Header(None)):
         authenticate(identifier, authorization)
-        return service_schema(identifier)
+        return service_schema(identifier, request)
 
     @inference.post("/{identifier}/predict")
-    def predict(identifier: str, request: PredictRequest, authorization: Optional[str] = Header(None)):
+    def predict(identifier: str, request: PredictRequest, method: PredictionMethod = "all", authorization: Optional[str] = Header(None)):
         metadata = authenticate(identifier, authorization)
         if any(set(metadata["features"]) - set(row) for row in request.records):
             raise HTTPException(422, "样本缺少模型所需字段，请查看接口文档")
@@ -236,19 +325,7 @@ def install_serving(app, workspace):
         # 每次加载独立对象，避免 Rule 等有预测状态的模型被并发请求改写。
         model = joblib.load(workspace.path("services", identifier) / "model.joblib")
         try:
-            prediction = np.asarray(model.predict(frame))
-            result = pd.DataFrame({"预测": prediction})
-            classes = getattr(model, "classes_", None)
-            if hasattr(model, "predict_proba"):
-                probabilities = np.asarray(model.predict_proba(frame))
-                result["概率"] = probabilities.tolist()
-                if classes is None and probabilities.shape[1] == 2 and metadata.get("threshold") is not None:
-                    classes = [0, 1]
-                if metadata.get("threshold") is not None:
-                    result["预测"] = (probabilities[:, list(classes).index(1)] >= metadata["threshold"]).astype(int)
-            if hasattr(model, "predict_score"):
-                result["评分"] = np.asarray(model.predict_score(frame))
-            return {"service_id": identifier, "classes": np.asarray(classes).tolist() if classes is not None else None, "predictions": result.to_dict(orient="records")}
+            return {"service_id": identifier, **predict_records(model, frame, method, metadata.get("threshold"))}
         except Exception as exc:
             raise HTTPException(422, f"输入数据无法预测：{exc}") from exc
 

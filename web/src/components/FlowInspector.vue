@@ -1,0 +1,354 @@
+<script setup>
+import {computed,provide,ref,watch} from 'vue'
+import FieldSelect from './FieldSelect.vue'
+import CodeEditor from './CodeEditor.vue'
+import FlowImplementation from './FlowImplementation.vue'
+import FlowOperatorGuide from './FlowOperatorGuide.vue'
+import OptionalParameters from './OptionalParameters.vue'
+import FlowSelectorOptions from './FlowSelectorOptions.vue'
+import FlowSearchSpace from './FlowSearchSpace.vue'
+import FlowObjectEditor from './FlowObjectEditor.vue'
+import FlowLabelDefinition from './FlowLabelDefinition.vue'
+import {modelParameterSpecs} from '../model-options'
+import {graphLabels,optionLabels,frameMethod,inputPorts,outputPorts,selectorInputType} from '../flow-graph'
+import {windowMessageBox} from '../window-message-box'
+import SplitCondition from './SplitCondition.vue'
+import {emptyCondition} from '../split-tree'
+const props=defineProps({node:Object,catalog:Object,graph:Object,dataset:Object,models:Object,snapshots:Map,datasets:Array,preview:Boolean})
+provide('fieldPickerDataset',computed(()=>props.dataset?.id?props.dataset:null))
+const emit=defineEmits(['update','inputs','rule-inputs','save-custom'])
+const pythonTypes={frame:'pandas.DataFrame',samples:'Samples',pipeline:'Samples',rules:'Rules',artifact:'Artifact（分类）',regression_artifact:'Artifact（回归）',report:'dict[str, list[dict]]',tuning:'dict'}
+const spec=computed(()=>props.catalog[props.node.op])
+const params=computed(()=>props.node.op==='configure_search'?{...spec.value.defaults,...props.node.params}:props.node.params)
+const schema=computed(()=>spec.value.params)
+const outputCaption=computed(()=>{
+  if(!frameMethod(props.node.op)&&props.node.op!=='define_labels')return graphLabels[spec.value.output]
+  const ports=outputPorts(props.node,props.catalog,props.graph)
+  if(!ports.length)return '待连接数据'
+  const counts=new Map()
+  for(const {type} of ports)counts.set(type,(counts.get(type)||0)+1)
+  return [...counts].map(([type,count])=>graphLabels[type]+(count>1?' × '+count:'')).join('、')
+})
+
+const splitMethod=computed(()=>spec.value.fixed?.method||params.value.method)
+const joinMode=ref(params.value.left_on?.length||params.value.right_on?.length?'separate':'shared')
+watch(params,p=>{
+  if(p.on?.length)joinMode.value='shared'
+  else if(p.left_on?.length||p.right_on?.length)joinMode.value='separate'
+})
+const joinFields=computed(()=>{
+  const {left=[],right=[]}=props.dataset.joinInputs||{}
+  const names=new Set(right.map(c=>c.name))
+  return {on:left.filter(c=>names.has(c.name)),left_on:left,right_on:right}
+})
+const joinLabels={inner:'inner · 匹配行',left:'left · 保留左表',right:'right · 保留右表',outer:'outer · 保留两表'}
+const suffixes=computed(()=>params.value.suffixes||['_x','_y'])
+function setJoinMode(mode){
+  joinMode.value=mode
+  emit('update',{...params.value,on:[],left_on:[],right_on:[]})
+}
+const upstream=slot=>props.graph.edges.filter(e=>e.target===props.node.id&&(e.target_port||'in')===slot).map(e=>JSON.stringify([e.source,e.source_port||'out']))
+const candidates=computed(()=>props.graph.nodes.filter(n=>n.id!==props.node.id).flatMap(n=>{
+  const name=n.title||props.snapshots?.get(n.params.dataset_id+'/'+n.params.revision)?.name||props.catalog[n.op].label
+  return outputPorts(n,props.catalog,props.graph).filter(p=>spec.value.inputs.includes(p.type)).map(p=>({
+    type:p.type,key:JSON.stringify([n.id,p.id]),label:[name,p.label,n.id.slice(0,8)].filter(Boolean).join(' · ')}))
+}))
+const pairedSelector=computed(()=>!!spec.value.selector_options&&['pipeline','samples'].includes(selectorInputType(props.node,props.catalog,props.graph)))
+const columns=computed(()=>props.dataset.columns||[])
+const primaryLabel=computed(()=>columns.value.find(c=>c.primaryLabel)?.name||columns.value.find(c=>c.labelField)?.name)
+function bindCustomSnapshot(id){
+  const d=props.datasets.find(item=>item.id===id)
+  emit('update',{...params.value,dataset_id:d?.id||'',revision:d?.revision||1})
+}
+const json=ref(typeof props.node.params.params==='string'?props.node.params.params:JSON.stringify(props.node.params.params||{},null,2))
+watch(()=>props.node.params.params,v=>{
+  try{if(JSON.stringify(JSON.parse(json.value))===JSON.stringify(v))return}catch{}
+  json.value=typeof v==='string'?v:JSON.stringify(v||{},null,2)
+})
+const modelInfo=computed(()=>spec.value.model_info||props.models?.[spec.value.fixed?.model||params.value.model])
+const fitSpecs=computed(()=>Object.fromEntries(Object.entries(modelInfo.value?.fit_params||{}).map(([k,s])=>[
+  k,['sample_weight','base_margin','init_score','baseline'].includes(k)?{...s,description:'有效训练分区中的数值字段名，或与有效训练行数等长的数组。搜索时按折同步切分。'}:s
+])))
+const searchTargets=computed(()=>props.graph.edges.filter(e=>e.source===props.node.id&&e.target_port==='tuning').map(e=>{
+  const n=props.graph.nodes.find(n=>n.id===e.target),s=props.catalog[n?.op]
+  return s?.model_info||props.models?.[s?.fixed?.model||n?.params.model]
+}).filter(Boolean))
+const modelSpecs=computed(()=>modelParameterSpecs(modelInfo.value))
+const modelValues=computed(()=>typeof params.value.params==='object'?params.value.params:{})
+const modelExtras=computed(()=>({model:Object.fromEntries(Object.entries(modelValues.value).filter(([k])=>!Object.hasOwn(modelInfo.value?.params||{},k)))}))
+const parameterLabels={regularization:'平滑系数',smoothing:'平滑系数',normalize:'按频率编码',use_cat_names:'使用类别名',drop_invariant:'移除常量列',
+  quantile:'分位点',max_categories:'最多类别数',min_n_bins:'最少箱数',min_bin_size:'每箱最少样本',max_depth:'最大树深',force_numerical:'强制按数值分箱',
+  n_bins:'分箱数',strategy:'分箱策略',out_of_bounds:'超界处理',C:'正则化强度 C',direction:'评分方向',decimal:'小数位数',n_quantiles:'分位点数',
+  base_score:'基准分',pdo:'赔率翻倍分差',n_estimators:'树的数量',learning_rate:'学习率',training_mode:'训练编码方式',sigma:'噪声标准差'}
+const commonFields=computed(()=>{
+  if(modelInfo.value)return modelSpecs.value
+  const options=spec.value.class_options||{}
+  const names=Object.keys(options).filter(k=>parameterLabels[k] && options[k].default!=null)
+  if(spec.value.family==='score_model')names.sort((a,b)=>Number(['base_score','pdo','n_quantiles'].includes(b))-Number(['base_score','pdo','n_quantiles'].includes(a)))
+  return names.slice(0,3).map(key=>({key,label:parameterLabels[key],...options[key],choices:options[key].choices?.map(value=>({label:String(value),value}))}))
+})
+function changeSetting(group,field,value){
+  const next={...params.value[group]}
+  if((value==null&&!field.jsonValue) || value===field.default)delete next[field.key]
+  else next[field.key]=value
+  if(group==='params')json.value=JSON.stringify(next,null,2)
+  change(group,next)
+}
+function settingValue(group,field){
+  const values=params.value[group]
+  return values&&Object.hasOwn(values,field.key)?values[field.key]:field.default
+}
+function applyModel(values,extra){
+  const overrides=Object.fromEntries(Object.entries(values).filter(([k,v])=>JSON.stringify(modelInfo.value.params[k])!==JSON.stringify(v)))
+  Object.assign(overrides,extra.model)
+  json.value=JSON.stringify(overrides,null,2)
+  change('params',overrides)
+}
+function change(key,value){
+  const next={...params.value,[key]:value}
+  if(props.node.op==='field_set'&&['date','group','amount','report_fields'].includes(key)){
+    const roles=[next.date,...[next.group||[]].flat(),next.amount]
+    next.train_roles=(next.train_roles||[]).filter(c=>roles.includes(c)&&!next.report_fields?.includes(c))
+  }
+  if(key==='metric'&&value!==params.value.metric)next.metric_params={}
+  if(key==='sampler'&&value!==params.value.sampler)next.sampler_kwargs={}
+  if(key==='model'){next.params={};json.value='{}'}
+  emit('update',next)
+}
+function changeJson(text){
+  json.value=text
+  try{const obj=JSON.parse(text);change('params',obj&&typeof obj==='object'&&!Array.isArray(obj)?obj:text)}
+  catch{change('params',text)}
+}
+function show(key){
+  if(key==='train_roles')return false
+  if(['target','positive_label'].includes(key))return false
+  if(props.node.op==='label_definition')return false
+  if(props.node.op==='define_labels')return false
+  if(props.node.op==='configure_search'){
+    if(key==='validation_fraction')return params.value.cv===null
+    if(key==='metric_code'||key==='metric_direction')return params.value.metric==='custom'
+    if(key==='metric_params')return !!spec.value.search_choices?.metric_parameters[params.value.metric]
+    if(key==='hub_package'||key==='hub_class')return params.value.sampler==='hub'
+  }
+  if(key==='fit_params')return Object.keys(modelInfo.value?.fit_params||{}).length>0
+  if(key==='pretrain_params')return Object.keys(spec.value.pretrain_options||{}).length>0
+  if(key==='features'&&params.value.all_features)return false
+  if(pairedSelector.value&&['target','features'].includes(key))return false
+  if(props.node.op==='merge_frames'){
+    if(key==='on')return joinMode.value==='shared'
+    if(key==='left_on'||key==='right_on')return joinMode.value==='separate'
+  }
+  if((spec.value.family||props.node.op)==='split_dataset'){
+    const method=splitMethod.value
+    if(key==='seed')return ['random','stratified','group'].includes(method)
+    if(key==='stratify')return ['random','stratified'].includes(method)
+    if(key==='time_col'||key==='gap')return ['time','oot'].includes(method)
+    if(key==='group_col')return method==='group'
+    if(key==='time_mode')return method==='time'
+    if(key==='cutoffs')return method==='time'&&params.value.time_mode==='cutoff'
+    if(key.startsWith('oot_'))return method==='oot'
+  }
+  if(['time_col','cutoff'].includes(key))return params.value.method==='oot'
+  if(props.node.op==='split_samples'&&['test_ratio','seed'].includes(key))return params.value.method==='random'
+  return true
+}
+function partChange(index,key,value){
+  change('parts',params.value.parts.map((p,i)=>i===index?{...p,[key]:value}:p))
+}
+function repartition(parts){
+  const share=Math.floor(100/parts.length)
+  const next={...params.value,parts:parts.map((p,i)=>({...p,ratio:(share+(i===0?100-share*parts.length:0))/100}))}
+  if(params.value.cutoffs)next.cutoffs=parts.slice(1).map(p=>{
+    const prior=params.value.parts.findIndex(old=>old.id===p.id)
+    return params.value.cutoffs[prior-1]||''
+  })
+  emit('update',next)
+}
+function addPart(){
+  const parts=params.value.parts
+  let number=parts.length+1
+  while(parts.some(p=>p.name==='数据集 '+number))number++
+  repartition([...parts,{id:'p_'+crypto.randomUUID(),name:'数据集 '+number}])
+}
+async function removePart(i){
+  const part=params.value.parts[i]
+  if(props.graph.edges.some(e=>e.source===props.node.id&&e.source_port===part.id)){
+    try{await windowMessageBox.confirm('移除「'+part.name+'」及其输出连线？','移除分区',{confirmButtonText:'移除',cancelButtonText:'取消'})}catch{return}
+  }
+  repartition(params.value.parts.filter(p=>p.id!==part.id))
+}
+function setBoundary(i,v){
+  const values=params.value.parts.slice(1).map((_,j)=>j===i?v:(params.value.cutoffs[j]||''))
+  change('cutoffs',values)
+}
+const conditionDraft=ref(null), conditionId=ref('')
+function editCondition(part){
+  conditionId.value=part.id
+  conditionDraft.value=JSON.parse(JSON.stringify(part.condition||emptyCondition()))
+}
+function applyCondition(){
+  const i=params.value.parts.findIndex(p=>p.id===conditionId.value)
+  if(i>=0)partChange(i,'condition',JSON.parse(JSON.stringify(conditionDraft.value)))
+  conditionDraft.value=null
+}
+</script>
+<template>
+  <div class="flow-inspector">
+    <details v-if="!preview&&inputPorts(node,catalog,graph).length" :key="node.id" class="flow-inputs"><summary>输入连线</summary>
+    <div v-for="slot in inputPorts(node,catalog,graph)" :key="slot.id" class="flow-param"><label>{{slot.label}} <code>{{slot.binding}}</code></label>
+      <el-select :model-value="upstream(slot.id)[0]" clearable :aria-label="slot.label"
+        @update:model-value="v=>emit('inputs',Array.isArray(v)?v:v?[v]:[],slot.id)">
+        <el-option v-for="choice in candidates.filter(c=>!slot.types||slot.types.includes(c.type))" :key="choice.key" :value="choice.key" :label="choice.label"/>
+      </el-select>
+    </div>
+    </details>
+    <div v-if="node.op==='combine_rules'" class="rule-input-controls">
+      <el-button size="small" :disabled="node.rule_inputs>=160" @click="emit('rule-inputs',(node.rule_inputs||1)+1)">添加规则输入</el-button>
+      <el-button size="small" :disabled="!(node.rule_inputs>1)||upstream('group_'+node.rule_inputs).length>0" @click="emit('rule-inputs',node.rule_inputs-1)">移除末项</el-button>
+    </div>
+    <p v-if="pairedSelector" class="muted">沿用上游目标和候选字段，仅在训练集拟合，对评估集复用筛选结果。</p>
+    <section v-if="spec.custom" class="custom-function">
+      <el-form-item v-if="node.op==='custom_source'" label="输入快照">
+        <el-select :model-value="params.dataset_id" filterable aria-label="自定义取数输入快照" @change="bindCustomSnapshot">
+          <el-option v-for="d in datasets" :key="d.id" :label="d.name+' · v'+(d.revision||1)" :value="d.id"/>
+        </el-select></el-form-item>
+      <h4>函数与接线</h4><p>{{spec.wiring}}</p>
+      <dl>
+        <dt>输入</dt><dd v-if="node.op==='custom_tuning'">无需输入</dd><dd v-else-if="!spec.input_ports.length"><code>frame</code> · pandas.DataFrame（当前数据集快照）</dd>
+        <dd v-for="p in spec.input_ports" :key="p.id"><code>{{p.binding}}</code> · {{[...new Set(p.types.map(t=>pythonTypes[t]))].join(' 或 ')}}</dd>
+        <dt>返回值</dt><dd v-for="p in spec.output_ports" :key="p.id"><template v-if="p.binding!=='返回值'"><code>{{p.binding}}</code> · </template>{{pythonTypes[p.type]}}</dd>
+      </dl>
+      <div v-if="schema.output_columns" class="flow-param"><label>输出字段（留空沿用输入字段）</label>
+        <el-select :model-value="params.output_columns" multiple filterable allow-create default-first-option aria-label="自定义输出字段"
+          placeholder="字段有变化时，填入全部输出字段" @update:model-value="v=>change('output_columns',v)">
+          <el-option v-for="col in columns" :key="col.name" :value="col.name" :label="col.name"/>
+        </el-select></div>
+    </section>
+    <FlowLabelDefinition :columns="columns" v-if="node.op==='label_definition'" :model-value="params" @update:model-value="v=>emit('update',v)"/>
+    <p v-if="(spec.selector_options||['train_model','train_regression','calibrate_model'].includes(spec.family))&&primaryLabel" class="muted">上游主标签 · {{primaryLabel}}</p>
+    <FlowLabelDefinition v-if="node.op==='define_labels'" :columns="columns" :model-value="params"
+      @update:model-value="v=>emit('update',{...v,label_mode:v.label_mode==='dict'?'target':v.label_mode})"/>
+    <p v-if="node.op==='field_set'" class="muted">标签及来源字段自动排除出训练集。报告字段随样本保留，可用于按时间、分组或金额分析。</p>
+    <div v-if="node.op==='merge_frames'" class="flow-param">
+      <label>关联键配置</label>
+      <el-radio-group :model-value="joinMode" size="small" aria-label="关联键配置" @change="setJoinMode">
+        <el-radio-button value="shared">同名键</el-radio-button><el-radio-button value="separate">左右分别选键</el-radio-button>
+      </el-radio-group>
+    </div>
+    <template v-for="(field,key) in schema" :key="key"><div v-if="!spec.custom&&show(key)" class="flow-param"><label :title="field.description">{{field.title}} <code>{{key}}</code></label>
+      <template v-if="(key==='options' && spec.class_options) || (key==='params' && modelInfo)">
+        <label v-for="setting in commonFields" :key="setting.key" class="constructor-setting" :title="setting.description">
+          <span>{{setting.label}}</span>
+          <el-select v-if="setting.choices" :model-value="settingValue(key,setting)" :aria-label="setting.label" @change="v=>changeSetting(key,setting,v)">
+            <el-option v-for="choice in setting.choices" :key="choice.value" :label="choice.label" :value="choice.value"/>
+          </el-select>
+          <el-switch v-else-if="typeof setting.default==='boolean'" :model-value="settingValue(key,setting)" :aria-label="setting.label" @change="v=>changeSetting(key,setting,v)"/>
+          <el-input-number v-else-if="typeof setting.default==='number'" :model-value="settingValue(key,setting)"
+            :step="Number.isInteger(setting.default)?1:.01" controls-position="right" :aria-label="setting.label" @change="v=>changeSetting(key,setting,v??null)"/>
+          <el-input v-else :model-value="settingValue(key,setting)" :aria-label="setting.label"
+            @change="v=>changeSetting(key,setting,v)"/>
+        </label>
+      </template>
+      <FlowSearchSpace v-if="key==='search_space'" :model-value="params[key]" :targets="searchTargets" @update:model-value="v=>change(key,v)"/>
+      <el-select v-else-if="spec.search_choices&&['metric','sampler'].includes(key)" filterable :model-value="params[key]" :aria-label="field.title" @change="v=>change(key,v)">
+        <el-option-group v-for="(items,group) in spec.search_choices[key==='metric'?'metrics':'samplers']" :key="group" :label="group">
+          <el-option v-for="item in items" :key="item.value" :value="item.value" :label="item.label"/>
+        </el-option-group>
+      </el-select>
+      <template v-else-if="key==='cv'">
+        <el-radio-group size="small" aria-label="验证方式" :model-value="params.cv===null?'holdout':'folds'" @change="v=>change('cv',v==='holdout'?null:3)">
+          <el-radio-button value="holdout">单次留出</el-radio-button><el-radio-button value="folds">多折交叉验证</el-radio-button>
+        </el-radio-group>
+        <el-input-number v-if="params.cv!==null" :min="2" :model-value="params.cv??3" aria-label="交叉验证折数" @change="v=>change('cv',v??3)"/>
+      </template>
+      <template v-else-if="key==='sampler_kwargs'||key==='metric_params'">
+        <small v-if="key==='metric_params'" class="muted metric-signature">{{spec.search_choices.metric_parameters[params.metric]}}</small>
+        <FlowObjectEditor :model-value="params[key]" :label="field.title" @update:model-value="v=>change(key,v)"/>
+      </template>
+      <template v-else-if="key==='metric_code'">
+        <CodeEditor language="python" :model-value="params[key]??field.default" :label="field.title" @update:model-value="v=>change(key,v)"/>
+        <small class="muted">y_pred 为分类正类概率或回归预测值。函数在本机任务中执行，须返回单个有限数值。</small>
+      </template>
+      <OptionalParameters v-else-if="key==='fit_params'||key==='pretrain_params'" row-editor context="estimator" :title="field.title"
+        :specs="[]" :values="{}" :extensions="{method:{label:field.title,params:key==='fit_params'?fitSpecs:spec.pretrain_options}}"
+        :overrides="{method:params[key]||{}}" @apply="(_,extra)=>change(key,extra.method||{})"/>
+      <template v-else-if="key==='parts'"><div v-for="(part,i) in params.parts" :key="part.id" class="partition-row">
+        <el-input :model-value="part.name" :aria-label="'分区名称 '+(i+1)" @update:model-value="v=>partChange(i,'name',v)"/>
+        <el-button v-if="splitMethod==='condition'&&i<params.parts.length-1" link @click="editCondition(part)">设置条件</el-button>
+        <small v-else-if="splitMethod==='condition'">其余样本</small>
+        <label v-else-if="splitMethod!=='oot'&&!(splitMethod==='time'&&params.time_mode==='cutoff')"><el-input-number :model-value="Number((part.ratio*100).toFixed(6))" :controls="false" :aria-label="part.name+'比例'" :min="0" :max="100" @update:model-value="v=>partChange(i,'ratio',(v||0)/100)"/>%</label>
+        <el-button link :disabled="params.parts.length<=2" :aria-label="'移除分区 '+part.name" @click="removePart(i)">×</el-button></div>
+        <el-button v-if="params.parts.length<10&&splitMethod!=='oot'" size="small" @click="addPart">添加分区</el-button>
+      </template>
+      <template v-else-if="key==='cutoffs'"><el-input v-for="(part,i) in params.parts.slice(1)" :key="part.id" :model-value="params.cutoffs[i]||''" :placeholder="part.name+'起始日期 YYYY-MM-DD'" @update:model-value="v=>setBoundary(i,v)"/></template>
+      <FieldSelect allow-manual v-else-if="['on','left_on','right_on'].includes(key)" :model-value="params[key]" :fields="joinFields[key]" multiple :label="field.title" placeholder="按关联顺序选择字段" @update:model-value="v=>change(key,v)"/>
+      <template v-else-if="node.op==='field_set'&&['fields','report_fields','date','group','amount'].includes(key)">
+        <el-select v-if="!columns.length" :model-value="key==='group'?[params.group||[]].flat():params[key]" filterable allow-create default-first-option clearable
+          :multiple="['fields','report_fields','group'].includes(key)" placeholder="输入字段名，按回车确认" :aria-label="field.title" @change="v=>change(key,v)"/>
+        <FieldSelect v-else :model-value="params[key]" :fields="columns" :multiple="['fields','report_fields','group'].includes(key)"
+          clearable :label="field.title" @update:model-value="v=>change(key,v||'')"/>
+        <template v-if="['date','group','amount'].includes(key)">
+          <el-checkbox v-for="name in [params[key]||[]].flat()" :key="name" :model-value="params.train_roles?.includes(name)||false"
+            :disabled="params.report_fields?.includes(name)||columns.some(c=>c.name===name&&(c.labelField||c.labelSource))"
+            @change="v=>change('train_roles',v?[...new Set([...(params.train_roles||[]),name])]:(params.train_roles||[]).filter(c=>c!==name))">
+            {{name}} 参与模型训练
+          </el-checkbox>
+        </template>
+      </template>
+      <template v-else-if="key==='suffixes'"><el-input v-for="(side,i) in ['左表后缀','右表后缀']" :key="side" :aria-label="side" :model-value="suffixes[i]" @update:model-value="v=>change(key,suffixes.map((s,j)=>i===j?v:s))"/></template>
+      <FieldSelect allow-manual v-else-if="key==='features'" :model-value="params[key]" :fields="columns.filter(c=>c.name!==params.target&&!c.labelField&&!c.labelSource&&!c.reportOnly)" multiple :limit="spec.selector_options?columns.length:200" :label="field.title" @update:model-value="v=>change(key,v)"/>
+      <FieldSelect allow-manual v-else-if="['time_col','group_col','stratify'].includes(key)" :model-value="params[key]" :fields="columns" :label="field.title" :clearable="key==='stratify'||!!spec.selector_options" @update:model-value="v=>change(key,v||'')"/>
+      <FlowSelectorOptions v-else-if="key==='options'&&spec.selector_options" :method="node.op" :options="params.options" :catalog="catalog" @change="v=>change(key,v)"/>
+      <OptionalParameters v-else-if="key==='options'&&spec.class_options" row-editor context="estimator" :title="spec.label+'参数'"
+        :specs="[]" :values="{}" :extensions="{algorithm:{label:spec.class_name,params:spec.class_options}}"
+        :overrides="{algorithm:params.options}" @apply="(_,extra)=>change(key,extra.algorithm||{})"/>
+      <el-select v-else-if="key==='model'" :model-value="params[key]" filterable :aria-label="field.title" @update:model-value="v=>change(key,v)">
+        <el-option v-for="[id,m] in Object.entries(models||{}).filter(([id])=>!field.enum||field.enum.includes(id))" :key="id" :value="id" :disabled="!m.available" :label="m.name"/>
+      </el-select>
+      <el-select v-else-if="field.type==='array'&&field.items?.enum" multiple :model-value="params[key]??field.default" :aria-label="field.title" @change="v=>change(key,v)">
+        <el-option v-for="v in field.items.enum" :key="v" :value="v" :label="v"/>
+      </el-select>
+      <el-select v-else-if="field.enum" :model-value="params[key]" :aria-label="field.title" @update:model-value="v=>change(key,v)">
+        <el-option v-for="v in field.enum" :key="v" :value="v" :label="key==='metric_direction'?({maximize:'最大化',minimize:'最小化'})[v]:(key==='how'?joinLabels[v]:optionLabels[v])||v"/>
+      </el-select>
+      <el-input-number v-else-if="['integer','number'].includes(field.type)" :model-value="params[key]" :min="field.minimum" :max="field.maximum"
+        :step="field.type==='integer'?1:0.01" :step-strictly="field.type==='integer'" :aria-label="field.title" controls-position="right" @update:model-value="v=>change(key,v??field.default)"/>
+      <el-switch v-else-if="field.type==='boolean'" :model-value="params[key]" :aria-label="field.title" @change="v=>change(key,v)"/>
+      <template v-else-if="key==='params'">
+        <OptionalParameters v-if="modelInfo" :key="params.model" row-editor context="estimator" :title="modelInfo.name+'参数'" :specs="modelSpecs" :values="modelValues"
+          :extensions="{model:{label:'模型构造参数',params:modelInfo.extra_params}}" :overrides="modelExtras" @apply="applyModel"/>
+        <details><summary>参数 JSON</summary><CodeEditor :model-value="json" :label="field.title" @update:model-value="changeJson"/></details>
+      </template>
+      <CodeEditor v-else-if="key==='expression'" :model-value="params[key]" language="expression" :expression-context="{fields:columns}"
+        :label="field.title" :rows="3" @update:model-value="v=>change(key,v)"/>
+      <el-input v-else :model-value="params[key]" :aria-label="field.title" :placeholder="key==='cutoff'?'YYYY-MM-DD':''" @update:model-value="v=>change(key,v)"/>
+    </div></template>
+    <p class="muted">{{node.title?spec.label:spec.group}}<template v-if="spec.class_name"> · {{spec.class_name}}</template> · 输出{{outputCaption}}</p>
+    <FlowOperatorGuide :node="node" :catalog="catalog" :graph="graph"/>
+    <FlowImplementation v-if="!spec.custom" :source="spec.implementation" :model-info="modelInfo"/>
+    <section v-else class="custom-function">
+      <p>保留入口签名 <code>{{spec.signature}}</code>，修改函数体。运行流程时，Python 在本机任务进程中以当前用户权限执行。</p>
+      <CodeEditor :model-value="params.code" language="python" label="自定义 Python 函数" :rows="9" :python-context="{fields:columns}" @update:model-value="v=>change('code',v)"/>
+      <el-button v-if="!preview" @click="emit('save-custom')">保存为可复用算子</el-button>
+    </section>
+    <el-dialog :model-value="!!conditionDraft" title="分区条件" width="min(680px,95vw)" append-to-body @close="conditionDraft=null">
+      <SplitCondition allow-manual v-if="conditionDraft" :node="conditionDraft" :columns="columns"/>
+      <template #footer><el-button @click="conditionDraft=null">取消</el-button><el-button type="primary" @click="applyCondition">应用条件</el-button></template>
+      <WindowResizeHandle/>
+    </el-dialog>
+  </div>
+</template>
+<style scoped>
+.metric-signature{overflow-wrap:anywhere}
+.custom-function{margin:12px 0}.custom-function h4{margin:0}
+.custom-function dl{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:4px 12px;margin:10px 0}
+.custom-function dt{grid-column:1;color:var(--muted)}.custom-function dd{grid-column:2;margin:0;overflow-wrap:anywhere}
+.custom-function code{font-family:var(--code-font);font-variation-settings:normal}.custom-function .code-editor{margin-bottom:10px}
+.rule-input-controls{margin-bottom:12px}.flow-param>label code{margin-left:4px;color:var(--text);overflow-wrap:anywhere}
+.partition-row{display:grid;grid-template-columns:minmax(0,1fr) auto 18px;gap:4px;align-items:center}.partition-row label{display:flex;align-items:center;font-size:12px;gap:2px}.partition-row .el-input-number{width:52px}
+.flow-inspector{font-size:var(--font-body);line-height:1.55}.flow-inspector p{margin:6px 0 14px}.flow-param{display:grid;gap:5px;margin-bottom:12px;min-width:0}.flow-param>label,.flow-inspector summary{font-size:var(--font-caption);color:var(--muted)}
+.flow-inputs{margin-bottom:12px}.flow-inputs[open]>summary{margin-bottom:8px}.flow-inspector details{border-top:1px solid var(--line-soft);padding-top:10px}.flow-inspector summary{cursor:pointer}.flow-inspector pre{font:12px/1.55 Consolas,monospace;padding:8px}
+.constructor-setting{display:grid;grid-template-columns:minmax(6em,1fr) minmax(0,1.3fr);align-items:center;gap:8px}
+.constructor-setting .el-input-number{width:100%}
+</style>

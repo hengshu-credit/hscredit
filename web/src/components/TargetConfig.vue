@@ -21,8 +21,9 @@ function apply(){if(!editor.error){copyTargetDraft(props.config.draft,editor.dra
 <template>
   <div class="config-summary"><div><strong>目标变量</strong><small>{{config.purpose==='explore'?'可选':'必选'}}</small><span :class="{'config-invalid':config.error}">{{summary}}</span></div>
     <el-button plain :icon="Setting" @click="edit">配置目标变量</el-button></div>
-  <el-dialog v-model="opened" title="配置目标变量" width="min(740px, 95vw)" append-to-body destroy-on-close :close-on-click-modal="false">
+  <el-dialog class="workspace-dialog" v-model="opened" title="配置目标变量" width="min(740px, 95vw)" append-to-body destroy-on-close :close-on-click-modal="false">
     <div class="parameter-body"><TargetFields :config="editor" :dataset="dataset" :training="training"/></div>
     <template #footer><el-button @click="opened=false">取消</el-button><el-button type="primary" :disabled="!!editor.error" @click="apply">应用配置</el-button></template>
+    <WindowResizeHandle/>
   </el-dialog>
 </template>

@@ -10,6 +10,7 @@ recursive-include hscredit *.py *.xlsx *.csv *.ttf py.typed
 recursive-include hscredit/resources/datasets *.parquet *.md *.svg
 recursive-include hscredit/resources/platform *.html *.js *.css *.json *.txt *.svg *.woff2 *.ttf
 include hscredit/resources/platform/favicon.ico
+include hscredit/resources/platform/assets/flow_canvas_operators-*.ipynb
 include docs/_static/hengshucredit_logo.svg
 include docs/assets/readme/wechat.svg
 include docs/assets/readme/wechat-official-account.svg

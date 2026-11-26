@@ -126,5 +126,8 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>{request++;cl
 
 </template>
 <style scoped>
-.rule-row{display:flex;gap:8px;align-items:center;margin:10px 0;padding:10px;border:1px solid var(--border);background:var(--surface)}.rule-row .el-input{min-width:120px}.rule-row .el-input{flex:1}.rule-row .code-editor{flex:2;min-width:160px}.form-grid label{display:grid;gap:8px}.workflow-results{margin-top:16px}@media(max-width:900px){.rule-row{flex-wrap:wrap}.rule-row .el-input,.rule-row .code-editor{flex-basis:100%}}
+.rule-row{display:grid;grid-template-columns:auto minmax(120px,18%) minmax(0,1fr) repeat(3,auto);gap:8px;align-items:start;margin:10px 0;padding:10px;border:1px solid var(--border);background:var(--surface)}
+.rule-row>span{line-height:var(--control-height);color:var(--muted)}.rule-row>.el-button{margin:0}
+.form-grid label{display:grid;gap:8px}.workflow-results{margin-top:16px}
+@media(max-width:900px){.rule-row{grid-template-columns:auto auto auto minmax(0,1fr)}.rule-row .el-input{grid-column:2/-1}.rule-row .code-editor{grid-column:1/-1}}
 </style>

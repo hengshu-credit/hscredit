@@ -4,7 +4,7 @@ import {api} from '../api'
 import {profileChart, profileValue} from '../column-profile'
 import Chart from './Chart.vue'
 
-const props = defineProps({datasetId: String, revision: Number, column: String, visible: Boolean, themeKey: String})
+const props = defineProps({datasetId: String, revision: Number, column: String, visible: Boolean, themeKey: String, summaryOnly:Boolean})
 const emit = defineEmits(['resize'])
 const profile = ref(null), loading = ref(false), error = ref('')
 const option = computed(() => profile.value && profileChart(profile.value))
@@ -45,6 +45,7 @@ onBeforeUnmount(() => controller?.abort())
   <div v-if="loading" class="profile-loading" role="status" aria-busy="true"><p class="muted">正在计算完整列的摘要与分布…</p><el-skeleton :rows="5" animated/></div>
   <div v-else-if="error" role="alert"><p>{{error}}</p><el-button size="small" @click="load">重新加载</el-button></div>
   <template v-else-if="profile">
+    <template v-if="!summaryOnly">
     <p class="profile-scope">全量 {{profile.rows.toLocaleString()}} 行 · 版本 {{revision}} · 不受预览分页和搜索影响</p>
     <div class="profile-cards"><div v-for="name in ['缺失数','缺失率','唯一值数']" :key="name"><span>{{name}}</span><strong>{{profileValue(name,profile.summary[name])}}</strong></div></div>
     <h3>{{{numeric:'数值分布',category:'类别频数',date:'时间分布',boolean:'布尔占比'}[profile.kind]}}</h3>
@@ -52,6 +53,7 @@ onBeforeUnmount(() => controller?.abort())
     <el-empty v-else-if="!profile.distribution.some(p=>p.count>0)" description="暂无可绘制的有效值" :image-size="45"/>
     <p class="profile-note">{{profile.note}}<span v-if="profile.invalid"> 已排除 {{profile.invalid.toLocaleString()}} 个无效值。</span></p>
     <h3>字段概况 <small>summary · 无标签</small></h3>
+    </template>
     <dl class="profile-summary" aria-label="完整字段摘要"><div v-for="[name,value] in summary" :key="name"><dt>{{name}}</dt><dd :title="profileValue(name,value)">{{profileValue(name,value)}}</dd></div></dl>
   </template>
 </template>

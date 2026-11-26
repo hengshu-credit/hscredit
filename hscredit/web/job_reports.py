@@ -86,8 +86,18 @@ def _report_value(value):
     return ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value
 
 
-def _write_result_table(writer, ws, rows):
+def _summary_headers(result):
+    groups = result.get("exploration", {}).get("summary_columns", [])
+    return {child["key"]: (_report_value(group["label"]), _report_value(child["label"])) for group in groups for child in group.get("children", [])}
+
+
+def _write_result_table(writer, ws, rows, headers=None):
     frame = pd.DataFrame([{key: _report_value(value) for key, value in row.items()} for row in rows], dtype=object)
+    if headers and headers.keys() == set(frame.columns):
+        frame = frame.loc[:, list(headers)]
+        frame.columns = pd.MultiIndex.from_tuples(list(headers.values()))
+    else:
+        frame.columns = [_report_value(key) for key in frame.columns]
     left_cols, right_cols = [], []
     for position, (_, column) in enumerate(frame.items()):
         kind = pd.api.types.infer_dtype(column, skipna=True)
@@ -95,14 +105,13 @@ def _write_result_table(writer, ws, rows):
             right_cols.append(position)
         else:
             left_cols.append(position)
-    frame.columns = [_report_value(key) for key in frame.columns]
     dataframe2excel(frame, writer, sheet_name=ws, start_row=1, start_col=1, index=False, decimal=None, left_cols=left_cols, right_cols=right_cols, auto_width=True)
     # 任务结果中的公式样文本和 Excel 错误码均是原始字段值。
     for row in ws.iter_rows():
         for cell in row:
             if cell.data_type in {"f", "e"}:
                 cell.data_type = "s"
-    ws.freeze_panes = "A2"
+    ws.freeze_panes = f"A{frame.columns.nlevels + 1}"
 
 
 def write_result_workbook(directory, result, filename="report.xlsx"):
@@ -111,7 +120,8 @@ def write_result_workbook(directory, result, filename="report.xlsx"):
     with ExcelWriter().set_filename(str(destination)) as writer:
         for title, rows in result_tables(result):
             if rows:
-                _write_result_table(writer, _report_sheet(writer, title), rows)
+                headers = _summary_headers(result) if title == "字段概况" else None
+                _write_result_table(writer, _report_sheet(writer, title), rows, headers)
         for picture in result.get("images", []):
             ws = _report_sheet(writer, picture["title"])
             writer.insert_value2sheet(ws, "A1", _report_value(picture["title"]), style="header", auto_width=True)
@@ -120,6 +130,32 @@ def write_result_workbook(directory, result, filename="report.xlsx"):
         if not any(ws is not writer.style_sheet for ws in writer.workbook.worksheets):
             writer.insert_value2sheet(_report_sheet(writer, "分析结果"), "A1", "本次任务没有表格数据", auto_width=True)
     return destination
+
+
+@lru_cache(maxsize=64)
+def _flat_summary_keys(path, modified, size):
+    """只读取旧工作簿的首行，已分组的报告直接沿用原文件。"""
+    with closing(load_workbook(path, read_only=True)) as book:
+        if "字段概况" in book:
+            keys = next(book["字段概况"].values, ())
+            if any(isinstance(key, str) and " / " in key for key in keys):
+                return keys
+    return ()
+
+
+def exploration_report_path(path):
+    """历史探索报告按已保存的分组生成副本，供预览和下载共同使用。"""
+    derived = path.with_name("grouped-explore-report.xlsx")
+    if derived.is_file():
+        return derived
+    stat = path.stat()
+    keys = _flat_summary_keys(path, stat.st_mtime_ns, stat.st_size)
+    saved = path.with_name("result.json")
+    if keys and saved.is_file():
+        result = json.loads(saved.read_text(encoding="utf-8"))
+        if _summary_headers(result).keys() == set(keys) and result.get("tables", {}).get("字段概况"):
+            return write_result_workbook(path.parent, result, derived.name)
+    return path
 
 
 def sheet_images(book, ws):

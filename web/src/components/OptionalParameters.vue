@@ -2,6 +2,7 @@
 import {computed,ref,watch} from 'vue'
 import {Search,Setting} from '@element-plus/icons-vue'
 import FieldSelect from './FieldSelect.vue'
+import CrossValidationSetting from './CrossValidationSetting.vue'
 import CodeEditor from './CodeEditor.vue'
 import {availableParameters,parameterRows,parameterText,parseParameterValue,parseRows,parameterDocument,readParameterDocument} from '../parameter-overrides'
 import {orderParameters,parameterGroup} from '../workflow-parameters'
@@ -192,6 +193,7 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
             <el-button v-if="overridesById.has(s.id)" link :aria-label="'删除 '+s.key+' 覆盖值'" @click="setOverride(s.scope,s.key,'')">删除</el-button>
           </div>
           <span v-else-if="s.when&&!s.when(draft)" class="muted">{{display(draft[s.key])}} · 未启用</span>
+          <CrossValidationSetting v-else-if="s.type==='cv'" v-model="draft[s.key]"/>
           <FieldSelect v-else-if="s.fields" v-model="draft[s.key]" :fields="s.fields" :multiple="s.multi" :limit="s.limit" :label="s.label" clearable/>
           <el-select v-else-if="s.choices" :class="{'scrollable-tags':s.multi}" v-model="draft[s.key]" :aria-label="s.label" :multiple="s.multi" filterable :allow-create="s.custom" default-first-option><el-option v-for="c in s.choices" :key="c.value" :value="c.value" :label="c.label"/></el-select>
           <CodeEditor v-else-if="s.type==='json'" v-model="draft[s.key]" :label="s.label" :schema="s.schema" :rows="4"/>
@@ -207,11 +209,12 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
     <small v-if="visible.some(s=>s.scope&&!s.choices)||adding" class="params-note muted">文本可直接输入，数组和对象使用 JSON。清空覆盖值可恢复默认值。</small>
     </template>
     <template v-else>
-      <CodeEditor v-model="jsonText" :label="title+' JSON'" :rows="15"/>
+      <CodeEditor v-model="jsonText" :label="title+' JSON'" :rows="15" resize="horizontal"/>
       <small class="params-note muted">可直接填写参数名；同名参数用“用途.参数名”区分。删除参数可恢复默认值。</small>
     </template>
     <el-alert v-if="validation" :title="validation" type="error" :closable="false"/>
     <template #footer><div class="parameter-footer"><el-button v-if="mode==='form'" link :disabled="!visible.length" @click="resetVisible">恢复当前列表默认值</el-button><span/><el-button @click="opened=false">取消</el-button><el-button type="primary" :disabled="!!validation||adding" @click="apply">应用配置</el-button></div></template>
+    <WindowResizeHandle/>
   </el-dialog>
 </template>
 
@@ -227,14 +230,14 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
 .params-toolbar>span{color:var(--muted);font-size:12px}.params-toolbar>.el-button{margin-left:auto}
 .custom-parameter{flex-wrap:wrap;margin-bottom:12px}.custom-parameter>.el-select,.custom-parameter>.el-input{flex:1;min-width:125px}
 .custom-parameter small{width:100%;color:var(--el-color-danger)}
-.params-scroll{resize:vertical;overflow:auto;min-height:0;border:1px solid var(--border);border-radius:var(--radius)}
+.params-scroll{height:100%;resize:vertical;scrollbar-gutter:stable;overflow:auto;min-height:min(110px,20dvh);border:1px solid var(--border);border-radius:var(--radius)}
 .params-table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;text-align:left;font-size:13px}
 .params-table th,.params-table td{padding:8px 12px;overflow-wrap:anywhere;border-bottom:1px solid var(--line-soft);vertical-align:middle}
 .params-table tbody tr:last-child>:is(th,td){border-bottom:0}
 .params-table thead th{position:sticky;top:0;z-index:2;background:var(--table-head);color:var(--muted);font-size:12px}
 .params-table thead th:first-child{width:25%}.params-table thead th:nth-child(2){width:39%}
 .params-table tbody th{font-weight:400}.params-table th>strong,.params-table th>code,.params-table th>small,.param-default{display:block}
-.params-table th>code,.params-table small{color:var(--muted);font-size:11px;line-height:1.5}
+.params-table th>code,.params-table small{color:var(--muted);font-size:var(--font-caption);line-height:1.5}
 .param-description{line-height:1.6}.param-default{margin-top:3px}.params-table .el-input-number{width:100%}
 .param-help-preview{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;cursor:help}
 .params-note{margin-top:6px}.params-empty{padding:14px;text-align:center;color:var(--muted)}
@@ -249,9 +252,12 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
 </style>
 
 <style>
-.parameter-dialog.el-dialog{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
+.parameter-dialog.el-dialog{height:min(680px,92dvh)}
 .parameter-dialog>.el-dialog__header{margin-bottom:12px;padding-bottom:10px}
 .parameter-dialog>.el-dialog__body{display:flex;flex-direction:column;min-height:0;overflow:auto}
+.parameter-dialog>.el-dialog__body>:not(.params-scroll,.code-editor){flex:none}
+.parameter-dialog>.el-dialog__body>.code-editor{flex:1;min-height:120px;display:flex;flex-direction:column}
+.parameter-dialog>.el-dialog__body>.code-editor>.code-editor-surface{flex:1;min-height:0}
 .parameter-dialog>.el-dialog__footer{padding-top:10px;margin-top:10px}
 .parameter-help-popper{max-width:min(520px,90vw);white-space:pre-line;line-height:1.55}
 </style>

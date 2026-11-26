@@ -21,3 +21,17 @@ test('交叉图按类型推荐，频数表和热图按所选分组合并同一�
   assert.deepEqual(pairChart(pair,axes,'density','乙').series[0].data,[[0,0,3]])
   assert.deepEqual(pairChart(pair,axes,'stack').series[0].data,[5])
 })
+
+test('历史直方图、累计曲线和分布表使用完整十进制区间，类别名称保留原文',()=>{
+  const dist={kind:'numeric',distribution:[{区间:'9600 ~ 1.015e+04',样本数:5},{区间:'-2.5e-10 ~ 1e-8',样本数:2}]}
+  const labels=['9600 ~ 10150','-0.00000000025 ~ 0.00000001']
+  for(const format of ['bar','cumulative']){
+    const option=fieldChart(dist,format)
+    assert.deepEqual(option.xAxis.data,labels)
+    assert.equal(option.xAxis.axisLabel.overflow,'truncate')
+    const slider=option.dataZoom[1]
+    assert.ok(option.grid.bottom-option.xAxis.axisLabel.margin-20>slider.bottom+slider.height)
+  }
+  assert.deepEqual(distributionRows(dist).map(row=>row.区间),labels)
+  assert.equal(fieldChart({...dist,kind:'category'},'rank').yAxis.data[0],dist.distribution[0].区间)
+})

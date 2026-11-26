@@ -1,7 +1,7 @@
 <script setup>
 import FieldSelect from "./FieldSelect.vue"
 import {conditionOperators,emptyCondition} from '../split-tree'
-const props=defineProps({node:Object,columns:Array,depth:{type:Number,default:0}})
+const props=defineProps({node:Object,columns:Array,allowManual:Boolean,depth:{type:Number,default:0}})
 const emit=defineEmits(['remove'])
 function setField(leaf){leaf.value=leaf.operator==='between'?['','']:['in','not_in'].includes(leaf.operator)?[]:null}
 function setOperator(leaf){setField(leaf)}
@@ -12,9 +12,9 @@ function values(leaf){return (props.columns.find(c=>c.name===leaf.field)?.values
     <div class="split-condition-head"><strong>{{depth?'条件组':'满足以下条件'}}</strong><el-radio-group v-model="node.op" size="small" aria-label="条件关系"><el-radio-button value="AND">全部满足</el-radio-button><el-radio-button value="OR">任一满足</el-radio-button></el-radio-group><el-button v-if="depth" text type="danger" size="small" @click="emit('remove')">删除组</el-button></div>
     <div class="split-condition-stem">
       <template v-for="(child,index) in node.children" :key="index">
-        <SplitCondition v-if="child.type==='group'" :node="child" :columns="columns" :depth="depth+1" @remove="node.children.splice(index,1)"/>
+        <SplitCondition v-if="child.type==='group'" :node="child" :columns="columns" :allow-manual="allowManual" :depth="depth+1" @remove="node.children.splice(index,1)"/>
         <div v-else class="split-condition-leaf">
-          <FieldSelect v-model="child.field" :fields="columns" label="条件字段" @change="setField(child)"/>
+          <FieldSelect :allow-manual="allowManual" v-model="child.field" :fields="columns" label="条件字段" @change="setField(child)"/>
           <el-select v-model="child.operator" aria-label="条件运算符" @change="setOperator(child)"><el-option v-for="(label,op) in conditionOperators" :key="op" :value="op" :label="label"/></el-select>
           <div v-if="child.operator==='between'" class="split-condition-range"><el-input v-model="child.value[0]" placeholder="区间下限" aria-label="区间下限"/><span>至</span><el-input v-model="child.value[1]" placeholder="区间上限" aria-label="区间上限"/></div>
           <el-select v-else-if="['in','not_in'].includes(child.operator)" v-model="child.value" multiple filterable allow-create default-first-option placeholder="选择或输入取值后回车" aria-label="条件集合"><el-option v-for="(value,i) in values(child)" :key="i" :value="value" :label="String(value)"/></el-select>

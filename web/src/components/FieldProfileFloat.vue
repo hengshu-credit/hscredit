@@ -25,6 +25,7 @@ watch(pinned, value => { if (!value) resetPosition() })
       <p v-if="field.derived" class="profile-note">前序步骤结果，保存加工后可查看字段概况。</p>
       <ColumnProfileBody v-else-if="dataset" :dataset-id="dataset.id" :revision="dataset.revision||1" :column="field.name" visible/>
     </div>
+    <WindowResizeHandle @resize-start="pinned=true"/>
   </aside>
 </template>
 <style>

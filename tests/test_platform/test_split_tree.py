@@ -53,7 +53,7 @@ def post(setup, tree, action="preview", revision=1):
 
 
 def test_group_holdout_time_oot_random_train_test_end_to_end(setup, monkeypatch):
-    import hscredit.web.splitting as splitting
+    import hscredit.core.model_selection as splitting
 
     calls = []
     for engine in ("time_train_test_split", "train_test_split"):

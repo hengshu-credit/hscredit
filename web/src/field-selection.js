@@ -10,6 +10,13 @@ export function addFields(selected, candidates, limit) {
   return {names:[...names], overflow}
 }
 
+export function bulkFieldState(fields, selected, atLimit) {
+  const count = fields.reduce((n,field) => n + Number(selected.has(field.name)), 0)
+  const checked = count > 0 && count === fields.length
+  return {checked, partial:count > 0 && !checked, disabled:!fields.length || (atLimit && !count),
+    remove:checked || (atLimit && count > 0)}
+}
+
 export function fieldNameIndex(available) {
   const exact = new Set(available)
   const folded = new Map()

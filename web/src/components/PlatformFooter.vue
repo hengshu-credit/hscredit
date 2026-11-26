@@ -25,5 +25,5 @@ const contacts=[
 .footer-contact{position:relative;white-space:nowrap}
 .footer-contact img{visibility:hidden;position:absolute;z-index:10;bottom:100%;right:0;display:block;width:176px;height:176px;max-width:none;padding:8px;box-sizing:border-box;background:#fff;border:1px solid var(--border);box-shadow:0 4px 18px var(--shadow)}
 .footer-contact:hover img,.footer-contact:focus-visible img{visibility:visible}
-@media(max-width:800px){.page-footer{gap:8px 12px;padding-top:12px;font-size:11px}.footer-copyright{flex-basis:100%}}
+@media(max-width:800px){.page-footer{gap:8px 12px;padding-top:12px;font-size:var(--font-caption)}.footer-copyright{flex-basis:100%}}
 </style>

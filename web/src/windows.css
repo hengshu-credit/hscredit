@@ -1,0 +1,49 @@
+/* 固定可用宽度，避免长短页面切换以及打开遮罩时重复补偿滚动条。 */
+@supports (scrollbar-gutter: stable){
+  html{scrollbar-gutter:stable}
+  body.el-popup-parent--hidden{width:auto!important}
+}
+.el-dialog{
+  display:flex;flex-direction:column;
+  --window-max-height:calc(100dvh - var(--el-dialog-margin-top) - 8px);
+  max-height:var(--window-max-height);max-width:calc(100% - 12px);margin-bottom:8px
+}
+.el-dialog.is-align-center{--window-max-height:calc(100dvh - 12px)}
+.workspace-dialog.el-dialog{height:min(680px,82dvh)}
+.el-dialog>.el-dialog__header,.el-dialog>.el-dialog__footer,
+.el-drawer>.el-drawer__header,.el-drawer>.el-drawer__footer{flex:none}
+.el-dialog>.el-dialog__body{min-height:0;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.el-dialog .parameter-body,.processing-dialog.el-dialog>.el-dialog__body{max-height:none}
+.el-dialog .parameter-body{overflow:visible}
+[data-window-sized]{
+  width:var(--window-width)!important;height:var(--window-height)!important
+}
+.el-drawer[data-window-sized]{max-width:100%;max-height:100dvh;transition-property:transform}
+.el-message-box[data-window-sized]{
+  display:inline-flex;flex-direction:column;max-width:calc(100% - 12px);max-height:calc(100dvh - 12px)
+}
+.el-message-box[data-window-sized]>.el-message-box__content{min-height:0;flex:1;overflow:auto}
+.el-image-viewer__wrapper[data-window-sized]{margin:auto;max-width:100%;max-height:100%;background:var(--surface);box-shadow:0 8px 32px var(--shadow)}
+.el-image-viewer__wrapper[data-window-sized]::before{content:'';position:fixed;inset:0;z-index:-1;background:var(--mask)}
+.el-image-viewer__wrapper[data-window-sized]>.el-image-viewer__canvas{overflow:hidden}
+:is(.window-resize-handle,.chart-resize-handle,.editor-resize-handle){
+  position:absolute;inset:auto 0 0 auto;z-index:5;width:18px;height:18px;padding:0;
+  border:0;background:transparent;color:var(--muted);cursor:nwse-resize;touch-action:none;user-select:none
+}
+:is(.window-resize-handle,.chart-resize-handle,.editor-resize-handle)::after{
+  content:'';position:absolute;inset:5px 2px 2px 5px;
+  background:repeating-linear-gradient(135deg,transparent 0 2px,currentColor 2px 3px,transparent 3px 5px);
+  clip-path:polygon(100% 0,100% 100%,0 100%)
+}
+:is(.window-resize-handle,.chart-resize-handle,.editor-resize-handle):is(:hover,:focus-visible){color:var(--accent-text);background:var(--accent-soft)}
+.el-drawer.rtl>.window-resize-handle,.el-popover[data-popper-placement$="-end"]:not(.profile-moved)>.window-resize-handle,
+.picker-float.on-left:not(.is-moved)>.window-resize-handle{right:auto;left:0;scale:-1 1;cursor:nesw-resize}
+.el-popover[data-popper-placement^="top"]:not(.profile-moved)>.window-resize-handle{top:0;bottom:auto;transform:scaleY(-1);cursor:nesw-resize}
+.el-popover[data-popper-placement="top-end"]>.window-resize-handle{cursor:nwse-resize}
+.el-popover.el-popper{display:flex;flex-direction:column;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}
+.el-popover>.popover-scroll,.el-popover>.column-profile{min-height:0;overflow:auto;overscroll-behavior:contain}
+.picker-float[data-window-sized]{max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}
+@media(max-width:640px){
+  .picker-float:not(.is-moved)>.window-resize-handle{right:auto;left:0;scale:-1 1;cursor:nesw-resize}
+  .picker-float:not(.above-row,.is-moved)>.window-resize-handle{top:0;bottom:auto;transform:scaleY(-1);cursor:nwse-resize}
+}

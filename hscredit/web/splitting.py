@@ -1,14 +1,11 @@
 """数据管理的多份划分配置、公共切分器适配与结果预览。"""
 
-import math
 from typing import List, Literal, Optional
 
-import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
-from sklearn.model_selection import train_test_split
 
-from hscredit.core.model_selection import group_train_test_split, oot_split, time_train_test_split
+from hscredit.core.model_selection import partition_frame
 
 from .storage import records
 
@@ -39,75 +36,16 @@ class SplitRequest(BaseModel):
     oot_end: Optional[str] = None
 
 
-def _counts(total, ratios):
-    """最大余数法分配整数份额，避免逐次浮点取整放大偏差。"""
-    exact = np.asarray(ratios) * total
-    counts = np.floor(exact).astype(int)
-    order = np.argsort(-(exact - counts), kind="stable")
-    counts[order[: total - int(counts.sum())]] += 1
-    if (counts < 1).any():
-        raise ValueError("样本数或分组数不足，请减少数据集份数或调整比例、间隔")
-    return counts
-
-
 def split_frame(data, request):
-    """对全量数据调用既有切分器，保留全部字段和行内容。"""
-    names = [part.name.strip() for part in request.parts]
-    if any(not name for name in names) or len(set(names)) != len(names):
-        raise ValueError("每个结果数据集名称必须非空且互不重复")
-    method = request.method
-    field = request.time_col if method in {"time", "oot"} else request.group_col if method == "group" else request.stratify
-    if method != "random" and not field:
-        raise ValueError("请选择划分所需的时间或分组字段")
-    if field:
-        if field not in data:
-            raise ValueError(f"划分字段不存在：{field}")
-        if data[field].isna().any():
-            raise ValueError(f"划分字段「{field}」包含缺失值，请先通过字段加工处理")
-    # 平台保留原始日期字段，仅用切分器转换后的时间确定行归属。
-    if method in {"time", "oot"} and pd.api.types.is_numeric_dtype(data[field]):
-        raise ValueError("时间划分需要日期或日期文本字段，不能直接使用数值字段")
-    if request.stratify and method != "random":
-        raise ValueError("分层字段仅适用于随机划分")
-    parts = []
-    try:
-        if method == "oot":
-            if len(names) != 2 or not request.oot_start:
-                raise ValueError("时间外划分需要两个结果数据集及时间外起始时间")
-            parts = list(oot_split(data, field, request.oot_start, oot_end=request.oot_end, gap=request.gap))
-        else:
-            cutoffs = None
-            if method == "time" and request.time_mode == "cutoff":
-                if len(request.cutoffs) != len(names) - 1:
-                    raise ValueError("时间边界数量必须比结果数据集数量少一个")
-                cutoffs = [pd.Timestamp(value) for value in request.cutoffs]
-                if any(pd.isna(value) for value in cutoffs) or any(a >= b for a, b in zip(cutoffs, cutoffs[1:])):
-                    raise ValueError("时间边界必须为有效时间，并按从早到晚的顺序填写")
-            else:
-                ratios = [part.ratio for part in request.parts]
-                if any(value is None or not math.isfinite(value) for value in ratios) or not math.isclose(sum(ratios), 1, rel_tol=0, abs_tol=1e-8):
-                    raise ValueError("每份比例必须大于 0，且合计为 100%")
-                total = data[field].nunique() if method == "group" else len(data) - (request.gap * (len(names) - 1) if method == "time" else 0)
-                if total < len(names):
-                    raise ValueError("样本数或分组数不足，请减少份数或时间间隔")
-                counts = _counts(total, ratios)
-            remaining = data
-            # 从最后一份向前拆分，时间划分天然保持从早到晚的结果顺序。
-            for index in range(len(names) - 1, 0, -1):
-                if method == "time":
-                    kwargs = {"cutoff": cutoffs[index - 1]} if cutoffs is not None else {"test_size": int(counts[index])}
-                    remaining, part = time_train_test_split(remaining, field, gap=request.gap, **kwargs)
-                elif method == "group":
-                    remaining, part = group_train_test_split(remaining, groups=remaining[field], test_size=int(counts[index]), random_state=request.random_state)
-                else:
-                    remaining, part = train_test_split(remaining, test_size=int(counts[index]), random_state=request.random_state, stratify=remaining[field] if field else None)
-                parts.insert(0, part)
-            parts.insert(0, remaining)
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise ValueError(f"无法按当前配置划分，请检查比例、时间边界、分层类别样本数或分组数：{exc}") from exc
-    if any(part.empty for part in parts):
-        raise ValueError("划分后存在空数据集，请调整配置")
-    return list(zip(names, parts))
+    """将已校验的页面配置传给 hscredit 原生多分区切分器。
+
+    :param data: 保留原始索引的数据表。
+    :param request: 包含分区显示名、比例和切分条件的 SplitRequest。
+    :return: 按配置顺序排列的 (分区名称, 数据表) 列表。
+    :example: parts = split_frame(data, request)
+    """
+    options = request.dict(exclude={"expected_revision", "parts"})
+    return partition_frame(data, [part.name for part in request.parts], ratios=[part.ratio for part in request.parts], **options)
 
 
 def split_preview(data, parts, request):

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {addFields,fieldNameIndex,fieldTerms,matchFieldNames,resolveFieldTerms,suggestedFieldNames} from '../src/field-selection.js'
+import {addFields,bulkFieldState,fieldNameIndex,fieldTerms,matchFieldNames,resolveFieldTerms,suggestedFieldNames} from '../src/field-selection.js'
 
 test('手工清单按输入次序匹配并去重，保留原字段名，歧义和未匹配项单独返回',()=>{
   const index=fieldNameIndex(['MOB1','MOB3','评分','Tag','TAG','有 空格','a,b'])
@@ -41,4 +41,14 @@ test('候选勾选只作用于对应输入项，保持清单顺序、去重及�
   assert.deepEqual(resolveFieldTerms(list,index,choices).matched,['BASE_X2','BASE_X1','a,b','有 空格','MOB6'])
   choices.set('BASE',[])
   assert.deepEqual(resolveFieldTerms(list,index,choices).matched,['a,b','有 空格','BASE_X1','MOB6'])
+})
+
+test('页选框按当前范围显示半选，达到上限时可移除范围内的字段',()=>{
+  const fields=['甲','乙'].map(name=>({name}))
+  const selected=new Set(['甲','范围外'])
+  assert.deepEqual(bulkFieldState(fields,selected,false),{checked:false,partial:true,disabled:false,remove:false})
+  assert.deepEqual(bulkFieldState(fields,selected,true),{checked:false,partial:true,disabled:false,remove:true})
+  assert.equal(bulkFieldState(fields.slice(1),selected,true).disabled,true)
+  assert.equal(bulkFieldState(fields.slice(0,1),selected,false).checked,true)
+  assert.equal(bulkFieldState([],selected,false).disabled,true)
 })

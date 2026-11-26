@@ -14,5 +14,5 @@ const options=computed(()=>({value:'id',label:'name',children:'children',disable
 </template>
 <style scoped>
 .sample-option{display:flex;align-items:baseline;justify-content:space-between;gap:12px;min-width:0;flex:1;padding-right:8px}
-.sample-option small{color:var(--muted);font-size:11px;white-space:nowrap}
+.sample-option small{color:var(--muted);font-size:var(--font-caption);white-space:nowrap}
 </style>

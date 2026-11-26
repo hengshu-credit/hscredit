@@ -1,6 +1,6 @@
 <script setup>
 import {computed,ref,watch} from 'vue'
-import {ElMessageBox} from 'element-plus'
+import {windowMessageBox} from '../window-message-box'
 import {datasetNode,leafNames} from '../split-tree'
 import {editorMethods,sampleRows,renameSample,makeSampleSplit,appendSample,removeSample,balanceSamples,replaceSample,availableNames,sampleAncestors,sampleSource,dismissSample,restoreSample} from '../split-editor'
 import SplitCondition from './SplitCondition.vue'
@@ -20,7 +20,7 @@ watch(()=>props.dataset?.id,()=>{selected.value='[]';history.value=[]})
 function remember(){history.value.push({tree:JSON.parse(JSON.stringify(props.node)),selected:selected.value});if(history.value.length>20)history.value.shift()}
 function undo(){const previous=history.value.pop();if(previous){emit('replace',previous.tree);selected.value=previous.selected}}
 function replace(value){emit('replace',replaceSample(props.node,current.value.path,value))}
-async function confirmChange(message){try{await ElMessageBox.confirm(message,'调整样本划分',{confirmButtonText:'确认调整',cancelButtonText:'保留当前配置',type:'warning'});return true}catch{return false}}
+async function confirmChange(message){try{await windowMessageBox.confirm(message,'调整样本划分',{confirmButtonText:'确认调整',cancelButtonText:'保留当前配置',type:'warning'});return true}catch{return false}}
 async function choose(value){
   if(value===method.value||!canSplit.value)return
   const node=active.value

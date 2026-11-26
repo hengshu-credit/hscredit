@@ -470,6 +470,55 @@ def test_catboost_ks_metric_is_actually_evaluated():
     assert any("ks" in metrics for metrics in model.evals_result_.values())
 
 
+@pytest.mark.parametrize("config", ["default", "native", "loss"])
+def test_ngboost_joblib_round_trip_preserves_predictions_and_parameters(tmp_path, config):
+    pytest.importorskip("ngboost")
+    import joblib
+    from ngboost import NGBClassifier
+    from ngboost.distns import Bernoulli
+    from sklearn.pipeline import make_pipeline
+
+    from hscredit import FocalLoss, NGBoost
+
+    options = {}
+    if config == "native":
+        options = {"params": {"Dist": Bernoulli}, "history_policy": "full"}
+    elif config == "loss":
+        options = {"objective": FocalLoss(gamma=1)}
+    X, y = _binary_data()
+    pipeline = make_pipeline(NGBoost(n_estimators=3, random_state=23, scorecard_params={"pdo": 35}, **options)).fit(X, y)
+    model = pipeline.steps[-1][1]
+    path = tmp_path / "model.joblib"
+    joblib.dump(pipeline, path)
+    restored = joblib.load(path)
+    loaded = restored.steps[-1][1]
+    np.testing.assert_array_equal(restored.predict_proba(X), pipeline.predict_proba(X))
+    np.testing.assert_array_equal(loaded.predict_score(X), model.predict_score(X))
+    assert loaded.get_params()["scorecard_params"] is loaded.scorecard_params
+    assert loaded.get_native_params()["Base"] is loaded.get_native_model().Base
+    rebuilt = NGBClassifier(**loaded.get_native_params()).fit(X, y)
+    np.testing.assert_array_equal(rebuilt.predict_proba(X), pipeline.predict_proba(X))
+    if config == "native":
+        assert loaded.training_history_[-1] is loaded.training_summary_
+        assert loaded.training_summary_["实际参数"]["Dist"] is loaded.get_params()["params"]["Dist"]
+    # 在独立进程中回读，避免 cloudpickle 的进程内类缓存掩盖续训配置丢失。
+    np.savez(tmp_path / "sample.npz", X=X, y=y, probabilities=pipeline.predict_proba(X))
+    code = """
+import sys
+import joblib
+import numpy as np
+model = joblib.load(sys.argv[1]).steps[-1][1]
+with np.load(sys.argv[2]) as data:
+    np.testing.assert_array_equal(model.predict_proba(data["X"]), data["probabilities"])
+    rounds = len(model.get_native_model().base_models)
+    model.fit(data["X"], data["y"], continue_training=True)
+    native = model.get_native_model()
+    assert len(native.base_models) > rounds
+    np.testing.assert_array_equal(native.predict_proba(data["X"], max_iter=rounds), data["probabilities"])
+"""
+    subprocess.run([sys.executable, "-c", code, str(path), str(tmp_path / "sample.npz")], check=True)
+
+
 def test_ngboost_forwards_fit_params(monkeypatch):
     try:
         from hscredit.core.models.boosting import ngboost_model as module

@@ -18,16 +18,18 @@ const props=defineProps({dataset:Object,datasets:Array,runDatasets:{type:Array,r
 const job=ref(null),error=ref(''),busy=ref(false),searchText=ref('{}'),explainJob=ref(null),sampleText=ref('1'),sampleDataset=ref(''),modelFile=ref('model.joblib')
 const sampleOverrides=ref({})
 const targetConfig=useTargetConfig(()=>props.dataset,'training')
-const form=reactive({library_params:{},features:[],models:['logistic'],model_params:{},model_fit_params:{},cv:3,threshold:0.5,search:false,n_iter:10,selector:'none',selector_threshold:0.02,scorecard:false,pdo:20,base_score:600,explain:false})
+const form=reactive({library_params:{},features:[],models:['logistic'],model_params:{},model_fit_params:{},cv:null,threshold:0.5,search:false,n_iter:10,selector:'none',selector_threshold:0.02,scorecard:false,pdo:20,base_score:600,explain:false})
 const columns=computed(()=>props.dataset?.columns||[]),models=computed(()=>props.catalog.models||{}),availableFeatures=computed(()=>columns.value.filter(c=>!targetConfig.sources.includes(c.name)))
 sampleDataset.value=props.dataset.id
 const selection=modelResultSelection(props.dataset,props.compare)
 followModelResult(()=>selection.selected.value.jobId,job,api,message=>{error.value=message})
 followModelResult(()=>selection.selected.value.explainId,explainJob,api,message=>{error.value=message})
 rememberForm(datasetDraftKey(props.dataset,props.compare?'compare':'experiment'),
-  () => ({form,target:targetConfig.draft,searchText:searchText.value,sampleText:sampleText.value,sampleDataset:sampleDataset.value,sampleOverrides:sampleOverrides.value,modelFile:modelFile.value}),
+  () => ({form,cvEnabled:form.cv!=null,target:targetConfig.draft,searchText:searchText.value,sampleText:sampleText.value,sampleDataset:sampleDataset.value,sampleOverrides:sampleOverrides.value,modelFile:modelFile.value}),
   saved => {
     Object.assign(form,saved.form)
+    // 旧版草稿总会写入默认三折；新版显式选择的三折可原样恢复。
+    if(saved.cvEnabled===undefined && form.cv===3)form.cv=null
     if (saved.target) copyTargetDraft(targetConfig.draft,saved.target)
     searchText.value=saved.searchText ?? '{}'
     sampleText.value=saved.sampleText ?? '1'
@@ -40,7 +42,7 @@ const searchSchema = computed(() => modelParametersSchema(form.models, models.va
 const specs=computed(()=>[
   option('features','字段选择','选择参与训练的字段，训练和评估标签会自动排除',[],{hint:'优先使用推荐特征，其次使用全部非标签字段',fields:availableFeatures.value,multi:true,limit:200}),
   option('selector','特征选择','在每个训练折内按 IV 或缺失率筛选输入字段','none',{choices:named({none:'不筛选',iv:'IV 信息量筛选',null:'缺失率筛选'})}),
-  option('cv','交叉验证折数','按训练集交叉验证 AUC 选择最佳模型',3,{min:2,max:10}),
+  option('cv','CV 交叉验证','在训练样本内按折验证模型，使用各折的平均 AUC 选优',null,{type:'cv',hint:'关闭'}),
   option('threshold','分类阈值','用于预测明细、混淆矩阵和发布服务的分类结果',0.5,{min:0.01,max:0.99,step:0.05}),
   option('search','超参数搜索','用 ModelTuner 搜索当前模型的候选值',false),
   option('scorecard','概率转评分','导出的模型同时支持 predict_score',false),

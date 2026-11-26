@@ -29,7 +29,10 @@ def run(root, identifier):
         from hscredit.core.viz.utils import _threaded_agg_rendering
 
         with _threaded_agg_rendering():
-            if config["kind"] == "explore":
+            if config["kind"] == "flow":
+                from .flow import run_flow
+                result = run_flow(workspace, config, directory, progress)
+            elif config["kind"] == "explore":
                 progress(10, "正在计算数据探索结果")
                 keys = ("feature", "other", "bins", "targets", "positive_labels", "freq", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
                 axes = config.get("features") if config.get("workflow") else None

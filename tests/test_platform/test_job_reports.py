@@ -17,11 +17,11 @@ from hscredit.web.storage import write_json
 def jobs(tmp_path):
     with TestClient(create_app(tmp_path)) as client:
 
-        def record(artifacts, result=None, status="成功"):
+        def record(artifacts, result=None, status="成功", kind="strategy"):
             identifier = uuid4().hex
             directory = tmp_path / "jobs" / identifier
             directory.mkdir()
-            write_json(directory / "metadata.json", {"id": identifier, "kind": "strategy", "created_at": "2026-01-01", "status": status, "config": {}, "artifacts": artifacts})
+            write_json(directory / "metadata.json", {"id": identifier, "kind": kind, "created_at": "2026-01-01", "status": status, "config": {}, "artifacts": artifacts})
             if result is not None:
                 write_json(directory / "result.json", result)
             return directory, f"/api/jobs/{identifier}"
@@ -122,6 +122,37 @@ def test_historical_report_reuses_saved_result_without_dataset(jobs):
     assert book.active["C2"].value == 0.123456789
     assert book.active["B1"].alignment.horizontal == book.active["B2"].alignment.horizontal == "right"
     assert client.get(url + "/files/history-report.xlsx").status_code == 404
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_explore_field_summary_keeps_grouped_headers_in_download_and_preview(jobs, existing):
+    from hscredit.web.job_reports import write_result_workbook
+
+    client, record = jobs
+    groups = [("统计详情", ["特征名", "样本数"]), ("MOB1 / 30", ["IV", "KS"]), ("MOB6@30", ["IV", "KS"])]
+    schema = [{"label": group, "children": [{"key": f"{group} / {name}", "label": name} for name in names]} for group, names in groups]
+    keys = [child["key"] for group in schema for child in group["children"]]
+    rows = [dict(reversed(list(zip(keys, [f"变量{i}", 100, 0.1, 0.2, 0.3, 0.4])))) for i in range(51)]
+    tables = {"字段概况": rows, "普通表": [{"名称 / 备注": "原值"}]}
+    result = {"tables": tables, "exploration": {"summary_columns": schema}}
+    directory, url = record(["report.xlsx"], result, kind="explore")
+    path = write_result_workbook(directory, {"tables": tables} if existing else result)
+    original = path.read_bytes()
+    route = url + "/workbooks/report.xlsx"
+    page = client.get(route, params={"sheet": "字段概况"}).json()
+    assert [(c["text"], c["colspan"]) for c in page["cells"] if c["row"] == 1] == [(g, 2) for g, _ in groups]
+    assert page["rows"][1] == ["特征名", "样本数", "IV", "KS", "IV", "KS"]
+    continuation = client.get(route, params={"sheet": "字段概况", "page": 2}).json()["header_context"]
+    assert (continuation["first_row"], continuation["last_row"]) == (1, 2)
+    with BytesIO(client.get(url + "/files/report.xlsx").content) as stream:
+        book = load_workbook(stream)
+        ws = book["字段概况"]
+        assert {str(r) for r in ws.merged_cells.ranges} == {"A1:B1", "C1:D1", "E1:F1"}
+        assert ws.freeze_panes == "A3" and ws.max_row == 53
+        assert [c.value for c in ws[3]] == ["变量0", 100, 0.1, 0.2, 0.3, 0.4]
+        assert book["普通表"]["A1"].value == "名称 / 备注"
+        book.close()
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize("status", ["排队中", "运行中", "停止中", "已停止", "失败"])

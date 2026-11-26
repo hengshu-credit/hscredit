@@ -38,6 +38,10 @@ def test_wire_bodies_errors_and_access_scope(tmp_path):
             encoded = base64.b64decode(captured["text"]) if captured["encoding"] == "base64" else captured["text"].encode()
             assert encoded == body
             assert detail["response_body"]["text"].encode() == response.content
+            if expected == 200:
+                assert response.json()["classes"] == [0, 1]
+                assert response.json()["predictions"] == [{"prediction": 1, "probabilities": [0.0, 1.0]},
+                                                          {"prediction": 0, "probabilities": [1.0, 0.0]}]
             assert detail["status"] == expected and detail["duration_ms"] >= 0
             assert detail["target"].startswith(endpoint + "?channel=web")
             assert "secret" not in str(detail)

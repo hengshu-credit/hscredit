@@ -8,7 +8,7 @@ from uuid import uuid4
 from .parameters import validate_library_params
 from .analysis import explore_charts, explore_summary, numeric_correlation
 from .explore_time import exploration_offset
-from .targets import iter_labels, preview_counts, source_columns
+from .targets import iter_labels, preview_counts, source_columns, validate_columns
 
 
 def bind_psi_dataset(workspace, source, binding, excluded):
@@ -80,6 +80,33 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         return {**summary, "other": other, **charts["distributions"][0], "interaction": charts}
     kind = next((c["kind"] for c in metadata["columns"] if c["name"] == feature), None)
     return {**summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data)}
+
+
+def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None):
+    """仅从指定版本读取当前预览所需的列。"""
+    from .interactions import interaction_axes, interactions
+    from .pivot import frame_pivot, pivot_fields
+
+    exploration_offset(freq)
+    metadata = workspace.dataset_version(identifier, revision, include_examples=False)
+    kinds = {item["name"]: item["kind"] for item in metadata["columns"]}
+    validate_columns(kinds, features + ([group] if group else []))
+    fields = list(dict.fromkeys([*features, *([group] if group else []), *source_columns(labels)]))
+    validate_columns(kinds, fields)
+    data = workspace.read_dataset(identifier, revision, columns=fields)
+    axes = interaction_axes(data, features, kinds)
+    if pivot is not None:
+        target, population = pivot.target, pivot.population
+    if target is not None:
+        data = target_sample(data, labels, target, population)
+    if pivot is not None:
+        interaction = {"axes": axes, "target": group}
+        pivot_fields(interaction, pivot)
+        return frame_pivot(data, interaction, bins, pivot)
+    chart = interactions(data, features, group, bins, freq, axis_definitions=axes)
+    if target is None:
+        chart["target_counts"] = list(preview_counts(data, labels))
+    return chart
 
 
 def target_sample(data, config, name, population):

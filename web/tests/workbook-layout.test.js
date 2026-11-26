@@ -24,6 +24,17 @@ test('页内有效数据靠原列对齐，空白间隔单独分段', () => {
   assert.equal(blocks[1].type,'paragraph')
 })
 
+test('图版对齐本章节表格的左边，纯图片章节使用原锚点',()=>{
+  const page={first_row:1,rows:Array(14).fill([]),cells:[
+    cell(1,1,'第一节',{bold:true}),cell(4,3,'值'),cell(4,6,'份额'),cell(5,3,'50'),cell(5,6,'25%'),
+    cell(8,1,'第二节',{bold:true}),cell(10,2,'样本'),cell(10,3,'时间'),
+    cell(12,1,'附图',{bold:true}),
+  ],pictures:[{row:2,col:1,index:0},{row:2,col:7,index:1},{row:6,col:9,index:2},{row:9,col:5,index:3},{row:14,col:4,index:4}]}
+  const pictures=reportBlocks(page).filter(block=>block.type==='pictures')
+  assert.deepEqual(pictures.map(block=>block.left),[3,3,2,4])
+  assert.deepEqual(pictures[0].pictures.map(p=>p.index),[0,1])
+})
+
 test('并列分箱独立保留口径标题，两级表头按父指标拆开旧版跨组合并', () => {
   const head=(r,c,text,colspan=1)=>cell(r,c,text,{bold:true,colspan})
   const page={first_row:1, rows:Array(6).fill([]), cells:[

@@ -1,4 +1,5 @@
 export const taskModules = {
+  flow: '流程画布',
   explore: '数据探索',
   strategy: '策略挖掘',
   model: '模型构建',
@@ -9,6 +10,7 @@ const modulesByKind = {interaction:'explore', ruleset:'strategy', explain:'model
 export const taskModule = job => modulesByKind[job.kind] || job.kind
 
 export function taskName(job) {
+  if(job.kind==='flow')return '流程画布实验'
   const config = job.config || {}
   if(job.kind==='explore'&&config.workflow&&config.features?.length)return '组合变量探索'
   if (job.kind === 'strategy' && config.workflow) {

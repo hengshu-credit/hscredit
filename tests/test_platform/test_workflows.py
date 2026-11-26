@@ -132,12 +132,19 @@ def test_multilabel_trends_categorical_fixed_bins(prepared):
     assert any("多标签时间趋势分箱图" in image["title"] for image in result["images"])
 
 
-def test_experiment_external_evaluation_scorecard_and_export_prediction(prepared):
+@pytest.mark.parametrize("folds", [None, 2])
+def test_experiment_external_evaluation_scorecard_and_export_prediction(prepared, folds, monkeypatch):
     from hscredit.web.experiments import experiment
 
     workspace, data, config, output = prepared
-    config.update(kind="model", models=["logistic"], model_params={"logistic": {"max_iter": 100}}, test_dataset=config["evaluation_datasets"][0], evaluation_datasets=[], amount="金额", scorecard=True, cv=2)
+    assert config["cv"] is None
+    if folds is None:
+        from hscredit.core.models import ModelTuner
+        monkeypatch.setattr(ModelTuner, "fit", lambda *args, **kwargs: pytest.fail("单模型关闭 CV 和搜索时应该直接训练"))
+    config.update(kind="model", models=["logistic"], model_params={"logistic": {"max_iter": 100}}, test_dataset=config["evaluation_datasets"][0], evaluation_datasets=[], amount="金额", scorecard=True, cv=folds)
     result = experiment(workspace, config, output, lambda *args: None)
+    assert bool(result["cv_scores"]) == (folds is not None)
+    assert ("交叉验证与搜索" in result["tables"]) == (folds is not None)
     model = joblib.load(output / "model.joblib")
     exported = pd.read_csv(output / "predictions_logistic.csv")
     evaluated = workspace.read_dataset(config["test_dataset"]["id"])
@@ -194,7 +201,7 @@ def test_service_token_is_independent_persistent_rotatable_and_rules_are_safe(tm
         auth = {"Authorization": "Bearer " + service["token"]}
         predicted = client.post(endpoint, json=payload, headers=auth)
         assert predicted.status_code == 200, predicted.text
-        assert [p["预测"] for p in predicted.json()["predictions"]] == [1, 0]
+        assert [p["prediction"] for p in predicted.json()["predictions"]] == [1, 0]
         assert client.post(endpoint, json={"records": [{}]}, headers=auth).status_code == 422
         stored = json.loads((tmp_path / "services" / service["id"] / "metadata.json").read_text(encoding="utf-8"))
         assert service["token"] not in json.dumps(stored)
@@ -282,7 +289,7 @@ def test_uploaded_inference_file_preserves_probabilities(tmp_path):
         samples = x.iloc[[0, 19, 39]]
         result = client.post(service["endpoint"], headers={"Authorization": "Bearer " + service["token"]}, json={"records": samples.to_dict("records")})
         assert result.status_code == 200, result.text
-        np.testing.assert_allclose([row["概率"] for row in result.json()["predictions"]], model.predict_proba(samples))
+        np.testing.assert_allclose([row["probabilities"] for row in result.json()["predictions"]], model.predict_proba(samples))
 
 
 @pytest.mark.parametrize("key", ["scorecard", "roundscorecard"])

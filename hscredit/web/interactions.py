@@ -64,6 +64,34 @@ def _axis_buckets(values, axis, bins):
     return cuts.astype("string"), [str(interval) for interval in cuts.cat.categories]
 
 
+def interaction_axes(data, features, kinds):
+    """从完整分析样本确定字段类型及类别坐标，供子样本和透视表复用。"""
+    axes = []
+    for name in features:
+        series = data[name]
+        if pd.api.types.is_bool_dtype(series):
+            kind = "boolean"
+        elif pd.api.types.is_datetime64_any_dtype(series):
+            kind = "date"
+        else:
+            kind = kinds.get(name) or ("numeric" if pd.api.types.is_numeric_dtype(series) else "category")
+        if kind == "category" and pd.api.types.is_string_dtype(series.dropna().dtype) and not isinstance(series.dtype, pd.CategoricalDtype):
+            text = series.dropna().astype("string")
+            if text.nunique() > 30 or (len(text) and text.str.len().median() > 32):
+                kind = "text"
+        axis = {"name": name, "kind": kind}
+        if kind == "text":
+            axis["unit"] = "字符数"
+        elif kind not in {"numeric", "date"}:
+            values = series.astype("string").fillna("（缺失）")
+            categories = values.value_counts().head(30).index.tolist()
+            if (~values.isin(categories)).any() and "（其余类别）" not in categories:
+                categories.append("（其余类别）")
+            axis["categories"] = categories
+        axes.append(axis)
+    return axes
+
+
 def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, axis_definitions=None):
     validate_columns(data, features)
     if len(features) > 3:
@@ -75,21 +103,11 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
     groups = data[target].astype("string").fillna("（标签缺失）") if target else pd.Series("全部样本", index=data.index)
     if groups.nunique() > 30:
         raise ValueError("图表标签最多支持 30 个类别，请先加工标签")
-    kinds, axes, encoded, distributions = kinds or {}, [], pd.DataFrame(index=data.index), []
-    for i, feature in enumerate(features):
+    axes = axis_definitions if axis_definitions is not None else interaction_axes(data, features, kinds or {})
+    encoded, distributions = pd.DataFrame(index=data.index), []
+    for axis in axes:
+        feature, kind = axis["name"], axis["kind"]
         series = data[feature]
-        if axis_definitions is not None:
-            kind = axis_definitions[i]["kind"]
-        elif pd.api.types.is_bool_dtype(series):
-            kind = "boolean"
-        elif pd.api.types.is_datetime64_any_dtype(series):
-            kind = "date"
-        else:
-            kind = kinds.get(feature) or ("numeric" if pd.api.types.is_numeric_dtype(series) else "category")
-        if axis_definitions is None and kind == "category" and pd.api.types.is_string_dtype(series.dropna().dtype) and not isinstance(series.dtype, pd.CategoricalDtype):
-            text = series.dropna().astype("string")
-            if text.nunique() > 30 or (len(text) and text.str.len().median() > 32):
-                kind = "text"
         if kind == "text":
             lengths = series.astype("string").str.len().astype(float)
             chart = explore_charts(lengths.to_frame(feature), feature, bins=bins, feature_kind="numeric")
@@ -98,17 +116,6 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
             distributions.append({"feature": feature, "kind": kind, "distribution": [{"区间": title, "样本数": int(count)} for title, count in [("真", series.eq(True).sum()), ("假", series.eq(False).sum()), ("缺失", series.isna().sum())]]})
         else:
             distributions.append(explore_charts(data[[feature]], feature, bins=bins, freq=freq, feature_kind=kind))
-        axis = {"name": feature, "kind": kind}
-        if axis_definitions is not None:
-            axis = axis_definitions[i]
-        elif kind == "text":
-            axis["unit"] = "字符数"
-        elif kind not in {"numeric", "date"}:
-            values = series.astype("string").fillna("（缺失）")
-            categories = values.value_counts().head(30).index.tolist()
-            if (~values.isin(categories)).any() and "（其余类别）" not in categories:
-                categories.append("（其余类别）")
-            axis["categories"] = categories
         encoded[feature] = lengths if kind == "text" else _axis_values(series, axis)
         dist = distributions[-1]
         dist.setdefault("missing", int(series.isna().sum()))
@@ -124,7 +131,6 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
             if kind in {"numeric", "text"}:
                 grouped["平均字符数" if kind == "text" else "均值"] = observed.mean()
             dist["by_group"] = records(grouped.rename_axis("分组标签").reset_index())
-        axes.append(axis)
 
     def scatter(frame):
         valid = frame.dropna()

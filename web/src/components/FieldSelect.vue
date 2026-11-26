@@ -6,7 +6,7 @@ import SelectedFieldNames from './SelectedFieldNames.vue'
 
 const props = defineProps({
   modelValue: [String, Array], fields: {type:Array, required:true}, label: {type:String, required:true},
-  placeholder: {type:String, default:'选择字段'}, multiple:Boolean, limit:Number, clearable:Boolean
+  placeholder: {type:String, default:'选择字段'}, multiple:Boolean, limit:Number, clearable:Boolean, allowManual:Boolean
 })
 const emit = defineEmits(['update:modelValue','change'])
 const open = ref(false), initialText=ref(''), display=ref(null)
@@ -49,12 +49,17 @@ function apply(value) {
 }
 </script>
 <template>
-  <div class="field-select">
-    <el-button class="field-trigger" :aria-label="label" aria-haspopup="dialog" :aria-expanded="open"
+  <template v-if="allowManual&&!fields.length">
+    <el-select v-if="multiple" :model-value="names" multiple filterable allow-create default-first-option :multiple-limit="limit||0"
+      :aria-label="label" placeholder="输入字段名，按回车确认" @change="apply"/>
+    <el-input v-else :model-value="modelValue" :aria-label="label" placeholder="输入字段名" :clearable="clearable" @update:model-value="apply"/>
+  </template>
+  <div v-else class="field-select">
+    <el-button class="field-trigger" :class="{'has-fields':names.length}" :aria-label="label" aria-haspopup="dialog" :aria-expanded="open"
       :aria-description="names.length?'已选 '+names.length+' 个字段。可滚动查看，或直接输入和粘贴字段名。':placeholder"
       @click="openFromClick" @paste="paste" @keydown="typeName" @keydown.down.prevent="show()"
       @keydown.page-down.prevent="display.page(1)" @keydown.page-up.prevent="display.page(-1)">
-      <SelectedFieldNames ref="display" :names="names" :placeholder="placeholder"/><el-icon><ArrowDown/></el-icon>
+      <SelectedFieldNames ref="display" :names="names" :placeholder="placeholder"/><el-icon v-if="!names.length"><ArrowDown/></el-icon>
     </el-button>
     <FieldContentPicker v-if="open" v-model="open" :fields="fields" :selected="modelValue" :multiple="multiple"
       :limit="limit" :clearable="clearable" :initial-text="initialText" @select="apply"/>
@@ -64,5 +69,7 @@ function apply(value) {
 .field-select{width:100%;min-width:0}
 .field-select .field-trigger.el-button{width:100%;height:auto;min-height:var(--control-height);font-weight:400;padding:5px 10px;justify-content:start}
 .field-trigger>span{display:flex;gap:6px;width:100%;min-width:0;align-items:center}
+.field-select .field-trigger.el-button.has-fields{padding:0}
+.field-trigger.has-fields .selected-names{padding:5px 10px;max-height:90px;overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable}
 .field-trigger .el-icon{flex:none;color:var(--muted)}
 </style>

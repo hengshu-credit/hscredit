@@ -6,6 +6,11 @@ import pandas as pd
 from .storage import records
 
 
+def histogram_interval(left, right):
+    """以可还原边界的十进制文本展示直方图区间。"""
+    return f"{np.format_float_positional(left, trim='-')} ~ {np.format_float_positional(right, trim='-')}"
+
+
 def column_profile(data, column, kind=None):
     """直接计算无标签 summary，分布独立保留缺失与无效值的计数。"""
     series = data[column]
@@ -39,7 +44,7 @@ def column_profile(data, column, kind=None):
         points = []
         if not values.empty:
             hist, edges = np.histogram(values, bins=min(20, values.nunique()))
-            points = [{"label": f"{left:.6g} ~ {right:.6g}", "count": int(count), "lower": float(left), "upper": float(right)} for left, right, count in zip(edges[:-1], edges[1:], hist)]
+            points = [{"label": histogram_interval(left, right), "count": int(count), "lower": float(left), "upper": float(right)} for left, right, count in zip(edges[:-1], edges[1:], hist)]
         note = "数值直方图，最多 20 个等宽区间；缺失与无穷值不参与分布，最右区间包含右端点。"
     else:
         kind = "category"

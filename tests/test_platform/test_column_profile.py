@@ -6,7 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hscredit.web import create_app
-from hscredit.web.analysis import explore
+from hscredit.web.analysis import explore, explore_charts
+from hscredit.web.profiles import column_profile
 from hscredit.web.storage import records
 
 
@@ -44,6 +45,18 @@ def test_profile_summary_and_distributions_use_all_rows(setup, column, kind):
         assert [p["count"] for p in points] == [70, 0, 0, 9]
     else:
         assert points == [{"label": "真", "count": 50}, {"label": "假", "count": 20}, {"label": "缺失", "count": 10}]
+
+
+@pytest.mark.parametrize("bounds", [(10150.001, 10150.002), (-1e-8, 1e-8)])
+def test_histogram_labels_round_trip_without_exponents(bounds):
+    values = np.linspace(*bounds, 5)
+    frame = pd.DataFrame({"金额": values})
+    _, edges = np.histogram(values, bins=5)
+    exploration = explore_charts(frame, "金额", bins=5)["distribution"]
+    profile = column_profile(frame, "金额")["distribution"]
+    for rows in ([r["区间"] for r in exploration], [r["label"] for r in profile]):
+        assert all("e" not in label.lower() for label in rows)
+        assert [list(map(float, label.split(" ~ "))) for label in rows] == [list(pair) for pair in zip(edges, edges[1:])]
 
 
 def test_profile_binds_revision_and_reads_only_requested_column(setup, monkeypatch):

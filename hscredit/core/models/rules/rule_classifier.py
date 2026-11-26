@@ -1139,7 +1139,7 @@ def create_or_ruleset(rules: List[Union[Rule, RuleSet]], name: str = "OR_RuleSet
     return RuleSet(name=name, logic=LogicOperator.OR, rules=rules, description=description)
 
 
-def combine_rules(*rules: Union[Rule, RuleSet], logic: str = "or", name: str = "Combined", description: str = "") -> RuleSet:
+def combine_rules(*rules: Union[Rule, RuleSet], logic: str = "or", name: str = "Combined", description: str = "", n_jobs=-1) -> RuleSet:
     """组合多个规则为规则集.
 
     :param rules: 多个规则或规则集
@@ -1149,6 +1149,7 @@ def combine_rules(*rules: Union[Rule, RuleSet], logic: str = "or", name: str = "
     :type name: str
     :param description: 默认值为 ``''`` 。规则集描述
     :type description: str
+    :param n_jobs: 规则集执行的并行预算，1 为串行。
     :return: RuleSet对象
 
     **参考样例**
@@ -1158,4 +1159,4 @@ def combine_rules(*rules: Union[Rule, RuleSet], logic: str = "or", name: str = "
     >>> rule2 = Rule("income > 100000", name="高收入")
     >>> combined = combine_rules(rule1, rule2, logic='and', name="高风险")
     """
-    return RuleSet(name=name, logic=logic, rules=list(rules), description=description)
+    return RuleSet(name=name, logic=logic, rules=list(rules), description=description, n_jobs=n_jobs)

@@ -5,6 +5,7 @@ import {taskName} from '../task-center'
 import CodeEditor from './CodeEditor.vue'
 import {taskConfigSchema} from '../editor-context'
 import FieldSelect from './FieldSelect.vue'
+import CrossValidationSetting from './CrossValidationSetting.vue'
 import SavedTaskTargets from './SavedTaskTargets.vue'
 import {scopeOptions} from '../parameter-overrides'
 import {binningOptions} from '../workflow-parameters'
@@ -107,7 +108,7 @@ async function submit() {
 }
 </script>
 <template>
-  <el-dialog :model-value="true" title="重新配置并执行" width="min(720px, 94vw)" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @close="emit('close')">
+  <el-dialog class="workspace-dialog" :model-value="true" title="重新配置并执行" width="min(720px, 94vw)" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @close="emit('close')">
     <div class="panel-heading"><span>{{taskName(job)}} · {{job.dataset_name}}</span><el-button link type="primary" @click="switchMode">{{advanced?'返回常用参数':'编辑完整配置'}}</el-button></div>
     <CodeEditor v-if="advanced" v-model="json" label="完整任务配置" :schema="configSchema"
       :expression-context="job.kind==='ruleset' ? {fields:columns, embedded:true, ruleProperty:'selected_rules'} : undefined" :rows="8"/>
@@ -131,11 +132,12 @@ async function submit() {
       <el-form-item v-else-if="!['ruleset','explain'].includes(job.kind)" label="分析特征" class="full-width"><FieldSelect v-model="draft.features" :fields="columns" label="分析特征" multiple :limit="200"/></el-form-item>
       <el-form-item v-if="['explore','interaction'].includes(job.kind)" label="分布格数"><el-input-number v-model="draft.bins" :min="2" :max="100"/></el-form-item>
       <OptionalParameters :context="parameterContext" v-if="Object.keys(groups).length" class="full-width" title="分析参数" :specs="groups.binning?binningOptions('分箱与规则',parameterCatalog.methods):[]" :values="draft" :extensions="groups" v-model:overrides="draft.library_params" @change="(k,v)=>draft[k]=v"/>
-      <el-form-item v-if="job.kind==='model'" label="交叉验证折数"><el-input-number v-model="draft.cv" :min="2" :max="10"/></el-form-item>
+      <el-form-item v-if="job.kind==='model'" label="CV 交叉验证"><CrossValidationSetting v-model="draft.cv"/></el-form-item>
       <el-form-item v-if="job.kind==='ruleset'" label="组合逻辑"><el-radio-group v-model="draft.rule_logic"><el-radio-button value="or">任一命中</el-radio-button><el-radio-button value="and">全部命中</el-radio-button></el-radio-group></el-form-item>
       <el-form-item v-if="job.kind==='explain'" label="样本行号（从 1 开始）"><el-select :model-value="draft.sample_rows.map(n=>n+1)" multiple filterable allow-create default-first-option @update:model-value="v=>draft.sample_rows=v.map(n=>Number(n)-1)"/></el-form-item>
     </el-form>
     <el-alert v-if="error||(!advanced&&datasetError)" :title="error||datasetError" type="error" :closable="false"/>
     <template #footer><el-button :disabled="busy" @click="cancel">取消</el-button><el-button type="primary" :loading="busy" @click="submit">提交新任务</el-button></template>
+    <WindowResizeHandle/>
   </el-dialog>
 </template>

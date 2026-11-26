@@ -16,6 +16,7 @@ from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardSc
 from .targets import label_map, overdue_options, source_columns, training_label, validate_columns
 from .storage import records, write_json
 from .explore_time import time_distribution
+from .profiles import histogram_interval
 
 
 from .parameters import binning_params, library_options, model_excel_options, model_report_options
@@ -95,7 +96,7 @@ def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature
         elif pd.api.types.is_numeric_dtype(series):
             values = series.replace([np.inf, -np.inf], np.nan).dropna().astype(float)
             hist, edges = np.histogram(values, bins=bins)
-            result["distribution"] = [{"区间": f"{a:.4g} ~ {b:.4g}", "样本数": int(n)} for a, b, n in zip(edges[:-1], edges[1:], hist)]
+            result["distribution"] = [{"区间": histogram_interval(a, b), "样本数": int(n)} for a, b, n in zip(edges[:-1], edges[1:], hist)]
             result.update(kind="numeric", valid=len(values), missing=int(series.isna().sum()), invalid=int(series.isin([np.inf, -np.inf]).sum()))
             result["distribution_note"] = f"当前字段有效数值 {len(values)} 行；缺失 {result['missing']} 行、无穷值 {result['invalid']} 行不参与直方图。"
         else:
@@ -232,6 +233,10 @@ def _model_preprocessor(numeric, categorical):
 
 def model_pipeline(key, params, numeric, categorical, seed):
     estimator, native_input = make_model(key, params, seed)
+    return estimator_pipeline(estimator, native_input, numeric, categorical)
+
+
+def estimator_pipeline(estimator, native_input, numeric, categorical):
     if native_input:
         return Pipeline([("model", estimator)])
     normalize = FunctionTransformer(normalize_model_input, kw_args={"numeric": numeric, "categorical": categorical})
@@ -278,9 +283,14 @@ def train(data, config, directory, progress, extra_frames=None):
     else:
         X_train, y_train, X_test, y_test = X, y, X, y
         test_rows = clean.index.to_numpy()
-    if y_train.value_counts().min() < config["cv"] or y_test.nunique() != 2:
-        raise ValueError("每类训练样本数必须不少于交叉验证折数，且留出集必须包含两类样本")
-    cv = StratifiedKFold(config["cv"], shuffle=True, random_state=config["random_state"])
+    folds = config.get("cv")
+    if y_train.nunique() != 2 or y_test.nunique() != 2:
+        raise ValueError("训练和主测试样本均须包含两类标签")
+    if folds is not None and y_train.value_counts().min() < folds:
+        raise ValueError("每类训练样本数必须不少于交叉验证折数")
+    cv = StratifiedKFold(folds, shuffle=True, random_state=config["random_state"]) if folds is not None else None
+    validate_candidates = cv is not None or config["search"] or len(config["models"]) > 1
+    validation_label = "交叉验证" if cv is not None else "训练内单次验证"
     from hscredit.core.binning import OptimalBinning
 
     reference_rules = {}
@@ -322,12 +332,16 @@ def train(data, config, directory, progress, extra_frames=None):
             estimator.steps.insert(len(estimator.steps) - 1, ("selection", selector))
         space = (config["search_spaces"].get(key) or MODEL_CATALOG[key]["search"]) if config["search"] else {}
         fit_options = model_fit_options(config.get("model_fit_params", {}).get(key, {}), data, X_train.index)
-        tuner = ModelTuner(model_class=estimator, fit_params=fit_options, search_space={f"model__{k}": [model_setting(k, candidate) for candidate in v] for k, v in space.items()}, metric="auc", cv=cv, random_state=config["random_state"], retention="summary", verbose=False, sampler_kwargs=library_options(config, "sampler"), **{"n_jobs": 1, "sampler": "random", **library_options(config, "tuner")})
-        tuner.fit(X_train, y_train, n_trials=config["n_iter"] if config["search"] else 1, show_progress_bar=False, catch=())
-        estimator = tuner.get_best_model()
-        scores[key] = float(tuner.best_score_)
-        for trial in tuner.study_.trials:
-            trials.append({"模型": name, "试验编号": trial.number, "参数": json.dumps(trial.params, ensure_ascii=False), "交叉验证AUC": trial.value})
+        if validate_candidates:
+            tuner = ModelTuner(model_class=estimator, fit_params=fit_options, search_space={f"model__{k}": [model_setting(k, candidate) for candidate in v] for k, v in space.items()}, metric="auc", cv=cv, random_state=config["random_state"], retention="summary", verbose=False, sampler_kwargs=library_options(config, "sampler"), **{"n_jobs": 1, "sampler": "random", **library_options(config, "tuner")})
+            tuner.fit(X_train, y_train, n_trials=config["n_iter"] if config["search"] else 1, show_progress_bar=False, catch=())
+            estimator = tuner.get_best_model()
+            scores[key] = float(tuner.best_score_)
+            for trial in tuner.study_.trials:
+                trials.append({"模型": name, "试验编号": trial.number, "参数": json.dumps(trial.params, ensure_ascii=False), validation_label + "AUC": trial.value})
+            tuner.release_training_data()
+        else:
+            estimator.fit(X_train, y_train, **fit_options)
         probabilities = estimator.predict_proba(X_test)[:, list(estimator.classes_).index(1)]
         predictions = (probabilities >= config["threshold"]).astype(int)
         fitted[key] = estimator
@@ -386,25 +400,26 @@ def train(data, config, directory, progress, extra_frames=None):
             visuals[key]["images"].extend(extra["images"])
             joblib.dump(fitted[key], directory / f"model_{key}.joblib")
             artifacts.append(f"model_{key}.joblib")
-        tuner.release_training_data()
-    best_key = max(scores, key=scores.get)
+    best_key = max(scores, key=scores.get) if scores else config["models"][0]
     comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
     if comparison_mode:
         comparison = compare_models({MODEL_CATALOG[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, X_test, y_test, save=str(directory / "comparison.xlsx"), n_jobs=1, **library_options(config, "comparison"))
         tables = {"模型对比": display_table(comparison), **tables}
         artifacts.append("comparison.xlsx")
-    tables["交叉验证与搜索"] = trials
+    if validate_candidates:
+        tables[validation_label + "与搜索"] = trials
     joblib.dump(fitted[best_key], directory / "model.joblib")
     derived = config.get("label_mode") == "overdue" or isinstance(config.get("target"), dict)
     positive = 1 if derived else config.get("positive_labels", {}).get(primary_name, config.get("positive_label", 1))
     write_json(directory / "model_metadata.json", {"features": features, "numeric": numeric, "categorical": categorical, "target": primary_name, "positive_label": positive, "best_model": best_key, "config": config})
     artifacts += ["model.joblib", "model_metadata.json"]
-    note = "调参由 ModelTuner 执行，最佳模型按训练集交叉验证 AUC 选择；评估与分箱来自 ModelReport，图表由 hscredit 绘图函数生成。"
+    note = f"按{validation_label} AUC 选优，在全部训练样本上拟合最终模型。" if validate_candidates else "已在全部训练样本上直接拟合所选模型。"
+    note += " 评估与分箱来自 ModelReport，图表由 hscredit 绘图函数生成。"
     if comparison_mode:
         note += " 模型对比来自 compare_models。"
     if not config.get("use_holdout", True) and not external:
         note += " 本次未绑定测试集或划分留出集，测试位置展示训练样本内结果，不能视为独立验证。"
-    return {"tables": tables, "curves": curves, "visuals": visuals, "cv_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note}
+    return {"tables": tables, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note}
 
 
 def third_party(data, config, directory, progress):

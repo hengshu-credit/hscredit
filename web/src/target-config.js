@@ -29,9 +29,13 @@ export function useTargetConfig(dataset, purpose) {
   }
   const draft = reactive({mode: 'target', fields: [], entries: [], positives: {}, overdue: [], text: '7', operator: '>', grey: false, dictionaryGrey: false, missing: 'drop', primary: ''})
   const columns = computed(() => dataset()?.columns || [])
-  const binary = computed(() => columns.value.filter(c => c.unique === 2))
-  const numeric = computed(() => columns.value.filter(c => c.kind === 'numeric'))
-  const values = name => (binary.value.find(c => c.name === name)?.values || []).map(v => v.value).filter(v => v != null)
+  const unprofiled = c => !!dataset()?.flowFields && c && c.unique==null
+  const binary = computed(() => columns.value.filter(c => c.unique === 2 || unprofiled(c)))
+  const numeric = computed(() => columns.value.filter(c => c.kind === 'numeric' || (dataset()?.flowFields && !c.kind)))
+  const values = name => {
+    const column=binary.value.find(c=>c.name===name)
+    return unprofiled(column)?[0,1]:(column?.values||[]).map(v=>v.value).filter(v=>v!=null)
+  }
   watch(() => [dataset()?.id, dataset()?.revision], ([id, rev], previous) => {
     if (previous && id === previous[0] && rev === previous[1]) return
     const preferred = binary.value.find(c => c.name === dataset()?.default_target) || binary.value.find(c => /target|标签|FPD|是否逾期/i.test(c.name)) || binary.value[0]
@@ -65,7 +69,8 @@ export function useTargetConfig(dataset, purpose) {
       return ''
     }
     if (!draft.fields.length) return binary.value.length ? '请选择标签字段' : '当前数据集没有二分类字段，可按逾期天数定义'
-    return draft.fields.some(n => !values(n).includes(draft.positives[n])) ? '请选择每个标签的坏样本取值' : ''
+    return draft.fields.some(n => !values(n).includes(draft.positives[n]) &&
+      !(unprofiled(binary.value.find(c=>c.name===n)) && draft.positives[n]!=null)) ? '请选择每个标签的坏样本取值' : ''
   })
   const conditions = computed(() => {
     if (draft.mode === 'overdue') return draft.overdue.flatMap(n => (thresholds.value.dpds || []).map(d => n+' '+draft.operator+' '+d+' 天'))

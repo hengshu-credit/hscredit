@@ -64,6 +64,7 @@ hscredit 文档
    功能总览 <overview>
    项目路线图 <ROADMAP>
    风控平台 <platform>
+   流程画布算子手册 <flow-operators/index>
    独立 Notebook 教程 <examples>
 
 .. toctree::

@@ -15,11 +15,11 @@
 .sheet-list button:focus-visible{outline-offset:-3px}.mobile-sheets{display:none}
 .reader-main{min-width:0;flex:1;display:flex;flex-direction:column;align-self:stretch}
 .sheet-title{justify-content:space-between;gap:12px;padding:14px 20px 12px;border-bottom:1px solid var(--line-soft)}
-.sheet-title h3{margin:0;overflow-wrap:anywhere;font-size:15px;line-height:1.4}.sheet-title span,.reader-paging span{color:var(--muted);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sheet-title h3{margin:0;overflow-wrap:anywhere;font-size:var(--font-section);line-height:1.4}.sheet-title span,.reader-paging span{color:var(--muted);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .report-paper{min-width:0;padding:18px 20px 22px;display:flex;flex-direction:column;gap:14px}
-.report-heading{margin:6px 0 0;border-left:3px solid var(--accent-text);padding-left:9px;font-size:15px;line-height:1.55;color:var(--text);overflow-wrap:anywhere}
+.report-heading{margin:6px 0 0;border-left:3px solid var(--accent-text);padding-left:9px;font-size:var(--font-section);line-height:1.55;color:var(--text);overflow-wrap:anywhere}
 .report-heading:first-child{margin-top:0}.report-paragraph{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.7}
-.report-paper>*{flex-shrink:0}.sheet-title{flex-wrap:wrap}.sheet-title h3{margin-right:auto}.chapter-picker{width:min(176px,100%)}
+.report-paper>*{flex-shrink:0}.sheet-title{flex-wrap:wrap}.sheet-title h3{margin-right:auto;min-height:var(--el-component-size,32px);align-content:center}.chapter-picker{width:min(176px,100%)}
 .sheet-link{display:inline;padding:0;border:0;background:transparent;color:var(--accent-text);font:inherit;text-align:inherit;text-decoration:underline;text-underline-offset:3px}
 .report-table-scroll{max-width:100%;overflow:auto;border-block:2px solid var(--table-rule)}
 .report-table-scroll table{width:100%;table-layout:fixed;border-spacing:0;border-collapse:separate;font-size:12px;line-height:20px}
@@ -48,7 +48,7 @@ th[colspan]:not([colspan="1"]){text-align:center}td[rowspan]:not([rowspan="1"]){
 .sheet-viewport{display:block;position:relative;overflow:auto;overflow-anchor:none;height:clamp(290px,60vh,720px);min-height:0;overscroll-behavior:contain;scrollbar-gutter:stable}
 :root[data-table=auto] .sheet-viewport{height:min(clamp(290px,60vh,720px),var(--content-height))}
 .sheet-canvas{position:relative;min-width:100%}.sheet-band{position:absolute;left:0;right:0}.wide-paper{padding-inline:0}
-.wide-paper .report-table-scroll{overflow:clip}.wide-paper .report-heading,.wide-paper .report-paragraph,.wide-paper .report-figures,.empty-window{box-sizing:border-box;padding-inline:14px}
+.wide-paper .report-table-scroll{overflow:clip}.wide-paper .report-heading,.wide-paper .report-paragraph,.empty-window{box-sizing:border-box;padding-inline:14px}
 .reader-paging{min-height:44px}.reader-paging .load-state{margin-left:auto}.reader-error{display:flex;gap:8px;padding:6px 12px}
 .workbook:fullscreen .sheet-viewport{flex:1;height:auto}.workbook:fullscreen .report-paper{overflow:visible}
 .workbook:fullscreen .sheet-frame,.workbook:fullscreen .sheet-frame :deep(.table-frame-content){display:contents}

@@ -97,16 +97,12 @@ export function useWorkbookViewport(pane, fetchWindow) {
     }).finally(()=>{if(!signal.aborted){requests.delete(key);pending.value--}})
     requests.set(key,work);return work
   }
-  async function open(){
+  async function showSheet(data){
     clear()
-    const signal=controller.signal
-    try{
-      const data=await tile(1,1)
-      if(!data||signal.aborted)return
-      meta.value=data
-      bands.set(1,{key:'1',data})
-      await nextTick();sync()
-    }catch(e){if(!signal.aborted)error.value=e.message}
+    cache.set('1:1',data)
+    bands.set(1,{key:'1',data})
+    meta.value=data
+    await nextTick();sync()
   }
   function sync(){
     const el=pane.value
@@ -153,9 +149,9 @@ export function useWorkbookViewport(pane, fetchWindow) {
       if(valid())for(const p of bands.keys())if(!pages.includes(p))bands.delete(p)
     }catch(e){if(valid())error.value=e.message}
   }
-  watch(()=>meta.value?visible.value.join(',')+'/'+windows.value.join(','):'',(key,_,cleanup)=>{
+  watch([meta,()=>visible.value.join(',')+'/'+windows.value.join(',')],([data,key],_,cleanup)=>{
     desired=key;error.value=''
-    if(!key)return
+    if(!data)return
     // 拖动滚动条经过多个窗口时，只给停留的窗口发请求。
     const timer=setTimeout(refresh,40)
     cleanup(()=>clearTimeout(timer))
@@ -192,5 +188,5 @@ export function useWorkbookViewport(pane, fetchWindow) {
     if(el){observer=new ResizeObserver(scroll);observer.observe(el);sync()}
   },{flush:'post'})
   onBeforeUnmount(()=>{controller.abort();observer?.disconnect();cancelAnimationFrame(frame)})
-  return {meta,papers,offsets,wide,vw,currentPage,pending,error,open,clear,refresh,goTo,measure,scroll}
+  return {meta,papers,offsets,wide,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll}
 }
