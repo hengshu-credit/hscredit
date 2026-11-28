@@ -1,6 +1,6 @@
 // 画布存储业务节点和有向边，坐标与执行顺序相互独立。
 export const graphLabels={frame:'DataFrame',partitions:'分区数据集',data:'数据',samples:'训练 / 评估样本',pipeline:'特征流水线',rules:'候选规则',artifact:'推理制品',regression_artifact:'回归模型制品',report:'评估报告',selected:'筛后数据与已拟合筛选器',fitted:'已拟合筛选器'}
-export const optionLabels={inner:'inner · 共同字段',outer:'outer · 全部字段',left:'left · 左表字段',right:'right · 右表字段',condition:'按条件',time:'按时间',group:'按分组',ratio:'按比例',cutoff:'按时间边界',random:'随机拆分',oot:'时间外验证',quantile:'等频',uniform:'等距',tree:'决策树',or:'任一命中',and:'全部命中'}
+export const optionLabels={keep:'保留',exclude:'剔除',binary:'手工二叉树',multiway:'手工多叉树',inner:'inner · 共同字段',outer:'outer · 全部字段',left:'left · 左表字段',right:'right · 右表字段',condition:'按条件',time:'按时间',group:'按分组',ratio:'按比例',cutoff:'按时间边界',random:'随机拆分',oot:'时间外验证',quantile:'等频',uniform:'等距',tree:'决策树',or:'任一命中',and:'全部命中'}
 export const clone=value=>JSON.parse(JSON.stringify(value))
 Object.assign(optionLabels,{keep:'仅保留字段集',exclude:'剔除字段集'})
 
@@ -128,6 +128,12 @@ export function inputPorts(node,catalog,graph){
     return [...[...linked,next].sort((a,b)=>a-b).map(i=>({id:i===1?'in':'in_'+i,label:'数据 '+i,binding:'输入',types:(catalog[op]?.inputs||[]).filter(t=>t!=='label_config')})),
       ...(catalog[op]?.input_ports||[]).filter(p=>p.id==='labels')]
   }
+  if(catalog[op]?.repeat_inputs)return catalog[op].repeat_inputs.flatMap(({prefix,label,types})=>{
+    const linked=new Set((graph?.edges||[]).filter(e=>e.target===node.id&&e.target_port?.startsWith(prefix+'_')).map(e=>Number(e.target_port.split('_')[1])))
+    let next=1
+    while(linked.has(next))next++
+    return [...linked,next].sort((a,b)=>a-b).map(i=>({id:prefix+'_'+i,label:label+' '+i,types,binding:prefix+'_'+i}))
+  })
   if(catalog[op]?.input_ports)return catalog[op].input_ports
   if(op==='combine_rules')return Array.from({length:node.rule_inputs||1},(_,i)=>({id:'group_'+(i+1),label:'规则组 '+(i+1),binding:'groups['+i+']'}))
   return fixedInputs(op,catalog).map(p=>({...p,binding:catalog[op]?.input_parameters?.[p.id]||p.id}))
@@ -170,7 +176,26 @@ function upgradeOperator(node,catalog){
 
 export function normalizeCanvas(data,catalog={}){
   const g=clone(data)
-  for(const node of g.nodes)upgradeOperator(node,catalog)
+  const nodes=new Map(g.nodes.map(n=>[n.id,n]))
+  const last=new Map(), pending=[]
+  for(const e of g.edges){
+    const op=nodes.get(e.target)?.op, ports=catalog[op]?.input_ports
+    if(!ports)continue
+    if(op==='combine_rules'&&ports.some(p=>p.multiple)&&(!e.target_port||e.target_port==='in'))e.target_port='group'
+    const legacy=/^([a-z]+)_([1-9]\d*)$/.exec(e.target_port)
+    const port=ports.find(p=>p.multiple&&(p.id===e.target_port||p.id===legacy?.[1]))
+    if(!port)continue
+    const key=JSON.stringify([e.target,port.id])
+    if(legacy){e.target_port=port.id;e.input_order=Number(legacy[2])}
+    if(e.input_order!=null)last.set(key,Math.max(last.get(key)||0,e.input_order))
+    else pending.push([e,key])
+  }
+  for(const [e,key] of pending){e.input_order=(last.get(key)||0)+1;last.set(key,e.input_order)}
+  for(const node of g.nodes){
+    upgradeOperator(node,catalog)
+    const spec=catalog[node.op]
+    if(spec?.defaults&&!spec.legacy)node.params={...clone(spec.defaults),...node.params}
+  }
   g.direction=g.direction||'LR'
   for(const node of g.nodes.filter(n=>n.op==='combine_rules')){
     const links=g.edges.filter(e=>e.target===node.id)
@@ -285,6 +310,10 @@ export function portPosition(node,side,index,count,direction){
 export function nodeSummary({op,params:p={}},spec,sourceCaption,models){
   if(op==='label_definition')return (p.task_type==='regression'?'回归':'分类')+' · '+(p.label_mode==='overdue'?(p.overdue||[]).join('、'):typeof p.target==='string'?p.target:(p.target_order||Object.keys(p.target||{}))[p.primary_index||0]||'待配置')
   if(op==='define_labels')return p.label_mode==='overdue'?(p.overdue||[]).join('、')+' · '+(p.dpds||[]).join('/')+' 天':typeof p.target==='string'?p.target||'待定义标签':(p.target_order||Object.keys(p.target||{}))[p.primary_index||0]||'待定义标签'
+  if(op==='mine_tree_rules')return (optionLabels[p.mode||'binary'])+' · LIFT ≥ '+(p.min_lift??1)
+  if(op==='feature_batch_report')return p.group_col?'按 '+p.group_col+' 独立分析':'逐样本独立分箱'
+  if(op==='comparison_report')return '按样本与标签评估'
+  if(op==='exploration_report')return p.features?.join('、')||'沿用上游字段'
   if(op==='field_set')return optionLabels[p.mode]+' · '+(p.fields||[]).length+' 个字段'
   if(op==='configure_search')return Object.keys(typeof p.search_space==='object'&&p.search_space||{}).length+' 个参数 · '+(p.cv===null?'单次留出':(p.cv??3)+' 折')+' · '+p.n_trials+' 次试验'
   if(spec.family==='split_dataset')return (p.parts?.length||0)+' 份数据集'
@@ -399,8 +428,7 @@ function arrangeComponent(items,edges,direction){
   let start=32
   for(const layer of layers){
     const span=Math.max(...layer.map(n=>nodeSize(n)[vertical?'height':'width']))
-    // 相同初始坐标时按数据顺序稳定排列，后续仅在不损害居中时调整顺序。
-    layer.sort((a,b)=>a[axis]-b[axis])
+    // 从稳定的成员顺序出发；上次布局的坐标（尤其是切换方向前的列号）不参与破平。
     let cursor=-layer.reduce((sum,n)=>sum+2*half(n),40*(layer.length-1))/2
     for(const n of layer){
       n[vertical?'y':'x']=start+span/2
@@ -449,33 +477,33 @@ function arrangeComponent(items,edges,direction){
     }
     return result
   }
-  function alignLayer(layer){
-    const blocks=[]
-    for(const n of layer){
-      const wanted=targets(n)
+  function alignLayer(layer,placedNeighbors){
+    // 扣除各成员的半宽或半高及净间距后，相邻中心的偏移量必须单调不减。
+    const blocks=[],offsets=[]
+    let cursor=0
+    for(let i=0;i<layer.length;i++){
+      const n=layer[i],linked=placedNeighbors.get(n.id)
+      const wanted=linked.size?[center(linked)]:targets(n)
       const target=wanted.length?wanted.reduce((a,b)=>a+b,0)/wanted.length:n[axis]
-      blocks.push({nodes:[n],low:target,high:target,span:2*half(n)})
+      offsets.push(cursor+half(n))
+      cursor+=2*half(n)+40
+      blocks.push({start:i,count:1,mean:target-offsets[i]})
       while(blocks.length>1){
         const a=blocks.at(-2),b=blocks.at(-1)
-        if((a.low+a.high+a.span)/2+40<=(b.low+b.high-b.span)/2)break
-        a.nodes.push(...b.nodes);a.low=Math.min(a.low,b.low);a.high=Math.max(a.high,b.high)
-        a.span+=40+b.span;blocks.pop()
+        if(a.mean<=b.mean)break
+        a.mean=(a.mean*a.count+b.mean*b.count)/(a.count+b.count)
+        a.count+=b.count;blocks.pop()
       }
     }
-    for(const block of blocks){
-      let cursor=(block.low+block.high-block.span)/2
-      for(const n of block.nodes){n[axis]=cursor+half(n);cursor+=2*half(n)+40}
+    for(const {start,count,mean} of blocks){
+      for(let i=start;i<start+count;i++)layer[i][axis]=offsets[i]+mean
     }
   }
-  // 前后两个方向收敛，使分叉的上游和汇合的下游都位于相关元素之间。
-  for(let pass=0;pass<160;pass++){
-    const previous=items.map(n=>n[axis])
-    for(const layer of layers)alignLayer(layer)
-    for(const layer of [...layers].reverse())alignLayer(layer)
-    const shift=center(items.map(n=>n.id))
-    for(const n of items)n[axis]-=shift
-    if(items.every((n,i)=>Math.abs(n[axis]-previous[i])<1e-7))break
-  }
+  // 固定横截面占用最大的层，再逐层向上下游对齐，共享输入和多份报告不会来回推挤。
+  const spans=layers.map(layer=>layer.reduce((total,n)=>total+2*half(n)+40,-40))
+  const pivot=spans.indexOf(Math.max(...spans))
+  for(let i=pivot-1;i>=0;i--)alignLayer(layers[i],outgoing)
+  for(let i=pivot+1;i<layers.length;i++)alignLayer(layers[i],parents)
   const centerError=()=>items.reduce((sum,n)=>sum+targets(n).reduce((cost,value)=>cost+(n[axis]-value)**2,0),0)
   const edgeError=()=>edges.reduce((sum,e)=>sum+(byId.get(e.source)[axis]+e.sourceOffset-byId.get(e.target)[axis]-e.targetOffset)**2,0)
   // 等尺寸相邻元素换位不改变占用范围；只有居中误差不变、连线更齐时才采用。
@@ -568,7 +596,8 @@ export function connectionError(graph,catalog,source,target,sourcePort='out',tar
       return parent&&outputPorts(parent,catalog,graph).some(p=>p.id===(e.source_port||'out')&&p.type!=='frame')
     }))return '已连接的建模样本中包含评估分区'
   }
-  if(graph.edges.some(e=>e.target===target&&(e.target_port||'in')===targetPort))return '请先移除已有的输入连线'
+  if(!slot.multiple&&graph.edges.some(e=>e.target===target&&(e.target_port||'in')===targetPort))return '请先移除已有的输入连线'
+  if((slot.multiple||catalog[to.op]?.repeat_inputs)&&graph.edges.some(e=>e.target===target&&e.source===source&&(e.source_port||'out')===sourcePort))return '该输出已接入此报告'
   if(frameMethod(to.op)&&graph.edges.some(e=>e.target===target&&e.source===source&&(e.source_port||'out')===sourcePort))return '该数据集已连接'
   if(to.op==='combine_rules'&&graph.edges.some(e=>e.target===target&&e.source===source&&(e.source_port||'out')===sourcePort))return '这组规则已连接到该节点'
   const pending=[target], visited=new Set()
@@ -648,7 +677,12 @@ export function templateGraph(kind,catalog,dataset={},source=null,direction='LR'
     return n
   }
   const output=(n,port='out')=>({source:n.id,source_port:port})
-  function wire(from,to,slot='in'){
+  function wire(from,to,slot='in',order){
+    if(catalog[to.op]?.input_ports?.some(p=>p.id===slot&&p.multiple)){
+      if(!graph.edges.some(e=>e.target===to.id&&e.target_port===slot&&e.source===from.source&&e.source_port===from.source_port))
+        graph.edges.push({...from,target:to.id,target_port:slot,...(order==null?{}:{input_order:order})})
+      return
+    }
     const old=graph.edges.find(e=>e.target===to.id&&e.target_port===slot)
     if(old){
       if(old.source!==from.source||old.source_port!==from.source_port)throw Error('示例存在冲突的输入连线')
@@ -684,7 +718,7 @@ export function templateGraph(kind,catalog,dataset={},source=null,direction='LR'
       imported.add(key)
       let links=current.edges.filter(e=>e.target===id)
       if(frameMethod(n.op))links=links.filter(e=>e===methodLink(original,current,port)||(n.op==='field_set'&&e.target_port==='labels'))
-      for(const e of links)wire(importOutput(e.source,e.source_port||'out'),n,e.target_port||'in')
+      for(const e of links)wire(importOutput(e.source,e.source_port||'out'),n,e.target_port||'in',e.input_order)
     }
     return output(n,port)
   }
@@ -848,7 +882,7 @@ export function templateGraph(kind,catalog,dataset={},source=null,direction='LR'
     const rule=node(ruleConfig?.op||'mine_rules',ruleConfig)
     wire(train,rule)
     const strategy=node('combine_rules',same('combine_rules'))
-    wire(output(rule),strategy,'group_1');artifact=strategy
+    wire(output(rule),strategy,catalog.combine_rules.input_ports?.some(p=>p.multiple)?'group':'group_1');artifact=strategy
   }else{
     const config=modelConfig
     const model=node(config?.op||(regression?'LinearRegression':'LogisticRegression'),config)

@@ -8,7 +8,7 @@
 | [样本划分](splits.md) | 9 |
 | [数据合并](joins.md) | 3 |
 | [特征工程](features.md) | 7 |
-| [数据挖掘](mining.md) | 2 |
+| [数据挖掘](mining.md) | 3 |
 | [特征筛选](selection.md) | 28 |
 | [分箱器](binning.md) | 19 |
 | [编码器](encoding.md) | 13 |
@@ -18,7 +18,7 @@
 | [概率校准](calibration.md) | 6 |
 | [评分转换](scores.md) | 6 |
 | [规则](rules.md) | 3 |
-| [分析报告](reports.md) | 3 |
+| [分析报告](reports.md) | 6 |
 
 ## 示例环境
 

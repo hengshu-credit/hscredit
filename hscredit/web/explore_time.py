@@ -25,7 +25,7 @@ def exploration_offset(freq):
     return offset
 
 
-def time_distribution(series, freq="M"):
+def time_distribution(series, freq="M", outcomes=None):
     """按 resample 的边界统计样本数，限制时间段数量以免细粒度导致过量分配。"""
     offset = exploration_offset(freq)
     # pandas 2 支持混合日期格式；旧版逐值解析已接受这些格式。
@@ -54,6 +54,8 @@ def time_distribution(series, freq="M"):
             raise ValueError("当前时间范围或汇总频率超出可计算范围，请调整频率") from exc
         if len(counts) > 10000:
             raise ValueError("当前频率会产生超过 10000 个时间段，请选择更粗的汇总频率")
+        if outcomes is not None:
+            bad_counts = pd.Series(outcomes.loc[valid.index].to_numpy(dtype=float), index=pd.DatetimeIndex(valid)).resample(offset).sum()
         for stamp, count in counts.items():
             if isinstance(offset, (pd.offsets.MonthEnd, pd.offsets.MonthBegin)):
                 label = stamp.strftime("%Y-%m")
@@ -62,4 +64,6 @@ def time_distribution(series, freq="M"):
             else:
                 label = stamp.isoformat(sep=" ") if isinstance(offset, pd.offsets.Tick) and offset.nanos < pd.Timedelta(days=1).value else stamp.strftime("%Y-%m-%d")
             points.append({"区间": label, "样本数": int(count)})
+            if outcomes is not None:
+                points[-1]["坏样本"] = int(bad_counts.loc[stamp])
     return {"distribution": points, "valid": len(valid), "missing": missing, "invalid": invalid, "freq": freq, "distribution_note": f"按 {freq} 汇总全量有效日期的样本数，空档补零；缺失 {missing} 行、无效日期 {invalid} 行不参与分布。时间边界使用 pandas resample 默认规则；带时区时间统一为 UTC。"}

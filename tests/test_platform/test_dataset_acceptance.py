@@ -12,6 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sklearn.metrics import roc_auc_score
 
+from tests.test_platform.service_client import service_token
+
 from hscredit.web import create_app
 from hscredit.web.demo import DEMO_TARGET
 from hscredit.utils.datasets import hscredit_dataset
@@ -187,10 +189,10 @@ def test_mine_evaluate_and_publish_selected_bins(assets):
     service = client.post("/api/services", json={"name": "选中二维分箱", "source_job": selected["id"]})
     assert service.status_code == 201, service.text
     service = service.json()
-    response = client.post(service["endpoint"], headers={"Authorization": "Bearer " + service["token"], "Origin": "https://risk.example"}, json={"records": evaluation[FEATURES].to_dict("records")})
+    response = client.post(service["endpoint"], headers={"Authorization": "Bearer " + service_token(client, service), "Origin": "https://risk.example"}, json={"records": evaluation[FEATURES].to_dict("records")})
     assert response.status_code == 200, response.text
     assert response.headers["access-control-allow-origin"] == "*"
-    np.testing.assert_array_equal([r["prediction"] for r in response.json()["predictions"]], leaf_masks[0] | leaf_masks[1])
+    np.testing.assert_array_equal([r["prediction"] for r in response.json()["data"]["predictions"]], leaf_masks[0] | leaf_masks[1])
 
 
 @pytest.mark.parametrize("mode,edits", [("binary", [{"node": 0, "feature": "age_year", "threshold": 35}]), ("multiway", [{"node": 0, "feature": "age_year", "thresholds": [28, 36]}])])
@@ -216,7 +218,7 @@ def test_model_comparison_report_inference_and_shap(assets):
     assert explanation["result"]["images"]
     model = joblib.load(io.BytesIO(client.get("/api/jobs/" + experiment["id"] + "/files/model.joblib").content))
     service = client.post("/api/services", json={"name": "模型验收", "source_job": experiment["id"]}).json()
-    pred = client.post(service["endpoint"], headers={"Authorization": "Bearer " + service["token"]}, json={"records": evaluation[FEATURES].to_dict("records")}).json()["predictions"]
+    pred = client.post(service["endpoint"], headers={"Authorization": "Bearer " + service_token(client, service)}, json={"records": evaluation[FEATURES].to_dict("records")}).json()["data"]["predictions"]
     np.testing.assert_allclose([r["probabilities"] for r in pred], model.predict_proba(evaluation[FEATURES]))
     np.testing.assert_allclose([r["score"] for r in pred], model.predict_score(evaluation[FEATURES]))
     valid = test_data.dropna(subset=[SECOND_TARGET])

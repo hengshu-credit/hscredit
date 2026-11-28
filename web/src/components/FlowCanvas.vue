@@ -9,21 +9,21 @@ import {arrangeNodes,canvasFragment,connectionError,frameMethod,clone,groupingSe
 import {categoryName,categoryStyle,flowCategories,fallbackCategory} from '../flow-categories'
 import {routePolylines} from '../flow-routing'
 import {windowMessageBox} from '../window-message-box'
-const props=defineProps({initial:Object,catalog:Object,sourceNames:Object,models:Object})
+const props=defineProps({initial:Object,catalog:Object,sourceNames:Object,models:Object,readOnly:Boolean,nodeStates:Object,running:Boolean})
 const iconPrefix=useId()+'-flow-icon-'
 const icons={...flowCategories,other:fallbackCategory}
 const emit=defineEmits(['change','select','edit-properties','error','palette-drop','next-node'])
 const host=ref(null)
 const menu=ref(null)
-const defaults={animateEdges:true,visible:true,snap:true,size:14,type:'dot',color:null,background:null}
+const defaults={visible:true,snap:true,size:14,type:'dot',color:null,background:null}
 const prefs=readDraft('flow-tools')||{}
-const tools=reactive({selected:0,selectedOperators:0,groupable:0,undo:false,redo:false,area:false,map:false,zoom:100,direction:'LR',line:prefs.line||'polyline',grid:{...defaults,...prefs.grid}})
+const tools=reactive({selected:0,selectedOperators:0,groupable:0,undo:false,redo:false,area:false,map:false,zoom:100,direction:'LR',line:prefs.line||'polyline',grid:{...defaults,animateEdges:true,...prefs.grid}})
 let version=2,lf,observer,clipboard,pendingFit=false,changeQueued=false
 const anchorId=(id,side,port)=>id+'_'+side+(port===side?'':':'+port)
 const portId=(anchor,id,side)=>anchor?.startsWith(id+'_'+side+':')?anchor.slice((id+'_'+side+':').length):side
-const edge=(source,target,sp='out',tp='in')=>({type:tools.line,sourceNodeId:source,targetNodeId:target,sourceAnchorId:anchorId(source,'out',sp),targetAnchorId:anchorId(target,'in',tp)})
+const edge=(source,target,sp='out',tp='in',order)=>({type:tools.line,sourceNodeId:source,targetNodeId:target,sourceAnchorId:anchorId(source,'out',sp),targetAnchorId:anchorId(target,'in',tp),...(order==null?{}:{properties:{input_order:order}})})
 function businessEdge(e){
-  return {source:e.sourceNodeId,target:e.targetNodeId,source_port:portId(e.sourceAnchorId,e.sourceNodeId,'out'),target_port:portId(e.targetAnchorId,e.targetNodeId,'in')}
+  return {source:e.sourceNodeId,target:e.targetNodeId,source_port:portId(e.sourceAnchorId,e.sourceNodeId,'out'),target_port:portId(e.targetAnchorId,e.targetNodeId,'in'),...(e.properties?.input_order==null?{}:{input_order:e.properties.input_order})}
 }
 function groupData(g){return {id:g.id,type:'dynamic-group',x:g.x,y:g.y,children:g.children,text:g.title||'分组',properties:{width:g.width,height:g.height,children:g.children,collapsible:false,allowEdgeConnect:false,autoResize:false,style:{fill:'transparent',stroke:'var(--accent-text)',strokeDasharray:'5 4'},textStyle:{color:'var(--muted)'}}}}
 function graph(){
@@ -64,7 +64,7 @@ function render(input,reset=true,fitContent=true){
   if(reset){lf.history.destroy();clipboard=null}
   const routes=tools.line==='polyline'?routePolylines(data,props.catalog):[]
   const raw={nodes:[...data.nodes.map(n=>nodeData(n,data)),...(data.groups||[]).map(groupData)],
-    edges:data.edges.map((e,i)=>({...edge(e.source,e.target,e.source_port,e.target_port),pointsList:routes[i]}))}
+    edges:data.edges.map((e,i)=>({...edge(e.source,e.target,e.source_port,e.target_port,e.input_order),pointsList:routes[i]}))}
   const parents=new Map((data.groups||[]).flatMap(g=>g.children.map(id=>[id,g.id])))
   for(const node of raw.nodes.filter(n=>n.type==='dynamic-group')){
     const ancestors=new Set([node.id])
@@ -108,13 +108,35 @@ function checkpoint(){
   const snapshot=lf.graphModel.modelToHistoryData()
   if(snapshot)lf.history.add(snapshot)
 }
+function syncEdgeAnimation(operators){
+  for(const link of lf.graphModel.edges){
+    const active=props.nodeStates
+      ? props.running && props.nodeStates[link.targetNodeId]!=='已完成'
+      : tools.grid.animateEdges && (operators.has(link.sourceNodeId)||operators.has(link.targetNodeId))
+    if(active!==link.isAnimation){
+      if(active)lf.openEdgeAnimation(link.id)
+      else lf.closeEdgeAnimation(link.id)
+    }
+  }
+}
+function syncExecution(){
+  if(!lf||!props.nodeStates)return
+  for(const model of lf.graphModel.nodes){
+    if(model.type==='operator' && model.properties.runState!==props.nodeStates[model.id])
+      lf.setProperties(model.id,{runState:props.nodeStates[model.id]})
+  }
+  syncEdgeAnimation()
+}
+watch([()=>props.nodeStates,()=>props.running],syncExecution)
 function sync(){
   if(!lf)return
   const first=lf.graphModel.nodes.find(n=>n.type==='operator')
   if(first)tools.direction=first.properties.direction||'LR'
   const {nodes,edges}=lf.getSelectElements(true)
   tools.selected=nodes.length+edges.length
-  tools.selectedOperators=nodes.filter(n=>n.type==='operator').length
+  const operators=new Set(nodes.filter(n=>n.type==='operator').map(n=>n.id))
+  tools.selectedOperators=operators.size
+  syncEdgeAnimation(operators)
   tools.groupable=groupingSelection(graph(),nodes.map(n=>n.id)).members.length
   tools.undo=lf.history.undoAble();tools.redo=lf.history.redoAble()
   tools.zoom=Math.round(lf.getTransform().SCALE_X*100)
@@ -176,7 +198,7 @@ function update(id,params){
   for(const link of links){
     const e=businessEdge(link)
     lf.deleteEdge(link.id)
-    if(e.source!==id || params.parts.some(p=>p.id===e.source_port)||e.source_port==='@samples'&&params.parts.length===2)lf.addEdge({...edge(e.source,e.target,e.source_port,e.target_port),id:link.id})
+    if(e.source!==id || params.parts.some(p=>p.id===e.source_port)||e.source_port==='@samples'&&params.parts.length===2)lf.addEdge({...edge(e.source,e.target,e.source_port,e.target_port,e.input_order),id:link.id})
   }
   emit('change',graph())
 }
@@ -254,7 +276,7 @@ function pasteSelection(){
   const pasted={nodes:fragment.nodes.map(place),edges:fragment.edges.map(e=>({...e,source:ids.get(e.source),target:ids.get(e.target)}))}
   for(const node of pasted.nodes)lf.addNode(nodeData(node,pasted))
   for(const group of fragment.groups)lf.addNode(groupData({...place(group),children:group.children.map(id=>ids.get(id))}))
-  for(const link of fragment.edges)lf.addEdge(edge(ids.get(link.source),ids.get(link.target),link.source_port,link.target_port))
+  for(const link of fragment.edges)lf.addEdge(edge(ids.get(link.source),ids.get(link.target),link.source_port,link.target_port,link.input_order))
   lf.clearSelectElements()
   for(const id of selected)lf.selectElementById(ids.get(id),true)
   checkpoint();sync();emit('change',graph())
@@ -420,11 +442,11 @@ onMounted(()=>{
     focus()
     return false
   }})
-  const keyboard={enabled:true,shortcuts:[
+  const keyboard={enabled:!props.readOnly,shortcuts:[
     shortcut(['backspace','delete'],'delete'),shortcut(['ctrl+z','cmd+z'],'undo'),shortcut(['ctrl+y','cmd+y','ctrl+shift+z','cmd+shift+z'],'redo'),
     {keys:['ctrl+c','cmd+c'],callback:copySelection},{keys:['ctrl+v','cmd+v'],callback:pasteSelection}
   ]}
-  lf=new LogicFlow({container:host.value,plugins:[SelectionSelect,DynamicGroup,MiniMap],pluginsOptions:{dynamicGroup:{cascadeDeleteChildren:false,disallowEdgeConnectToGroup:true},miniMap:{width:160,height:100,showEdge:true,isShowHeader:false,isShowCloseIcon:false,leftPosition:8,bottomPosition:8}},grid:{size:14,type:'dot',config:{color:'var(--border)'}},background:{backgroundColor:'var(--soft)'},edgeType:tools.line,allowResize:true,adjustEdgeStartAndEnd:false,nodeTextEdit:false,edgeTextEdit:false,keyboard,multipleSelectKey:'shift',stopScrollGraph:true})
+  lf=new LogicFlow({container:host.value,isSilentMode:props.readOnly,plugins:props.readOnly?[DynamicGroup]:[SelectionSelect,DynamicGroup,MiniMap],pluginsOptions:{dynamicGroup:{cascadeDeleteChildren:false,disallowEdgeConnectToGroup:true},miniMap:{width:160,height:100,showEdge:true,isShowHeader:false,isShowCloseIcon:false,leftPosition:8,bottomPosition:8}},grid:{size:14,type:'dot',config:{color:'var(--border)'}},background:{backgroundColor:'var(--soft)'},edgeType:tools.line,allowResize:!props.readOnly,adjustEdgeStartAndEnd:false,nodeTextEdit:false,edgeTextEdit:false,keyboard,multipleSelectKey:'shift',stopScrollGraph:true})
   lf.setZoomMiniSize(.25);lf.setZoomMaxSize(4)
   class Operator extends RectNodeModel{
     getData(){
@@ -443,7 +465,7 @@ onMounted(()=>{
       const anchors=(ports,side)=>ports.map((p,i)=>({
         ...portPosition(this,side,i,ports.length,direction),id:anchorId(this.id,side,p.id),side,edgeAddable:side==='out',
         spacing:portSpacing(this,ports.length,direction),
-        label:p.label==='上游节点'?'输入':p.label,hint:p.label+' · '+p.binding
+        label:p.label==='上游节点'?'输入':p.label,hint:p.label+(p.multiple?'（可多接）':'')+' · '+p.binding
       }))
       const ports=this.properties.ports||portsFor({id:this.id,...this.properties},props.initial)
       return [...anchors(ports.inputs,'in'),...anchors(ports.outputs,'out')]
@@ -486,7 +508,7 @@ onMounted(()=>{
         return 12+Math.min(sideChars,Math.max(...ports.map(a=>a.label.length)))*10
       }
       const start=inset('in'),end=inset('out')
-      return h('g',{'data-flow-node':m.id,'data-flow-category':category},super.getShape(),
+      return h('g',{'data-flow-node':m.id,'data-flow-category':category,'data-run-state':m.properties.runState},super.getShape(),
         h('title',{},[category,title,detail].join(' · ')),
         h('rect',{x:left,y:top,width:5,height:m.height,fill:color}),
         h('foreignObject',{x:left+(vertical?10:start),y:top+(vertical?start:4),
@@ -494,7 +516,7 @@ onMounted(()=>{
           h('div',{xmlns:'http://www.w3.org/1999/xhtml',className:vertical&&m.height<90?'flow-node-info compact':'flow-node-info',style:{'--category-color':color}},
             h('span',{className:'flow-node-category'},
               h('svg',{width:13,height:13,'aria-hidden':'true'},h('use',{href:'#'+iconPrefix+iconKey,width:13,height:13})),
-              h('span',{},category)),
+              h('span',{},m.properties.runState||category)),
             h('strong',{className:'flow-node-name'},title),
             h('span',{className:'flow-node-detail'},detail))),
         ...anchors.map(a=>{
@@ -507,9 +529,20 @@ onMounted(()=>{
     }
   }
   lf.register({type:'operator',view:OperatorView,model:Operator})
-  lf.setTheme({polyline:{stroke:'var(--muted)',strokeWidth:1.5},anchor:{r:5,fill:'var(--surface)',stroke:'var(--accent-text)'},outline:{stroke:'var(--accent-text)'},resizeControl:{width:7,height:7,fill:'var(--surface)',stroke:'var(--accent-text)'},arrow:{offset:7,verticalLength:4}})
+  lf.setTheme({polyline:{stroke:'var(--muted)',strokeWidth:1.5},edgeAnimation:{stroke:'var(--accent-text)',strokeDasharray:'8 4',strokeDashoffset:'12px',animationDuration:'.9s'},anchor:{r:5,fill:'var(--surface)',stroke:'var(--accent-text)'},outline:{stroke:'var(--accent-text)'},resizeControl:{width:7,height:7,fill:'var(--surface)',stroke:'var(--accent-text)'},arrow:{offset:7,verticalLength:4}})
   render(props.initial)
+  syncExecution()
   styleCanvas()
+  observer=new ResizeObserver(()=>{
+    if(!host.value?.clientWidth)return
+    lf.resize(host.value.clientWidth,host.value.clientHeight)
+    if(pendingFit)fit()
+  })
+  observer.observe(host.value)
+  if(props.readOnly){
+    lf.updateEditConfig({isSilentMode:true,stopMoveGraph:false,stopZoomGraph:false})
+    return
+  }
   lf.on('edge:click,blank:click,selection:selected',()=>queueMicrotask(sync))
   lf.on('blank:click,edge:click',()=>emit('edit-properties',''))
   lf.on('node:click,node:dbclick',({data})=>{
@@ -525,15 +558,17 @@ onMounted(()=>{
   lf.on('anchor:mousedown',({e})=>{gesture={x:e.clientX,y:e.clientY,moved:false}})
   lf.on('anchor:drag',({e})=>{if(gesture&&Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>4)gesture.moved=true})
   lf.on('anchor:click,anchor:dragend',payload=>{if(!gesture?.moved&&!payload.edgeModel)openNext(payload)})
+  lf.on('edge:add',({data})=>{
+    if(data.properties?.input_order!=null)return
+    const target=lf.getNodeModelById(data.targetNodeId)
+    const port=portId(data.targetAnchorId,data.targetNodeId,'in')
+    if(!props.catalog[target?.properties.op]?.input_ports?.some(p=>p.id===port&&p.multiple))return
+    const siblings=lf.graphModel.edges.filter(e=>e.targetNodeId===data.targetNodeId&&e.targetAnchorId===data.targetAnchorId)
+    lf.setProperties(data.id,{input_order:1+Math.max(0,...siblings.map(e=>e.properties?.input_order||0))})
+  })
   lf.on('connection:not-allowed',({msg})=>emit('error',msg))
   lf.on('node:drop,node:delete,edge:add,edge:delete,history:change',queueGraphChange)
   document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape)
-  observer=new ResizeObserver(()=>{
-    if(!host.value?.clientWidth)return
-    lf.resize(host.value.clientWidth,host.value.clientHeight)
-    if(pendingFit)fit()
-  })
-  observer.observe(host.value)
 })
 onBeforeUnmount(()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);observer?.disconnect();lf?.destroy();lf=null})
 defineExpose({snapshot:graph,render,fit,focus,add,update,remove,inputs,ruleInputs,select,point,tools,action,addNext})
@@ -544,7 +579,7 @@ defineExpose({snapshot:graph,render,fit,focus,add,update,remove,inputs,ruleInput
       <component :is="style.icon" width="24" height="24"/>
     </symbol>
   </defs></svg>
-  <div ref="host" class="flow-surface" :class="{'animated-edges':tools.grid.animateEdges}" aria-label="流程节点与连线" @dragover.prevent @drop.prevent="drop" @pointerup="tools.area && requestSelectionSync()"/>
+  <div ref="host" class="flow-surface" aria-label="流程节点与连线" @dragover.prevent @drop.prevent="!readOnly && drop($event)" @pointerup="tools.area && requestSelectionSync()"/>
   <div v-if="menu" class="flow-next-menu" role="menu" :aria-label="menu.kind==='context'?'节点操作':menu.kind==='edge'?'连线操作':menu.kind==='ports'?'选择输入参数':'新增下一个节点'" :style="{left:menu.x+'px',top:menu.y+'px'}">
     <template v-if="menu.kind==='context'"><button v-for="(label,command) in {rename:'编辑节点名称',properties:'编辑属性',copy:'复制节点',delete:'删除节点'}" :key="command" role="menuitem" @click="nodeAction(command)">{{label}}</button></template>
     <template v-else-if="menu.kind==='edge'"><button v-for="(label,command) in {source:'查看上游节点',target:'查看下游节点',delete:'删除连线'}" :key="command" role="menuitem" @click="edgeAction(command)">{{label}}</button></template>
@@ -556,14 +591,16 @@ defineExpose({snapshot:graph,render,fit,focus,add,update,remove,inputs,ruleInput
 .flow-surface{height:100%;width:100%;min-width:0;min-height:0;background:var(--soft)}
 .flow-surface :deep(.lf-graph){background:var(--soft)}
 .flow-surface :deep(.lf-node-text){font-family:var(--app-font)}
-.flow-surface.animated-edges :deep(.lf-edge>g:first-child>:is(path,polyline,line)){stroke-dasharray:8 4;animation:flow-edge-travel .9s linear infinite}
-@keyframes flow-edge-travel{to{stroke-dashoffset:-12}}
 .flow-surface :deep(.lf-mini-map){background:var(--surface);border:1px solid var(--border);box-shadow:0 2px 10px var(--shadow)}
 .flow-surface :deep(.lf-mini-map-graph){background:var(--soft)}
 .flow-surface :deep(.lf-minimap-viewport){box-sizing:border-box;border:2px solid var(--accent-text);background:color-mix(in srgb,var(--accent-text) 9%,transparent);box-shadow:0 0 0 180px color-mix(in srgb,var(--text) 26%,transparent)}
 .flow-icon-defs{position:absolute;pointer-events:none}
 .flow-surface :deep(.flow-node-info){display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;height:100%;overflow:hidden;font-family:var(--app-font);text-align:center}
 .flow-surface :deep(.flow-node-category){display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:1px 5px;border-radius:3px;background:color-mix(in srgb,var(--category-color) 16%,var(--surface));color:color-mix(in srgb,var(--category-color) 63%,var(--text));font-size:var(--font-caption);line-height:14px}
+.flow-surface :deep([data-run-state="运行中"] .flow-node-category){background:var(--accent);color:white}
+.flow-surface :deep([data-run-state="运行中"]>rect:first-child){stroke:var(--accent);stroke-width:3px}
+.flow-surface :deep([data-run-state="已完成"] .flow-node-category){color:var(--el-color-success-dark-2);background:var(--el-color-success-light-9)}
+.flow-surface :deep([data-run-state="失败"] .flow-node-category){color:var(--el-color-danger);background:var(--el-color-danger-light-9)}
 .flow-surface :deep(.flow-node-info.compact){gap:0}.flow-surface :deep(.compact .flow-node-category){padding-block:0}
 .flow-surface :deep(.flow-node-category svg){flex:none;fill:currentColor}
 .flow-surface :deep(.flow-node-category span),.flow-surface :deep(.flow-node-name),.flow-surface :deep(.flow-node-detail){max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

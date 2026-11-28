@@ -61,7 +61,7 @@ button:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3p
 .feature-field{display:flex;gap:9px;width:100%}
 .feature-field>.field-select{flex:1;min-width:0}
 .feature-field>.el-button{margin-left:0}
-.el-form-item__label{font-size:12px!important;color:var(--muted)!important}
+.el-form-item__label{font-size:var(--font-caption)!important;color:var(--muted)!important}
 .el-form-item .el-select{width:100%}
 .el-input-number{width:100%}
 .form-help{margin-top:8px;display:block}
@@ -158,3 +158,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--page);padding:1
 .scrollable-tags .el-select__selection,.scrollable-tags .el-cascader__tags{max-height:84px;overflow-y:auto;overscroll-behavior:contain}
 .scrollable-tags .el-tag{height:auto;min-height:22px;max-width:100%}
 .scrollable-tags .el-tag__content,.scrollable-tags .el-cascader__tags-text,.scrollable-tags .el-select__tags-text{white-space:normal;overflow-wrap:anywhere}
+
+.flow-report-back{display:inline-block;margin-bottom:14px;color:var(--accent-text);text-decoration:none}
+.flow-report-back:hover{text-decoration:underline}

@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from tests.test_platform.service_client import service_token
 
 from hscredit.web.server import JobRequest, create_app
 from hscredit.web.storage import Workspace
@@ -198,18 +199,20 @@ def test_service_token_is_independent_persistent_rotatable_and_rules_are_safe(tm
         payload = {"records": [{"评分": 499}, {"评分": 500}]}
         assert client.post(endpoint, json=payload).status_code == 401
         assert client.post(endpoint, json=payload, headers=headers).status_code == 401
-        auth = {"Authorization": "Bearer " + service["token"]}
+        access_token = service_token(client, service)
+        auth = {"Authorization": "Bearer " + access_token}
         predicted = client.post(endpoint, json=payload, headers=auth)
         assert predicted.status_code == 200, predicted.text
-        assert [p["prediction"] for p in predicted.json()["predictions"]] == [1, 0]
-        assert client.post(endpoint, json={"records": [{}]}, headers=auth).status_code == 422
+        assert [p["prediction"] for p in predicted.json()["data"]["predictions"]] == [1, 0]
+        assert client.post(endpoint, json={"records": [{}]}, headers=auth).status_code == 400
         stored = json.loads((tmp_path / "services" / service["id"] / "metadata.json").read_text(encoding="utf-8"))
-        assert service["token"] not in json.dumps(stored)
+        assert access_token not in json.dumps(stored) and "token" not in service
         assert "token_hash" not in client.get("/api/services", headers=headers).text
         assert client.get(f"/services/{service['id']}/openapi.json", headers=auth).status_code == 200
-        rotated = client.post(f"/api/services/{service['id']}/rotate-token", headers=headers).json()
+        changed = client.put(f"/api/services/{service['id']}/credentials", headers=headers, json={"username": "新账号", "password": "新密码"})
+        assert changed.status_code == 200 and changed.json()["username"] == "新账号"
         assert client.post(endpoint, json=payload, headers=auth).status_code == 401
-        auth = {"Authorization": "Bearer " + rotated["token"]}
+        auth = {"Authorization": "Bearer " + service_token(client, service, "新账号", "新密码")}
         assert client.post(endpoint, json=payload, headers=auth).status_code == 200
         client.patch(f"/api/services/{service['id']}", headers=headers, json={"enabled": False})
         assert client.post(endpoint, json=payload, headers=auth).status_code == 503
@@ -225,7 +228,7 @@ def test_service_cors_is_limited_to_inference(client_with_service):
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "*"
     assert "authorization" in response.headers["access-control-allow-headers"].lower()
-    for auth, status in [({}, 401), ({"Authorization": "Bearer " + service["token"]}, 200)]:
+    for auth, status in [({}, 401), ({"Authorization": "Bearer " + service_token(client, service)}, 200)]:
         response = client.post(endpoint, headers={"Origin": headers["Origin"], **auth}, json={"records": [{"分": 499}]})
         assert response.status_code == status
         assert response.headers["access-control-allow-origin"] == "*"
@@ -287,9 +290,9 @@ def test_uploaded_inference_file_preserves_probabilities(tmp_path):
         assert res.status_code == 201, res.text
         service = res.json()
         samples = x.iloc[[0, 19, 39]]
-        result = client.post(service["endpoint"], headers={"Authorization": "Bearer " + service["token"]}, json={"records": samples.to_dict("records")})
+        result = client.post(service["endpoint"], headers={"Authorization": "Bearer " + service_token(client, service)}, json={"records": samples.to_dict("records")})
         assert result.status_code == 200, result.text
-        np.testing.assert_allclose([row["probabilities"] for row in result.json()["predictions"]], model.predict_proba(samples))
+        np.testing.assert_allclose([row["probabilities"] for row in result.json()["data"]["predictions"]], model.predict_proba(samples))
 
 
 @pytest.mark.parametrize("key", ["scorecard", "roundscorecard"])

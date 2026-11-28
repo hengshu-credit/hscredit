@@ -36,6 +36,33 @@ min_lift 限定最低提升度，min_samples 限定命中样本量，top_n 限�
 mined_rules = flow.mine_rules(samples, min_lift=1.0, min_samples=10, top_n=5)
 ```
 
+## 手工树规则挖掘 `mine_tree_rules`
+
+手工调整二叉树或多叉树，在训练样本筛选有效叶规则。
+
+- 输入　`in` → `data`。接收 数据表 / 分类样本
+- 输出　`out` 有效规则（候选规则集）。`all` 全部叶规则（候选规则集）
+
+全部叶规则可接跨样本评估；有效规则按训练命中数和 LIFT 筛选，接规则集策略即可发布。
+
+底层 API　`hscredit.report.mining.ManualTreeExtractor`、`hscredit.report.mining.MultiwayTreeExtractor`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `mode` | `'binary'` | 树类型 可选 binary、multiway。 |
+| `max_depth` | `3` | 最大树深 |
+| `min_samples_leaf` | `20` | 叶节点最少样本数 |
+| `min_lift` | `1` | 有效规则最小训练 LIFT |
+| `top_n` | `5` | 按规则挖掘排序保留的候选条数。 |
+| `tree_edits` | `[]` | 手工分裂与剪枝 |
+| `seed` | `42` | 固定抽样或训练的伪随机序列。 |
+
+**调用示例**
+
+```python
+rules = flow.mine_tree_rules(samples, mode='binary', min_lift=1.0)
+```
+
 ## 自定义数据挖掘 `custom_mining`
 
 接入训练与评估样本，候选规则可接到规则集策略。

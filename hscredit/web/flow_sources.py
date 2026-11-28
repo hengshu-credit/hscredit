@@ -5,14 +5,13 @@ import os
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Literal
-from urllib.parse import urlsplit
 
-import httpx
 import pandas as pd
 from fastapi import File, Form, HTTPException, Request, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from .demo import CONTEXT_COLUMNS, DEMO_TARGET, demo_frame
+from .downloads import DownloadOptions, fetch_content, process_file, processing_output, replay_request, saved_download
 
 MAX_BYTES = 100 * 1024 * 1024
 
@@ -53,7 +52,7 @@ def read_table(content, filename, encoding="utf-8-sig", sheet=""):
     raise ValueError("支持 CSV、XLSX 和 Parquet 表格")
 
 
-class DownloadRequest(BaseModel):
+class DownloadRequest(DownloadOptions):
     """配置远程表格的地址、格式、编码和工作表。
 
     **参数**
@@ -117,28 +116,13 @@ def download_frame(request):
 
         frame = download_frame(DownloadRequest(url=url, format="csv"))
     """
-    url = request.url
-    with httpx.Client(timeout=30) as client:
-        try:
-            for _ in range(6):
-                parts = urlsplit(url)
-                if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
-                    raise ValueError("请填写 HTTP 或 HTTPS 数据文件链接")
-                with client.stream("GET", url) as response:
-                    if response.is_redirect and response.next_request:
-                        url = str(response.next_request.url)
-                        continue
-                    response.raise_for_status()
-                    content = bytearray()
-                    for block in response.iter_bytes(65536):
-                        content.extend(block)
-                        if len(content) > MAX_BYTES:
-                            raise ValueError("下载文件不能超过 100 MB")
-                    filename = parts.path if request.format == "auto" else "data." + request.format
-                    return read_table(content, filename, request.encoding, request.sheet)
-        except httpx.HTTPError:
-            raise ValueError("下载失败，请检查链接、网络和下载权限") from None
-    raise ValueError("下载链接重定向次数过多")
+    output = processing_output(request) if request.processor != "none" else None
+    content, filename = fetch_content(request, MAX_BYTES)
+    if output is not None:
+        content, filename = process_file(content, request, output, MAX_BYTES)
+    if request.format != "auto":
+        filename = "data." + request.format
+    return read_table(content, filename, request.encoding, request.sheet)
 
 
 def load_datasets(key):
@@ -233,7 +217,8 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
         result=asyncio.run(query_dataframe(DatabaseImportRequest(**connection,name="流程取数",sql=sql)))
     elif source=="download_table":
         url=os.environ.get("HSCREDIT_FLOW_URL"+suffix) or config.get("url","")
-        result=download_frame(DownloadRequest(url=url,format=config.get("format","auto"),encoding=encoding,sheet=sheet))
+        result=download_frame(DownloadRequest(url=url,format=config.get("format","auto"),encoding=encoding,sheet=sheet,
+                                              **replay_request(config,suffix)))
     elif source=="pandas_frame" and frame is not None and not config.get("filename"):
         result=frame
     elif source in {"load_pickle","pandas_frame"}:
@@ -263,12 +248,13 @@ def install_flow_sources(app, workspace):
         install_flow_sources(app, workspace)
     """
     @app.post("/api/flow/sources/download")
-    def download(request: DownloadRequest):
+    def download(request: DownloadRequest, connection: Request):
         """获取链接中的表格并登记为可重放的快照。
 
         **参数**
 
         :param request: 远程文件的 URL、格式、名称及解析设置。
+        :param connection: HTTP 客户端连接，用于核对本机脚本的执行来源。
 
         **输出结果**
 
@@ -280,8 +266,12 @@ def install_flow_sources(app, workspace):
 
             asset = client.post("/api/flow/sources/download", json=config).json()
         """
+        if request.processor != "none" and (not connection.client or connection.client.host not in {"127.0.0.1", "::1"}):
+            raise HTTPException(403, "请在平台所在的本机执行下载前处理脚本")
         frame = download_frame(request)
-        return workspace.add_dataset(frame, request.name.strip() or "链接数据集")
+        recipe = saved_download(request)
+        dataset = workspace.add_dataset(frame, request.name.strip() or "链接数据集")
+        return {**dataset, "download_recipe": recipe}
 
     @app.post("/api/flow/sources/pickle")
     def pickle_frame(request: Request, file: UploadFile = File(...), trusted: bool = Form(False), name: str = Form("")):

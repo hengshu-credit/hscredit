@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {ref} from 'vue'
 import {useExploration} from '../src/exploration.js'
-import {distributionOption,summaryRows} from '../src/exploration-chart.js'
+import {fieldSummaryTable,distributionOption,summaryRows} from '../src/exploration-chart.js'
 
 test('时间分布按服务端顺序画折线，坐标轴标签与滑块空间分离',()=>{
   const option=distributionOption({kind:'date',distribution:[{'区间':'2025-01','样本数':2},{'区间':'2025-02','样本数':0}]})
@@ -23,6 +23,16 @@ test('字段统计完整读取已计算的 summary 行，保留时间、缺失�
   assert.deepEqual(summaryRows(result,'标签'),[])
 })
 
+test('字段按分析轴排列，首列固定字段名，多标签分别使用原始指标键',()=>{
+  const result={summary_columns:[{label:'统计详情',children:[{key:'f',label:'特征名'},{key:'n',label:'缺失数'}]},
+    ...['A','B'].map(label=>({label,children:[{key:label+'/IV',label:'IV'}]}))],
+    summary:[{f:'x',n:0,'A/IV':.1,'B/IV':null},{f:'y',n:10,'A/IV':0,'B/IV':.3}]}
+  const table=fieldSummaryTable(result,['y','x'])
+  assert.deepEqual(table.columns[0],{key:'f',label:'字段',fixed:'left'})
+  assert.deepEqual(table.columns[1].children,[{key:'n',label:'缺失数'}])
+  assert.deepEqual(table.columns.slice(2).map(c=>c.children[0].key),['A/IV','B/IV'])
+  assert.deepEqual(table.rows,[result.summary[1],result.summary[0]])
+})
 test('多标签 summary 按原有分组展示，不混淆两个标签的指标',()=>{
   const result={summary:[{'统计详情 / 特征名':'评分','统计详情 / 缺失率':.1,'标签A / KS':.25,'标签B / KS':.4}],summary_columns:[{label:'统计详情',children:[{key:'统计详情 / 特征名',label:'特征名'},{key:'统计详情 / 缺失率',label:'缺失率'}]},{label:'标签A',children:[{key:'标签A / KS',label:'KS'}]},{label:'标签B',children:[{key:'标签B / KS',label:'KS'}]}]}
   assert.deepEqual(summaryRows(result,'评分'),[{group:'统计详情',name:'缺失率',value:.1},{group:'标签A',name:'KS',value:.25},{group:'标签B',name:'KS',value:.4}])
@@ -47,5 +57,11 @@ test('修改汇总频率仅使图表失效，并提交新的频率而不复用�
   await state.load();await state.settle([{id:'2',status:'成功'}])
   assert.deepEqual(requests.map(r=>r.freq),['M','D'])
   assert.equal(state.eda.value.freq,'D')
+  config.value.features=['日期']
+  config.value.axis_options={'日期':{freq:'W'}}
+  assert.equal(state.chartsCurrent.value,false)
+  await state.load()
+  stored.get('3').config.axis_options={'日期':{bins:null,freq:'W',top_n:null}}
+  await state.settle([{id:'3',status:'成功'}])
   assert.equal(state.chartsCurrent.value,true)
 })

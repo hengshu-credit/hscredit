@@ -12,6 +12,7 @@ export function profileChart(profile){
 }
 export function profileValue(name,value){
   if(value===null||value===undefined)return '—'
+  if(name==='趋势')return {ascending:'递增',descending:'递减',peak:'峰形',valley:'谷形',categorical:'类别',flat:'平坦'}[value]||value
   if(name==='字段类型')return {numerical:'数值',categorical:'类别',datetime:'时间',constant:'常量',id:'标识'}[value]||value
   if(typeof value==='boolean')return value?'真':'假'
   if(typeof value==='number')return /率$|占比$/.test(name)?`${plainNumber((value*100).toFixed(2))}%`:Number.isInteger(value)?value.toLocaleString():plainNumber(Number(value.toPrecision(6)))

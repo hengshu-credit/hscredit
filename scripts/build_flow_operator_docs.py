@@ -135,7 +135,7 @@ def types(kinds):
 def ports(key, spec):
     ins = spec.get("input_ports")
     if ins is not None:
-        left = "。".join(f"`{p['id']}` {p['label']}（{types(p['types'])}）" for p in ins)
+        left = "。".join(f"`{p['id']}` {p['label']}（{types(p['types'])}{'，可多接' if p.get('multiple') else ''}）" for p in ins)
     else:
         left = "。".join(f"`{port}` → `{arg}`" for port, arg in spec["input_parameters"].items())
         if left:

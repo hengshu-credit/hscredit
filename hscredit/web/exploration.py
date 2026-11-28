@@ -23,7 +23,7 @@ def bind_psi_dataset(workspace, source, binding, excluded):
     return {"id": comparison["id"], "revision": comparison.get("revision", 1)}, shared
 
 
-def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, library_params=None):
+def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, library_params=None, axis_options=None):
     """图表配置不参与摘要缓存键；版本固定后读取，避免新旧数据混用。"""
     exploration_offset(freq)
     metadata = workspace.dataset_version(identifier, revision, include_examples=False)
@@ -75,14 +75,54 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         from .interactions import interactions
 
         kinds = {c["name"]: c["kind"] for c in metadata["columns"]}
-        charts = interactions(data, axes, group, bins, freq, kinds)
+        charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options)
         charts["target_counts"] = list(preview_counts(data, dict(config, kind="explore")))
         return {**summary, "other": other, **charts["distributions"][0], "interaction": charts}
     kind = next((c["kind"] for c in metadata["columns"] if c["name"] == feature), None)
     return {**summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data)}
 
 
-def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None):
+def selected_field_summary(workspace, identifier, revision, features, labels, psi_dataset=None, library_params=None):
+    """按所选字段投影版本快照，复用任务的标签、坏样本及 PSI 口径计算预览统计。"""
+    source = workspace.dataset_version(identifier, revision, include_examples=False)
+    sources = source_columns(dict(labels, kind="explore"))
+    validate_library_params({"kind":"explore", "library_params":library_params or {}})
+    params = (library_params or {}).get("summary", {})
+    dimensions = [params[k] for k in ("date","group") if isinstance(params.get(k),str) and params[k]]
+    columns = list(dict.fromkeys([*features, *sources, *dimensions]))
+    if len(set(features)) != len(features) or set(columns) - {c["name"] for c in source["columns"]}:
+        raise ValueError("请选择数据集中存在且不重复的分析字段")
+    data = workspace.read_dataset(identifier, revision, columns=columns)
+    predictors = [f for f in features if f not in sources]
+    reference = None
+    if psi_dataset and predictors:
+        bound, shared = bind_psi_dataset(workspace, source, psi_dataset, sources)
+        common = [f for f in predictors if f in shared]
+        if common:
+            reference = workspace.read_dataset(bound["id"], bound["revision"], columns=common)
+        else:
+            raise ValueError("PSI 对照样本缺少所选分析字段")
+    result = explore_summary(data, **labels, val_df=reference, summary_params=params, features=predictors) if predictors else None
+    # 标签源也可以放在分析轴上。只为这些字段补基础统计，监督效果列保持空值。
+    target_axes = [f for f in features if f in sources]
+    if target_axes:
+        basic = explore_summary(data[target_axes])
+        if result is None:
+            result = basic
+        else:
+            mapping = {}
+            for col in result["summary_columns"]:
+                if "children" not in col:
+                    mapping[col["label"]] = col["key"]
+                elif col["label"] in {"统计详情", "分布详情"}:
+                    mapping.update({c["label"]:c["key"] for c in col["children"]})
+            result["summary"].extend({key:row.get(metric) for metric,key in mapping.items()
+                                      if metric not in {"IV","KS","AUC","趋势","PSI"} and not metric.endswith("重要性")}
+                                     for row in basic["summary"])
+    return {"summary":result["summary"], "summary_columns":result["summary_columns"]}
+
+
+def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None):
     """仅从指定版本读取当前预览所需的列。"""
     from .interactions import interaction_axes, interactions
     from .pivot import frame_pivot, pivot_fields
@@ -94,29 +134,35 @@ def preview_exploration(workspace, identifier, revision, features, group, bins, 
     fields = list(dict.fromkeys([*features, *([group] if group else []), *source_columns(labels)]))
     validate_columns(kinds, fields)
     data = workspace.read_dataset(identifier, revision, columns=fields)
-    axes = interaction_axes(data, features, kinds)
+    axes = interaction_axes(data, features, kinds, axis_options)
     if pivot is not None:
         target, population = pivot.target, pivot.population
+    outcomes = None
     if target is not None:
-        data = target_sample(data, labels, target, population)
+        outcomes = target_outcomes(data, labels, target, population)
+        data = data.loc[outcomes.index]
     if pivot is not None:
         interaction = {"axes": axes, "target": group}
         pivot_fields(interaction, pivot)
         return frame_pivot(data, interaction, bins, pivot)
-    chart = interactions(data, features, group, bins, freq, axis_definitions=axes)
+    chart = interactions(data, features, group, bins, freq, axis_definitions=axes, outcomes=outcomes)
     if target is None:
         chart["target_counts"] = list(preview_counts(data, labels))
     return chart
 
 
-def target_sample(data, config, name, population):
+def target_outcomes(data, config, name, population):
     """按已运行任务的目标口径筛选，保留该标签自己的有效样本。"""
     label = next(iter_labels(data, config, name), None)
     if label is None:
         raise ValueError("请选择本次分析已配置的目标标签")
     _, values = label
     mask = values.notna() if population == "valid" else values.eq({"good": 0, "bad": 1}[population])
-    return data.loc[mask]
+    return values.loc[mask]
+
+
+def target_sample(data, config, name, population):
+    return data.loc[target_outcomes(data, config, name, population).index]
 
 
 def explore_target_view(workspace, job, name=None, population="valid"):
@@ -140,5 +186,5 @@ def explore_target_view(workspace, job, name=None, population="valid"):
     data = workspace.read_dataset(job["dataset_id"], job["dataset_revision"], columns=list(dict.fromkeys(fields)) or axes[:1])
     if name is None:
         return list(preview_counts(data, config))
-    sample = target_sample(data, config, name, population)
-    return interactions(sample, axes, group, config["bins"], config.get("freq", "M"), axis_definitions=chart["axes"])
+    outcomes = target_outcomes(data, config, name, population)
+    return interactions(data.loc[outcomes.index], axes, group, config["bins"], config.get("freq", "M"), axis_definitions=chart["axes"], outcomes=outcomes)

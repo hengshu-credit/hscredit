@@ -6,14 +6,14 @@ import TableFrame from './TableFrame.vue'
 import {useTablePagination} from '../table-pagination'
 import {pivotRowSizes, pivotColumnSizes, pivotWindow, slicePivot} from '../pivot-pagination'
 
-const props=defineProps({axes:Array,rowFields:Array,columnFields:Array,viewKey:String,job:Object,fieldPreview:Object,group:String,target:String,population:String})
+const props=defineProps({axes:Array,rowFields:Array,columnFields:Array,viewKey:String,job:Object,fieldPreview:Object,group:String,target:String,population:String,fill:Boolean})
 const emit=defineEmits(['summary'])
 const rows=ref([...props.rowFields]),cols=ref([...props.columnFields]),value=ref(''),method=ref('rows'),buckets=ref(true)
 const {page, pageSize}=useTablePagination(30)
 const {page:columnPage, pageSize:columnSize}=useTablePagination(12)
 const nested=ref(true),totals=ref(true),rowHeight=ref(28),cellWidth=ref(94),digits=ref('auto')
 const retry=ref(0),result=ref(null),busy=ref(false),error=ref('')
-const tableHeight=ref(null)
+const tableHeight=ref(null), settingsOpen=ref(false)
 const methods={rows:'样本数',count:'有效计数',nunique:'去重计数',sum:'求和',mean:'平均值',median:'中位数',min:'最小值',max:'最大值'}
 const fields=computed(()=>props.axes.filter(axis=>props.rowFields.includes(axis.name)||props.columnFields.includes(axis.name)))
 const valueFields=computed(()=>fields.value.filter(c=>['rows','count','nunique'].includes(method.value)||c.kind==='numeric'))
@@ -101,7 +101,13 @@ function span(keys,i,level){
 }
 </script>
 <template>
-  <div class="pivot">
+  <div class="pivot" :class="{'pivot-fill':fill}">
+    <div class="pivot-config">
+    <div class="pivot-heading"><strong>透视维度</strong><div>
+      <el-checkbox v-model="totals">显示合计</el-checkbox>
+      <el-button size="small" @click="transpose">互换行列</el-button>
+      <el-button size="small" :type="settingsOpen?'primary':undefined" plain :aria-expanded="settingsOpen" @click="settingsOpen=!settingsOpen">透视表设置</el-button>
+    </div></div>
     <div class="pivot-controls">
       <fieldset v-for="[side,names] in [['行',rows],['列',cols]]" :key="side"><legend>{{side}}字段</legend>
         <div v-for="(name,i) in names" :key="i" class="pivot-slot">
@@ -111,25 +117,24 @@ function span(keys,i,level){
           <el-button v-if="names.length>1" link :aria-label="'将'+name+'移至'+(side==='行'?'列':'行')" @click="moveField(name,side==='行')">{{side==='行'?'移至列':'移至行'}}</el-button>
         </div>
       </fieldset>
-      <el-button link type="primary" @click="transpose">互换行列</el-button>
       <label>值字段<el-select class="compact-choice" :model-value="value" aria-label="值字段" @update:model-value="changeValue($event)" size="small" :empty-values="[null, undefined]"><el-option value="" :label="method==='rows'?'按样本计数':'选择值字段'"/><el-option v-for="axis in valueFields" :key="axis.name" :value="axis.name" :label="axis.name"/></el-select></label>
       <label>聚合方式<el-select class="compact-choice" :model-value="method" aria-label="聚合方式" @update:model-value="changeMethod($event)" size="small" :empty-values="[null, undefined]"><el-option v-for="(name,key) in methods" :key="key" :value="key" :disabled="!['rows','count','nunique'].includes(key)&&!fields.some(axis=>axis.kind==='numeric')" :label="name"/></el-select></label>
     </div>
-    <details class="pivot-settings"><summary>透视表设置</summary><div>
+    <div v-show="settingsOpen" class="pivot-settings" role="group" aria-label="透视表设置">
       <label>维度取值 <el-select class="compact-choice" v-model="buckets" aria-label="维度取值" size="small" :empty-values="[null, undefined]"><el-option :value="true" label="沿用分析轴分箱"/><el-option :value="false" label="原始取值"/></el-select></label>
       <label>表头 <el-select class="compact-choice" v-model="nested" aria-label="表头样式" size="small" :empty-values="[null, undefined]"><el-option :value="true" label="多级合并"/><el-option :value="false" label="平铺路径"/></el-select></label>
       <label>小数位 <el-select class="compact-choice" v-model="digits" aria-label="小数位" size="small" :empty-values="[null, undefined]"><el-option value="auto" label="自动"/><el-option v-for="d in [0,1,2,3,4,6]" :key="d" :value="String(d)" :label="d"/></el-select></label>
-      <label><input v-model="totals" type="checkbox"/>显示合计</label><label>行高 {{rowHeight}} px <input v-model.number="rowHeight" aria-label="透视行高" type="range" min="22" max="64"/></label>
-      <label>列宽 {{cellWidth}} px <input v-model.number="cellWidth" aria-label="透视列宽" type="range" min="60" max="240"/></label>
+      <label>行高（px）<el-input-number v-model="rowHeight" :min="22" :max="64" size="small" controls-position="right" aria-label="透视行高" @change="v=>{if(v==null)rowHeight=28}"/></label>
+      <label>列宽（px）<el-input-number v-model="cellWidth" :min="60" :max="240" size="small" controls-position="right" aria-label="透视列宽" @change="v=>{if(v==null)cellWidth=94}"/></label>
       <label v-if="rows.length>1">行展开至 <el-select class="compact-choice" v-model="rowDepth" aria-label="行展开至" size="small" :empty-values="[null, undefined]"><el-option :value="0" label="全部层级"/><el-option v-for="n in rows.length-1" :key="n" :value="n" :label="'第 '+n+' 层'"/></el-select></label>
       <label v-if="cols.length>1">列展开至 <el-select class="compact-choice" v-model="colDepth" aria-label="列展开至" size="small" :empty-values="[null, undefined]"><el-option :value="0" label="全部层级"/><el-option v-for="n in cols.length-1" :key="n" :value="n" :label="'第 '+n+' 层'"/></el-select></label>
-    </div></details>
+    </div></div>
     <p v-if="error" role="alert">{{error}} <el-button link @click="retry++">重试</el-button></p>
     <p v-if="busy&&!result" role="status">正在计算透视表…</p>
     <p v-else-if="!ready" role="status">请选择行字段、列字段和当前聚合需要的值字段。</p>
     <template v-else-if="result">
       <p class="muted">{{shownRows.join(' / ')}} ＼ {{shownCols.join(' / ')}} · {{value}} {{methods[method]}} · {{result.samples.toLocaleString()}} 行样本</p>
-      <TableFrame v-if="result.samples" v-model="tableHeight" v-slot="{viewportStyle}">
+      <TableFrame v-if="result.samples" v-model="tableHeight" :fill="fill" v-slot="{viewportStyle}">
       <div class="pivot-scroll" :style="viewportStyle" :aria-busy="busy" tabindex="0">
         <table aria-label="字段交叉透视表" :style="{'--cell-width':cellWidth+'px','--cell-height':rowHeight+'px'}">
           <thead><tr v-for="level in (nested?shownCols.length:1)" :key="level">
@@ -152,10 +157,28 @@ function span(keys,i,level){
   </div>
 </template>
 <style scoped>
-.pivot-controls{display:flex;flex-wrap:wrap;align-items:end;gap:6px 10px;margin:8px 0}.pivot-controls label{display:grid;flex:1 1 110px;align-content:start;gap:3px;font-size:12px;min-width:0}.pivot-controls select{min-height:30px}
-.pivot-controls fieldset{border:0;padding:0;margin:0;min-width:0;flex:1 1 160px}.pivot-controls legend{font-size:12px;padding:0;margin-bottom:3px}.pivot-slot{display:flex;align-items:center;gap:4px}.pivot-slot+.pivot-slot{margin-top:3px}.pivot-slot select{min-width:0;flex:1}
-.pivot-settings{margin:6px 0}.pivot-settings div,.pivot-pages,.pivot-pages>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}.pivot-settings label,.pivot-pages{font-size:12px}.pivot-pages :deep(.el-pagination){margin:0}
-.pivot-scroll{overflow:auto;max-height:440px;border:1px solid var(--border)}.pivot table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
-.pivot th,.pivot td{padding:8px 12px;text-align:right;white-space:nowrap;border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}.pivot :is(th,td){min-width:var(--cell-width);height:var(--cell-height);padding:3px 8px;box-sizing:border-box}
-.pivot th{font-weight:600;background:var(--surface);text-align:left}.pivot thead{position:sticky;top:0;z-index:1}.pivot thead th,.pivot tfoot td,.pivot tfoot th{background:var(--soft)}
+.pivot{min-width:0;container-type:inline-size}
+.pivot-fill{display:flex;flex-direction:column;flex:1 0 120px;min-height:120px}
+.pivot-fill :is(.pivot-config,.pivot-pages,p){flex:none}
+.pivot-config{border:1px solid var(--line-soft);background:var(--soft);padding:10px 12px;margin:6px 0}
+.pivot-heading,.pivot-heading>div,.pivot-slot,.pivot-pages,.pivot-pages>div{display:flex;align-items:center;gap:6px}
+.pivot-heading{justify-content:space-between;flex-wrap:wrap;margin-bottom:9px;font-size:var(--font-body)}.pivot-heading .el-button+.el-button{margin:0}
+.pivot-controls,.pivot-settings{display:grid;align-items:start;gap:10px 16px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.pivot-controls fieldset{min-width:0;border:0;margin:0;padding:0}
+.pivot-controls legend,.pivot-controls label,.pivot-settings label{font-size:var(--font-caption);color:var(--muted)}
+.pivot-controls legend{padding:0;margin-bottom:4px}.pivot-controls label,.pivot-settings label{display:grid;gap:4px;min-width:0}
+.pivot-config .el-select,.pivot-config .el-input-number{width:100%;min-width:0}.pivot-slot .el-select{flex:1}.pivot-slot+.pivot-slot{margin-top:4px}
+.pivot-settings{grid-template-columns:repeat(auto-fit,minmax(min(128px,100%),1fr));border-top:1px solid var(--border);margin-top:10px;padding-top:10px}
+.pivot-heading .el-checkbox{height:26px}
+.pivot-scroll{overflow:auto;max-height:440px;border-block:2px solid var(--table-rule)}
+.pivot table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px;font-variant-numeric:tabular-nums;color:var(--text)}
+.pivot :is(th,td){white-space:nowrap;min-width:var(--cell-width);height:var(--cell-height);padding:3px 8px;box-sizing:border-box;border-inline-end:1px solid var(--line-soft)}
+.pivot td{text-align:right}.pivot th{text-align:left;font-weight:600}
+.pivot thead{position:sticky;top:0;z-index:1}.pivot thead th{background:var(--table-head);border-bottom:1px solid var(--table-rule)}
+.pivot tbody tr{background:var(--table-row)}.pivot tbody tr:nth-child(even){background:var(--table-stripe)}.pivot tbody tr:hover{background:var(--table-hover)}
+.pivot tfoot :is(td,th){background:var(--table-head);border-top:1px solid var(--table-rule);font-weight:600}
+.pivot-pages{justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:6px;font-size:var(--font-caption)}
+.pivot-pages :deep(.el-pagination){margin:0}
+@container(max-width:760px){.pivot-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container(max-width:330px){.pivot-controls{grid-template-columns:minmax(0,1fr)}}
 </style>

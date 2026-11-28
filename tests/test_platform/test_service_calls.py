@@ -7,17 +7,48 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
 
+from tests.test_platform.service_client import service_token
+
 from hscredit.web import create_app
 from hscredit.web.service_calls import DAY
 
 ADMIN = {"Authorization": "Bearer platform-management-token"}
 
 
+def test_response_code_table_matches_wire_and_service_document(tmp_path):
+    from hscredit.web.prediction_response import PlatformCode
+
+    with TestClient(create_app(tmp_path, token="platform-management-token")) as client:
+        response = client.get("/api/services/response-codes", headers=ADMIN)
+        response.raise_for_status()
+        rows = response.json()
+        assert [row["code"] for row in rows] == sorted(s.code for s in PlatformCode)
+        by_code = {row["code"]: row for row in rows}
+        for status in PlatformCode:
+            row = by_code[status.code]
+            assert (row["code"], row["message"], row["http_status"]) == status.value
+            assert row["description"] and row["message"] == status.envelope("test")["message"]
+        endpoint, token, admin = publish(client)
+        schema = client.get(admin + "/schema", headers=ADMIN).json()
+        operation = schema["paths"][endpoint]["post"]
+        documented = {row["code"]: row for row in operation["x-response-codes"]}
+        examples = [(http, e["value"]) for http, response in operation["responses"].items()
+                    for e in response["content"]["application/json"]["examples"].values()]
+        assert set(documented) == {example["code"] for _,example in examples}
+        for http, example in examples:
+            row = documented[example["code"]]
+            assert row == by_code[row["code"]]
+            assert row["message"] == example["message"] and row["http_status"] == int(http)
+        assert "200001" in documented and "202001" not in documented
+        bad = client.post(endpoint, headers=token, json={"records":[{}]})
+        assert (bad.json()["message"],bad.status_code)==(by_code["100002"]["message"],by_code["100002"]["http_status"])
+
+
 def publish(client):
     response = client.post("/api/services", headers=ADMIN, json={"name": "规则", "rules": [{"name": "低分", "expression": "评分 < 500"}]})
     assert response.status_code == 201, response.text
     service = response.json()
-    return service["endpoint"], {"Authorization": "Bearer " + service["token"]}, "/api/services/" + service["id"]
+    return service["endpoint"], {"Authorization": "Bearer " + service_token(client, service)}, "/api/services/" + service["id"]
 
 
 def test_wire_bodies_errors_and_access_scope(tmp_path):
@@ -26,12 +57,19 @@ def test_wire_bodies_errors_and_access_scope(tmp_path):
         _, _, other = publish(client)
         raw = ('{ "records": [{"评分":499,"流水":9876543210987654321},{"评分":500}] }\n').encode()
         headers = {**token, "Content-Type": "application/json", "Origin": "https://client.example", "Cookie": "a=secret", "X-API-Key": "secret"}
-        cases = [(raw, headers, 200), (raw, {"Content-Type": "application/json"}, 401), (b'{"records":', headers, 422), (b'{"records":[{}]}', headers, 422), (b"\xff", headers, 400)]
+        cases = [(raw, headers, 200, "000000", "成功"), (raw, {"Content-Type": "application/json"}, 401, "300001", "Token 已过期或失效"),
+                 (b'{"records":', headers, 400, "100003", "请求格式无效"), (b'{"records":[{}]}', headers, 400, "100002", "必填字段缺失"),
+                 (b"\xff", headers, 400, "100003", "请求格式无效")]
         ids = []
-        for body, auth, expected in cases:
+        for body, auth, expected, code, message in cases:
             response = client.post(endpoint + "?channel=web&access_token=secret", headers=auth, content=body)
             assert response.status_code == expected, response.text
             call_id = response.headers["x-request-id"]
+            envelope = response.json()
+            assert set(envelope) == {"success", "code", "message", "detail", "traceId", "data"}
+            assert envelope["success"] is (expected == 200)
+            assert (envelope["code"], envelope["message"]) == (code, message)
+            assert envelope["traceId"] == response.headers["x-trace-id"] == call_id
             ids.append(call_id)
             detail = client.get(admin + "/calls/" + call_id, headers=ADMIN).json()
             captured = detail["request_body"]
@@ -39,9 +77,12 @@ def test_wire_bodies_errors_and_access_scope(tmp_path):
             assert encoded == body
             assert detail["response_body"]["text"].encode() == response.content
             if expected == 200:
-                assert response.json()["classes"] == [0, 1]
-                assert response.json()["predictions"] == [{"prediction": 1, "probabilities": [0.0, 1.0]},
+                assert envelope["detail"] is None
+                assert envelope["data"]["classes"] == [0, 1]
+                assert envelope["data"]["predictions"] == [{"prediction": 1, "probabilities": [0.0, 1.0]},
                                                           {"prediction": 0, "probabilities": [1.0, 0.0]}]
+            else:
+                assert envelope["data"] == {"errorCode": code, "errorMessage": message}
             assert detail["status"] == expected and detail["duration_ms"] >= 0
             assert detail["target"].startswith(endpoint + "?channel=web")
             assert "secret" not in str(detail)
@@ -61,6 +102,7 @@ def test_wire_bodies_errors_and_access_scope(tmp_path):
         offline = client.post(endpoint, content=raw, headers=headers)
         record = client.get(admin + "/calls/" + offline.headers["x-request-id"], headers=ADMIN).json()
         assert record["status"] == offline.status_code == 503
+        assert offline.json()["code"] == "900002"
         assert record["response_body"]["text"] == offline.text
 
 
@@ -116,6 +158,33 @@ def test_internal_error_keeps_actual_http_response(tmp_path, monkeypatch):
         monkeypatch.setattr(serving.joblib, "load", unavailable)
         response = client.post(endpoint, headers=token, json={"records": [{"评分": 501}]})
         assert response.status_code == 500
+        assert response.json()["code"] == "900001"
+        assert response.json()["traceId"] == response.headers["x-trace-id"] == response.headers["x-request-id"]
         record = client.get(admin + "/calls/" + response.headers["x-request-id"]).json()
         assert record["status"] == 500
         assert record["response_body"]["text"].encode() == response.content
+
+
+def test_public_errors_match_documented_codes_and_trace_headers(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        endpoint, token, admin = publish(client)
+        responses = client.get(admin + "/schema").json()["paths"][endpoint]["post"]["responses"]
+        payload = {"records": [{"评分": 500}]}
+        cases = [
+            (client.post(endpoint, headers=token, json={}), 400, "100002"),
+            (client.post(endpoint, headers=token, json={"records": []}), 400, "100001"),
+            (client.post(endpoint, headers=token, json={"records": [{"评分": "非数值"}]}), 422, "200001"),
+            (client.post(endpoint + "?method=bad", headers=token, json=payload), 400, "100001"),
+            (client.post(endpoint, headers={**token, "Content-Type": "text/plain"}, content="x"), 415, "100005"),
+            (client.post(endpoint, headers={**token, "Host": "remote.example"}, json=payload), 403, "300004"),
+            (client.post("/services/" + "0" * 32 + "/predict", json=payload), 404, "501001"),
+            (client.get(endpoint), 405, "100004"),
+        ]
+        for response, status, code in cases:
+            body = response.json()
+            assert response.status_code == status
+            example = responses[str(status)]["content"]["application/json"]["examples"][code]["value"]
+            assert body.keys() == example.keys()
+            assert (body["success"], body["code"], body["message"], body["data"]) == (False, code, example["message"], example["data"])
+            assert body["traceId"] == response.headers["x-trace-id"]
+        assert "POST" in cases[-1][0].headers["allow"]

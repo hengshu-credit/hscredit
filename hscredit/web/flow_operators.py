@@ -1,6 +1,7 @@
 """可视化流程使用的 hscredit 算子，拟合仅使用训练分区。"""
 
 from dataclasses import dataclass, replace
+import json
 from functools import reduce
 from pathlib import Path
 
@@ -131,6 +132,7 @@ class Rules:
 
     :param samples: 已绑定训练、评估分区及特征处理步骤的 Samples 对象。
     :param items: 在该样本上得到的候选规则列表。
+    :param tree: 完整树输出关联的已拟合提取器，供跨样本节点报告复用。
 
     **输出结果**
 
@@ -144,6 +146,7 @@ class Rules:
     """
     samples: Samples
     items: list
+    tree: object = None
 
 
 @dataclass
@@ -173,6 +176,34 @@ class Artifact:
     rules: tuple = ()
     logic: str = "or"
     tuning: dict = None
+
+    def prediction_frame(self, frame):
+        """取出制品实际使用的原始输入字段，避免规则将评估标签记为推理字段。
+
+        **参数**
+
+        :param frame: 当前评估数据表。
+
+        **输出结果**
+
+        与模型字段顺序一致的 DataFrame。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            x = classifier.prediction_frame(test)
+        """
+        fields = self.samples.features
+        if self.rules:
+            from hscredit.core.rules.rule import get_columns_from_query
+            fields = getattr(self.model, "feature_names_in_", None)
+            if fields is None:
+                fields = sorted({c for rule in self.rules for c in get_columns_from_query(rule.expr)})
+        missing = [c for c in fields if c not in frame]
+        if missing:
+            raise ValueError("评估样本缺少预测字段："+"、".join(missing))
+        return frame[list(fields)]
 
 
 def read_source(workspace, dataset_id, revision, *, target, features, positive_label=1):
@@ -1272,7 +1303,7 @@ def save_artifact(artifact, directory, name):
         write_json(directory / f"rules_{name}.json", [{"name": r.name, "expression": r.expr} for r in artifact.rules])
 
 
-def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE","R²")):
+def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE","R²"), datasets=(), input_names=()):
     """评估连续目标预测误差，按已配置的时间或分组维度拆解结果。
 
     **参数**
@@ -1281,6 +1312,8 @@ def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE",
     :param directory: 当前任务的制品输出目录。
     :param name: 结果名称或稳定的步骤标识。
     :param metrics: 要写入汇总的误差指标，例如 MAE、RMSE 或 R²。
+    :param datasets: 追加的已定义连续目标的评估表。
+    :param input_names: 追加评估表的显示名称，按接线顺序对应。
 
     **输出结果**
 
@@ -1297,9 +1330,11 @@ def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE",
     samples = artifact.samples
     rows = []
     tables = {"回归评估指标":rows}
-    meta=samples.train.attrs.get(flow_fields.META,{})
-    roles=meta.get("roles",{})
-    group_names=meta.get("groups") or ([roles["group"]] if "group" in roles else [])
+    from .flow_business import _input_names
+    extras = dict(zip(_input_names(datasets,input_names),datasets))
+    if extras.keys() & {"训练集","评估集"}:
+        raise ValueError("追加样本名称与默认分区重名")
+    details = []
     def summarize(part):
         """调用原生回归误差指标，补充分区的样本数和报告金额。
 
@@ -1325,8 +1360,11 @@ def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE",
         if "amount" in part:
             values["金额合计"]=part.amount.sum(min_count=1)
         return {"样本数":len(part),**values}
-    for role, frame in [("训练集", samples.report_train if samples.report_train is not None else samples.train), ("评估集", samples.test)]:
-        y = frame[samples.target]
+    for role, frame in [("训练集", samples.report_train if samples.report_train is not None else samples.train), ("评估集", samples.test), *extras.items()]:
+        meta=frame.attrs.get(flow_fields.META,{})
+        roles=meta.get("roles",{})
+        group_names=meta.get("groups") or ([roles["group"]] if "group" in roles else [])
+        y = frame[(meta.get("labels") or [samples.target])[0]]
         predictions = artifact.model.predict(frame[samples.features])
         part=pd.DataFrame({"true":y,"pred":predictions})
         if roles.get("amount"):
@@ -1342,9 +1380,12 @@ def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE",
             table=tables.setdefault("回归评估 / "+title,[])
             for value,subset in part.groupby(groups,dropna=False,observed=True):
                 table.append({"分区":role,**({"分组字段":column} if title=="分组" else {}),title:str(value),**summarize(subset)})
-        if role == "评估集":
-            flow_fields.prediction_details(frame,{"原始行号": frame.index, "真实值": y, "预测值": predictions}).to_csv(
-                Path(directory) / f"predictions_{name}.csv", index=False, encoding="utf-8-sig")
+        if role != "训练集":
+            detail=flow_fields.prediction_details(frame,{"原始行号":frame.index,"真实值":y,"预测值":predictions})
+            if extras:
+                detail["评估样本"]=role
+            details.append(detail)
+    pd.concat(details,ignore_index=True).to_csv(Path(directory)/f"predictions_{name}.csv",index=False,encoding="utf-8-sig")
     tables={title:display_table(pd.DataFrame(data)) for title,data in tables.items()}
     write_result_workbook(Path(directory), {"tables": tables}, f"report_{name}.xlsx")
     return tables
@@ -1390,7 +1431,7 @@ def add_group_summary(tables,path,frames,meta,default_target):
     return tables
 
 
-def evaluate_report(artifact, directory, name, *, bins=5, method="quantile"):
+def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", datasets=(), input_names=()):
     """分别统计分类模型或规则策略在训练集和评估集上的表现。
 
     **参数**
@@ -1400,6 +1441,8 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile"):
     :param name: 结果名称或稳定的步骤标识。
     :param bins: 报告评分分箱数。
     :param method: 当前算子选择的算法或切分方式。
+    :param datasets: 可选的追加评估表，每表沿用上游分类标签。
+    :param input_names: 与追加评估表一一对应的显示名称。
 
     **输出结果**
 
@@ -1413,20 +1456,57 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile"):
     """
     from hscredit.report import auto_model_report, ruleset_analysis, swap_out_report
     from hscredit.core.binning import OptimalBinning
+    from .flow_business import _input_names
     samples, model = artifact.samples, artifact.model
     directory = Path(directory)
-    X = samples.test[samples.features]
-    probability = positive_probability(model.predict_proba(X),getattr(model,"classes_",None),positive_class=1)
-    flow_fields.prediction_details(samples.test,{"原始行号": X.index, "真实标签": samples.test[samples.target], "正类概率": probability,
-                  "预测": np.asarray(model.predict(X))}).to_csv(directory / f"predictions_{name}.csv", index=False, encoding="utf-8-sig")
+    extras = dict(zip(_input_names(datasets,input_names),datasets))
+    if extras.keys() & {"训练集","评估集"}:
+        raise ValueError("追加样本名称与默认分区重名")
+    evaluations = {"评估集": samples.test} if not samples.test.empty else {}
+    evaluations.update(extras)
+    if not evaluations:
+        raise ValueError("请将带标签的数据表连接到追加评估样本端口")
+    details = []
+    for role,frame in evaluations.items():
+        X = artifact.prediction_frame(frame)
+        target = (frame.attrs.get(flow_fields.META,{}).get("labels") or [samples.target])[0]
+        probability = positive_probability(model.predict_proba(X),getattr(model,"classes_",None),positive_class=1)
+        detail = flow_fields.prediction_details(frame,{"原始行号":X.index,"真实标签":frame[target],"正类概率":probability,"预测":np.asarray(model.predict(X))})
+        if extras:
+            detail["评估样本"], detail["评估主标签"] = role, target
+        details.append(detail)
+    pd.concat(details,ignore_index=True).to_csv(directory/f"predictions_{name}.csv",index=False,encoding="utf-8-sig")
     path = str(directory / f"report_{name}.xlsx")
-    frames = {"训练集": samples.report_train if samples.report_train is not None else samples.train, "评估集": samples.test}
+    frames = {"训练集": samples.report_train if samples.report_train is not None else samples.train, **evaluations}
     meta = samples.train.attrs.get(flow_fields.META,{})
     names = meta.get("labels") or [samples.target]
     target = {n:(lambda frame,col=n:frame[col]) for n in names} if len(names)>1 else names[0]
     if artifact.rules:
         rules = list(artifact.rules)
         combined = reduce((lambda a, b: a & b) if artifact.logic == "and" else (lambda a, b: a | b), rules)
+        if extras:
+            from hscredit.excel import ExcelWriter
+            from .job_reports import _report_sheet
+            tables = {"报告目录":[]}
+            with ExcelWriter().set_filename(path) as writer:
+                for i,(role,frame) in enumerate(evaluations.items(),1):
+                    sample_meta = frame.attrs.get(flow_fields.META,{})
+                    labels = sample_meta.get("labels") or [samples.target]
+                    targets = {col: frame[col] for col in labels}
+                    sheet = _report_sheet(writer,role)
+                    if sheet.title == "变量分箱":
+                        sheet.title = "样本 · 变量分箱"
+                    swap_out_report(frame,rules if artifact.logic=="or" else combined,target=targets,save=writer,sheet=sheet,
+                                    bin_params={"method":method,"max_n_bins":bins,"min_n_bins":1,"min_bin_size":1},n_jobs=1,**sample_meta.get("roles",{}))
+                    entry = {"评估样本":role,"工作表":sheet.title,"标签":"、".join(labels)}
+                    if "变量分箱" in writer.workbook.sheetnames:
+                        detail_sheet=writer.workbook["变量分箱"]
+                        detail_sheet.title=f"分箱明细 {i}"
+                        entry["变量分箱"]=detail_sheet.title
+                    tables["报告目录"].append(entry)
+                    tables[role+" / 组合命中"]=display_table(combined.report(frame,target=targets))
+                    tables[role+" / 规则累积"]=display_table(ruleset_analysis(frame,rules,target=targets,n_jobs=1))
+            return tables
         swap_out_report(samples.test, rules if artifact.logic == "or" else combined, target=target, save=path,
                         bin_params={"method":method,"max_n_bins": bins, "min_n_bins": 1, "min_bin_size": 1}, n_jobs=1,
                         **meta.get("roles",{}))
@@ -1439,15 +1519,33 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile"):
     if numeric.shape[1]:
         binner = OptimalBinning(method=method, max_n_bins=bins, min_n_bins=1, min_bin_size=1, n_jobs=1).fit(numeric, samples.train[samples.target])
         rules = binner.splits_
-    report_columns=list(dict.fromkeys([*samples.features,*flow_fields.retained_columns(meta),samples.target]))
-    frames={name:frame[report_columns] for name,frame in frames.items()}
-    report = auto_model_report(model, datasets=frames, target=target, features=samples.features, rules=rules,
-                               method=method, max_n_bins=bins, verbose=False)
-    report.to_excel(path, method=method, max_n_bins=bins, mode="strict", return_result=True, with_plots=False,
-                    **meta.get("roles",{})).ensure_publishable()
-    tables={"跨样本评估指标":display_table(report.get_metrics())}
-    if len(names)>1:
-        from hscredit.report._model_protocol import display_label
-        for label in names:
-            tables["标签评估 / "+label]=display_table(report.get_metrics(label=display_label(label)))
-    return add_group_summary(tables,path,frames,meta,samples.target)
+    groups = {}
+    for role,frame in frames.items():
+        field_meta=frame.attrs.get(flow_fields.META,meta)
+        labels=tuple(field_meta.get("labels") or [samples.target])
+        dimensions=tuple(sorted(field_meta.get("roles",{}).items()))
+        definition=json.dumps(field_meta.get("definition"),ensure_ascii=False,sort_keys=True) if extras else ""
+        group=groups.setdefault((labels,dimensions,tuple(field_meta.get("groups",[])),definition),{})
+        columns=list(dict.fromkeys([*samples.features,*flow_fields.retained_columns(field_meta),*labels]))
+        group[role]=frame[columns]
+    tables, catalog = {}, []
+    for i,((labels,dimensions,_,_),group) in enumerate(groups.items(),1):
+        target={col:(lambda frame,c=col:frame[c]) for col in labels} if len(labels)>1 else labels[0]
+        report=auto_model_report(model,datasets=group,target=target,features=samples.features,rules=rules,
+                                 method=method,max_n_bins=bins,verbose=False,n_jobs=1)
+        filename=f"report_{name}.xlsx" if i==1 else f"report_{name}_labels_{i}.xlsx"
+        report.to_excel(str(directory/filename),method=method,max_n_bins=bins,mode="strict",return_result=True,
+                        with_plots=False,**dict(dimensions)).ensure_publishable()
+        group_tables={"跨样本评估指标":display_table(report.get_metrics())}
+        if len(labels)>1:
+            from hscredit.report._model_protocol import display_label
+            for label in labels:
+                group_tables["标签评估 / "+label]=display_table(report.get_metrics(label=display_label(label)))
+        group_meta=next(iter(group.values())).attrs.get(flow_fields.META,meta)
+        add_group_summary(group_tables,str(directory/filename),group,group_meta,labels[0])
+        prefix=f"口径组 {i} / " if len(groups)>1 else ""
+        tables.update({prefix+k:v for k,v in group_tables.items()})
+        catalog.append({"工作簿":filename,"样本":"、".join(group),"标签":"、".join(labels)})
+    if extras or len(catalog)>1:
+        tables["报告目录"]=catalog
+    return tables

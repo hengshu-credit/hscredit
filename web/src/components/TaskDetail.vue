@@ -1,5 +1,5 @@
 <script setup>
-import {computed, ref, watch} from 'vue'
+import {computed, defineAsyncComponent, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api, download} from '../api'
 import {runningStatuses} from '../exploration'
@@ -9,19 +9,46 @@ import WorkbookReport from './WorkbookReport.vue'
 import ReportImage from './ReportImage.vue'
 import DataTable from './DataTable.vue'
 
-const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean})
-const emit = defineEmits(['open','edit','stop','select'])
+const FlowRunCanvas = defineAsyncComponent(()=>import('./FlowRunCanvas.vue'))
+const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean, operators:Object})
+const emit = defineEmits(['open','edit','stop','select','loaded'])
 const summary = computed(() => props.jobs.find(job => job.id === props.id))
 const detail = ref(null), error = ref(''), retry = ref(0), imageIndex = ref(0)
-watch([() => props.id, () => summary.value?.status, retry], async (_, __, onCleanup) => {
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
+// 运行中的画布只轮询轻量状态，缩放位置和节点布局跟随提交时的快照。
+watch([() => props.id, () => summary.value?.kind==='flow'?'flow':summary.value?.status, retry], async ([id], _, onCleanup) => {
+  const controller = new AbortController(), options = {signal:controller.signal}
+  let timer
+  onCleanup(() => {controller.abort();clearTimeout(timer)})
   error.value = ''
-  try {
-    detail.value = await api('/jobs/' + props.id, {signal:controller.signal})
-  } catch (e) { if (!controller.signal.aborted) error.value = e.message }
+  async function loadDetail(){
+    const record = await api('/jobs/'+id,options)
+    if(controller.signal.aborted)return
+    detail.value=record
+    emit('loaded',record)
+  }
+  async function poll(){
+    try{
+      const state=await api('/jobs/'+id+'/progress',options)
+      if(controller.signal.aborted)return
+      if(runningStatuses.includes(state.status)){
+        detail.value={...detail.value,...state}
+      }else{
+        await loadDetail()
+      }
+      error.value=''
+    }catch(e){if(!controller.signal.aborted)error.value=e.message}
+    schedule()
+  }
+  function schedule(){
+    if(!controller.signal.aborted && detail.value?.kind==='flow' && runningStatuses.includes(detail.value.status))
+      timer=setTimeout(poll,750)
+  }
+  try{
+    await loadDetail()
+    schedule()
+  }catch(e){if(!controller.signal.aborted)error.value=e.message}
 }, {immediate:true})
-const job = computed(() => detail.value?.result ? detail.value : summary.value || detail.value)
+const job = computed(() => detail.value?.kind==='flow'||detail.value?.result ? detail.value : summary.value || detail.value)
 const files = computed(() => job.value?.artifacts || [])
 const tuningTables=computed(()=>job.value?.kind==='flow'?Object.entries(job.value.result?.tables||{}).filter(([name])=>name.endsWith(' / 最佳参数')||name.endsWith(' / 搜索试验')):[])
 const images = computed(() => [...(job.value?.result?.images || []), ...Object.values(job.value?.result?.visuals || {}).flatMap(v => v.images || [])])
@@ -36,12 +63,14 @@ async function save(file) {
       <div class="panel-heading"><div><h2>{{embedded?'本次任务结果':taskName(job)}} <el-tag :type="taskStatusType(job.status)">{{job.status}}</el-tag></h2>
         <p class="muted">{{job.dataset_name}} · 版本 {{job.dataset_revision||1}} · {{new Date(job.created_at).toLocaleString()}}</p></div>
         <div><el-button v-if="runningStatuses.includes(job.status)" :loading="job.status==='停止中'||stopping.includes(id)" @click="emit('stop',job)">停止任务</el-button>
-          <el-button v-if="embedded" @click="emit('open',job)">任务详情</el-button>
+          <el-button v-if="embedded" @click="emit('open',job)">{{job.kind==='flow'?'查看报告':'任务详情'}}</el-button>
           <el-button v-else @click="emit('edit',job)">重新配置并执行</el-button></div>
       </div>
       <BatchResultPicker :job="job" @select="emit(embedded?'select':'open',$event)"/>
       <el-progress v-if="runningStatuses.includes(job.status)" :percentage="job.progress"/>
       <p v-if="job.status!=='成功'||job.message!=='任务完成'" role="status">{{job.message}}</p>
+      <FlowRunCanvas v-if="job.kind==='flow'&&detail?.config?.flow_graph" :key="id" :graph="detail.config.flow_graph"
+        :operators="operators" :status="job.status" :execution="job.flow_execution"/>
       <template v-if="job.status==='失败'"><div v-for="(rows,name) in job.result?.tables" :key="name"><h3>{{name}}</h3><DataTable :rows="rows"/></div></template>
     </section>
     <section v-if="job.status==='成功'&&tuningTables.length" class="panel"><h2>超参数搜索结果</h2>

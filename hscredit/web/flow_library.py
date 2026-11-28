@@ -2,10 +2,10 @@
 
 from typing import Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Query
 from pydantic import Field
 
-from .flow import ConfigModel, FlowGraph
+from .flow import DATA_SOURCES, ConfigModel, FlowGraph
 from .storage import now, write_json
 
 
@@ -63,6 +63,37 @@ class SaveFlow(ConfigModel):
     script_draft: Optional[str] = None
 
 
+def execution_source(flow):
+    """取得保存画布的主数据快照，兼容使用外部数据绑定的旧画布。
+
+    **参数**
+
+    :param flow: 已保存的画布记录，包含图和可选的历史快照引用。
+
+    **输出结果**
+
+    主数据的标识与版本；其余来源按各自节点的版本独立读取。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        primary = execution_source(saved_flow)
+    """
+    graph = flow["graph"]
+    nodes = graph.get("nodes", [])
+    if graph.get("version", 1) == 1 and flow.get("legacy_binding"):
+        connected = {edge["target"] for edge in graph.get("edges", [])}
+        if any((n["op"] == "custom_source" and not n.get("params", {}).get("dataset_id"))
+               or (n["op"] == "read_source" and n["id"] not in connected) for n in nodes):
+            return flow["legacy_binding"]
+    for node in nodes:
+        params = node.get("params", {})
+        if (node["op"] in DATA_SOURCES or node["op"] == "custom_source") and params.get("dataset_id"):
+            return {"id": params["dataset_id"], "revision": params.get("revision", 1)}
+    return None
+
+
 def summary(flow):
     """提取命名流程在打开列表中展示的元信息。
 
@@ -72,7 +103,7 @@ def summary(flow):
 
     **输出结果**
 
-    id、名称、版本、更新时间组成的字典。
+    文件信息、节点数、连线数及保存时关联的任务标识。
 
     **演示样例**
 
@@ -80,7 +111,16 @@ def summary(flow):
 
         item = summary(saved_flow)
     """
-    return {key:flow[key] for key in ("id","name","revision","updated_at")}
+    graph = flow["graph"]
+    return {
+        **{key: flow[key] for key in ("id", "name", "revision", "updated_at")},
+        "created_at": flow.get("created_at"),
+        "source": execution_source(flow),
+        "node_count": len(graph.get("nodes", [])),
+        "edge_count": len(graph.get("edges", [])),
+        "group_count": len(graph.get("groups", [])),
+        "job_id": flow.get("job_id", ""),
+    }
 
 
 def install_flow_library(app,workspace):
@@ -141,6 +181,32 @@ def install_flow_library(app,workspace):
             record = client.get(f"/api/flows/{flow_id}").json()
         """
         return workspace.get("flows",identifier)
+
+    @app.delete("/api/flows/{identifier}")
+    def delete_flow(identifier: str, expected_revision: int = Query(..., ge=1)):
+        """删除列表中指定版本的命名流程。
+
+        **参数**
+
+        :param identifier: 流程的保存标识。
+        :param expected_revision: 用户确认删除时看到的版本。
+
+        **输出结果**
+
+        已删除的流程标识。版本变化时返回 HTTP 409。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            response = client.delete(f"/api/flows/{flow_id}", params={"expected_revision": 1})
+        """
+        with workspace.lock:
+            record = workspace.get("flows", identifier)
+            if record["revision"] != expected_revision:
+                raise HTTPException(409, "画布已更新，请刷新列表后再删除")
+            (workspace.path("flows", identifier) / "metadata.json").unlink()
+            return {"id": identifier}
 
     @app.put("/api/flows/{identifier}")
     def save_flow(identifier:str,request:SaveFlow):

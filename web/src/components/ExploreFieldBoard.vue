@@ -75,7 +75,7 @@ function drop(event,key){
 .board-main{min-width:0}.board-actions{flex-wrap:wrap}.board-hint{margin:6px 0 12px}
 .field-shelves{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:8px}
 .field-shelf{display:flex;flex-wrap:wrap;align-content:start;align-items:center;min-width:0;border:1px dashed var(--border);border-radius:var(--radius);color:var(--text)}
-.shelf-display{width:100%;min-width:0;padding:0 10px 8px}.shelf-display :deep(.compact-choice){width:100%}
+.shelf-display{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:0 10px 8px}.shelf-display :deep(.compact-choice){flex:1;min-width:0}.shelf-display :deep(.el-button){flex:none}
 .field-shelf:has(>.shelf-target:focus-visible){border-color:var(--accent-text);box-shadow:inset 0 0 0 1px var(--accent-text)}
 .field-shelf .shelf-target:focus-visible{outline:none}
 .field-shelf.filled{border-style:solid}.field-shelf.active{border-color:var(--accent)}.field-shelf.hovered{outline:2px solid var(--accent);background:var(--el-color-primary-light-9)}

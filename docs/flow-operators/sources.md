@@ -77,7 +77,7 @@ source_data = sources.load_datasets('hscredit_dataset')
 - 输入　无上游端口
 - 输出　数据表
 
-选择格式、CSV 编码或 Excel 工作表。回放刷新地址可通过 HSCREDIT_FLOW_URL 提供。
+配置 GET 或 POST、请求头和请求体。下载后可用本机 Python 或 Bash 将原始文件转换为 CSV、Excel 或 Parquet，再按输出文件读取。脚本的前两个参数是输入和输出路径。
 
 | 配置项 | 初始值 | 作用 |
 | --- | --- | --- |

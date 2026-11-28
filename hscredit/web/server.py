@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field, conint, root_validator
 from .parameters import OptimalBinning, parameter_catalog, validate_library_params
 from .analysis import MODEL_CATALOG
 from .targets import LabelDictionary, LabelField, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
-from .exploration import bind_psi_dataset, explore_dataset, explore_target_view, preview_exploration
+from .exploration import bind_psi_dataset, explore_dataset, explore_target_view, preview_exploration, selected_field_summary
 from .explore_time import exploration_offset
 from .storage import Workspace, now, write_json
 from .processing import DatasetConflict, FUNCTIONS, OPERATORS, compile_rules, parse_expression_text, process_frame, preview_result
@@ -37,6 +37,7 @@ from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, vali
 from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager
 from .flow_field_preview import FramePortRequest, port_columns
 from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow_code, operator_catalog, plan_graph
+from .downloads import DOWNLOAD_HEADER
 
 
 class LabelCodeRequest(BaseModel):
@@ -77,7 +78,31 @@ class ExploreRequest(TargetPreviewRequest):
     freq: str = Field(default="M", min_length=1, max_length=32)
 
 
+class FieldSummaryRequest(BaseModel):
+    class Config:
+        extra = "forbid"
+
+    revision: int = Field(ge=1)
+    features: List[str] = Field(min_items=1, max_items=3)
+    labels: TargetPreviewRequest = Field(default_factory=TargetPreviewRequest)
+    psi_dataset: Optional[DatasetBinding] = None
+    library_params: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+
+
+class AxisOptions(BaseModel):
+    """单个分析字段的分布设置，省略参数时沿用任务默认值。"""
+
+    class Config:
+        extra = "forbid"
+
+    bins: Optional[int] = Field(default=None, ge=2, le=100)
+    freq: Optional[str] = Field(default=None, min_length=1, max_length=32)
+    top_n: Optional[int] = Field(default=None, ge=1, le=30)
+
+
 class ExplorePreviewRequest(BaseModel):
+    axis_options: Dict[str, AxisOptions] = Field(default_factory=dict)
+
     class Config:
         extra = "forbid"
 
@@ -99,6 +124,7 @@ class JobRequest(TargetOptions):
     kind: Literal["strategy", "model", "third_party", "explore", "interaction", "ruleset", "explain", "flow"]
     flow_graph: Optional[FlowGraph] = None
     primary_index: int = Field(default=0, ge=0)
+    axis_options: Dict[str, AxisOptions] = Field(default_factory=dict)
     workflow: bool = False
     strategy_mode: Literal["single", "pair", "binary", "multiway"] = "single"
     model_mode: Literal["experiment", "compare"] = "experiment"
@@ -249,6 +275,9 @@ def validate_job(data, config):
             validate_columns(data, [config["group"]])
     if config["kind"] == "explore":
         exploration_offset(config["freq"])
+        for options in config.get("axis_options", {}).values():
+            if options.get("freq"):
+                exploration_offset(options["freq"])
         if config.get("workflow") and config["features"]:
             fields = config["features"]
             validate_columns(data, fields)
@@ -405,8 +434,14 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
         host = request.headers.get("host", "")
         hostname = urlsplit("http://" + host).hostname
         if not token and hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
+            if request.url.path.startswith("/services/"):
+                from .prediction_response import PlatformCode, platform_response
+
+                return platform_response(request, PlatformCode.DOMAIN_RESTRICTED, detail="仅允许本机地址访问")
             return JSONResponse({"detail": "仅允许本机地址访问"}, status_code=403)
         if request.url.path.startswith("/api/"):
+            if request.headers.get(DOWNLOAD_HEADER) and request.method not in {"GET", "HEAD"}:
+                return JSONResponse({"detail": "链接取数不能代为执行平台管理操作"}, status_code=403)
             if token and not hmac.compare_digest(request.headers.get("authorization", ""), "Bearer " + token):
                 return JSONResponse({"detail": "访问令牌无效，请使用完整的启动链接"}, status_code=401)
             origin = request.headers.get("origin")
@@ -554,10 +589,14 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     def configured_exploration(identifier: str, request: ExploreRequest):
         return explore_dataset(workspace, identifier, **request.dict())
 
+    @app.post("/api/datasets/{identifier}/field-summary")
+    def field_summary(identifier: str, request: FieldSummaryRequest):
+        return selected_field_summary(workspace, identifier, **request.dict())
+
     @app.post("/api/datasets/{identifier}/explore-preview")
     def field_preview(identifier: str, request: ExplorePreviewRequest, target: Optional[str] = None, population: Literal["valid", "good", "bad"] = "valid"):
         labels = dict(request.labels.dict(), kind="explore")
-        return preview_exploration(workspace, identifier, request.revision, request.features, request.group, request.bins, request.freq, labels, target, population, request.pivot)
+        return preview_exploration(workspace, identifier, request.revision, request.features, request.group, request.bins, request.freq, labels, target, population, request.pivot, request.dict(exclude_none=True)["axis_options"])
 
     def processing_input(identifier, request):
         with workspace.lock:
@@ -665,7 +704,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
 
     from .flow_sources import install_flow_sources
     install_flow_sources(app, workspace)
-    from .flow_library import install_flow_library
+    from .flow_library import execution_source, install_flow_library, summary as flow_summary
     install_flow_library(app, workspace)
 
     @app.get("/api/flow/operators")
@@ -770,7 +809,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     def job_metadata(config, source):
         return {"id": uuid4().hex, "kind": config["kind"], "dataset_id": source["id"], "dataset_revision": config["dataset_revision"], "dataset_name": source["name"], "status": "排队中", "progress": 0, "message": "等待执行", "created_at": now(), "config": config, "artifacts": []}
 
-    def create_jobs(request, bindings, connection, *, batch=False):
+    def create_jobs(request, bindings, connection, *, batch=False, saved_flow=None):
         if request.kind == "flow" and request.flow_graph and any(n.op.startswith("custom_") or n.params.get("label_mode")=="python" or
                 (n.op=="configure_search" and n.params.get("metric")=="custom") for n in request.flow_graph.nodes):
             if not connection.client or connection.client.host not in {"127.0.0.1", "::1"}:
@@ -805,6 +844,9 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
                     directory.mkdir()
                     directories.append(directory)
                     write_json(directory / "metadata.json", job)
+                if saved_flow is not None:
+                    workspace.update("flows", saved_flow["id"], job_id=jobs[0]["id"],
+                                     revision=saved_flow["revision"] + 1, updated_at=now())
             except Exception:
                 for directory in directories:
                     shutil.rmtree(directory)
@@ -812,6 +854,19 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
             for job in jobs:
                 manager.enqueue(job["id"])
             return jobs
+
+    @app.post("/api/flows/{identifier}/run", status_code=202)
+    def run_saved_flow(identifier: str, connection: Request, expected_revision: int = Query(..., ge=1)):
+        with workspace.lock:
+            flow = workspace.get("flows", identifier)
+            if flow["revision"] != expected_revision:
+                raise HTTPException(409, "画布已更新，请核对最新版本后重新运行")
+            source = execution_source(flow)
+            if not source:
+                raise ValueError("请先编辑画布并绑定数据来源，再运行流程")
+            request = JobRequest(kind="flow", dataset_id=source["id"], dataset_revision=source["revision"], flow_graph=flow["graph"])
+            job, = create_jobs(request, [(source["id"], source["revision"])], connection, saved_flow=flow)
+            return {"job": job, "flow": flow_summary(workspace.get("flows", identifier))}
 
     @app.post("/api/jobs/batch", status_code=202)
     def submit_batch(request: BatchJobRequest, connection: Request):
@@ -833,6 +888,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     @app.post("/api/jobs/{identifier}/stop", status_code=202)
     def stop_job(identifier: str):
         return manager.stop(identifier)
+
+    @app.get("/api/jobs/{identifier}/progress")
+    def job_progress(identifier: str):
+        metadata = workspace.get("jobs", identifier)
+        return {key: metadata[key] for key in ("id", "status", "progress", "message", "flow_execution") if key in metadata}
 
     @app.get("/api/jobs/{identifier}")
     def job(identifier: str):

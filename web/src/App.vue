@@ -18,7 +18,7 @@ import ThemeSettings from './components/ThemeSettings.vue'
 import DatasetCorrelation from './components/DatasetCorrelation.vue'
 import TaskCenter from './components/TaskCenter.vue'
 import TaskDetail from './components/TaskDetail.vue'
-import {taskModules, taskUrl} from './task-center'
+import {flowReportUrl, flowReturnUrl, taskModules, taskUrl} from './task-center'
 import PlatformSidebar from './components/PlatformSidebar.vue'
 import {SIDEBAR_MIN_WIDTH,SIDEBAR_COMPACT_THRESHOLD,clampSidebarWidth} from './layout'
 import PlatformFooter from './components/PlatformFooter.vue'
@@ -36,6 +36,8 @@ import OptionalParameters from './components/OptionalParameters.vue'
 import {scopeOptions} from './parameter-overrides'
 import {option,named,binningOptions} from './workflow-parameters'
 import InteractionExplorer from './components/InteractionExplorer.vue'
+import ExploreFieldStatistics from './components/ExploreFieldStatistics.vue'
+import ExploreAxisSettings from './components/ExploreAxisSettings.vue'
 import ExploreFieldBoard from './components/ExploreFieldBoard.vue'
 import BatchResultPicker from './components/BatchResultPicker.vue'
 import WorkbookReport from './components/WorkbookReport.vue'
@@ -43,7 +45,10 @@ import {submitDatasetRuns} from './dataset-runs'
 import {datasetDraftKey,readDraft,writeDraft} from './form-drafts'
 
 const FlowWorkbench=defineAsyncComponent(()=>import('./components/FlowWorkbench.vue'))
-const flowJobId=ref('')
+const FlowLibrary=defineAsyncComponent(()=>import('./components/FlowLibrary.vue'))
+const flowSection=ref(''), savedFlowId=ref('')
+const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeCanvas=ref(false)
+const flowJobId=ref(''), serviceSource=ref(null)
 const menus=[{id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'}, {id:'explore',name:'数据探索',icon:DataAnalysis,desc:'从分布、缺失与相关性出发，理解每一个变量。'}, {id:'strategy',name:'策略挖掘',icon:Connection,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'}, {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'}, {id:'flow',name:'流程画布',icon:Connection,desc:'配置并运行模型与策略评估流程。'}, {id:'services',name:'PaaS 服务',icon:Connection,desc:'发布模型与规则 API。'}, {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'}, {id:'tasks',name:'任务管理',icon:List}]
 const modelTab=ref(readDraft('model-tab')==='compare'?'compare':'experiment'), page=ref('datasets')
 watch(modelTab, value=>writeDraft('model-tab',value))
@@ -81,15 +86,24 @@ function resizeSidebar(width){
 function toggleSidebar(){noteOpen.value=false;if(compact.value)mobileSidebarOpen.value=!mobileSidebarOpen.value;else resizeSidebar(sidebarCollapsed.value?theme.sidebarExpandedWidth:SIDEBAR_MIN_WIDTH)}
 function navigate(id){location.hash=id==='tasks'?taskUrl(centerModule.value):id;mobileSidebarOpen.value=false}
 function openCenter(module,id){location.hash=taskUrl(module,id)}
+function openFlowReport(job){location.hash=flowReportUrl(job.id,location.hash)}
 function onCompact(){noteOpen.value=false;compact.value=compactQuery.matches;mobileSidebarOpen.value=false;sidebarPreview.value=null}
 compactQuery.addEventListener('change',onCompact)
 function onSystemTheme(){applyTheme(theme)}
 systemTheme.addEventListener('change',onSystemTheme)
 function onHash(){
-  const [id,module,jobId]=location.hash.slice(1).split('/')
+  const [path,query]=location.hash.slice(1).split('?')
+  const [id,module,jobId]=path.split('/')
+  resumeCanvas.value=flowSection.value==='report' && location.hash===reportOrigin.value
+  reportId.value=id==='flow' && module==='report' ? jobId : ''
+  reportOrigin.value=flowReturnUrl(new URLSearchParams(query).get('from'))
   noteOpen.value=false
   error.value=''
-  flowJobId.value=id==='flow'?(module||''):''
+  serviceSource.value=id==='services'&&module&&jobId?{job:module,file:jobId}:null
+  const flowRoute=id==='flow'?(module||'library'):''
+  flowSection.value=['library','saved','new','editor','report'].includes(flowRoute)?flowRoute:''
+  flowJobId.value=flowSection.value?'':flowRoute
+  savedFlowId.value=flowSection.value==='saved'?(jobId||''):''
   if(id==='compare')modelTab.value='compare'
   page.value=id==='compare'?'model':menus.some(m=>m.id===id)?id:'datasets'
   if(page.value==='tasks'){
@@ -116,12 +130,17 @@ watch(()=>reportTarget.sources.slice(),names=>{form.features=form.features.filte
 const summaryParams=ref({})
 const axes=ref([]),chartGroup=ref(''),histBins=ref(20),timeFreq=ref('M')
 const formats=reactive(new Map()),pairFormats=reactive(new Map())
+const axisSettings=reactive(new Map())
+const axisOptions=computed(()=>Object.fromEntries(axes.value.flatMap(field=>{
+  const options=axisSettings.get(field)||{}
+  const params=Object.fromEntries(['bins','freq','top_n'].filter(key=>options[key]!=null).map(key=>[key,options[key]]))
+  return Object.keys(params).length?[[field,params]]:[]
+})))
 const hasDate=computed(()=>columns.value.some(c=>axes.value.includes(c.name)&&c.kind==='date'))
 const healthDataset=computed(()=>fieldView.value?.job
   ?datasets.value.find(d=>d.id===fieldView.value.job.datasetId&&d.revision===fieldView.value.job.revision)
   :selected.value)
 const missingCells=computed(()=>healthDataset.value?.columns.reduce((sum,c)=>sum+c.missing,0)||0)
-const timeFrequencies={M:'按月',D:'按日',W:'按周（周日为边界）',Q:'按季度',Y:'按年',h:'按小时'}
 function setExploreFields(next){
   axes.value=next.axes
   chartGroup.value=next.group
@@ -132,12 +151,12 @@ function kindOf(name){
 const formatsFor=name=>fieldChoices(kindOf(name))
 const combinations=computed(()=>axes.value.flatMap((x,i)=>axes.value.slice(i+1).map(y=>({key:JSON.stringify([x,y]),name:x+' × '+y,choices:pairChoices([kindOf(x),kindOf(y)])}))))
 const stoppingJobs=ref([])
-const exploreConfig=computed(()=>({dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1,workflow:true,library_params:summaryParams.value,features:axes.value,feature:axes.value[0]||null,group:chartGroup.value||null,bins:histBins.value??20,freq:hasDate.value?timeFreq.value||'M':'M',...summaryTarget.payload,...(sampleContext.value==='summary'?samplePlan.payload:{})}))
+const exploreConfig=computed(()=>({dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1,workflow:true,axis_options:axisOptions.value,library_params:summaryParams.value,features:axes.value,feature:axes.value[0]||null,group:chartGroup.value||null,bins:histBins.value??20,freq:hasDate.value?timeFreq.value||'M':'M',...summaryTarget.payload,...(sampleContext.value==='summary'?samplePlan.payload:{})}))
 const {eda,loading:edaLoading,following:followingExplore,runningCurrentConfig,jobId:exploreJobId,trackingKey:exploreTrackingKey,currentJob:exploreJob,view:viewExploreJob,chartsCurrent,load:submitExplore,settle,reset:resetExplore}=useExploration({config:exploreConfig,runDatasets,api,refresh,clearError:()=>{error.value=''},onError:message=>{error.value=message;ElMessage.error(message)}})
 const previewRequest=computed(()=>{
   if(page.value!=='explore'||!selected.value||!axes.value.length)return null
   const {dataset_id,dataset_revision,features,group,bins,freq}=exploreConfig.value
-  return {path:`/datasets/${dataset_id}/explore-preview`,datasetId:dataset_id,name:selected.value.name,body:{revision:dataset_revision,features,group,bins,freq,labels:summaryTarget.error?{}:summaryTarget.payload}}
+  return {path:`/datasets/${dataset_id}/explore-preview`,datasetId:dataset_id,name:selected.value.name,body:{revision:dataset_revision,features,group,bins,freq,axis_options:axisOptions.value,labels:summaryTarget.error?{}:summaryTarget.payload}}
 })
 const completedView=computed(()=>chartsCurrent.value&&eda.value?.interaction?eda.value:null)
 const {view:fieldView,loading:previewLoading,error:previewError,retry:previewRetry}=useFieldPreview({request:previewRequest,completed:completedView,api})
@@ -149,7 +168,7 @@ watch(analysisKey,key=>{
   form.date=selected.value?.default_date||dates.value[0]?.name||null;form.amount=selected.value?.default_amount||null
   form.features=selected.value?.default_features?.filter(c=>!reportTarget.sources.includes(c))||columns.value.filter(c=>!reportTarget.sources.includes(c.name)&&c.kind!=='date'&&!/(^id$|编号|编码|流水号|^MOB\d|DPD)/i.test(c.name)).map(c=>c.name).slice(0,30)
   axes.value=[numeric.value.find(c=>form.features.includes(c.name))?.name||columns.value[0]?.name].filter(Boolean)
-  chartGroup.value='';formats.clear();pairFormats.clear()
+  chartGroup.value='';formats.clear();pairFormats.clear();axisSettings.clear()
   const draft=key && readDraft(key)
   if (draft) {
     if(draft.reportTarget) copyTargetDraft(reportTarget.draft,draft.reportTarget)
@@ -157,6 +176,7 @@ watch(analysisKey,key=>{
     Object.assign(form,draft.form)
     axes.value=draft.axes
     chartGroup.value=draft.group
+    for(const [name,value] of draft.axisSettings||[])axisSettings.set(name,value)
     histBins.value=draft.bins
     timeFreq.value=draft.freq
     summaryParams.value=draft.summaryParams
@@ -173,7 +193,7 @@ watch(analysisKey,key=>{
 })
 watch([exploreJobId,exploreTrackingKey],([id,trackingKey])=>{if(id && analysisKey.value)writeDraft(analysisKey.value+'/explore-result',{id,trackingKey})})
 watch(thirdJobId,id=>{if(id && analysisKey.value)writeDraft(analysisKey.value+'/third-result',id)})
-watch(()=>({form,reportTarget:reportTarget.draft,summaryTarget:summaryTarget.draft,axes:axes.value,group:chartGroup.value,bins:histBins.value,freq:timeFreq.value,summaryParams:summaryParams.value,formats:[...formats],pairFormats:[...pairFormats]}),
+watch(()=>({form,reportTarget:reportTarget.draft,summaryTarget:summaryTarget.draft,axes:axes.value,group:chartGroup.value,bins:histBins.value,freq:timeFreq.value,summaryParams:summaryParams.value,axisSettings:[...axisSettings],formats:[...formats],pairFormats:[...pairFormats]}),
   draft=>{if(analysisKey.value) writeDraft(analysisKey.value,draft)}, {deep:true,flush:'post'})
 async function guard(fn){try{error.value='';return await fn()}catch(e){error.value=e.message;ElMessage.error(e.message)}}
 async function refresh(){await guard(async()=>{
@@ -263,10 +283,6 @@ async function submit(){if(!datasetId.value||!form.features.length){ElMessage.wa
   if(datasetId.value===config.dataset_id && (selected.value?.revision||1)===config.dataset_revision)thirdJobId.value=created[0].id
   ElMessage.success(`已提交 ${created.length} 个三方测试任务`);await refresh()
 });submitting.value=false}
-const exploreOptions=computed(()=>[
-  option('bins','分布格数','用于直方图和交互密度统计',20,{group:'分布统计',min:2,max:100}),
-  ...(hasDate.value?[option('freq','时间汇总频率','按有效日期聚合，可输入 2W 等频率','M',{group:'分布统计',choices:named(timeFrequencies),custom:true})]:[]),
-])
 const reportOptions=computed(()=>[
   option('date','日期字段','按期查看分布',selected.value?.default_date||dates.value[0]?.name||null,{fields:dates.value}),
   option('amount','金额字段','增加金额口径报告',selected.value?.default_amount||null,{fields:numeric.value}),
@@ -297,6 +313,7 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
       <header class="topbar">
         <nav class="header-breadcrumb" aria-label="页面路径"><ol><li><el-icon><component :is="current.icon"/></el-icon><h1>{{current.name}}</h1></li></ol></nav>
         <div class="header-right">
+          <el-button v-if="page==='flow'" :icon="FolderOpened" text @click="navigate(flowSection==='library'?'flow/editor':'flow')">{{flowSection==='library'?'继续编辑':'画布管理'}}</el-button>
           <el-button v-if="taskModules[page]" :icon="List" text @click="openCenter(page)">查看历史任务</el-button>
           <el-button v-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
           <el-tag type="info" effect="plain">{{activeCount?activeCount+' 个任务进行中':'工作空间就绪'}}</el-tag><el-button :icon="Setting" text @click="openTheme">主题配置</el-button>
@@ -353,11 +370,16 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
           <DatasetSummary v-if="selected" :dataset="selected"/>
           <DatasetCorrelation v-if="selected" :key="`correlation:${selected.id}:${selected.revision||1}`" :dataset="selected" :theme-key="themeKey"/>
         </template>
-        <FlowWorkbench v-else-if="page==='flow'" :key="flowJobId" :restore-id="flowJobId" :datasets="datasets" :models="catalog.models" :jobs="jobs" :stopping="stoppingJobs" @created="refresh" @stop="stopJob" @open="job=>openCenter('flow',job.id)"/>
+        <FlowLibrary v-model:submitted-id="libraryRunId" v-else-if="page==='flow'&&flowSection==='library'" :jobs="jobs" :datasets="datasets" :compact="compact" :stopping="stoppingJobs" @created="registerJob" @stop="stopJob" @open="openFlowReport"/>
+        <template v-else-if="page==='flow'&&flowSection==='report'">
+          <a class="flow-report-back" :href="reportOrigin">← 返回{{['#flow','#flow/library'].includes(reportOrigin)?'画布管理':'流程画布'}}</a>
+          <TaskDetail :key="reportId" :id="reportId" :jobs="jobs" :stopping="stoppingJobs" @stop="stopJob" @edit="job=>navigate('flow/'+job.id)"/>
+        </template>
+        <FlowWorkbench v-else-if="page==='flow'" :key="[flowSection,savedFlowId,flowJobId].join('/')" :resume-canvas="resumeCanvas" :saved-id="savedFlowId" :start-new="flowSection==='new'" :restore-id="flowJobId" :datasets="datasets" :models="catalog.models" :jobs="jobs" :stopping="stoppingJobs" @created="refresh" @stop="stopJob" @open="openFlowReport"/>
         <TaskCenter v-else-if="page==='tasks'" :key="centerModule" :module="centerModule" :id="detailId" :jobs="jobs" :datasets="datasets" :catalog="catalog.models" :parameter-catalog="catalog.parameters" :stopping="stoppingJobs" @stop="stopJob" @created="registerJob"/>
         <template v-else>
           <SamplePlan :compact="page==='explore'" v-if="page!=='services'" :context="sampleContext" :primary="datasetId" :plan="samplePlan" :tree="assetTree" @primary="selectPrimary"><el-popover v-if="selected?.note" v-model:visible="noteOpen" placement="bottom-end" :width="compact?280:420" trigger="click"><template #reference><el-button class="dataset-note-trigger" text :icon="InfoFilled">数据说明</el-button></template><div class="popover-scroll">{{selected.note}}</div><WindowResizeHandle/></el-popover><el-button link type="primary" @click="navigate('datasets')">管理数据集 <el-icon><ArrowRight/></el-icon></el-button></SamplePlan>
-          <ServiceWorkbench v-if="page==='services'" :dataset="selected" :datasets="datasets"/>
+          <ServiceWorkbench v-if="page==='services'" :from-node="serviceSource" :dataset="selected" :datasets="datasets"/>
           <p v-else-if="busy && page==='explore' && !selected" class="muted" role="status">正在读取数据集…</p>
           <el-empty v-else-if="!selected"  :description="datasets.length?'请选择用于本次分析的主样本':'请先导入数据集'"><el-button v-if="!datasets.length" type="primary" @click="navigate('datasets');uploadOpen=true">导入数据集</el-button></el-empty>
           <StrategyWorkbench :catalog="catalog.parameters" :sample-plan="samplePlan" @sample-context="strategyContext=$event" :key="selected.id+':'+selected.revision" v-else-if="page==='strategy'" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets"/>
@@ -366,7 +388,9 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
           </template>
           <template v-else-if="page==='explore'">
             <ExploreFieldBoard :key="selected.id+':'+(selected.revision||1)" :columns="columns" :axes="axes" :group="chartGroup" @change="setExploreFields">
-              <template #format="{field}"><el-select class="compact-choice shelf-format" :aria-label="field+'的分析图形'" :model-value="chosenFormat(formatsFor(field),formats.get(field))" @update:model-value="formats.set(field,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in formatsFor(field)" :key="id" :value="id" :label="label"/></el-select></template>
+              <template #format="{field}"><el-select class="compact-choice shelf-format" :aria-label="field+'的分析图形'" :model-value="chosenFormat(formatsFor(field),formats.get(field))" @update:model-value="formats.set(field,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in formatsFor(field)" :key="id" :value="id" :label="label"/></el-select>
+                <ExploreAxisSettings :key="field" :field="field" :kind="kindOf(field)" :format="chosenFormat(formatsFor(field),formats.get(field))" :options="axisSettings.get(field)" :bins="histBins" :freq="timeFreq" @apply="axisSettings.set(field,$event)"/>
+              </template>
               <template #combinations><div v-if="combinations.length" class="combination-formats"><strong>交叉图形</strong><label v-for="p in combinations" :key="p.key">{{p.name}} <el-select class="compact-choice" :aria-label="p.name+'的布局图形'" :model-value="chosenFormat(p.choices,pairFormats.get(p.key))" @update:model-value="pairFormats.set(p.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in p.choices" :key="id" :value="id" :label="label"/></el-select></label></div></template>
               <template #actions>
                 <el-button v-if="followingExplore&&exploreJobId" @click="stopJob({id:exploreJobId})">停止</el-button>
@@ -374,13 +398,13 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
               </template>
               <template #settings>
                 <TargetConfig :config="summaryTarget" :dataset="selected"/>
-                <OptionalParameters context="explore" title="分布统计" :specs="exploreOptions" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams" :values="{bins:histBins,freq:timeFreq}" @change="(k,v)=>k==='bins'?histBins=v:timeFreq=v"/>
               </template>
               <BatchResultPicker :job="exploreJob" @select="viewExploreJob"/>
 
               <p v-if="previewError" role="alert">字段预览失败：{{previewError}} <el-button link @click="previewRetry++">重试</el-button></p>
               <div v-if="!fieldView&&!previewError" class="panel board-placeholder" role="status"><el-icon><DataAnalysis/></el-icon>{{previewLoading?'正在读取所选字段的分布…':'将字段放入分析位置后，在这里查看分布图。'}}</div>
-              <InteractionExplorer v-if="fieldView" :key="fieldView.job?.id||fieldView.source" :result="fieldView.interaction" :summary="fieldView" :job="fieldView.job" :field-preview="fieldView.preview" :updating="previewLoading" :theme-key="themeKey" :formats="formats" :pair-formats="pairFormats" @format="(name,value)=>formats.set(name,value)" @pair-format="(key,value)=>pairFormats.set(key,value)"/>
+              <InteractionExplorer v-if="fieldView" :key="fieldView.job?.id||fieldView.source" :result="fieldView.interaction" :job="fieldView.job" :field-preview="fieldView.preview" :updating="previewLoading" :theme-key="themeKey" :formats="formats" :axis-settings="axisSettings" :pair-formats="pairFormats" @format="(name,value)=>formats.set(name,value)" @pair-format="(key,value)=>pairFormats.set(key,value)"/>
+              <ExploreFieldStatistics v-if="fieldView" :view="fieldView" :psi="exploreConfig.psi_dataset" :parameters="summaryParams"><OptionalParameters context="explore" row-editor title="基础字段统计参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams"/></ExploreFieldStatistics>
             <details v-if="healthDataset" class="panel dataset-health"><summary>全表数据检查 · {{healthDataset.name}}</summary><div class="dataset-health-metrics"><div><strong>{{((healthDataset.missing_rate||0)*100).toFixed(2)}}<small>%</small></strong><span>缺失单元格比例</span><p class="muted">{{missingCells.toLocaleString()}} 个缺失单元格 ÷ {{(healthDataset.rows*healthDataset.columns.length).toLocaleString()}} 个总单元格。可在数据管理的字段概况中查看各字段的缺失数。</p></div><div><strong>{{healthDataset.duplicates.toLocaleString()}}</strong><span>完全重复行数</span><p class="muted">所有字段均相同的额外行数，首次出现不计入；客户编号重复不等于整行重复。</p></div></div></details>
               <el-alert v-if="eda&&!chartsCurrent&&!edaLoading&&exploreJob?.status==='成功'" :title="axes.length?'下方报告来自上次运行。点击「运行分析」可按当前配置生成报告。':'下方报告来自上次运行。'" type="info" :closable="false" class="explore-stale"/>
               <WorkbookReport v-if="exploreJob?.status==='成功'" :key="exploreJob.id" :job="exploreJob" foldable/>

@@ -1,6 +1,8 @@
 """核对画布取数的表内容、版本绑定和来源重读。"""
 
 import io
+import gzip
+import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -11,6 +13,7 @@ from fastapi.testclient import TestClient
 from hscredit.web import create_app
 from hscredit.web.flow import FlowGraph, flow_code, plan_graph
 from hscredit.web.flow_sources import DownloadRequest, download_frame, load_datasets
+from hscredit.web import downloads
 from tests.test_platform.test_database_import import source
 
 
@@ -34,6 +37,135 @@ def run_source(script):
     namespace = {}
     exec(compile(script, "<流程取数回放>", "exec"), namespace)
     return namespace["source_data"]
+
+
+@pytest.fixture
+def download_api():
+    state = {"requests": [], "score": 93}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            state["requests"].append((self.command, dict(self.headers), body))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"scores": [state["score"], 78]}).encode())
+
+        def do_GET(self):
+            state["requests"].append((self.command, dict(self.headers), b""))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(gzip.compress("评分,坏\n61,0\n82,1\n".encode("gb18030")))
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/export", state
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_post_transform_snapshot_and_refresh(download_api, tmp_path, monkeypatch):
+    url, state = download_api
+    body = '{"样本":"测试集"}'
+    script = (
+        "from pathlib import Path\nimport sys, json\n"
+        "scores = json.loads(Path(sys.argv[1]).read_bytes())['scores']\n"
+        "Path(sys.argv[2]).write_text('评分,坏\\n'+f'{scores[0]},1\\n{scores[1]},0\\n',encoding='utf8')"
+    )
+    request = dict(url=url+"?ticket=query-secret", method="POST", body=body, headers={"Authorization":"Bearer test-secret","X-Sample":"test"},
+                   processor="python", script=script, output_file="清洗 结果/样本.csv")
+    with TestClient(create_app(tmp_path/"ws"), client=("127.0.0.1",12345)) as client:
+        endpoint = "/api/flow/sources/download"
+        response = client.post(endpoint, json=request)
+        assert response.status_code == 200, response.text
+        asset = response.json()
+        method, headers, raw = state["requests"][-1]
+        assert method=="POST" and headers["Authorization"]=="Bearer test-secret" and headers["X-Sample"]=="test"
+        assert headers["Content-Type"]=="application/json" and raw==body.encode()
+        recipe = asset["download_recipe"]
+        assert recipe["headers"] == {} and recipe["url"] == recipe["body"] == ""
+        assert set(recipe["required_headers"]) == {"Authorization","X-Sample"} and recipe["require_body"]
+        workspace = client.app.state.workspace
+        code = source_block(workspace,asset,"download_table",["评分"],"坏",recipe)
+        assert "test-secret" not in code and "query-secret" not in code and body not in code
+        monkeypatch.setattr("tempfile.tempdir",str(tmp_path))
+        assert run_source(code)["评分"].tolist() == [93,78] and len(state["requests"]) == 1
+        monkeypatch.setenv("HSCREDIT_FLOW_REFRESH","1")
+        monkeypatch.setenv("HSCREDIT_FLOW_URL",url)
+        with pytest.raises(ValueError,match="HSCREDIT_FLOW_HEADERS"):
+            run_source(code)
+        monkeypatch.setenv("HSCREDIT_FLOW_HEADERS",json.dumps({"authorization":"Bearer refresh","X-Sample":"oot"}))
+        with pytest.raises(ValueError,match="HSCREDIT_FLOW_BODY"):
+            run_source(code)
+        monkeypatch.setenv("HSCREDIT_FLOW_BODY","refreshed=1")
+        state["score"] = 99
+        assert run_source(code)["评分"].tolist() == [99,78]
+        assert state["requests"][-1][2] == b"refreshed=1"
+        assert workspace.read_dataset(asset["id"])["评分"].tolist() == [93,78]
+        config = downloads.saved_download(DownloadRequest(**request, save_request=True))
+        assert config["headers"] == {"X-Sample":"test"} and config["required_headers"] == ["Authorization"]
+        assert config["body"] == body and not config["require_body"]
+
+
+def test_shell_decompress_then_read_csv(download_api):
+    url, _ = download_api
+    try:
+        downloads._bash()
+    except ValueError:
+        pytest.skip("本机未安装 Bash")
+    request = DownloadRequest(url=url, processor="shell", script='set -e\ngzip -dc -- "$1" > "$2"',
+                              output_file="groups/data with spaces.csv",encoding="gb18030")
+    assert download_frame(request).to_dict("list") == {"评分":[61,82],"坏":[0,1]}
+
+
+@pytest.mark.parametrize("extension,write", [
+    ("xlsx", "frame.to_excel(sys.argv[2], sheet_name='结果', index=False)"),
+    ("parquet", "frame.to_parquet(sys.argv[2], index=False)"),
+])
+def test_reads_processed_file_format(download_api, extension, write):
+    url, _ = download_api
+    script = "import pandas as pd, sys\nframe = pd.read_csv(sys.argv[1], compression='gzip', encoding='gb18030')\n" + write
+    request = DownloadRequest(url=url, processor="python", script=script, output_file="result."+extension, sheet="结果")
+    assert download_frame(request).to_dict("list") == {"评分":[61,82],"坏":[0,1]}
+
+
+def test_processing_failure_keeps_workspace_unchanged(download_api, tmp_path, monkeypatch):
+    url, state = download_api
+    base = dict(url=url, processor="python", script="pass", output_file="result.csv")
+    with TestClient(create_app(tmp_path/"ws")) as remote:
+        assert remote.post("/api/flow/sources/download",json=base).status_code == 403
+        assert not state["requests"]
+    with TestClient(create_app(tmp_path/"ws"),client=("127.0.0.1",1)) as local:
+        for changes, message in [({}, "未在指定位置"), ({"script":"raise ValueError('转换错误')"},"退出码"),
+                                 ({"output_file":"../other.csv"},"相对路径"), ({"output_file":"input.bin"},"冲突")]:
+            response = local.post("/api/flow/sources/download",json={**base,**changes})
+            assert response.status_code==400 and message in response.json()["detail"]
+        monkeypatch.setattr(downloads,"SCRIPT_TIMEOUT",0.2)
+        response = local.post("/api/flow/sources/download",json={**base,"script":"import time; time.sleep(20)"})
+        assert response.status_code==400 and "超时" in response.json()["detail"]
+        assert local.get("/api/datasets").json() == []
+
+
+def test_download_redirect_does_not_forward_private_headers(monkeypatch):
+    import httpx
+    received = []
+    def handle(request):
+        received.append(request)
+        if request.url.host == "source.test":
+            return httpx.Response(303, headers={"Location":"https://file.test/dataset.csv"})
+        return httpx.Response(200, content=b"x\n1\n")
+    client_class = httpx.Client
+    monkeypatch.setattr(httpx,"Client",lambda **kw:client_class(transport=httpx.MockTransport(handle),**kw))
+    request = DownloadRequest(url="https://source.test/export",method="POST",body="private",headers={"X-Private":"secret"})
+    assert download_frame(request)["x"].tolist()==[1]
+    last = received[-1]
+    assert last.method=="GET" and last.content==b"" and "X-Private" not in last.headers
 
 
 def test_unconfigured_source_can_be_previewed_and_blocks_execution(tmp_path):

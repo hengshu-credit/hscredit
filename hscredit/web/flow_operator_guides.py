@@ -3,8 +3,8 @@
 # 独立节点分别说明适用场景、接线时需要做的选择，以及对应的 Python 调用。
 _BASIC = {
     "exploration_report": ("汇总字段概况、分布与交叉统计。","连接数据，可先定义标签，再选一至三个探索字段。","result = flow.exploration_report(labeled_data, directory=output, name='explore', features=['age_year'])"),
-    "feature_batch_report": ("每份数据和每个客群分别分析，在同一工作簿中分别成页。","接入带分类标签的数据表。设置客群字段可逐组独立分箱。","result = flow.feature_batch_report(train, test, directory=output, name='features', features=['age_year'])"),
-    "comparison_report": ("对已拟合制品和树规则在多份样本上逐标签评估。","分别连接评估对象和带标签数据。各表沿用自己的标签定义，有效样本数逐标签计算。","result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')"),
+    "feature_batch_report": ("每份数据和每个客群分别分析，在同一工作簿中分别成页。","同一分析样本锚点可接多张带分类标签的数据表。设置客群字段可逐组独立分箱。","result = flow.feature_batch_report(train, test, directory=output, name='features', features=['age_year'])"),
+    "comparison_report": ("对已拟合制品和树规则在多份样本上逐标签评估。","评估对象和评估样本分别使用一个可多接的锚点。各表沿用自己的标签定义，有效样本数逐标签计算。","result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')"),
     "mine_tree_rules": ("手工调整二叉树或多叉树，在训练样本筛选有效叶规则。","全部叶规则可接跨样本评估；有效规则按训练命中数和 LIFT 筛选，接规则集策略即可发布。","rules = flow.mine_tree_rules(samples, mode='binary', min_lift=1.0)"),
     "pandas_frame": (
         "将已登记的 DataFrame 或上传表格作为流程起点。",
@@ -23,7 +23,7 @@ _BASIC = {
     ),
     "download_table": (
         "下载 HTTP(S) 表格并登记快照，适用于按文件发布的渠道数据。",
-        "选择格式、CSV 编码或 Excel 工作表。回放刷新地址可通过 HSCREDIT_FLOW_URL 提供。",
+        "配置 GET 或 POST、请求头和请求体。下载后可用本机 Python 或 Bash 将原始文件转换为 CSV、Excel 或 Parquet，再按输出文件读取。脚本的前两个参数是输入和输出路径。",
         "source_data = sources.read_snapshot(workspace, asset['id'], asset['revision'], source='download_table')",
     ),
     "query_database": (
@@ -98,17 +98,17 @@ _BASIC = {
     ),
     "combine_rules": (
         "把同一份样本上的候选规则组合成可预测的策略。",
-        "将规则来源依次接到规则组端口，logic='or' 表示任一命中，'and' 表示同时命中。各组须共享同一个样本划分。",
+        "将多个规则来源依次接到同一候选规则组端口，logic='or' 表示任一命中，'and' 表示同时命中。各组须共享同一个样本划分。",
         "strategy = flow.combine_rules(business_rule, logic='or', name='年龄策略')",
     ),
     "evaluate_report": (
         "分别统计分类模型或规则策略在训练集和评估集上的表现。",
-        "bins 和 method 控制评分分箱。输出 Excel 工作簿及含原始行号、真实标签和概率的评估预测 CSV。",
+        "一个制品可追加多份带标签的评估表。模型按相同标签口径生成原生报告，策略按样本在同一工作簿输出置换报告，并保留预测 CSV。",
         "evaluation = flow.evaluate_report(classifier, output, 'classification', bins=5)",
     ),
     "regression_report": (
         "评估连续目标预测误差，按已配置的时间或分组维度拆解结果。",
-        "metrics 选择 MAE、MSE、RMSE 或 R²。预测明细和工作簿写入 directory。",
+        "同一追加评估样本端口可接多份带连续目标的表。metrics 选择 MAE、MSE、RMSE 或 R²。",
         "evaluation = flow.regression_report(regressor, output, 'regression', metrics=['MAE', 'RMSE'])",
     ),
     "null_filter": (

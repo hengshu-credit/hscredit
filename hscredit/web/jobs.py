@@ -45,6 +45,13 @@ def terminate_process_tree(process):
     process.wait(timeout=5)
 
 
+def read_progress(directory):
+    try:
+        return json.loads((directory / "progress.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 class JobManager:
     """按并发上限调度独立任务进程，支持取消排队任务及中止运行任务。
 
@@ -171,15 +178,12 @@ class JobManager:
                             self.condition.wait(timeout=0.5)
                         continue
                     break
-                progress_path = directory / "progress.json"
-                try:
-                    progress = json.loads(progress_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    progress = None
+                progress = read_progress(directory)
                 if progress and progress != last_progress:
                     with self.condition:
                         if identifier not in self.stop_requested:
-                            self.workspace.update("jobs", identifier, progress=progress["progress"], message=progress["message"])
+                            node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
+                            self.workspace.update("jobs", identifier, progress=progress["progress"], message=progress["message"], **node_state)
                     last_progress = progress
                 with self.condition:
                     self.condition.wait(timeout=0.1)
@@ -188,17 +192,21 @@ class JobManager:
                     # 结果发布与停止共享同一锁；停止后永远不再发布成功状态。
                     (directory / "result.json").unlink(missing_ok=True)
                     (directory / "outcome.json").unlink(missing_ok=True)
-                    self.workspace.update("jobs", identifier, status="已停止", message="计算已停止，可按原配置重新执行", artifacts=[], finished_at=now())
+                    progress = read_progress(directory)
+                    node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
+                    self.workspace.update("jobs", identifier, status="已停止", message="计算已停止，可按原配置重新执行", artifacts=[], finished_at=now(), **node_state)
                     return
                 outcome_path = directory / "outcome.json"
                 if process.returncode != 0 or not outcome_path.exists():
                     raise RuntimeError(f"计算进程异常退出（退出码 {process.returncode}），请检查任务日志")
                 outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+                # 即使短节点在两次轮询之间结束，也随任务终态发布完整节点快照。
+                node_state = {"flow_execution": outcome["flow_execution"]} if "flow_execution" in outcome else {}
                 if outcome["ok"]:
                     result = outcome["result"]
                     write_json(directory / "result.json", result)
-                    self.workspace.update("jobs", identifier, status="成功", progress=100, message="任务完成", finished_at=now(), artifacts=result["artifacts"])
+                    self.workspace.update("jobs", identifier, status="成功", progress=100, message="任务完成", finished_at=now(), artifacts=result["artifacts"], **node_state)
                 else:
                     if outcome.get("result") is not None:
                         write_json(directory / "result.json", outcome["result"])
-                    self.workspace.update("jobs", identifier, status="失败", message=outcome["message"], artifacts=[], finished_at=now())
+                    self.workspace.update("jobs", identifier, status="失败", message=outcome["message"], artifacts=[], finished_at=now(), **node_state)

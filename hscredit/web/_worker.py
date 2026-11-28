@@ -16,9 +16,11 @@ def run(root, identifier):
     config = metadata["config"]
     directory = workspace.path("jobs", identifier)
 
+    execution = {}
+
     def progress(percent, message):
         try:
-            write_json(directory / "progress.json", {"progress": percent, "message": message})
+            write_json(directory / "progress.json", {"progress": percent, "message": message, **({"flow_execution": execution} if execution else {})})
         except PermissionError:
             # Windows 在读取进度文件的极短窗口内可能拒绝替换；下次进度更新重试。
             pass
@@ -31,10 +33,10 @@ def run(root, identifier):
         with _threaded_agg_rendering():
             if config["kind"] == "flow":
                 from .flow import run_flow
-                result = run_flow(workspace, config, directory, progress)
+                result = run_flow(workspace, config, directory, progress, execution=execution)
             elif config["kind"] == "explore":
                 progress(10, "正在计算数据探索结果")
-                keys = ("feature", "other", "bins", "targets", "positive_labels", "freq", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
+                keys = ("feature", "other", "axis_options", "bins", "targets", "positive_labels", "freq", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
                 axes = config.get("features") if config.get("workflow") else None
                 eda = explore_dataset(workspace, config["dataset_id"], revision=config.get("dataset_revision"), axes=axes, group=config.get("group"), **{k: config[k] for k in keys if k in config})
                 combined = eda.pop("interaction", None)
@@ -70,6 +72,8 @@ def run(root, identifier):
         report = getattr(exc, "result", None)
         partial = {"tables": {"章节状态": records(report.status_table())}, "artifacts": [], "complete": False} if report is not None else None
         outcome = {"ok": False, "message": f"任务失败：{exc}", "result": partial}
+    if execution:
+        outcome["flow_execution"] = execution
     write_json(directory / "outcome.json", outcome)
 
 

@@ -8,10 +8,10 @@
 
 分别统计分类模型或规则策略在训练集和评估集上的表现。
 
-- 输入　`in` → `artifact`。接收 分类模型或规则制品
+- 输入　`in` 评估制品（分类模型或规则制品）。`sample` 追加评估样本（数据表，可多接）
 - 输出　评估表
 
-bins 和 method 控制评分分箱。输出 Excel 工作簿及含原始行号、真实标签和概率的评估预测 CSV。
+一个制品可追加多份带标签的评估表。模型按相同标签口径生成原生报告，策略按样本在同一工作簿输出置换报告，并保留预测 CSV。
 
 底层 API　`hscredit.report.auto_model_report`、`hscredit.report.swap_out_report`
 
@@ -30,10 +30,10 @@ evaluation = flow.evaluate_report(classifier, output, 'classification', bins=5)
 
 评估连续目标预测误差，按已配置的时间或分组维度拆解结果。
 
-- 输入　`in` → `artifact`。接收 回归模型制品
+- 输入　`in` 评估制品（回归模型制品）。`sample` 追加评估样本（数据表，可多接）
 - 输出　评估表
 
-metrics 选择 MAE、MSE、RMSE 或 R²。预测明细和工作簿写入 directory。
+同一追加评估样本端口可接多份带连续目标的表。metrics 选择 MAE、MSE、RMSE 或 R²。
 
 底层 API　`hscredit.report._regression_model.error_values`
 
@@ -45,6 +45,77 @@ metrics 选择 MAE、MSE、RMSE 或 R²。预测明细和工作簿写入 directo
 
 ```python
 evaluation = flow.regression_report(regressor, output, 'regression', metrics=['MAE', 'RMSE'])
+```
+
+## 变量探索 `exploration_report`
+
+汇总字段概况、分布与交叉统计。
+
+- 输入　`in` 分析数据（数据表）。`reference` PSI 对照表（可选）（数据表）
+- 输出　评估表
+
+连接数据，可先定义标签，再选一至三个探索字段。
+
+底层 API　`hscredit.web.analysis.explore_summary`、`hscredit.web.interactions.interactions`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `features` | `[]` | 显式选择本步骤使用的候选列。 |
+| `group_col` | `''` | 同一取值的记录整组分配。 |
+| `bins` | `10` | 评估时对模型输出划分的箱数。 |
+| `freq` | `'M'` | 日期频率 可选 D、W、M。 |
+
+**调用示例**
+
+```python
+result = flow.exploration_report(labeled_data, directory=output, name='explore', features=['age_year'])
+```
+
+## 三方变量评估 `feature_batch_report`
+
+每份数据和每个客群分别分析，在同一工作簿中分别成页。
+
+- 输入　`sample` 分析样本（数据表，可多接）
+- 输出　评估表
+
+同一分析样本锚点可接多张带分类标签的数据表。设置客群字段可逐组独立分箱。
+
+底层 API　`hscredit.report.auto_feature_analysis`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `group_col` | `''` | 同一取值的记录整组分配。 |
+| `features` | `[]` | 显式选择本步骤使用的候选列。 |
+| `bins` | `5` | 评估时对模型输出划分的箱数。 |
+| `method` | `'quantile'` | 分箱方法 可选 uniform、quantile、tree、chi、best_ks、best_iv、mdlp、or_tools、cp_sat、cart、kmeans、monotonic、genetic、smooth、kernel_density、best_lift、target_bad_rate。 |
+| `pictures` | 见节点初始配置 | 报告图表 |
+| `corr` | `False` | 相关性分析 |
+| `margins` | `False` | 合计行 |
+| `dropna` | `False` | 剔除特征缺失样本 |
+| `long_format` | `False` | 长表输出 |
+| `freq` | `'M'` | 日期频率 可选 D、W、M。 |
+
+**调用示例**
+
+```python
+result = flow.feature_batch_report(train, test, directory=output, name='features', features=['age_year'])
+```
+
+## 跨样本多标签对比 `comparison_report`
+
+对已拟合制品和树规则在多份样本上逐标签评估。
+
+- 输入　`model` 评估对象（分类模型或规则制品 / 候选规则集，可多接）。`sample` 评估样本（数据表，可多接）
+- 输出　评估表
+
+评估对象和评估样本分别使用一个可多接的锚点。各表沿用自己的标签定义，有效样本数逐标签计算。
+
+底层 API　`hscredit.core.metrics.classification.auc`、`hscredit.core.metrics.classification.ks`
+
+**调用示例**
+
+```python
+result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')
 ```
 
 ## 自定义分析报告 `custom_report`

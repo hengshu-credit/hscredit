@@ -31,10 +31,10 @@ business_rule = flow.define_rule(samples, name='年轻客户', expression='age_y
 
 把同一份样本上的候选规则组合成可预测的策略。
 
-- 输入　`in` → `*groups`。接收 候选规则集
+- 输入　`group` 候选规则组（候选规则集，可多接）
 - 输出　分类模型或规则制品
 
-将规则来源依次接到规则组端口，logic='or' 表示任一命中，'and' 表示同时命中。各组须共享同一个样本划分。
+将多个规则来源依次接到同一候选规则组端口，logic='or' 表示任一命中，'and' 表示同时命中。各组须共享同一个样本划分。
 
 底层 API　`hscredit.core.models.combine_rules`、`hscredit.core.models.RulesClassifier`
 

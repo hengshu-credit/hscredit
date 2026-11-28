@@ -15,6 +15,76 @@ function crosses([a,b],[c,d]){
   if(a.y===b.y&&c.x===d.x)return crosses([c,d],[a,b])
   return false
 }
+
+// 两个线上复现图的接线：同一批样本/制品同时进入多个终端报告。
+for(const strategy of [true,false]){
+  test((strategy?'四棵手工树':'两个分类模型')+'共享样本时主链居中、正向汇入，重复美化不漂移',()=>{
+    const graph={nodes:[],edges:[],groups:[]},spec={}
+    function node(id,ins=[],outs=['out']){
+      graph.nodes.push({id,op:id,x:0,y:0,...nodeSize()})
+      spec[id]={input_ports:ins.map(id=>({id})),output_ports:outs.map(id=>({id}))}
+      return id
+    }
+    function link(source,target,source_port='out',target_port='in'){
+      graph.edges.push({source,target,source_port,target_port})
+    }
+    const chains=[]
+    function sample(id){
+      const chain=[node(id+'Source'),node(id+'Labels',['in','in_2'],['out','data']),node(id,['in','in_2','labels'])]
+      link(chain[0],chain[1]);link(chain[1],chain[2],'data')
+      chains.push(chain)
+      return id
+    }
+    const train=sample('train'),models=[]
+    if(strategy){
+      node('split',['in','labels'],['a','b','samples']);link(train,'split')
+      chains[0].push('split')
+      node('trees',['model','sample']);node('effects',['model','sample'])
+      for(let i=0;i<4;i++){
+        const tree=node('tree'+i,['in'],['out','all']),policy=node('policy'+i,['group'])
+        models.push(tree)
+        link('split',tree,i<2?'a':'b')
+        link(tree,'trees','all','model');link(tree,policy,'out','group');link(policy,'effects','out','model')
+      }
+      node('online',['in','sample']);link('policy0','online')
+    }else{
+      const test=sample('test')
+      node('compare',['model','sample'])
+      for(const id of ['logit','forest']){
+        models.push(node(id,['in','test','labels','tuning']))
+        link(train,id);link(test,id,'out','test');link(id,'compare','out','model')
+      }
+      node('formal',['in','sample']);link('logit','formal')
+    }
+    for(const id of ['eval','oot']){
+      sample(id)
+      for(const report of strategy?['trees','effects','online']:['compare','formal'])link(id,report,'out','sample')
+    }
+    const edges=structuredClone(graph.edges)
+    const runs=new Map()
+    for(const direction of ['LR','TB','LR','TB']){
+      graph.direction=direction
+      const boxes=arrangeNodes(graph,spec,direction),axis=direction==='LR'?'y':'x',along=direction==='LR'?'x':'y'
+      for(const chain of chains)for(const id of chain)assert.equal(boxes.get(id)[axis],boxes.get(chain[0])[axis],id)
+      if(strategy){
+        const positions=models.map(id=>boxes.get(id)[axis])
+        assert.ok(Math.abs(boxes.get('split')[axis]-(Math.min(...positions)+Math.max(...positions))/2)<1e-5)
+      }
+      const routes=routePolylines(graph,spec)
+      for(const [i,path] of routes.entries()){
+        assert.ok(path?.length>=2,'缺少连线 '+i)
+        for(const seg of segments(path)){
+          assert.ok(seg[1][along]>=seg[0][along],'有正向通道的连线折返 '+i)
+          assert.ok(graph.nodes.every(n=>!hits(seg,n)),'连线穿过节点 '+i)
+        }
+      }
+      if(runs.has(direction))assert.deepEqual(boxes,runs.get(direction))
+      runs.set(direction,boxes)
+      assert.deepEqual(arrangeNodes(graph,spec,direction),boxes)
+      assert.deepEqual(graph.edges,edges)
+    }
+  })
+}
 test('跨三层组的折线避开节点和标题，独立输入不会穿过同组的标签连线',()=>{
   for(const direction of ['LR','TB']){
     const graph={direction,nodes:['src','derive','rule','fields','split','model','report'].map((id,i)=>({id,op:({src:'data',rule:'labels',fields:'fields'})[id]||'step',x:i*40,y:30,...nodeSize()})),

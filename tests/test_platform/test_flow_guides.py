@@ -81,6 +81,9 @@ def test_multibranch_code_shares_only_the_immutable_python_source(tmp_path, monk
     replay = runpy.run_path(str(script))["output"]
     files = [f for f in result["artifacts"] if f.endswith(".parquet")]
     assert len(files) == 2
+    manifest = result["node_outputs"]["y"]
+    assert set(manifest["files"]) == set(files)
+    assert set(manifest["ports"]) == {"data", "data_2"}
     for file in files:
         actual = pd.read_parquet(tmp_path / file)
         pd.testing.assert_frame_equal(actual, pd.read_parquet(replay / file))

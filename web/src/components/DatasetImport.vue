@@ -190,7 +190,7 @@ async function submit() {
     <el-alert v-if="error" type="error" :closable="false" :title="error" show-icon/>
     <template #footer>
       <el-button v-if="!embedded" :disabled="busy" @click="open=false">取消</el-button>
-      <el-button type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : embedded?'导入并绑定':'导入并预览'}}</el-button>
+      <el-button type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : embedded?'导入数据集':'导入并预览'}}</el-button>
     </template>
     <WindowResizeHandle v-if="!embedded"/>
   </component>

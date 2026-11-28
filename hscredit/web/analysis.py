@@ -53,7 +53,7 @@ def numeric_correlation(data):
     return {"columns": matrix.columns.tolist(), "values": json.loads(matrix.to_json(orient="values"))}
 
 
-def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, **options):
+def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, features=None, **options):
     """计算仅依赖数据及标签配置的字段概况。"""
     config = dict(kind="explore", targets=targets or [], positive_labels=positive_labels or {}, **options)
     if config.get("label_mode") == "overdue":
@@ -61,7 +61,8 @@ def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, su
     else:
         labels = label_map(data, config)
         label_args = {"target": labels} if labels else {}
-    features = [name for name in data if name not in source_columns(config)]
+    if features is None:
+        features = [name for name in data if name not in source_columns(config)]
     if not features:
         raise ValueError("请至少保留一个非标签字段用于字段概况")
     summary_options = {"features": features, "n_jobs": 1, "show_progress": False, **(summary_params or {})}
@@ -82,7 +83,7 @@ def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, su
     return {"summary": records(table), "summary_columns": columns, "rows": len(data), "duplicates": int(data.duplicated().sum())}
 
 
-def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature_kind=None):
+def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature_kind=None, top_n=30, outcomes=None):
     """更新变量图表时不重复计算字段概况。"""
     result = {"feature": feature, "other": other}
     if feature:
@@ -92,20 +93,29 @@ def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature
             sample = series.dropna().head(100)
             feature_kind = "date" if len(sample) and pd.to_datetime(sample, errors="coerce").notna().mean() > 0.9 else None
         if feature_kind == "date" or pd.api.types.is_datetime64_any_dtype(series):
-            result.update(kind="date", **time_distribution(series, freq))
+            result.update(kind="date", **time_distribution(series, freq, outcomes))
         elif pd.api.types.is_numeric_dtype(series):
             values = series.replace([np.inf, -np.inf], np.nan).dropna().astype(float)
             hist, edges = np.histogram(values, bins=bins)
             result["distribution"] = [{"区间": histogram_interval(a, b), "样本数": int(n)} for a, b, n in zip(edges[:-1], edges[1:], hist)]
+            if outcomes is not None:
+                bad_hist, _ = np.histogram(values.loc[outcomes.reindex(values.index).eq(1)], bins=edges)
+                for row, bad in zip(result["distribution"], bad_hist):
+                    row["坏样本"] = int(bad)
             result.update(kind="numeric", valid=len(values), missing=int(series.isna().sum()), invalid=int(series.isin([np.inf, -np.inf]).sum()))
             result["distribution_note"] = f"当前字段有效数值 {len(values)} 行；缺失 {result['missing']} 行、无穷值 {result['invalid']} 行不参与直方图。"
         else:
-            counts = series.astype("string").fillna("（缺失）").value_counts()
-            result["distribution"] = [{"区间": str(k), "样本数": int(v)} for k, v in counts.head(30).items()]
-            if len(counts) > 30:
-                result["distribution"].append({"区间": "（其余类别合计）", "样本数": int(counts.iloc[30:].sum())})
+            categories = series.astype("string").fillna("（缺失）")
+            counts = categories.value_counts()
+            result["distribution"] = [{"区间": str(k), "样本数": int(v)} for k, v in counts.head(top_n).items()]
+            if len(counts) > top_n:
+                result["distribution"].append({"区间": "（其余类别合计）", "样本数": int(counts.iloc[top_n:].sum())})
+            if outcomes is not None:
+                bad_counts = outcomes.groupby(categories).sum().reindex(counts.index)
+                for row, bad in zip(result["distribution"], [*bad_counts.head(top_n), bad_counts.iloc[top_n:].sum()]):
+                    row["坏样本"] = int(bad)
             result.update(kind="category", missing=int(series.isna().sum()), invalid=0, valid=int(series.notna().sum()))
-            result["distribution_note"] = "按全量样本统计，缺失值单独计数；显示前 30 类，其余类别合并。"
+            result["distribution_note"] = f"按全量样本统计，缺失值单独计数；显示前 {top_n} 类，其余类别合并。"
         if other:
             validate_columns(data, [other])
             if not all(pd.api.types.is_numeric_dtype(data[c]) for c in (feature, other)):

@@ -37,5 +37,5 @@ function move(i,d){
   </div>
 </template>
 <style scoped>
-.selector-stages{display:grid;gap:8px}.selector-stages>label{font-size:12px;color:var(--muted)}.selector-stage{border-left:2px solid var(--border);padding-left:8px}.selector-stage>div:last-child{display:flex;gap:6px;flex-wrap:wrap}.selector-stage .el-button{margin-left:0}
+.selector-stages{display:grid;gap:8px}.selector-stages>label{font-size:var(--font-caption);color:var(--muted)}.selector-stage{border-left:2px solid var(--border);padding-left:8px}.selector-stage>div:last-child{display:flex;gap:6px;flex-wrap:wrap}.selector-stage .el-button{margin-left:0}
 </style>

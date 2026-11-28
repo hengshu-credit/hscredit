@@ -17,20 +17,20 @@ from starlette.datastructures import MutableHeaders
 logger = logging.getLogger(__name__)
 DAY = 86400
 _PREDICTION = re.compile(r"/([a-f0-9]{32})/predict$")
-_CREDENTIAL = re.compile(r"authorization|cookie|token|api[-_]?key|password|secret|credential|signature", re.I)
+CREDENTIAL_NAME = re.compile(r"authorization|cookie|token|api[-_]?key|password|secret|credential|signature", re.I)
 
 
 def _safe_headers(headers):
     # 使用键值对列表保留重复头，凭据只留名称。
     pairs = [(key.decode("latin-1"), value.decode("latin-1")) for key, value in headers]
-    return [(key, "〔已隐藏〕" if _CREDENTIAL.search(key) else value) for key, value in pairs]
+    return [(key, "〔已隐藏〕" if CREDENTIAL_NAME.search(key) else value) for key, value in pairs]
 
 
 def _safe_query(raw):
     parts = raw.decode("latin-1").split("&")
     for index, item in enumerate(parts):
         key, separator, _ = item.partition("=")
-        if separator and _CREDENTIAL.search(unquote_plus(key)):
+        if separator and CREDENTIAL_NAME.search(unquote_plus(key)):
             parts[index] = key + "=〔已隐藏〕"
     return "&".join(parts)
 
@@ -182,6 +182,7 @@ class RecordPrediction:
         if not match or not (self.workspace.path("services", match[1]) / "metadata.json").is_file():
             return await self.app(scope, receive, send)
         identifier = uuid4().hex
+        scope.setdefault("state", {})["prediction_call_id"] = identifier
         started, clock = time.time(), time.perf_counter()
         request_body, response_body = bytearray(), bytearray()
         status, response_headers = None, []

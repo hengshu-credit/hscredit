@@ -6,9 +6,9 @@ import FlowPalette from './FlowPalette.vue'
 import FlowResizablePanel from './FlowResizablePanel.vue'
 import HeightResizeHandle from './HeightResizeHandle.vue'
 import {api,download} from '../api'
-import {readDraft,writeDraft} from '../form-drafts'
+import {flowCanvasDraftKey as canvasKey,readDraft,writeDraft} from '../form-drafts'
 import {windowMessageBox} from '../window-message-box'
-import {exampleSource,templateGraph,nodeParams,clone,normalizeCanvas} from '../flow-graph'
+import {nodeParams,clone,normalizeCanvas} from '../flow-graph'
 import {dictionaryCode} from '../flow-target-code'
 import {flowDatasetForNode,inputFieldRequests} from '../flow-schema'
 import {categoryName,categoryStyle} from '../flow-categories'
@@ -19,8 +19,9 @@ import FlowCanvas from './FlowCanvas.vue'
 import FlowToolbar from './FlowToolbar.vue'
 import FlowOperatorGuide from './FlowOperatorGuide.vue'
 import FlowInspector from './FlowInspector.vue'
+import WorkbookReport from './WorkbookReport.vue'
 import TaskDetail from './TaskDetail.vue'
-const props=defineProps({datasets:Array,models:Object,jobs:Array,stopping:Array,restoreId:String})
+const props=defineProps({datasets:Array,models:Object,jobs:Array,stopping:Array,restoreId:String,savedId:String,startNew:Boolean,resumeCanvas:Boolean})
 const emit=defineEmits(['created','stop','open'])
 const workspaceArea=ref(null)
 const heightKey='flow-workspace-height',savedHeight=readDraft(heightKey)
@@ -102,7 +103,6 @@ function bindSource(id,d,acquisition={}){
   if(preview.value?.id===dialog.id){
     preview.value.params={dataset_id:d.id,revision:d.revision||1,acquisition}
     snapshots.value.set(snapshotKey(preview.value.params),d)
-    emit('created')
     return
   }
   const source=graph.value?.nodes.find(n=>n.id===dialog.id&&n.op===dialog.op)
@@ -111,9 +111,13 @@ function bindSource(id,d,acquisition={}){
   snapshots.value.set(snapshotKey(params),d)
   board.value.update(source.id,params)
   board.value.select(source.id);selected.value=source.id
-  emit('created')
 }
 const lastJob=computed(()=>props.jobs.find(j=>j.id===jobId.value))
+const runDetail=shallowRef(null), reading=ref('')
+const outputFiles=computed(()=>!preview.value&&runDetail.value?.id===jobId.value&&runDetail.value?.status==='成功'
+  ?runDetail.value.result?.node_outputs?.[selected.value]?.files||[]:[])
+watch([selected,jobId],()=>{reading.value=''})
+function publishFile(file){location.hash='services/'+jobId.value+'/'+encodeURIComponent(file)}
 const customKey='flow-custom-library'
 const customLibrary=ref(readDraft(customKey)||[])
 const selectedCanvasId=ref('')
@@ -164,12 +168,10 @@ const groups=computed(()=>{
   }
   return out
 })
-const canvasKey='flow-workbench/v2'
 const hintSelection=ref(null)
 const legacyBinding=ref(null)
 const file=shallowRef(null),baseline=ref(null),canvasGeneration=ref(0)
-const saving=ref(false),opening=ref(false),listOpen=ref(false),listing=ref(false),library=ref([]),libraryError=ref('')
-let listRequest=0
+const saving=ref(false)
 const newFileId=()=>crypto.randomUUID().replaceAll('-','')
 let untitledId=newFileId()
 const fileContent=computed(()=>({
@@ -209,7 +211,26 @@ async function init(){
   try{
     catalog.value=await api('/flow/operators')
     let saved=previousCanvas()
-    if(props.restoreId){
+    if(props.resumeCanvas && saved.graph && (props.restoreId && props.restoreId===saved.restoreId || props.savedId && props.savedId===saved.file?.id)){
+      await showCanvas(saved)
+      return
+    }
+    if(props.savedId||props.startNew){
+      if(props.savedId&&saved.dirty&&saved.file?.id===props.savedId){
+        await showCanvas(saved)
+        return
+      }
+      if(saved.dirty){
+        await showCanvas(saved)
+        if(!await canSwitch()){useCanvasRoute();return}
+      }
+      if(props.startNew){
+        await showCanvas()
+        useCanvasRoute()
+        return
+      }
+      saved=await readNamedCanvas(props.savedId)
+    }else if(props.restoreId){
       const job=await api('/jobs/'+encodeURIComponent(props.restoreId))
       if(job.kind!=='flow')throw Error('请选择流程画布任务')
       saved={graph:job.config.flow_graph,jobId:job.id,hint:saved.hint,legacyBinding:{id:job.dataset_id,revision:job.dataset_revision}}
@@ -241,25 +262,23 @@ function syncCanvas(){
   if(board.value)changed(board.value.snapshot())
 }
 function useCanvasRoute(){
-  if(location.hash.startsWith('#flow/'))history.replaceState(history.state,'',location.pathname+location.search+'#flow')
+  if(location.hash.startsWith('#flow/'))history.replaceState(history.state,'',location.pathname+location.search+'#flow/editor')
 }
 async function saveCanvas(copy=false){
   if(saving.value||!graph.value)return false
   saving.value=true
   try{
     const prior=copy?null:file.value
-    let name=prior?.name
-    if(!name){
-      const result=await windowMessageBox.prompt('流程将保存在当前平台工作空间。','保存流程',{
-        inputPlaceholder:'输入流程名称',inputValue:copy?file.value.name+' 副本':'',
-        inputValidator:v=>!!v?.trim()&&v.trim().length<=80||'请输入 1 至 80 个字符',
-        confirmButtonText:'保存',cancelButtonText:'取消'})
-      name=result.value.trim()
-    }
+    const {value}=await windowMessageBox.prompt('请输入画布名称',copy?'另存为新画布':'保存画布',{
+      inputPlaceholder:'画布名称',inputValue:copy?file.value.name.slice(0,77)+' 副本':prior?.name||'',
+      inputValidator:v=>!!v?.trim()&&v.trim().length<=80||'请输入 1 至 80 个字符',
+      confirmButtonText:'保存',cancelButtonText:'取消',closeOnClickModal:false})
+    const name=value.trim()
     syncCanvas()
-    const content=fileContent.value, savedSignature=signature.value
+    const content={...fileContent.value,job_id:copy?'':jobId.value}, savedSignature=JSON.stringify(content)
     const id=prior?.id||(copy?newFileId():untitledId)
     file.value=await api('/flows/'+id,{method:'PUT',body:JSON.stringify({...content,name,expected_revision:prior?.revision||0})})
+    if(copy)jobId.value=''
     baseline.value=savedSignature
     useCanvasRoute()
     ElMessage.success('已保存「'+name+'」')
@@ -278,31 +297,10 @@ async function canSwitch(){
     return await saveCanvas()&&!dirty.value
   }catch(action){return action==='cancel'}
 }
-async function newCanvas(){
-  if(await canSwitch()){await showCanvas();useCanvasRoute()}
-}
-async function listFlows(){
-  const seq=++listRequest
-  listOpen.value=true;listing.value=true;libraryError.value=''
-  try{
-    const items=await api('/flows')
-    if(seq===listRequest)library.value=items
-  }catch(e){if(seq===listRequest)libraryError.value=e.message}
-  finally{if(seq===listRequest)listing.value=false}
-}
-async function openCanvas(id){
-  if(opening.value)return
-  opening.value=true;libraryError.value=''
-  try{
-    if(!await canSwitch())return
-    const saved=await api('/flows/'+id)
-    if(!listOpen.value)return
-    await showCanvas({graph:saved.graph,hint:saved.hint,legacyBinding:saved.legacy_binding,jobId:saved.job_id,scriptDraft:saved.script_draft,
-      file:{id:saved.id,name:saved.name,revision:saved.revision}})
-    listOpen.value=false
-    useCanvasRoute()
-  }catch(e){libraryError.value=e.message}
-  finally{opening.value=false}
+async function readNamedCanvas(id){
+  const saved=await api('/flows/'+encodeURIComponent(id))
+  return {graph:saved.graph,hint:saved.hint,legacyBinding:saved.legacy_binding,jobId:saved.job_id,scriptDraft:saved.script_draft,
+    file:{id:saved.id,name:saved.name,revision:saved.revision}}
 }
 function changed(g){
   if(JSON.stringify(g)===JSON.stringify(graph.value))return
@@ -310,13 +308,13 @@ function changed(g){
   if(!g.nodes.some(n=>n.id===selected.value))selected.value=''
 }
 watch([graph,jobId,hintSelection,file,dirty,scriptDraft],()=>{
-  if(graph.value)writeDraft(canvasKey,{graph:graph.value,jobId:jobId.value,hint:hintSelection.value,legacyBinding:legacyBinding.value,file:file.value,dirty:dirty.value,scriptDraft:scriptDraft.value})
+  if(graph.value)writeDraft(canvasKey,{graph:graph.value,restoreId:props.restoreId,jobId:jobId.value,hint:hintSelection.value,legacyBinding:legacyBinding.value,file:file.value,dirty:dirty.value,scriptDraft:scriptDraft.value})
 },{flush:'post'})
 function executableGraph(g){
   if(!g)return g
   const used=new Set(g.edges.flatMap(e=>[e.source,e.target]))
   return [g.nodes.filter(n=>n.op!=='label_definition'||used.has(n.id)).map(({id,op,params})=>({id,op,params})),
-    g.edges.map(e=>[e.source,e.source_port||'out',e.target,e.target_port||'in'])]
+    g.edges.map(e=>[e.source,e.source_port||'out',e.target,e.target_port||'in',e.input_order])]
 }
 const executionSource=computed(()=>{
   const nodes=graph.value?.nodes||[]
@@ -407,33 +405,6 @@ function add(op,event,presetId){
     if(fields)board.value.inputs(fields.id,[JSON.stringify([id,'out'])])
   })
 }
-const loadingExample=ref(false)
-async function example(kind){
-  if(loadingExample.value)return
-  loadingExample.value=true
-  try{
-    syncCanvas()
-    if(graph.value.nodes.length)try{
-      await windowMessageBox.confirm('按当前数据分支的节点配置生成示例，并替换画布？可通过撤销恢复。','载入流程示例',{confirmButtonText:'载入',cancelButtonText:'取消'})
-    }catch{return}
-    const current=graph.value,selectedId=selectedCanvasId.value
-    const source=exampleSource(current,catalog.value,selectedId)
-    let hints=dataset.value
-    if(source?.params.dataset_id){
-      const revision=source.params.revision||1,key=source.params.dataset_id+'/'+revision
-      hints=snapshots.value.get(key)||await api('/datasets/'+encodeURIComponent(source.params.dataset_id)+'?revision='+revision)
-      snapshots.value.set(key,hints)
-    }
-    if(graph.value!==current)return
-    const columnsFor=(id,port)=>{
-      const n=current.nodes.find(n=>n.id===id)
-      return n?datasetForNode(n,true,port)?.columns:undefined
-    }
-    const next=templateGraph(kind,catalog.value,hints||{},source,current.direction,{current,selectedId,columnsFor})
-    mode.value='graph';await nextTick();board.value.render(next,false);changed(next);closeProperties()
-  }catch(e){ElMessage.error(e.message)}
-  finally{loadingExample.value=false}
-}
 async function run(){
   if(!code.value||validation.value||checking.value||submitting.value)return
   submitting.value=true;error.value=''
@@ -461,12 +432,9 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
         <el-select :model-value="hintSelection?.id" :disabled="!catalog" aria-label="字段提示数据集" title="未连接数据时使用此数据集的字段提示" clearable filterable placeholder="字段提示数据集（可选）" @change="id=>selectHint(id)">
           <el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name+' · v'+(d.revision||1)"/>
         </el-select>
-        <el-dropdown v-if="graph" :disabled="loadingExample" trigger="click" @command="example"><el-button :loading="loadingExample">载入示例 ▾</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="datasets">数据拆分与合并</el-dropdown-item><el-dropdown-item command="selection">特征筛选与建模</el-dropdown-item><el-dropdown-item command="model">模型评估流程</el-dropdown-item><el-dropdown-item command="rules">规则策略流程</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
-        <el-button :disabled="!graph||saving||opening||submitting" @click="newCanvas">新建</el-button>
-        <el-button :disabled="!graph||saving||opening||submitting" @click="listFlows">打开</el-button>
-        <el-button type="primary" plain :disabled="!graph||opening||submitting" :loading="saving" @click="saveCanvas()">保存</el-button>
-        <el-button v-if="file" :disabled="saving||opening||submitting" @click="saveCanvas(true)">另存为</el-button>
-        <el-button v-if="graph" type="primary" :disabled="checking||!code||!!validation" :loading="submitting" @click="run">运行流程</el-button>
+        <el-button type="primary" plain :disabled="!graph||submitting" :loading="saving" @click="saveCanvas()">保存</el-button>
+        <el-button v-if="file" :disabled="saving||submitting" @click="saveCanvas(true)">另存为</el-button>
+        <el-button v-if="graph" type="primary" :disabled="saving||checking||!code||!!validation" :loading="submitting" @click="run">运行流程</el-button>
       </div>
     </header>
     <el-alert v-if="error" :title="error" type="error" closable @close="error=''"/>
@@ -500,10 +468,19 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
                       </div>
                     </header>
                     <div :key="node.id" class="flow-property-body">
+                      <section v-if="outputFiles.length" class="flow-node-results">
+                        <strong>上次运行结果</strong>
+                        <p v-if="draftChanged" class="muted">当前草稿已修改，以下为提交时的制品。</p>
+                        <div v-for="f in outputFiles" :key="f">
+                          <el-button v-if="f.endsWith('.xlsx')" link type="primary" @click="reading=f">预览报告 · {{f}}</el-button>
+                          <el-button v-else-if="f.startsWith('model_')&&f.endsWith('.joblib')" link type="primary" @click="publishFile(f)">发布服务 · {{f}}</el-button>
+                          <el-button v-else link @click="download(jobId,f).catch(e=>ElMessage.error(e.message))">下载 {{f}}</el-button>
+                        </div>
+                      </section>
                       <p v-if="preview&&catalog[node.op].unavailable" class="muted">{{catalog[node.op].unavailable}}</p>
                       <div v-if="isSource(node)" class="flow-source-info">
                         <p v-if="node.params.dataset_id">{{nodeDataset?.name||'数据集快照'}} · v{{node.params.revision}}</p><p v-else class="muted">待配置数据来源</p><p v-if="nodeDataset" class="muted">{{nodeDataset.rows}} 行 × {{nodeDataset.columns.length}} 列 · pandas DataFrame</p>
-                        <FlowSourceImport :key="node.id" :op="node.op" :datasets="datasets" :node-id="node.id" :bound-id="node.params.dataset_id" :preset="node.params.acquisition" @loaded="bindSource"/>
+                        <FlowSourceImport :key="node.id" :op="node.op" :datasets="datasets" :node-id="node.id" :bound-id="node.params.dataset_id" :bound-revision="node.params.revision" :bound-name="nodeDataset?.name" :preset="node.params.acquisition" @loaded="bindSource" @created="emit('created')"/>
                         <FlowOperatorGuide :node="node" :catalog="catalog" :graph="graph"/>
                         <FlowImplementation :source="catalog[node.op].implementation"/>
                       </div>
@@ -536,22 +513,12 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
       <HeightResizeHandle v-model="workspaceHeight" :target="workspaceArea" label="调整画布高度" @commit="value=>writeDraft(heightKey,value)"/>
     </template>
   </section>
-  <el-dialog v-model="listOpen" title="打开流程" width="min(520px,94vw)" :close-on-click-modal="!opening" :close-on-press-escape="!opening" :show-close="!opening">
-    <el-alert v-if="libraryError" type="error" :closable="false" :title="libraryError"/>
-    <p v-if="listing" role="status">正在读取已保存的流程…</p>
-    <p v-else-if="!library.length&&!libraryError" class="muted">还没有已保存的流程。</p>
-    <div v-else class="flow-library">
-      <button v-for="item in library" :key="item.id" type="button" :disabled="opening||saving" @click="openCanvas(item.id)">
-        <strong>{{item.name}}</strong><small>v{{item.revision}} · {{new Date(item.updated_at).toLocaleString()}}</small>
-      </button>
-    </div>
-    <template #footer><el-button v-if="libraryError" :disabled="opening" @click="listFlows">重新读取</el-button><el-button :disabled="opening" @click="listOpen=false">关闭</el-button></template>
-  </el-dialog>
   <div v-if="lastJob?.status==='成功'" class="panel flow-downloads"><h2>上次运行制品</h2>
     <el-button v-for="file in lastJob.artifacts.filter(f=>!f.endsWith('.xlsx'))" :key="file" link type="primary" @click="download(jobId,file).catch(e=>ElMessage.error(e.message))">{{file}}</el-button>
   </div>
   <p v-if="draftChanged" class="muted" role="status">当前画布已修改，下方报告对应上次提交的流程。</p>
-  <TaskDetail v-if="jobId" :key="jobId" :id="jobId" :jobs="jobs" :stopping="stopping" embedded @stop="j=>emit('stop',j)" @open="j=>emit('open',j)"/>
+  <el-dialog :model-value="!!reading" title="节点报告" width="min(1200px,95vw)" append-to-body @close="reading=''"><WorkbookReport v-if="reading&&runDetail" :job="{...runDetail,artifacts:[reading]}" :preferred-file="reading"/></el-dialog>
+  <TaskDetail :operators="catalog" @loaded="runDetail=$event" v-if="jobId" :key="jobId" :id="jobId" :jobs="jobs" :stopping="stopping" embedded @stop="j=>emit('stop',j)" @open="j=>emit('open',j)"/>
 </template>
 <style scoped>
 .flow-empty{padding:16px}.flow-source-info p{overflow-wrap:anywhere}
@@ -563,8 +530,7 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
 .flow-view-switch :deep(.el-radio-button__inner){box-sizing:border-box;width:100%}
 .flow-file-actions{gap:6px}.flow-file-actions>:first-child{margin-inline-start:auto}.flow-file-actions>*{flex:none}
 .flow-file-actions>.el-select{flex:0 1 240px;min-width:145px}.flow-file-actions .el-button+.el-button{margin:0}
-.flow-library{display:grid;gap:6px;max-height:50vh;overflow:auto}.flow-library button{display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border);cursor:pointer}
-.flow-library button:hover,.flow-library button:focus-visible{border-color:var(--accent-text)}.flow-library strong{overflow-wrap:anywhere}.flow-library small{color:var(--muted);white-space:nowrap}
+
 .flow-layout{min-height:280px}
 .flow-layout{--flow-palette-seed:color-mix(in srgb,var(--accent) 80%,var(--chart-secondary));display:flex;height:var(--flow-workspace-height,max(430px,calc(100dvh - 172px)))}
 .flow-workspace{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
@@ -599,6 +565,7 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
   .flow-property-actions .el-button:not(.is-link){width:var(--control-height-small,28px);padding-inline:0}
   .flow-property-actions :deep(.el-button:not(.is-link)>span){display:none}
 }
+.flow-property-body :deep(.flow-section-title){color:var(--accent-text)}
 .flow-property-body{
   --font-body:var(--font-caption);
   --el-font-size-base:var(--font-body);

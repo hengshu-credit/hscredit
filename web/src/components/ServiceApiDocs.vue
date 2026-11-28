@@ -2,16 +2,21 @@
 import {computed,ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import ServicePayloadDoc from './ServicePayloadDoc.vue'
+import ServiceResponseCodes from './ServiceResponseCodes.vue'
 
 const props=defineProps({service:Object,schema:Object,endpoint:String,method:String,methods:Array,labels:Object})
 const shell=ref(/win/i.test(navigator.platform)?'PowerShell':'Bash')
 const emit=defineEmits(['method'])
 const operation=computed(()=>props.schema.paths[props.service.endpoint].post)
+const tokenPath=computed(()=>'/services/'+props.service.id+'/token')
 const request=computed(()=>operation.value.requestBody.content['application/json'])
 const status=ref('200')
 const response=computed(()=>operation.value.responses[status.value])
 const media=computed(()=>response.value?.content?.['application/json'])
-const example=computed(()=>media.value?.examples?.[props.method]?.value||media.value?.example)
+const selectedCode=ref('')
+const errorExamples=computed(()=>status.value==='200'?{}:media.value?.examples||{})
+const errorCode=computed(()=>selectedCode.value in errorExamples.value?selectedCode.value:Object.keys(errorExamples.value)[0])
+const example=computed(()=>media.value?.examples?.[status.value==='200'?props.method:errorCode.value]?.value||media.value?.example)
 const methodParam=computed(()=>operation.value.parameters.find(p=>p.name==='method'))
 const classes=computed(()=>props.schema['x-classes'])
 const command=computed(()=>{
@@ -33,6 +38,13 @@ async function copy(){
 <template>
   <article class="service-docs" aria-label="接口文档内容">
     <section>
+      <h3>获取服务令牌</h3>
+      <p><strong>POST</strong> <code>{{tokenPath}}</code></p>
+      <p>以 <code>application/json</code> 提交服务账号和密码。{{service.default_credentials?'当前使用默认账号 hscredit，密码 hscreditlab。':'当前使用「服务管理」中设置的独立账密。'}}</p>
+      <pre><code>{{JSON.stringify({username:service.username,password:service.default_credentials?'hscreditlab':'填写服务密码'},null,2)}}</code></pre>
+      <p>成功后将 <code>data.access_token</code> 填入预测请求头。签发满 30 分钟后重新获取，旧令牌在第 33 分钟失效。</p>
+    </section>
+    <section>
       <h3>请求参数</h3>
       <dl class="contract">
         <dt>鉴权 · 必填</dt><dd><code>Authorization: Bearer &lt;SERVICE_TOKEN&gt;</code></dd>
@@ -46,12 +58,15 @@ async function copy(){
     </section>
     <section>
       <h3>返回响应</h3>
+      <details><summary>响应码表</summary><ServiceResponseCodes :rows="operation['x-response-codes']"/></details>
       <el-radio-group v-model="status" size="small" aria-label="响应状态码">
         <el-radio-button v-for="(_,code) in operation.responses" :key="code" :value="code">{{code}}</el-radio-button>
       </el-radio-group>
       <p class="response-caption">HTTP {{status}} · {{response.description}}</p>
+      <label v-if="Object.keys(errorExamples).length>1" class="method-choice">标准响应码 <el-select :model-value="errorCode" aria-label="标准响应码" @update:model-value="selectedCode=$event">
+        <el-option v-for="(item,code) in errorExamples" :key="code" :label="code+' · '+item.summary" :value="code"/></el-select></label>
       <ServicePayloadDoc v-if="media" :media="media" :example="example" :method="method" :caption="status==='200'?'成功示例 · '+method:'错误示例'"/>
-      <p v-if="response.headers?.['X-Request-ID']" class="example-note">响应头 <code>X-Request-ID</code> · {{response.headers['X-Request-ID'].description}}</p>
+      <p v-for="(header,name) in response.headers" :key="name" class="example-note">响应头 <code>{{name}}</code> · {{header.description}}</p>
       <p v-if="status==='200' && classes?.length" class="example-note">类别顺序 <code>{{JSON.stringify(classes)}}</code></p>
       <p v-if="status==='200' && service.threshold!=null && methods.includes('predict_proba') && methods.includes('predict')" class="example-note">正类 1 的概率 ≥ <code>{{service.threshold}}</code> 时预测为 1。</p>
     </section>

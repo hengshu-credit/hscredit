@@ -24,7 +24,7 @@ def _pair_summary(axes, values, a, b, groups, freq):
         coordinate = values.iloc[:, dimension]
         if axis["kind"] == "date":
             buckets = pd.to_datetime(coordinate, unit="ms", utc=True)
-            key = pd.Grouper(key="维度", freq=exploration_offset(freq))
+            key = pd.Grouper(key="维度", freq=exploration_offset(axis.get("freq", freq)))
         else:
             buckets = coordinate.map(dict(enumerate(axis["categories"])))
             key = "维度"
@@ -60,11 +60,11 @@ def _axis_buckets(values, axis, bins):
         values = pd.to_datetime(values, unit="ms", utc=True)
     if not values.notna().any():
         return pd.Series(pd.NA, index=values.index, dtype="string"), []
-    cuts = pd.cut(values, bins=bins, duplicates="drop")
+    cuts = pd.cut(values, bins=axis.get("bins", bins), duplicates="drop")
     return cuts.astype("string"), [str(interval) for interval in cuts.cat.categories]
 
 
-def interaction_axes(data, features, kinds):
+def interaction_axes(data, features, kinds, axis_options=None):
     """从完整分析样本确定字段类型及类别坐标，供子样本和透视表复用。"""
     axes = []
     for name in features:
@@ -80,11 +80,15 @@ def interaction_axes(data, features, kinds):
             if text.nunique() > 30 or (len(text) and text.str.len().median() > 32):
                 kind = "text"
         axis = {"name": name, "kind": kind}
+        options = (axis_options or {}).get(name, {})
+        for key in {"numeric": ("bins",), "text": ("bins",), "date": ("freq",), "category": ("top_n",)}.get(kind, ()):
+            if options.get(key) is not None:
+                axis[key] = options[key]
         if kind == "text":
             axis["unit"] = "字符数"
         elif kind not in {"numeric", "date"}:
             values = series.astype("string").fillna("（缺失）")
-            categories = values.value_counts().head(30).index.tolist()
+            categories = values.value_counts().head(axis.get("top_n", 30)).index.tolist()
             if (~values.isin(categories)).any() and "（其余类别）" not in categories:
                 categories.append("（其余类别）")
             axis["categories"] = categories
@@ -92,7 +96,7 @@ def interaction_axes(data, features, kinds):
     return axes
 
 
-def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, axis_definitions=None):
+def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, axis_definitions=None, axis_options=None, outcomes=None):
     validate_columns(data, features)
     if len(features) > 3:
         raise ValueError("最多选择三个交互变量")
@@ -101,21 +105,26 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         if target in features:
             raise ValueError("标签不能同时作为交互变量")
     groups = data[target].astype("string").fillna("（标签缺失）") if target else pd.Series("全部样本", index=data.index)
+    if outcomes is not None and not target:
+        groups = outcomes.map({0: "好样本", 1: "坏样本"})
     if groups.nunique() > 30:
         raise ValueError("图表标签最多支持 30 个类别，请先加工标签")
-    axes = axis_definitions if axis_definitions is not None else interaction_axes(data, features, kinds or {})
+    axes = axis_definitions if axis_definitions is not None else interaction_axes(data, features, kinds or {}, axis_options)
     encoded, distributions = pd.DataFrame(index=data.index), []
     for axis in axes:
         feature, kind = axis["name"], axis["kind"]
         series = data[feature]
         if kind == "text":
             lengths = series.astype("string").str.len().astype(float)
-            chart = explore_charts(lengths.to_frame(feature), feature, bins=bins, feature_kind="numeric")
+            chart = explore_charts(lengths.to_frame(feature), feature, bins=axis.get("bins", bins), feature_kind="numeric", outcomes=outcomes)
             distributions.append({**chart, "kind": "text"})
         elif kind == "boolean":
             distributions.append({"feature": feature, "kind": kind, "distribution": [{"区间": title, "样本数": int(count)} for title, count in [("真", series.eq(True).sum()), ("假", series.eq(False).sum()), ("缺失", series.isna().sum())]]})
+            if outcomes is not None:
+                for row, mask in zip(distributions[-1]["distribution"], (series.eq(True), series.eq(False), series.isna())):
+                    row["坏样本"] = int(outcomes.loc[mask].sum())
         else:
-            distributions.append(explore_charts(data[[feature]], feature, bins=bins, freq=freq, feature_kind=kind))
+            distributions.append(explore_charts(data[[feature]], feature, bins=axis.get("bins", bins), freq=axis.get("freq", freq), feature_kind=kind, top_n=axis.get("top_n", 30), outcomes=outcomes))
         encoded[feature] = lengths if kind == "text" else _axis_values(series, axis)
         dist = distributions[-1]
         dist.setdefault("missing", int(series.isna().sum()))
@@ -125,6 +134,11 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         if kind in {"numeric", "text"}:
             finite = encoded[feature].dropna()
             dist["five_number"] = finite.quantile([0, 0.25, 0.5, 0.75, 1]).astype(float).tolist() if len(finite) else []
+            if outcomes is not None:
+                dist["target_boxes"] = {}
+                for outcome, subset in finite.groupby(outcomes):
+                    name = "坏样本" if outcome == 1 else "好样本"
+                    dist["target_boxes"][name] = subset.quantile([0, .25, .5, .75, 1]).astype(float).tolist()
         if target:
             observed = encoded[feature].where(series.notna()).groupby(groups)
             grouped = pd.DataFrame({"样本数": observed.size(), "有效数": observed.count(), "缺失数": series.isna().groupby(groups).sum()})
@@ -151,4 +165,4 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         density = cell.dropna().groupby([a, b, "label"], observed=True, sort=False).size().reset_index(name="样本数").rename(columns={a: "x", b: "y", "label": "标签"})
         pair_valid, pair_points = scatter(encoded.iloc[:, [a, b]]) if len(features) == 3 else (valid_count, points)
         pairs.append({"indices": [a, b], "valid": pair_valid, "points": pair_points, "order": order, "density": records(density), **_pair_summary(axes, encoded, a, b, groups, freq)})
-    return {"axes": axes, "distributions": distributions, "pairs": pairs, "points": points, "target": target, "total": len(data), "valid": valid_count, "sampled": len(points), "note": "单变量和二维密度使用全量样本；散点固定种子最多抽取 3000 行。离散类别保留前 30 类及其余，类别坐标不表示数值距离。自由文本按字符数分析，日期轴使用 UTC。"}
+    return {"axes": axes, "distributions": distributions, "pairs": pairs, "points": points, "target": target, "total": len(data), "valid": valid_count, "sampled": len(points), "note": "单变量和二维密度使用全量样本；散点固定种子最多抽取 3000 行。离散类别默认保留前 30 类及其余，类别坐标不表示数值距离。自由文本按字符数分析，日期轴使用 UTC。"}

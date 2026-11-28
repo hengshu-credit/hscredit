@@ -49,7 +49,12 @@ function summaryKey(config){
   return JSON.stringify([config.dataset_id,config.dataset_revision||1,config.library_params?.summary||{},psi,config.label_mode||'target',labels,config.handle_missing_target||'drop'])
 }
 function explorationKey(config){
-  return JSON.stringify([summaryKey(config),config.feature||null,config.other||null,config.bins??20,config.freq||'M',config.workflow?config.features:null,config.group||null])
+  // 任务接口会为未设置的轴参数补 null；按字段顺序比较实际生效的选项。
+  const axes=(config.features||[]).flatMap(name=>{
+    const opts=config.axis_options?.[name]
+    return opts&&Object.values(opts).some(v=>v!=null)?[[name,opts.bins??null,opts.freq??null,opts.top_n??null]]:[]
+  })
+  return JSON.stringify([summaryKey(config),config.feature||null,config.other||null,config.bins??20,config.freq||'M',config.workflow?config.features:null,config.group||null,...axes])
 }
 
 export function useExploration({config,api,refresh,onError,clearError,runDatasets}){

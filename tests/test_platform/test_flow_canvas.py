@@ -30,7 +30,9 @@ def test_operator_categories_and_calibration_ports():
     assert {v["category"] for v in catalog.values() if v.get("custom")}==set(groups)
     assert catalog["calibrate_model"]["input_parameters"] == {"artifact": "artifact", "calibration": "calibration"}
     assert catalog["train_regression"]["output"] == "regression_artifact"
-    assert catalog["regression_report"]["inputs"] == ("regression_artifact",)
+    assert catalog["regression_report"]["inputs"] == ("regression_artifact","frame")
+    assert [(p["id"],p.get("multiple",False),p["types"]) for p in catalog["regression_report"]["input_ports"]] == [
+        ("in",False,["regression_artifact"]),("sample",True,["frame"])]
     assert catalog["ResNetRegressor"]["input_parameters"] == {"train":"train", "test":"test", "tuning":"tuning","labels":"labels"}
     assert catalog["HistogramCalibrator"]["input_parameters"] == catalog["calibrate_model"]["input_parameters"]
     assert "method" not in catalog["TreeBinning"]["params"] and "max_depth" in catalog["TreeBinning"]["class_options"]

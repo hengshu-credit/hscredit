@@ -2,6 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {chosenFormat,crossCounts,distributionRows,fieldChart,fieldChoices,pairChart,pairChoices} from '../src/explore-formats.js'
 
+test('切换目标后分布图与表格使用各区间的好坏样本数',()=>{
+  const dist={feature:'金额',kind:'numeric',distribution:[{区间:'低',样本数:4,坏样本:1},{区间:'高',样本数:2,坏样本:2}],
+    target_boxes:{好样本:[1,1,2,2,3],坏样本:[1,3,4,5,6]}}
+  assert.deepEqual(fieldChart(dist,'bar').series.map(({name,data})=>[name,data]),[['好样本',[3,0]],['坏样本',[1,2]]])
+  assert.deepEqual(distributionRows(dist).map(r=>r['坏样本率（%）']),[25,100])
+  const box=fieldChart(dist,'box',{horizontal:true})
+  assert.deepEqual(box.yAxis.data,['好样本','坏样本'])
+  assert.deepEqual(box.series[0].data,Object.values(dist.target_boxes))
+})
+
 test('字段图形独立按类型选择，分布表和累计曲线采用相同全量频数',()=>{
   const dist={feature:'金额',kind:'numeric',distribution:[{区间:'低',样本数:1},{区间:'高',样本数:3}],five_number:[1,2,4,6,20]}
   assert.equal(chosenFormat(fieldChoices('category'),'box'),'rank')

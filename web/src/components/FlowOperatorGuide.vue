@@ -9,7 +9,7 @@ const outputs=computed(()=>outputPorts(props.node,props.catalog,props.graph))
 </script>
 <template>
   <details v-if="spec.guide" class="operator-guide">
-    <summary>使用说明与示例</summary>
+    <summary class="flow-section-title">使用说明与示例</summary>
     <p>{{spec.guide.purpose}}</p>
     <dl>
       <dt>接入</dt><dd>{{inputs.map(p=>p.label||p.id).join('、')||'无上游端口'}}</dd>
@@ -25,6 +25,6 @@ const outputs=computed(()=>outputPorts(props.node,props.catalog,props.graph))
 </template>
 <style scoped>
 .operator-guide{margin-block:10px;padding-top:8px;border-top:1px solid var(--line-soft);font-size:var(--font-body)}
-.operator-guide summary{cursor:pointer;color:var(--accent-text)}
-.operator-guide dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px}.operator-guide dt{color:var(--muted)}.operator-guide dd{margin:0}.operator-api{display:block;overflow-wrap:anywhere}.operator-guide p{margin:8px 0;line-height:1.6}.operator-guide pre{margin:8px 0;overflow:auto;padding:8px;background:var(--soft);font:12px/1.55 var(--code-font);text-align:left}
+.operator-guide summary{cursor:pointer}
+.operator-guide dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px}.operator-guide dt{color:var(--muted)}.operator-guide dd{margin:0}.operator-api{display:block;overflow-wrap:anywhere}.operator-guide p{margin:8px 0;line-height:1.6}.operator-guide pre{margin:8px 0;overflow:auto;padding:8px;background:var(--soft);font:var(--font-caption)/1.55 var(--code-font);text-align:left}
 </style>

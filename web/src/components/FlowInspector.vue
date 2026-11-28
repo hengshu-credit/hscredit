@@ -1,5 +1,6 @@
 <script setup>
 import {computed,provide,ref,watch} from 'vue'
+import FlowTreeEdits from './FlowTreeEdits.vue'
 import FieldSelect from './FieldSelect.vue'
 import CodeEditor from './CodeEditor.vue'
 import FlowImplementation from './FlowImplementation.vue'
@@ -47,7 +48,7 @@ function setJoinMode(mode){
   joinMode.value=mode
   emit('update',{...params.value,on:[],left_on:[],right_on:[]})
 }
-const upstream=slot=>props.graph.edges.filter(e=>e.target===props.node.id&&(e.target_port||'in')===slot).map(e=>JSON.stringify([e.source,e.source_port||'out']))
+const upstream=slot=>props.graph.edges.filter(e=>e.target===props.node.id&&(e.target_port||'in')===slot).sort((a,b)=>(a.input_order||0)-(b.input_order||0)).map(e=>JSON.stringify([e.source,e.source_port||'out']))
 const candidates=computed(()=>props.graph.nodes.filter(n=>n.id!==props.node.id).flatMap(n=>{
   const name=n.title||props.snapshots?.get(n.params.dataset_id+'/'+n.params.revision)?.name||props.catalog[n.op].label
   return outputPorts(n,props.catalog,props.graph).filter(p=>spec.value.inputs.includes(p.type)).map(p=>({
@@ -195,15 +196,15 @@ function applyCondition(){
 </script>
 <template>
   <div class="flow-inspector">
-    <details v-if="!preview&&inputPorts(node,catalog,graph).length" :key="node.id" class="flow-inputs"><summary>输入连线</summary>
-    <div v-for="slot in inputPorts(node,catalog,graph)" :key="slot.id" class="flow-param"><label>{{slot.label}} <code>{{slot.binding}}</code></label>
-      <el-select :model-value="upstream(slot.id)[0]" clearable :aria-label="slot.label"
+    <details v-if="!preview&&inputPorts(node,catalog,graph).length" :key="node.id" class="flow-inputs"><summary class="flow-section-title">输入连线</summary>
+    <div v-for="slot in inputPorts(node,catalog,graph)" :key="slot.id" class="flow-param"><label>{{slot.label}}{{slot.multiple?'（可多接）':''}} <code>{{slot.binding}}</code></label>
+      <el-select :model-value="slot.multiple?upstream(slot.id):upstream(slot.id)[0]" :multiple="!!slot.multiple" :placeholder="slot.multiple?'可连接多个上游输出':'请选择'" clearable :aria-label="slot.label"
         @update:model-value="v=>emit('inputs',Array.isArray(v)?v:v?[v]:[],slot.id)">
         <el-option v-for="choice in candidates.filter(c=>!slot.types||slot.types.includes(c.type))" :key="choice.key" :value="choice.key" :label="choice.label"/>
       </el-select>
     </div>
     </details>
-    <div v-if="node.op==='combine_rules'" class="rule-input-controls">
+    <div v-if="node.op==='combine_rules'&&!spec.input_ports?.some(p=>p.multiple)" class="rule-input-controls">
       <el-button size="small" :disabled="node.rule_inputs>=160" @click="emit('rule-inputs',(node.rule_inputs||1)+1)">添加规则输入</el-button>
       <el-button size="small" :disabled="!(node.rule_inputs>1)||upstream('group_'+node.rule_inputs).length>0" @click="emit('rule-inputs',node.rule_inputs-1)">移除末项</el-button>
     </div>
@@ -250,7 +251,11 @@ function applyCondition(){
             @change="v=>changeSetting(key,setting,v)"/>
         </label>
       </template>
-      <FlowSearchSpace v-if="key==='search_space'" :model-value="params[key]" :targets="searchTargets" @update:model-value="v=>change(key,v)"/>
+      <FlowTreeEdits v-if="key==='tree_edits'" :model-value="params[key]" :mode="params.mode" :fields="columns.filter(c=>!c.labelField&&!c.labelSource&&!c.reportOnly)" @update:model-value="v=>change(key,v)"/>
+      <el-select v-else-if="key==='pictures'" multiple :model-value="params[key]" :aria-label="field.title" @update:model-value="v=>change(key,v)">
+        <el-option v-for="(title,id) in {bin:'分箱图',ks:'KS 曲线',hist:'分布图'}" :key="id" :label="title" :value="id"/>
+      </el-select>
+      <FlowSearchSpace v-else-if="key==='search_space'" :model-value="params[key]" :targets="searchTargets" @update:model-value="v=>change(key,v)"/>
       <el-select v-else-if="spec.search_choices&&['metric','sampler'].includes(key)" filterable :model-value="params[key]" :aria-label="field.title" @change="v=>change(key,v)">
         <el-option-group v-for="(items,group) in spec.search_choices[key==='metric'?'metrics':'samplers']" :key="group" :label="group">
           <el-option v-for="item in items" :key="item.value" :value="item.value" :label="item.label"/>
@@ -298,7 +303,7 @@ function applyCondition(){
       </template>
       <template v-else-if="key==='suffixes'"><el-input v-for="(side,i) in ['左表后缀','右表后缀']" :key="side" :aria-label="side" :model-value="suffixes[i]" @update:model-value="v=>change(key,suffixes.map((s,j)=>i===j?v:s))"/></template>
       <FieldSelect allow-manual v-else-if="key==='features'" :model-value="params[key]" :fields="columns.filter(c=>c.name!==params.target&&!c.labelField&&!c.labelSource&&!c.reportOnly)" multiple :limit="spec.selector_options?columns.length:200" :label="field.title" @update:model-value="v=>change(key,v)"/>
-      <FieldSelect allow-manual v-else-if="['time_col','group_col','stratify'].includes(key)" :model-value="params[key]" :fields="columns" :label="field.title" :clearable="key==='stratify'||!!spec.selector_options" @update:model-value="v=>change(key,v||'')"/>
+      <FieldSelect allow-manual v-else-if="['time_col','group_col','stratify'].includes(key)" :model-value="params[key]" :fields="columns" :label="field.title" :clearable="key==='stratify'||['feature_batch_report','exploration_report'].includes(node.op)||!!spec.selector_options" @update:model-value="v=>change(key,v||'')"/>
       <FlowSelectorOptions v-else-if="key==='options'&&spec.selector_options" :method="node.op" :options="params.options" :catalog="catalog" @change="v=>change(key,v)"/>
       <OptionalParameters v-else-if="key==='options'&&spec.class_options" row-editor context="estimator" :title="spec.label+'参数'"
         :specs="[]" :values="{}" :extensions="{algorithm:{label:spec.class_name,params:spec.class_options}}"
@@ -346,9 +351,9 @@ function applyCondition(){
 .custom-function dt{grid-column:1;color:var(--muted)}.custom-function dd{grid-column:2;margin:0;overflow-wrap:anywhere}
 .custom-function code{font-family:var(--code-font);font-variation-settings:normal}.custom-function .code-editor{margin-bottom:10px}
 .rule-input-controls{margin-bottom:12px}.flow-param>label code{margin-left:4px;color:var(--text);overflow-wrap:anywhere}
-.partition-row{display:grid;grid-template-columns:minmax(0,1fr) auto 18px;gap:4px;align-items:center}.partition-row label{display:flex;align-items:center;font-size:12px;gap:2px}.partition-row .el-input-number{width:52px}
+.partition-row{display:grid;grid-template-columns:minmax(0,1fr) auto 18px;gap:4px;align-items:center}.partition-row label{display:flex;align-items:center;font-size:var(--font-caption);gap:2px}.partition-row .el-input-number{width:52px}
 .flow-inspector{font-size:var(--font-body);line-height:1.55}.flow-inspector p{margin:6px 0 14px}.flow-param{display:grid;gap:5px;margin-bottom:12px;min-width:0}.flow-param>label,.flow-inspector summary{font-size:var(--font-caption);color:var(--muted)}
-.flow-inputs{margin-bottom:12px}.flow-inputs[open]>summary{margin-bottom:8px}.flow-inspector details{border-top:1px solid var(--line-soft);padding-top:10px}.flow-inspector summary{cursor:pointer}.flow-inspector pre{font:12px/1.55 Consolas,monospace;padding:8px}
+.flow-inputs{margin-bottom:12px}.flow-inputs[open]>summary{margin-bottom:8px}.flow-inspector details{border-top:1px solid var(--line-soft);padding-top:10px}.flow-inspector summary{cursor:pointer}.flow-inspector pre{font:var(--font-caption)/1.55 var(--code-font);padding:8px}
 .constructor-setting{display:grid;grid-template-columns:minmax(6em,1fr) minmax(0,1.3fr);align-items:center;gap:8px}
 .constructor-setting .el-input-number{width:100%}
 </style>

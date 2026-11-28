@@ -68,7 +68,7 @@ function trackCosts(coords,at,horizontal,boxes,wires){
 }
 
 // 常见的直连和单次绕行优先走短通道。多重障碍堵住通道时，再搜索矩形边界构成的网格。
-function findPath(start,end,boxes,wires,limit){
+function findPath(start,end,boxes,wires,limit,forwardOnly=false){
   const xs=new Set([start.x,end.x,(start.x+end.x)/2]),ys=new Set([start.y,end.y,(start.y+end.y)/2])
   for(const r of boxes){xs.add(r.left);xs.add(r.right);ys.add(r.top);ys.add(r.bottom)}
   const inside=p=>!limit||(p.x>=limit.left&&p.x<=limit.right&&p.y>=limit.top&&p.y<=limit.bottom)
@@ -78,7 +78,7 @@ function findPath(start,end,boxes,wires,limit){
     let cost=(path.length-2)*18,penalty=0
     for(let i=1;i<path.length;i++){
       const a=path[i-1],b=path[i]
-      if(!inside(b)||boxes.some(r=>intersects(a,b,r)))return
+      if((forwardOnly&&b.x<a.x)||!inside(b)||boxes.some(r=>intersects(a,b,r)))return
       const segmentCost=wireCost(a,b,wires)
       penalty+=segmentCost-distance(a,b)
       cost+=segmentCost
@@ -144,6 +144,7 @@ function findPath(start,end,boxes,wires,limit){
     for(const [dx,dy,axis] of [[1,0,0],[-1,0,0],[0,1,1],[0,-1,1]]){
       const ix=here.ix+dx,iy=here.iy+dy
       if(ix<0||iy<0||ix>=x.length||iy>=y.length)continue
+      if(forwardOnly&&(dx<0||x[ix]>end.x))continue
       const b={x:x[ix],y:y[iy]}
       const track=axis===0?(rows[iy]??=trackCosts(x,y[iy],true,boxes,wires)):(columns[ix]??=trackCosts(y,x[ix],false,boxes,wires))
       const step=track[axis===0?Math.min(ix,here.ix):Math.min(iy,here.iy)]
@@ -198,12 +199,14 @@ export function routePolylines(graph,catalog){
     const start=lead(from,1,e.source),end=lead(to,-1,e.target)
     if(!start||!end)continue
     // 汇入同一节点的多条线优先保持上下端口次序，即使需要多绕一个节点。
-    const occupied=wires.map(w=>({...w,crossingCost:w.target===e.target?Math.max(1024,2*distance(from,to)):96}))
-    const path=findPath(start,end,boxes,occupied,common&&rectangle(common,-2,vertical))
+    const port=e.target_port||'in', bounds=common&&rectangle(common,-2,vertical)
+    const occupied=wires.map(w=>({...w,crossingCost:w.target===e.target&&w.port!==port?Math.max(1024,2*distance(from,to)):96}))
+    // 优先走向下游；同锚点允许汇合，只有绕障确实需要时才退回可折返的搜索。
+    const path=(start.x<=end.x&&findPath(start,end,boxes,occupied,bounds,true))||findPath(start,end,boxes,occupied,bounds)
     if(!path)continue
     const points=simplify([from,...path,to])
     result[index]=points.map(orient)
-    for(let i=1;i<points.length;i++)wires.push({...segment(points[i-1],points[i]),target:e.target})
+    for(let i=1;i<points.length;i++)wires.push({...segment(points[i-1],points[i]),target:e.target,port})
   }
   return result
 }

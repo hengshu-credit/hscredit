@@ -2,6 +2,39 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {arrangeNodes,canvasFragment,connectionError,groupingSelection,groupSelection,inputPorts,labelFields,mergedFields,projectedFields,nodeSize,nodeSummary,normalizeCanvas,outputPorts,portPosition,removeCanvasNodes,selectionPositions,exampleSource,templateGraph} from '../src/flow-graph.js'
 
+test('集合锚点允许多路，拒绝重复输出、错型和环路，历史编号保留',()=>{
+  const nodes=[{id:'r',op:'report'},{id:'s',op:'source'},{id:'t',op:'source'},{id:'m',op:'model'}]
+  const catalog={source:{output:'frame'},model:{output:'artifact'},report:{inputs:['artifact','frame'],output:'report',input_ports:[
+    {id:'in',label:'制品',types:['artifact']},{id:'sample',label:'评估样本',multiple:true,types:['frame']}]}}
+  const g=normalizeCanvas({nodes,edges:[{source:'s',target:'r',target_port:'sample_10'},{source:'t',target:'r',target_port:'sample_2'}]},catalog)
+  assert.deepEqual(g.edges.map(e=>[e.target_port,e.input_order]),[['sample',10],['sample',2]])
+  assert.equal(inputPorts(g.nodes[0],catalog,g).length,2)
+  assert.ok(connectionError(g,catalog,'s','r','out','sample'))
+  g.edges.pop()
+  assert.equal(connectionError(g,catalog,'t','r','out','sample'),'')
+  assert.ok(connectionError(g,catalog,'m','r','out','sample'))
+  g.edges.push({source:'r',target:'t'})
+  assert.ok(connectionError(g,catalog,'t','r','out','sample'))
+  g.edges.push({source:'m',target:'r',target_port:'in'})
+  assert.ok(connectionError(g,catalog,'m','r','out','in'))
+})
+
+test('报告端口可逐项连接，删除前一输入保留后续样本的连线身份',()=>{
+  const report={id:'report',op:'comparison_report',params:{}}
+  const catalog={comparison_report:{inputs:['artifact','rules','frame'],repeat_inputs:[
+    {prefix:'model',label:'评估对象',types:['artifact','rules']},{prefix:'sample',label:'样本',types:['frame']}]},
+    source:{output:'frame'},trainer:{output:'artifact'}}
+  const graph={nodes:[report,{id:'source',op:'source'},{id:'trainer',op:'trainer'}],
+    edges:[{source:'source',target:'report',target_port:'sample_2'}]}
+  const slots=inputPorts(report,catalog,graph)
+  assert.deepEqual(slots.map(p=>p.id),['model_1','sample_1','sample_2'])
+  assert.equal(connectionError(graph,catalog,'trainer','report','out','model_1'), '')
+  assert.ok(connectionError(graph,catalog,'trainer','report','out','sample_1'))
+  assert.ok(connectionError(graph,catalog,'source','report','out','sample_2'))
+  graph.edges.push({source:'source',target:'report',target_port:'sample_1'})
+  assert.ok(inputPorts(report,catalog,graph).some(p=>p.id==='sample_3'))
+})
+
 test('共同下游的辅助输入与处理节点同层，避免从首层跨列汇入',()=>{
   for(const direction of ['LR','TB'])for(const nested of [false,true]){
     const graph={nodes:['source','apply','labels','fields','split'].map((id,i)=>({id,x:i,y:i,...nodeSize()})),

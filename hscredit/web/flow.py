@@ -3,15 +3,17 @@
 import math
 import re
 import inspect
+from collections import Counter
 from functools import lru_cache
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from pprint import pformat
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field, ValidationError, validator
+from pydantic import BaseModel, Field, ValidationError, conint, validator
 
 from . import flow_operators as ops
+from .downloads import DownloadOptions
 from .flow_algorithms import TRANSFORM_FAMILIES, algorithm_catalog, mining_options, native_transform, pretrain_options
 from .flow_regressors import regressor_catalog
 from . import flow_selectors as selection
@@ -158,7 +160,7 @@ class FieldSetParams(ConfigModel):
         return ([value] if value else []) if isinstance(value,str) else value
 
 
-class Acquisition(ConfigModel):
+class Acquisition(DownloadOptions, ConfigModel):
     """记录重取快照所需的文件、内置数据或 SQL 配置。
 
     **参数**
@@ -171,6 +173,8 @@ class Acquisition(ConfigModel):
     :param url: 远程表格地址。
     :param db_type: 数据库驱动类型。
     :param sql: 从数据库读取样本的查询语句。
+    :param required_headers: 刷新时另行提供值的 HTTP 请求头名称。
+    :param require_body: 刷新时是否需要重新提供请求体。
 
     **输出结果**
 
@@ -190,6 +194,8 @@ class Acquisition(ConfigModel):
     url: str = ""
     db_type: str = ""
     sql: str = ""
+    required_headers: List[str] = Field(default_factory=list)
+    require_body: bool = False
 
 
 class SnapshotParams(ConfigModel):
@@ -1130,6 +1136,99 @@ class CalibrationFields(AlgorithmOptions):
 
 
 # 算子的输入输出类型同时供后端校验和画布连线使用。
+class ExplorationParams(ConfigModel):
+    """变量探索设置。
+
+    **参数**
+
+    features 指定一至三个字段，bins 与 freq 控制分布。
+
+    **输出结果**
+
+    经过校验的节点配置。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        ExplorationParams()"""
+    features: List[str] = Field(default_factory=list, max_items=3, title="探索字段（至多三项）")
+    group_col: str = Field("", title="图表分组字段（可选）")
+    bins: int = Field(10, ge=2, le=100, title="分布格数")
+    freq: Literal["D","W","M"] = Field("M", title="日期频率")
+
+
+class FeatureReportParams(ConfigModel):
+    """多份数据和客群的报告设置。
+
+    **参数**
+
+    features、group_col、分箱和图表配置在每份样本独立应用。
+
+    **输出结果**
+
+    经过校验的节点配置。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        FeatureReportParams()"""
+    group_col: str = Field("", title="按客群分别分析（可选）")
+    features: List[str] = Field(default_factory=list, title="分析特征（留空沿用上游字段集）")
+    bins: int = Field(5, ge=2, le=100, title="最大分箱数")
+    method: str = Field("quantile", title="分箱方法")
+    pictures: List[Literal["bin","ks","hist"]] = Field(default_factory=lambda:["bin","ks"], title="报告图表")
+    corr: bool = Field(False, title="相关性分析")
+    margins: bool = Field(False, title="合计行")
+    dropna: bool = Field(False, title="剔除特征缺失样本")
+    long_format: bool = Field(False, title="长表输出")
+    freq: Literal["D","W","M"] = Field("M", title="日期频率")
+
+
+class TreeMiningParams(ConfigModel):
+    """手工树拟合和有效规则筛选设置。
+
+    **参数**
+
+    mode 选择树类型，tree_edits 按序应用，min_lift 与 top_n 筛选规则。
+
+    **输出结果**
+
+    经过校验的节点配置。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        TreeMiningParams()"""
+    mode: Literal["binary","multiway"] = Field("binary", title="树类型")
+    max_depth: int = Field(3, ge=1, le=20, title="最大树深")
+    min_samples_leaf: int = Field(20, ge=1, title="叶节点最少样本数")
+    min_lift: float = Field(1, ge=0, title="有效规则最小训练 LIFT")
+    top_n: int = Field(5, ge=1, title="最多保留有效规则数")
+    tree_edits: List[Dict[str, Any]] = Field(default_factory=list, title="手工分裂与剪枝")
+    seed: int = Field(42, title="随机种子")
+
+
+# 每个集合端口只接收所声明的类型；同一端口中的连线各自保留顺序。
+REPORT_INPUTS = {
+    "feature_batch_report": {"sample": ("分析样本", ["frame"])},
+    "comparison_report": {"model": ("评估对象", ["artifact","rules"]), "sample": ("评估样本", ["frame"])},
+}
+PREDICTION_REPORTS = {"evaluate_report", "regression_report"}
+COLLECTION_INPUTS = {
+    **REPORT_INPUTS, "combine_rules":{"group":("候选规则组", ["rules"])},
+    **{op: {"sample": ("追加评估样本", ["frame"])} for op in PREDICTION_REPORTS},
+}
+
+BUSINESS_OPERATORS = {
+    "exploration_report": ("变量探索", "分析报告", ("frame",), "report", ExplorationParams),
+    "feature_batch_report": ("三方变量评估", "分析报告", ("frame",), "report", FeatureReportParams),
+    "comparison_report": ("跨样本多标签对比", "分析报告", ("frame","artifact","rules"), "report", ConfigModel),
+    "mine_tree_rules": ("手工树规则挖掘", "数据挖掘", ("frame","samples"), "rules", TreeMiningParams),
+}
+
 OPERATORS = {
     **{key: (label, "数据获取", (), "frame", SnapshotParams) for key, label in DATA_SOURCES.items()},
     "split_dataset": ("数据集拆分", "样本划分", ("frame",), "partitions", DatasetSplitParams),
@@ -1158,10 +1257,11 @@ OPERATORS = {
     "score_model": ("概率转评分", "评分转换", ("artifact",), "artifact", ScoreParams),
     "define_rule": ("业务规则", "规则", ("samples",), "rules", RuleParams),
     "combine_rules": ("规则集策略", "规则", ("rules",), "artifact", StrategyParams),
-    "evaluate_report": ("分类与规则评估", "分析报告", ("artifact",), "report", ReportParams),
-    "regression_report": ("回归评估", "分析报告", ("regression_artifact",), "report", RegressionReportParams),
+    "evaluate_report": ("分类与规则评估", "分析报告", ("artifact","frame"), "report", ReportParams),
+    "regression_report": ("回归评估", "分析报告", ("regression_artifact","frame"), "report", RegressionReportParams),
 }
 
+OPERATORS.update(BUSINESS_OPERATORS)
 ALGORITHMS = algorithm_catalog()
 ALGORITHM_SCHEMAS = {"train_model": EstimatorParams, "train_regression": RegressionFields, "encode_features": EncoderFields,
                      "bin_features": BinningFields, "calibrate_model": CalibrationFields, "score_model": AlgorithmOptions}
@@ -1309,7 +1409,7 @@ for key, contract in custom.CONTRACTS.items():
 
 FRAME_TERMINALS = {"split_dataset", *SPLITTERS, "merge_frames", "concat_frames", "apply_selection", "derive_feature","define_labels","field_set"} | {
     key for key in custom.CONTRACTS if OPERATORS[key][3] in {"frame", "partitions"}}
-REPORTS = {"evaluate_report", "regression_report"}
+REPORTS = PREDICTION_REPORTS | set(REPORT_INPUTS) | {"exploration_report"}
 PARTITION_OUTPUTS = {key for key, spec in OPERATORS.items() if spec[3] == "partitions"}
 
 
@@ -1358,6 +1458,7 @@ class FlowEdge(ConfigModel):
     :param target: 下游节点标识。
     :param source_port: 上游输出端口标识。
     :param target_port: 下游输入端口标识。
+    :param input_order: 集合端口内的输入序号；省略时按接线顺序追加。
 
     **输出结果**
 
@@ -1373,6 +1474,7 @@ class FlowEdge(ConfigModel):
     target: str
     source_port: str = "out"
     target_port: str = "in"
+    input_order: Optional[conint(strict=True, ge=1, le=2147483647)] = None
 
 
 class CanvasGroup(ConfigModel):
@@ -1495,6 +1597,10 @@ def implementation_api(key):
     if key in SPLITTERS:
         return () if key == "split_condition" else ("hscredit.core.model_selection.partition_frame",)
     apis = {
+        "mine_tree_rules": ("hscredit.report.mining.ManualTreeExtractor", "hscredit.report.mining.MultiwayTreeExtractor"),
+        "feature_batch_report": ("hscredit.report.auto_feature_analysis",),
+        "comparison_report": ("hscredit.core.metrics.classification.auc", "hscredit.core.metrics.classification.ks"),
+        "exploration_report": ("hscredit.web.analysis.explore_summary", "hscredit.web.interactions.interactions"),
         "split_dataset": ("hscredit.core.model_selection.partition_frame",),
         "split_samples": ("hscredit.core.model_selection.partition_frame",),
         "read_source": ("hscredit.utils.targets.bind_targets",),
@@ -1572,7 +1678,17 @@ def operator_catalog():
             entry["pretrain_options"] = pretrain_options(ALGORITHMS[key].fixed["model"])
         if key == "mine_rules":
             entry.update(class_name="SingleFeatureRuleMiner",class_options=mining_options())
-        if key in {"mine_rules","evaluate_report"}:
+        if key=="exploration_report":
+            entry["input_ports"] = [dict(id="in",label="分析数据",types=["frame"],binding="frame"),
+                                    dict(id="reference",label="PSI 对照表（可选）",types=["frame"],binding="reference")]
+        if key in COLLECTION_INPUTS:
+            ports = [dict(id="in",label="评估制品",types=[inputs[0]],binding="artifact")] if key in PREDICTION_REPORTS else []
+            ports.extend(dict(id=k,label=v[0],types=v[1],multiple=True,binding=input_parameters(key)[k])
+                         for k,v in COLLECTION_INPUTS[key].items())
+            entry["input_ports"] = ports
+        if key == "mine_tree_rules":
+            entry["output_ports"] = [dict(id=port,label=caption,type="rules",binding=f"[{port!r}]") for port,caption in [("out","有效规则"),("all","全部叶规则")]]
+        if key in {"mine_rules","evaluate_report","feature_batch_report"}:
             from hscredit.core.binning import OptimalBinning
             entry["params"]["method"] = {**entry["params"]["method"],"enum":list(OptimalBinning._method_classes())}
         if key in selection.SELECTORS:
@@ -1606,7 +1722,7 @@ def operator_catalog():
 
 
 REFERENCE_INPUTS = selection.REFERENCE | {"CompositeFeatureSelector"}
-SLOTS = {"define_labels":("in","test"),"concat_frames": ("left","right"), "merge_frames": ("left","right"), "pair_samples": ("train","test"), "apply_selection": ("fitted", "data"),
+SLOTS = {"exploration_report":("in","reference"), "define_labels":("in","test"),"concat_frames": ("left","right"), "merge_frames": ("left","right"), "pair_samples": ("train","test"), "apply_selection": ("fitted", "data"),
          "train_regression": ("train","test"), "calibrate_model": ("artifact","calibration"),
          **{op: tuple(p.key for p in c.inputs) for op,c in custom.CONTRACTS.items()},
          **{op: ("in", "reference") for op in REFERENCE_INPUTS}}
@@ -1630,6 +1746,8 @@ def input_parameters(op):
 
         input_parameters("merge_frames")
     """
+    if op=="exploration_report":
+        return {"in":"frame","reference":"reference"}
     if op=="label_definition":
         return {"in":"frame"}
     if op=="define_labels":
@@ -1641,8 +1759,12 @@ def input_parameters(op):
     op = operator_family(op)
     if op in DATA_SOURCES or op in {"configure_search","label_definition"}:
         return {}
+    if op in REPORT_INPUTS:
+        return {prefix:("*frames" if op=="feature_batch_report" else "*inputs") for prefix in REPORT_INPUTS[op]}
+    if op in PREDICTION_REPORTS:
+        return {"in":"artifact", "sample":"datasets"}
     if op == "combine_rules":
-        return {"in": "*groups"}
+        return {"in": "*groups", "group": "*groups"}
     if op in selection.SELECTORS:
         return {"in": "data", **({"reference": "reference"} if op in REFERENCE_INPUTS else {})}
     if op in SLOTS:
@@ -1670,11 +1792,44 @@ def incoming(graph, node):
         incoming(graph, graph.nodes[-1])
     """
     edges = [e for e in graph.edges if e.target == node.id]
-    if node.op == "combine_rules":
-        # 旧画布共用 in 端口，其原始连线顺序就是 *groups 的顺序。
-        if all(e.target_port == "in" for e in edges):
-            return edges
-        return sorted(edges, key=lambda e: int(e.target_port[6:]) if re.fullmatch(r"group_[1-9][0-9]{0,2}", e.target_port) else 0)
+    if node.op in COLLECTION_INPUTS:
+        if node.op=="combine_rules" and all(e.target_port=="in" for e in edges):
+            edges=[e.copy(update={"target_port":"group"}) for e in edges]
+        last = Counter()
+        for edge in edges:
+            role, _, number = edge.target_port.partition("_")
+            if role in COLLECTION_INPUTS[node.op]:
+                index = int(number) if re.fullmatch(r"[1-9][0-9]{0,9}", number) else edge.input_order or 0
+                last[role] = max(last[role], index)
+        numbered = []
+        for edge in edges:
+            role = edge.target_port
+            if role in COLLECTION_INPUTS[node.op]:
+                index = edge.input_order
+                if index is None:
+                    last[role] += 1
+                    index = last[role]
+                edge = edge.copy(update={"target_port":f"{role}_{index}"})
+            numbered.append(edge)
+        def port_order(edge):
+            """按报告端口编号排序。
+
+            **参数**
+
+            :param edge: 上游连线。
+
+            **输出结果**
+
+            端口族与数字编号。
+
+            **演示样例**
+
+            .. code-block:: python
+
+                order = port_order(edge)"""
+            prefix, _, number = edge.target_port.partition("_")
+            return prefix, int(number) if re.fullmatch(r"[1-9][0-9]{0,9}",number) else 0
+        return sorted(numbered,key=port_order)
     slots = tuple(input_parameters(node.op)) if node.op in MODEL_PORTS or node.op in SPLITTERS or node.op=="field_set" else SLOTS.get(operator_family(node.op), ())
     return sorted(edges, key=lambda e: slots.index(e.target_port) if e.target_port in slots else len(slots))
 
@@ -1698,6 +1853,8 @@ def output_type(node, port, selected_types=None):
 
         output_type(source_node, "out")
     """
+    if node.op=="mine_tree_rules" and port in {"out","all"}:
+        return "rules"
     if node.op=="label_definition" and port=="out":
         return (selected_types or {}).get(node.id,"label_config")
     if node.op in {"define_labels","field_set"} and port=="out":
@@ -1768,10 +1925,12 @@ def validate_partition(p, columns):
 FRAME_METHODS = {"field_set", "label_definition", "derive_feature"}
 
 
-def expand_frame_methods(graph):
+def expand_frame_methods(graph, origins=None):
     """将多表运算展开为每个输入一条执行分支。
 
     **参数**
+
+    :param origins: 可选字典，记录每条执行分支原始节点及输出端口。
 
     :param graph: 包含节点、端口连线和画布布局的 FlowGraph。
 
@@ -1821,6 +1980,8 @@ def expand_frame_methods(graph):
             number=slot[3:] or "1"
             title=f"{node.title or OPERATORS[node.op][0]} · 数据 {number}" if len(data)>1 or slot!="in" else node.title
             nodes.append(node.copy(update={"id":branch,"title":title}))
+            if origins is not None:
+                origins[branch] = (node.id, output)
             outputs[node.id,output] = branch
             inputs.setdefault(node.id,{})[slot] = branch
     for edge in graph.edges:
@@ -1837,7 +1998,7 @@ def expand_frame_methods(graph):
     return graph.copy(update={"nodes":nodes,"edges":edges})
 
 
-def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=None):
+def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=None, origins=None):
     """校验依赖、端口类型、字段及任务类型，按拓扑顺序绑定节点。
 
     **参数**
@@ -1846,6 +2007,7 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
     :param columns: 输入数据或推导模式中的可用列。
     :param binding: 任务绑定的 (数据集标识, 版本号)。
     :param workspace: 工作空间，负责按版本读取快照及定位资源。
+    :param origins: 可选字典，记录展开前的节点标识和输出端口。
     :param frame_fields: 可选输出字典，原地记录各数据表变量的实际字段。
 
     **输出结果**
@@ -1862,7 +2024,7 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
 
     if len({n.id for n in graph.nodes}) != len(graph.nodes):
         raise ValueError("节点标识重复")
-    graph = expand_frame_methods(graph)
+    graph = expand_frame_methods(graph, origins)
     nodes = {n.id: n for n in graph.nodes}
     sources = [n for n in graph.nodes if n.op in DATA_SOURCES or n.op=="custom_source" and (graph.version==2 or n.params.get("dataset_id"))]
     for source in sources:
@@ -1878,6 +2040,8 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
     for edge in graph.edges:
         if edge.source not in nodes or edge.target not in nodes:
             raise ValueError("连线引用了不存在的节点")
+        if edge.input_order is not None and edge.target_port not in COLLECTION_INPUTS.get(nodes[edge.target].op,{}):
+            raise ValueError("只可为集合输入端口指定接线顺序")
         parents[edge.target].append(edge.source)
         children.add(edge.source)
     try:
@@ -1921,19 +2085,25 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
         if contract and connected != slots:
             required = "、".join(slots) or "无上游输入"
             raise ValueError(f"{label}：输入端口应为 {required}")
-        optional_missing = (node.op in REFERENCE_INPUTS or node.op=="define_labels") and connected==("in",)
+        optional_missing = (node.op in REFERENCE_INPUTS or node.op in {"define_labels","exploration_report"}) and connected==("in",)
         if slots and connected != slots and not optional_missing:
             if node.op in MODEL_PORTS:
                 raise ValueError(label+"：请检查输入端口 "+"、".join(MODEL_PORTS[node.op][p]["label"] for p in slots))
             if node.op in SPLITTERS or node.op=="field_set":
                 raise ValueError(label+"：请连接上游数据，标签定义只提供规则")
             raise ValueError(label+"：请分别连接两个输入端口")
-        if node.op == "combine_rules" and any(p != "in" for p in connected):
-            if connected != tuple(f"group_{i+1}" for i in range(len(edges))) or len(edges) > node.rule_inputs:
-                raise ValueError(label + "：请从规则组 1 开始，依次连接各输入端口，每个端口仅接收一组规则")
+        if node.op in COLLECTION_INPUTS:
+            ports = COLLECTION_INPUTS[node.op]
+            many = [p for p in connected if not (node.op in PREDICTION_REPORTS and p=="in")]
+            if len(connected)!=len(set(connected)) or any(not re.fullmatch(r"[a-z]+_[1-9][0-9]{0,9}",p) or p.split("_")[0] not in ports for p in many):
+                raise ValueError(label+"：输入端口无效或重复，请依次连接不同的上游输出")
+            if node.op in PREDICTION_REPORTS and "in" not in connected:
+                raise ValueError(label+"：请连接一个评估制品")
+            if node.op in REPORT_INPUTS and {p.split("_")[0] for p in many} != set(ports):
+                raise ValueError(label+"：请连接"+"、".join(spec[0] for spec in ports.values()))
         elif not slots and any(e.target_port!="in" for e in edges):
             raise ValueError(label+"：输入端口不存在")
-        if len(dependencies) > 1 and node.op != "combine_rules" and not slots:
+        if len(dependencies) > 1 and node.op not in COLLECTION_INPUTS and node.op != "combine_rules" and not slots:
             raise ValueError(label + "：只接受一个上游节点")
         if len({(e.source,e.source_port) for e in edges})!=len(edges) and node.op not in {"merge_frames","concat_frames"}:
             raise ValueError(label+"：输入不能重复")
@@ -1948,6 +2118,11 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
                 allowed = MODEL_PORTS[node.op][e.target_port]["types"]
             elif node.op in SPLITTERS or node.op=="field_set":
                 allowed = ("label_config",) if e.target_port=="labels" else tuple(t for t in inputs if t!="label_config")
+            if node.op in COLLECTION_INPUTS:
+                allowed = (inputs[0],) if e.target_port=="in" else COLLECTION_INPUTS[node.op][e.target_port.split("_")[0]][1]
+                task = "regression" if node.op=="regression_report" else "classification"
+                if kind=="frame" and kind in allowed and contexts[e.source].get("task_type")!=task:
+                    raise ValueError(label+"：请为每份报告样本连接匹配任务类型的标签定义")
             if kind not in allowed:
                 raise ValueError(label + "：上游输出类型不匹配")
             if node.op in selection.SELECTORS and e.target_port == "in":
@@ -1980,7 +2155,27 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             ops.configure_search(**params)
         if node.op=="mine_rules" and params["options"].keys()-mining_options().keys():
             raise ValueError(label+"：包含未登记的规则挖掘参数")
-        if node.op in {"mine_rules","evaluate_report"}:
+        if node.op=="mine_tree_rules" and any("draft" in row for row in params["tree_edits"]):
+            raise ValueError(label+"：请完成手工分裂与剪枝配置")
+        if node.op in COLLECTION_INPUTS and node.op in REPORTS:
+            # 同名分支仍须可辨认；名称只用于展示，连线决定输入身份。
+            names = []
+            for edge in edges:
+                if edge.target_port=="in":
+                    continue
+                prefix, number = edge.target_port.split("_")
+                role = COLLECTION_INPUTS[node.op][prefix][0]
+                source = nodes[edge.source]
+                caption = source.title or OPERATORS[source.op][0]
+                names.append(f"{role} {number} · {caption}")
+                if node.op == "feature_batch_report":
+                    upstream = schemas[edge.source]
+                    required = [*params["features"], *([params["group_col"]] if params["group_col"] else [])]
+                    if set(required) - upstream or set(params["features"]) & flow_fields.protected_fields(contexts[edge.source]):
+                        raise ValueError(f"{label}：请检查{role} {number} 的客群及分析字段")
+            if names:
+                params["input_names"] = names
+        if node.op in {"mine_rules","evaluate_report","feature_batch_report"}:
             from hscredit.core.binning import OptimalBinning
             OptimalBinning.validate_method(params["method"])
         columns = schemas[dependencies[0]] if dependencies else base_columns
@@ -2161,7 +2356,8 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
         if node.op=="combine_rules" and len(roots) > 1:
             raise ValueError("规则组合须共用同一个样本划分节点")
         splits[key] = key if node.op in {"split_samples","pair_samples","define_labels",*SPLITTERS} else (splits[dependencies[0]] if dependencies else None)
-        if key not in children and node.op not in selection.SELECTORS and node.op not in REPORTS and node.op not in FRAME_TERMINALS and node.op not in {"custom_report","label_definition"}:
+        deployable = graph.version == 2 and OPERATORS[node.op][3] in {"artifact","regression_artifact"}
+        if key not in children and not deployable and node.op not in selection.SELECTORS and node.op not in REPORTS and node.op not in FRAME_TERMINALS and node.op not in {"custom_report","label_definition"}:
             raise ValueError(label + "：请连接后续算子，流程应以报告评估结束")
         if graph.version==2 and (node.op in selection.SELECTORS or family=="train_regression"):
             params.pop("target",None)
@@ -2426,7 +2622,7 @@ def _step_caption(node,params,parents):
         detail="分配样本到命名分区"
         if isinstance(parts,list) and parts:
             detail="按端口输出"+"、".join(str(p.get("name") or p.get("id")) for p in parts if isinstance(p,dict))
-    elif node.op in REPORTS:
+    elif node.op in PREDICTION_REPORTS:
         detail="评估训练与留出样本，导出工作簿和逐行预测"
     else:
         detail={
@@ -2504,7 +2700,7 @@ def _port_expression(edge,variables,kinds):
     op=kinds.get(edge.source)
     if op in SPLITTERS and edge.source_port=="@samples":
         return arg+".samples"
-    if op in PARTITION_OUTPUTS:
+    if op=="mine_tree_rules" or op in PARTITION_OUTPUTS:
         return f"{arg}[{edge.source_port!r}]"
     if (op in selection.SELECTORS and edge.source_port in {"out","fitted"}) or (op=="split_samples" and edge.source_port in {"train","test"}):
         return arg+"."+edge.source_port
@@ -2539,7 +2735,7 @@ def operator_call(op, has_inputs):
     return getattr(ops, family), "flow." + family, {}
 
 
-def bind_inputs(op, edges, resolve):
+def bind_inputs(op, edges, resolve, sequence=list):
     """按已排序的端口将实际对象或代码表达式绑定到函数参数。
 
     **参数**
@@ -2547,6 +2743,7 @@ def bind_inputs(op, edges, resolve):
     :param op: 画布节点的注册算子标识。
     :param edges: 按端口顺序排列的输入边。
     :param resolve: 从一条边取得运行值或回放表达式的函数。
+    :param sequence: 将已排序的多路输入打包为列表或等价的 Python 表达式。
 
     **输出结果**
 
@@ -2558,8 +2755,14 @@ def bind_inputs(op, edges, resolve):
 
         args, kwargs = bind_inputs("concat_frames", edges, lambda e: values[e.source])
     """
-    if op == "combine_rules":
+    if op == "combine_rules" or op in REPORT_INPUTS:
         return [resolve(edge) for edge in edges], {}
+    if op in PREDICTION_REPORTS:
+        wired = {"artifact":resolve(e) for e in edges if e.target_port=="in"}
+        frames = [resolve(e) for e in edges if e.target_port.startswith("sample_")]
+        if frames:
+            wired["datasets"] = sequence(frames)
+        return [], wired
     bindings = input_parameters(op)
     kwargs = {bindings[edge.target_port]: resolve(edge) for edge in edges if edge.target_port in bindings}
     return [], kwargs
@@ -2724,7 +2927,8 @@ def flow_code(steps, root, dataset_id, revision, error=None):
                 args.append(f"frame=globals().get({frame!r})")
             lines.append(_call_line(variable,"sources.read_snapshot",args))
         else:
-            args, wired = bind_inputs(op, parents, lambda edge: _port_expression(edge, variables, kinds))
+            args, wired = bind_inputs(op, parents, lambda edge: _port_expression(edge, variables, kinds),
+                                      sequence=lambda frames: "["+", ".join(frames)+"]")
             if not error and operator_family(op) in TRANSFORM_FAMILIES:
                 lines.append(_transform_line(variable,wired["samples"],op,params))
                 variables[node.id]=variable
@@ -2803,14 +3007,14 @@ def port_value(value,op,port):
     """
     if port=="@samples" and op in SPLITTERS:
         return value.samples
-    if op in PARTITION_OUTPUTS:
+    if op=="mine_tree_rules" or op in PARTITION_OUTPUTS:
         return value[port]
     if op in selection.SELECTORS or op=="split_samples" and port in {"train","test"}:
         return getattr(value,port)
     return value
 
 
-def run_flow(workspace, config, directory, progress):
+def run_flow(workspace, config, directory, progress, *, execution=None):
     """执行整个有向图，登记节点结果并写出工作簿、预测明细、模型和回放脚本。
 
     **参数**
@@ -2819,6 +3023,7 @@ def run_flow(workspace, config, directory, progress):
     :param config: 本次调用的标签、搜索或任务配置。
     :param directory: 当前任务的制品输出目录。
     :param progress: 接收进度百分比和节点说明的回调。
+    :param execution: 可选字典，在进度回调前更新当前及已完成的原始画布节点。
 
     **输出结果**
 
@@ -2833,13 +3038,24 @@ def run_flow(workspace, config, directory, progress):
     graph = FlowGraph(**config["flow_graph"])
     dataset, revision = config["dataset_id"], config["dataset_revision"]
     metadata = workspace.dataset_version(dataset, revision, include_examples=False)
-    steps = plan_graph(graph, {c["name"] for c in metadata["columns"]}, (dataset, revision), workspace)
+    origins = {}
+    steps = plan_graph(graph, {c["name"] for c in metadata["columns"]}, (dataset, revision), workspace, origins=origins)
     directory = Path(directory)
     (directory / "flow.py").write_text(flow_code(steps, workspace.root, dataset, revision), encoding="utf-8")
     artifacts, tables, values, model_features = ["flow.py"], {}, {}, {}
+    node_outputs = {}
     kinds = {n.id:n.op for n, *_ in steps}
     used = {e.source for _,_,edges,_ in steps for e in edges}
+    original_ids = [origins.get(node.id, (node.id, "out"))[0] for node, *_ in steps]
+    remaining = Counter(original_ids)
+    completed = []
+    if execution is not None:
+        execution.update(current=None, completed=completed)
     for i, (node, params, parents, variable) in enumerate(steps):
+        original = original_ids[i]
+        if execution is not None:
+            execution["current"] = original
+        first_file = len(artifacts)
         label = node.title or OPERATORS[node.op][0]
         progress(int(95*i/len(steps)), f"{variable} · {label}")
         try:
@@ -2867,7 +3083,11 @@ def run_flow(workspace, config, directory, progress):
                 artifacts.append(custom.save_report(value, directory, variable).name)
             elif node.op in REPORTS:
                 tables.update({f"{variable} / {k}": v for k,v in value.items()})
-                artifacts.extend([f"report_{variable}.xlsx", f"predictions_{variable}.csv"])
+                artifacts.append(f"report_{variable}.xlsx")
+                if node.op=="evaluate_report":
+                    artifacts.extend(row["工作簿"] for row in value.get("报告目录",[])[1:] if "工作簿" in row)
+                if node.op in PREDICTION_REPORTS:
+                    artifacts.append(f"predictions_{variable}.csv")
             elif node.op in FRAME_TERMINALS or node.op=="label_definition" and parents:
                 frames = ops.output_frames(value)
                 names = {p["id"]:p["name"] for p in params.get("parts",[])}
@@ -2880,4 +3100,15 @@ def run_flow(workspace, config, directory, progress):
         except Exception as exc:
             raise ValueError(f"{variable} · {label}：{exc}") from exc
         values[node.id] = value
-    return {"tables": tables, "artifacts": artifacts, "model_features":model_features,"note": "按画布连接的数据集端口执行。"}
+        if len(artifacts)>first_file:
+            original, port = origins.get(node.id, (node.id, "out"))
+            output = node_outputs.setdefault(original, {"files":[], "ports":{}})
+            output["files"].extend(artifacts[first_file:])
+            output["ports"][port] = {"step":variable, "files":artifacts[first_file:]}
+        remaining[original] -= 1
+        if remaining[original] == 0:
+            completed.append(original)
+    if execution is not None:
+        execution["current"] = None
+        progress(95, "节点运行完成，正在整理结果")
+    return {"node_outputs":node_outputs, "tables": tables, "artifacts": artifacts, "model_features":model_features,"note": "按画布连接的数据集端口执行。"}

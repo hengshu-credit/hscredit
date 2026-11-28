@@ -1,25 +1,25 @@
 """模型与 RuleSet 服务发布、独立令牌鉴权及接口说明。"""
 
 import ast
-import hashlib
-import hmac
 import json
-import secrets
 import shutil
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, Query, Request, UploadFile
 from pydantic import BaseModel, Field, conint
 from sklearn.pipeline import Pipeline
 from typing import Any, Dict, List, Literal, Optional
 
 from .prediction_schema import OUTPUT_FIELDS, prediction_document
+from .prediction_response import PREDICTION_ERROR_HANDLERS, PlatformCode, PredictionError, platform_response, response_code_table
 from .storage import now, write_json
 from .service_calls import RecordPrediction, ServiceCalls
+from .service_auth import DEFAULT_USERNAME, TOKEN_GRACE, TOKEN_LIFETIME, ServiceCredentials, credentials_match, issue_token, new_credentials, token_issued_at
 
 
 def validated_rules(items):
@@ -136,7 +136,7 @@ def prediction_column(values, frame):
 def predict_records(model, frame, method, threshold):
     methods = model_methods(model)
     if method != "all" and method not in methods:
-        raise ValueError(f"此服务不支持 {method}，可用方法：{', '.join(methods)}")
+        raise PredictionError(PlatformCode.PARAMETER_INVALID, f"此服务不支持 {method}，可用方法：{', '.join(methods)}")
     outputs = methods if method == "all" else [method]
     classes = model_classes(model)
     use_threshold = "predict" in outputs and threshold is not None and "predict_proba" in methods
@@ -167,7 +167,9 @@ def install_serving(app, workspace):
     calls = ServiceCalls(workspace)
 
     def public(metadata):
-        return {k: v for k, v in metadata.items() if k != "token_hash"}
+        settings = metadata.get("service_auth", {})
+        return {**{k: v for k, v in metadata.items() if k not in {"token_hash", "service_auth"}},
+                "username": settings.get("username", DEFAULT_USERNAME), "default_credentials": "password_hash" not in settings}
 
     def publish(name, model, *, source=None, model_file=None, model_key=None, input_fields=None, field_types=None, threshold=None):
         name = name.strip()
@@ -176,7 +178,7 @@ def install_serving(app, workspace):
         description = describe_model(model)
         if not description["methods"]:
             raise ValueError("文件不包含可预测的模型")
-        identifier, token = uuid4().hex, secrets.token_urlsafe(32)
+        identifier = uuid4().hex
         directory = workspace.path("services", identifier)
         directory.mkdir()
         try:
@@ -193,22 +195,36 @@ def install_serving(app, workspace):
 
                 components = model.rules if isinstance(model.rules, list) else [model.rules]
                 features = sorted(set(c for rule in components for c in dependencies(rule)))
-            metadata = {"id": identifier, "name": name, "created_at": now(), "enabled": True, "features": [str(f) for f in features], "source": source, "threshold": threshold, "endpoint": f"/services/{identifier}/predict", "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+            metadata = {"id": identifier, "name": name, "created_at": now(), "enabled": True, "features": [str(f) for f in features], "source": source, "threshold": threshold, "endpoint": f"/services/{identifier}/predict", "service_auth": new_credentials(),
                         **description, "model_file": model_file, "model_key": model_key, "field_types": {f: field_types[f] for f in features if field_types and f in field_types}}
             write_json(directory / "metadata.json", metadata)
         except Exception:
             shutil.rmtree(directory)
             raise
-        return {**public(metadata), "token": token}
+        return public(metadata)
+
+    def service_metadata(identifier):
+        try:
+            return workspace.get("services", identifier)
+        except FileNotFoundError as exc:
+            raise PredictionError(PlatformCode.RESOURCE_NOT_FOUND, "服务不存在") from exc
+        except ValueError as exc:
+            if isinstance(exc, json.JSONDecodeError):
+                raise
+            raise PredictionError(PlatformCode.PARAMETER_INVALID, str(exc)) from exc
 
     def authenticate(identifier, authorization):
-        metadata = workspace.get("services", identifier)
-        candidate = (authorization or "").removeprefix("Bearer ")
-        if not authorization or not authorization.startswith("Bearer ") or not hmac.compare_digest(hashlib.sha256(candidate.encode()).hexdigest(), metadata["token_hash"]):
-            raise HTTPException(401, "服务令牌无效", headers={"WWW-Authenticate": "Bearer"})
+        metadata = service_metadata(identifier)
+        issued_at = token_issued_at(metadata, authorization)
+        if issued_at is None:
+            raise PredictionError(PlatformCode.TOKEN_INVALID, "服务令牌无效", headers={"WWW-Authenticate": "Bearer"})
         if not metadata["enabled"]:
-            raise HTTPException(503, "服务已下线")
-        return metadata
+            raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "服务已下线")
+        return metadata, issued_at
+
+    @app.get("/api/services/response-codes")
+    def service_response_codes():
+        return response_code_table()
 
     @app.get("/api/services")
     def services():
@@ -286,11 +302,9 @@ def install_serving(app, workspace):
     def update_service(identifier: str, request: ServiceState):
         return public(workspace.update("services", identifier, enabled=request.enabled))
 
-    @app.post("/api/services/{identifier}/rotate-token")
-    def rotate_token(identifier: str):
-        token = secrets.token_urlsafe(32)
-        workspace.update("services", identifier, token_hash=hashlib.sha256(token.encode()).hexdigest())
-        return {"token": token}
+    @app.put("/api/services/{identifier}/credentials")
+    def set_credentials(identifier: str, credentials: ServiceCredentials):
+        return public(workspace.update("services", identifier, service_auth=new_credentials(credentials)))
 
     @app.get("/api/services/{identifier}/schema")
     def service_schema(identifier: str, request: Request):
@@ -305,9 +319,32 @@ def install_serving(app, workspace):
     # 公开推理与文档共用启动端口；管理端不安装 CORS。
     from fastapi.middleware.cors import CORSMiddleware
 
-    inference = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, exception_handlers=app.exception_handlers.copy())
-    inference.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"], expose_headers=["X-Request-ID"])
-    app.mount("/services", RecordPrediction(inference, workspace, calls))
+    inference = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, exception_handlers=PREDICTION_ERROR_HANDLERS)
+    cors = CORSMiddleware(inference, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"], expose_headers=["X-Trace-Id", "X-Request-ID"])
+    app.mount("/services", RecordPrediction(cors, workspace, calls))
+
+    @inference.post("/{identifier}/token")
+    def service_token(identifier: str, request: Request, credentials: ServiceCredentials):
+        metadata = service_metadata(identifier)
+        if "service_auth" not in metadata:
+            # 旧服务第一次换取令牌时建立签名密钥；并发调用共用同一份配置。
+            with workspace.lock:
+                metadata = service_metadata(identifier)
+                if "service_auth" not in metadata:
+                    metadata = workspace.update("services", identifier, service_auth=new_credentials())
+        if not credentials_match(metadata["service_auth"], credentials):
+            raise PredictionError(PlatformCode.CREDENTIAL_INVALID, "服务账号或密码错误")
+        if not metadata["enabled"]:
+            raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "服务已下线")
+        return platform_response(request, PlatformCode.SUCCESS, data=issue_token(metadata), headers={"Cache-Control": "no-store"})
+
+    @inference.get("/{identifier}/token/expiry")
+    def service_token_expiry(identifier: str, request: Request, authorization: Optional[str] = Header(None)):
+        _, issued_at = authenticate(identifier, authorization)
+        expires_at = issued_at + timedelta(seconds=TOKEN_LIFETIME)
+        return platform_response(request, PlatformCode.SUCCESS,
+                                 data={"expires_at": expires_at, "valid_until": expires_at + timedelta(seconds=TOKEN_GRACE)},
+                                 headers={"Cache-Control": "no-store"})
 
     @inference.get("/{identifier}/openapi.json")
     def external_schema(identifier: str, request: Request, authorization: Optional[str] = Header(None)):
@@ -315,18 +352,22 @@ def install_serving(app, workspace):
         return service_schema(identifier, request)
 
     @inference.post("/{identifier}/predict")
-    def predict(identifier: str, request: PredictRequest, method: PredictionMethod = "all", authorization: Optional[str] = Header(None)):
-        metadata = authenticate(identifier, authorization)
-        if any(set(metadata["features"]) - set(row) for row in request.records):
-            raise HTTPException(422, "样本缺少模型所需字段，请查看接口文档")
-        frame = pd.DataFrame(request.records)
+    def predict(identifier: str, request: Request, payload: PredictRequest, method: PredictionMethod = "all", authorization: Optional[str] = Header(None)):
+        metadata, _ = authenticate(identifier, authorization)
+        if any(set(metadata["features"]) - set(row) for row in payload.records):
+            raise PredictionError(PlatformCode.REQUIRED_FIELD_MISSING, "样本缺少模型所需字段，请查看接口文档")
+        frame = pd.DataFrame(payload.records)
         if metadata["features"]:
             frame = frame.loc[:, metadata["features"]]
         # 每次加载独立对象，避免 Rule 等有预测状态的模型被并发请求改写。
         model = joblib.load(workspace.path("services", identifier) / "model.joblib")
         try:
-            return {"service_id": identifier, **predict_records(model, frame, method, metadata.get("threshold"))}
+            data = predict_records(model, frame, method, metadata.get("threshold"))
+        except PredictionError:
+            raise
         except Exception as exc:
-            raise HTTPException(422, f"输入数据无法预测：{exc}") from exc
+            status = PlatformCode.RESULT_ERROR if metadata.get("model_type", type(model).__name__) == "RulesClassifier" else PlatformCode.MODEL_EXECUTION_ERROR
+            raise PredictionError(status, f"输入数据无法预测：{exc}") from exc
+        return platform_response(request, PlatformCode.SUCCESS, data={"service_id": identifier, **data})
 
     return calls

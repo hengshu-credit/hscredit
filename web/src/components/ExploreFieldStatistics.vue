@@ -1,0 +1,56 @@
+<script setup>
+import {computed,ref,shallowRef,watch} from 'vue'
+import {api} from '../api'
+import {fieldSummaryTable} from '../exploration-chart'
+import {profileValue} from '../column-profile'
+import DataTable from './DataTable.vue'
+
+const props=defineProps({view:{type:Object,required:true},psi:Object,parameters:Object})
+const fields=computed(()=>props.view.interaction.axes.map(axis=>axis.name))
+const scope=computed(()=>{
+  if(props.view.job)return '完整分析样本 · 任务统计'
+  const names=(props.view.interaction.target_counts||[]).map(row=>row['标签'])
+  return '全样本 · '+(names.length?names.join('、'):'无标签')
+})
+const response=shallowRef(null), loading=ref(false), error=ref(''), retry=ref(0)
+const requestKey=computed(()=>{
+  const p=props.view.preview
+  if(!p)return ''
+  return JSON.stringify([p.datasetId,{revision:p.body.revision,features:[...fields.value].sort(),labels:p.body.labels,
+    psi_dataset:props.psi||null,library_params:props.parameters||{}}])
+})
+watch([requestKey,retry],async([key],_,cleanup)=>{
+  error.value=''
+  loading.value=false
+  if(!key||key===response.value?.key)return
+  const [id,body]=JSON.parse(key)
+  const context={id,revision:body.revision,order:[...fields.value],scope:scope.value}
+  const controller=new AbortController()
+  cleanup(()=>controller.abort())
+  loading.value=true
+  try{
+    const data=await api('/datasets/'+encodeURIComponent(id)+'/field-summary',{method:'POST',body:JSON.stringify(body),signal:controller.signal})
+    if(!controller.signal.aborted)response.value={key,data,...context}
+  }catch(e){if(!controller.signal.aborted)error.value=e.message}
+  finally{if(!controller.signal.aborted)loading.value=false}
+},{immediate:true})
+const displayed=computed(()=>{
+  if(props.view.job)return {data:props.view,order:fields.value,scope:scope.value}
+  const last=response.value,p=props.view.preview
+  if(!last||last.id!==p?.datasetId||last.revision!==p.body.revision)return null
+  return last.key===requestKey.value?{...last,order:fields.value}:last
+})
+const source=computed(()=>fieldSummaryTable(displayed.value?.data,displayed.value?.order||[]))
+</script>
+<template>
+  <section class="panel explore-summary-panel" aria-labelledby="field-statistics-title" :aria-busy="loading">
+    <header class="panel-heading"><h2 id="field-statistics-title">基础字段统计</h2><div class="summary-actions"><span class="muted" role="status">{{loading?'正在计算… · ':''}}{{displayed?.scope||scope}}</span><slot/></div></header>
+    <p v-if="error" role="alert">{{error}} <el-button link type="primary" @click="retry++">重新加载</el-button></p>
+    <DataTable compact v-if="displayed" :rows="source.rows" :column-groups="source.columns" :format-value="profileValue" :show-tools="false" aria-label="所选字段统计对比"/>
+  </section>
+</template>
+<style scoped>
+.summary-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.explore-summary-panel{min-width:0}
+.explore-summary-panel header{flex-wrap:wrap;gap:6px 16px}
+</style>

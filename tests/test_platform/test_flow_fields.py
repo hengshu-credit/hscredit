@@ -142,7 +142,14 @@ def test_two_dataset_method_ports_and_independent_labels(tmp_path,monkeypatch):
            edge("labels","fields","data"),edge("fields","derive","out_2","in_2"),edge("fields","derive"),edge("derive","reg","out_2")]
     dest=tmp_path/"run"
     dest.mkdir()
-    result=run_flow(ws,dict(dataset_id=a,dataset_revision=1,flow_graph=dict(nodes=nodes,edges=edges)),dest,lambda *_:None)
+    execution, snapshots = {}, []
+    def record_progress(percent, message):
+        snapshots.append((execution["current"], set(execution["completed"])))
+    result=run_flow(ws,dict(dataset_id=a,dataset_revision=1,flow_graph=dict(nodes=nodes,edges=edges)),dest,record_progress,execution=execution)
+    assert snapshots[-1] == (None, {n["id"] for n in nodes})
+    assert sum(current == "fields" for current, _ in snapshots) == 2
+    assert all(current not in done for current, done in snapshots)
+    assert all(current in snapshots[-1][1] for current, _ in snapshots[:-1])
     files=[f for f in result["artifacts"] if f.endswith(".parquet")]
     assert len(files)==2
     monkeypatch.setattr("tempfile.tempdir",str(tmp_path))
@@ -189,6 +196,12 @@ def test_current_canvas_regression_inherits_rule_and_replays(tmp_path,monkeypatc
            n("p","split_random"),n("m","LinearRegression"),n("r","regression_report")]
     edges=[dict(source="s",target="y"),dict(source="y",source_port="data",target="p"),
            dict(source="p",source_port="@samples",target="m",target_port="train"),dict(source="m",target="r")]
+    for i in [1,2]:
+        data=pd.DataFrame({"值":np.arange(5.)+i,"验证金额":(np.arange(5.)+i)*2.5+i})
+        source=ws.add_dataset(data,"额外评估"+str(i))
+        nodes.extend([n("s"+str(i),"pandas_frame",dataset_id=source["id"]),
+                      n("y"+str(i),"label_definition",target="验证金额",task_type="regression")])
+        edges.extend([dict(source="s"+str(i),target="y"+str(i)),dict(source="y"+str(i),source_port="data",target="r",target_port="sample")])
     graph=FlowGraph(version=2,nodes=nodes,edges=edges)
     output=tmp_path/"out";output.mkdir()
     result=run_flow(ws,dict(dataset_id=ds["id"],dataset_revision=1,flow_graph=graph.dict()),output,lambda *_:None)
@@ -197,7 +210,12 @@ def test_current_canvas_regression_inherits_rule_and_replays(tmp_path,monkeypatc
     replay=runpy.run_path(str(output/"flow.py"))["output"]
     predictions=next(output.glob("predictions_*.csv"))
     actual=pd.read_csv(predictions)
-    np.testing.assert_allclose(actual["预测值"],actual["真实值"])
+    native=actual[actual["评估样本"]=="评估集"]
+    np.testing.assert_allclose(native["预测值"],native["真实值"])
+    for i in [1,2]:
+        part=actual[actual["评估样本"].str.startswith("追加评估样本 "+str(i))]
+        assert len(part)==5
+        np.testing.assert_allclose(part["真实值"]-part["预测值"],i)
     pd.testing.assert_frame_equal(actual,pd.read_csv(replay/predictions.name))
     graph.nodes[3].params["target"]="值"
     with pytest.raises(ValueError,match="标签定义"):

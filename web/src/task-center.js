@@ -22,3 +22,11 @@ export function taskName(job) {
 
 export const taskStatusType = status => ({成功:'success', 失败:'danger', 已停止:'info'}[status] || 'warning')
 export const taskUrl = (module, id) => '#tasks/' + module + (id ? '/' + id : '')
+
+// 来源写入报告地址，刷新报告或在新标签页打开后仍能返回同一画布。
+export function flowReturnUrl(origin){
+  return /^#flow(?:\/(?:library|editor|saved\/[a-f0-9]{32}|[a-f0-9]{32}))?$/.test(origin) ? origin : '#flow'
+}
+export function flowReportUrl(id, origin){
+  return '#flow/report/' + encodeURIComponent(id) + '?' + new URLSearchParams({from:flowReturnUrl(origin)})
+}

@@ -8,6 +8,8 @@ from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from tests.test_platform.service_client import service_token
+
 from hscredit.web import create_app
 from hscredit.web.serving import predict_records
 from hscredit.web.storage import now, write_json
@@ -38,7 +40,7 @@ def test_multi_artifact_deployments_and_method_specific_outputs(tmp_path):
         assert [a["model_file"], b["model_file"]] == files
         assert a["model_key"] == "logistic"
         def auth(item):
-            return {"Authorization": "Bearer " + item["token"]}
+            return {"Authorization": "Bearer " + service_token(client, item)}
 
         payload = {"records": data.to_dict("records")}
 
@@ -46,15 +48,18 @@ def test_multi_artifact_deployments_and_method_specific_outputs(tmp_path):
             return client.post(item["endpoint"], params={"method": method}, headers=auth(item), json=payload)
 
         scores = classifier.predict_proba(data[["甲"]])
-        combined = call(a, "all").json()
+        combined = call(a, "all").json()["data"]
         assert combined["classes"] == [0, 1]
         np.testing.assert_allclose([r["probabilities"] for r in combined["predictions"]], scores)
-        assert call(a, "predict").json()["predictions"] == [{"prediction": int(p >= .8)} for p in scores[:, 1]]
-        probs = call(a, "predict_proba").json()["predictions"]
+        assert call(a, "predict").json()["data"]["predictions"] == [{"prediction": int(p >= .8)} for p in scores[:, 1]]
+        probs = call(a, "predict_proba").json()["data"]["predictions"]
         assert all(set(r) == {"probabilities"} for r in probs)
         np.testing.assert_allclose([r["probabilities"] for r in probs], scores)
-        np.testing.assert_allclose([r["prediction"] for r in call(b, "predict").json()["predictions"]], regressor.predict(data[["乙"]]))
-        assert call(b, "predict_proba").status_code == 422
+        np.testing.assert_allclose([r["prediction"] for r in call(b, "predict").json()["data"]["predictions"]], regressor.predict(data[["乙"]]))
+        unsupported = call(b, "predict_proba")
+        assert unsupported.status_code == 400 and unsupported.json()["code"] == "100001"
+        invalid = client.post(b["endpoint"], headers=auth(b), json={"records": [{"乙": "无效输入"}]})
+        assert invalid.status_code == 422 and invalid.json()["code"] == "202001"
         assert client.post(b["endpoint"], json=payload, headers=auth(a)).status_code == 401
         for item, methods in [(a, ["predict", "predict_proba"]), (b, ["predict"])]:
             doc = client.get("/api/services/"+item["id"]+"/schema").json()
@@ -68,10 +73,11 @@ def test_multi_artifact_deployments_and_method_specific_outputs(tmp_path):
             assert request_media["schema"]["properties"]["records"]["items"]["required"] == item["features"]
             for method, example in op["responses"]["200"]["content"]["application/json"]["examples"].items():
                 actual = client.post(item["endpoint"], params={"method": method}, headers=auth(item), json=request_media["example"]).json()
-                assert actual["classes"] == example["value"]["classes"]
-                assert actual["service_id"] == example["value"]["service_id"]
-                assert actual["predictions"][0].keys() == example["value"]["predictions"][0].keys()
-            fields = op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["predictions"]["items"]["properties"]
+                assert actual.keys() == example["value"].keys()
+                assert actual["data"]["classes"] == example["value"]["data"]["classes"]
+                assert actual["data"]["service_id"] == example["value"]["data"]["service_id"]
+                assert actual["data"]["predictions"][0].keys() == example["value"]["data"]["predictions"][0].keys()
+            fields = op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"]["properties"]["predictions"]["items"]["properties"]
             assert ("probabilities" in fields) == (item is a)
             assert "score" not in fields
         # 旧记录只保存服务快照，仍从自己的制品还原方法，不依赖原任务文件。
@@ -80,7 +86,7 @@ def test_multi_artifact_deployments_and_method_specific_outputs(tmp_path):
             legacy.pop(key)
         write_json(workspace.path("services", a["id"]) / "metadata.json", legacy)
         assert client.get("/api/services/"+a["id"]+"/schema").json()["x-model-type"] == "LogisticRegression"
-        assert call(a, "predict_proba").json()["predictions"] == probs
+        assert call(a, "predict_proba").json()["data"]["predictions"] == probs
 
 
 def test_score_method_uses_preprocessed_features_only():
