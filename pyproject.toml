@@ -149,8 +149,9 @@ db-clickhouse = [
 db-maxcompute = ["pyodps>=0.12.6,<1"]
 db-redis = ["redis>=6.2,<9"]
 db-mongodb = ["pymongo>=4.6,<5"]
+db-elasticsearch = ["elasticsearch>=8.17,<9"]
 database-all = [
-    "hscredit[db-mysql,db-hive,db-impala,db-oracle,db-starrocks,db-clickhouse,db-maxcompute,db-redis,db-mongodb]",
+    "hscredit[db-mysql,db-hive,db-impala,db-oracle,db-starrocks,db-clickhouse,db-maxcompute,db-redis,db-mongodb,db-elasticsearch]",
 ]
 dev = [
     "httpx>=0.27,<1",

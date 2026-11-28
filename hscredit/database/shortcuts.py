@@ -397,13 +397,13 @@ def read_one(
     db_type: Optional[str] = None,
     **options: Any,
 ) -> Any:
-    """快捷读取单个 Redis key 或 MongoDB 文档。
+    """快捷读取单个 Redis key、MongoDB 或 Elasticsearch 文档。
 
     :param source: 数据库配置或 Database 实例。
     :type source: Any
-    :param resource: Redis key 或 MongoDB collection。
+    :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。
     :type resource: Any
-    :param selector: 默认值为 ``None`` 。MongoDB 查询条件
+    :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
     :type selector: Any
     :param db_type: 默认值为 ``None`` 。可选数据库类型
     :type db_type: Optional[str]
@@ -422,15 +422,15 @@ def read_many(
     db_type: Optional[str] = None,
     **options: Any,
 ) -> Any:
-    """快捷批量读取 Redis keys 或 MongoDB 文档。
+    """快捷批量读取 Redis keys、MongoDB 或 Elasticsearch 文档。
 
     参数与  :func:`read_one`  一致，返回后端批量读取结果。
 
     :param source: 现有 Database 实例、连接配置映射或受支持的原生 DB-API 连接；函数仅关闭自己创建的连接。
-    :param resource: Redis 的 key 或 MongoDB 的集合名；批量接口也接受后端支持的 key 序列或映射。
+    :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
     :param db_type: 显式数据库类型，原生连接无法自动识别类型时必须提供。 默认 ``None``。
-    :param options: 传给当前后端的操作选项；Redis 与 MongoDB 支持的选项不同，见数据库使用指南。
-    :param selector: MongoDB 查询条件映射；Redis 通常使用 resource 指定 key，默认 None。
+    :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
+    :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
     """
 
     return _invoke(source, "read_many", resource, selector, db_type=db_type, **options)
@@ -449,10 +449,10 @@ def read(
     参数与  :func:`read_one`  一致，具体单条/批量语义由适配器根据输入和选项确定。
 
     :param source: 现有 Database 实例、连接配置映射或受支持的原生 DB-API 连接；函数仅关闭自己创建的连接。
-    :param resource: Redis 的 key 或 MongoDB 的集合名；批量接口也接受后端支持的 key 序列或映射。
+    :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
     :param db_type: 显式数据库类型，原生连接无法自动识别类型时必须提供。 默认 ``None``。
-    :param options: 传给当前后端的操作选项；Redis 与 MongoDB 支持的选项不同，见数据库使用指南。
-    :param selector: MongoDB 查询条件映射；Redis 通常使用 resource 指定 key，默认 None。
+    :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
+    :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
     """
 
     return _invoke(source, "read", resource, selector, db_type=db_type, **options)

@@ -22,6 +22,7 @@ _BUILTIN_ADAPTERS: Dict[str, AdapterEntry] = {
     "maxcompute": "hscredit.database.adapters.maxcompute:MaxComputeAdapter",
     "redis": "hscredit.database.adapters.redis:RedisAdapter",
     "mongodb": "hscredit.database.adapters.mongodb:MongoDBAdapter",
+    "elasticsearch": "hscredit.database.adapters.elasticsearch:ElasticsearchAdapter",
 }
 
 _ADAPTERS: Dict[str, AdapterEntry] = dict(_BUILTIN_ADAPTERS)
@@ -31,6 +32,7 @@ _ALIASES: Dict[str, str] = {
     "max_computer": "maxcompute",
     "maxcomputer": "maxcompute",
     "mongo": "mongodb",
+    "es": "elasticsearch",
 }
 _REGISTERED_ALIASES: Dict[str, Tuple[str, ...]] = {}
 

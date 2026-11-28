@@ -166,7 +166,7 @@ class Database:
 
     @property
     def native_client(self) -> Any:
-        """返回 Redis 或 MongoDB 适配器持有的原生客户端。"""
+        """返回 Redis、MongoDB 或 Elasticsearch 适配器持有的原生客户端。"""
 
         self._ensure_open()
         client = getattr(self.adapter, "client", None)
@@ -182,21 +182,21 @@ class Database:
         return method(*args, **kwargs)
 
     def read_one(self, resource: Any, selector: Any = None, **options: Any) -> Any:
-        """读取单个 Redis key 或 MongoDB 文档。
+        """读取单个 Redis key、MongoDB 或 Elasticsearch 文档。
 
-        :param resource: Redis 的 key 或 MongoDB 的集合名；批量接口也接受后端支持的 key 序列或映射。
-        :param selector: MongoDB 查询条件映射；Redis 通常使用 resource 指定 key，默认 None。
-        :param options: 传给当前后端的操作选项；Redis 与 MongoDB 支持的选项不同，见数据库使用指南。
+        :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
+        :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
+        :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
         """
 
         return self._call_nosql("read_one", resource, selector, **options)
 
     def read_many(self, resource: Any, selector: Any = None, **options: Any) -> Any:
-        """批量读取 Redis keys 或 MongoDB 文档。
+        """批量读取 Redis keys、MongoDB 或 Elasticsearch 文档。
 
-        :param resource: Redis 的 key 或 MongoDB 的集合名；批量接口也接受后端支持的 key 序列或映射。
-        :param selector: MongoDB 查询条件映射；Redis 通常使用 resource 指定 key，默认 None。
-        :param options: 传给当前后端的操作选项；Redis 与 MongoDB 支持的选项不同，见数据库使用指南。
+        :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
+        :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
+        :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
         """
 
         return self._call_nosql("read_many", resource, selector, **options)
@@ -204,9 +204,9 @@ class Database:
     def read(self, resource: Any, selector: Any = None, **options: Any) -> Any:
         """根据输入形态自适应执行单条或批量读取。
 
-        :param resource: Redis 的 key 或 MongoDB 的集合名；批量接口也接受后端支持的 key 序列或映射。
-        :param selector: MongoDB 查询条件映射；Redis 通常使用 resource 指定 key，默认 None。
-        :param options: 传给当前后端的操作选项；Redis 与 MongoDB 支持的选项不同，见数据库使用指南。
+        :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
+        :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
+        :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
         """
 
         return self._call_nosql("read", resource, selector, **options)

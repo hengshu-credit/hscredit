@@ -1,6 +1,6 @@
 # 数据库
 
-`hscredit.database` 为风控建模和数据分析流程提供统一的数据存储入口，覆盖 SQL 数据库以及 Redis、MongoDB 的连接池。SQL 后端支持参数化查询、可中断流式读取、DataFrame 建表、分批写入和全库字段清单导出；NoSQL 后端提供同名的单条、批量和自适应 CRUD 方法。数据库驱动均为可选依赖；普通 `import hscredit` 不会加载任何数据库驱动。
+`hscredit.database` 为风控建模和数据分析提供统一的数据存储入口。SQL 后端支持参数化查询、流式读取、DataFrame 建表、分批写入和字段清单导出。Redis 和 MongoDB 支持单条及批量读写，Elasticsearch 支持按 Query DSL 检索文档。各后端按需加载驱动。
 
 完整类与方法签名见 {doc}`api/database`。
 
@@ -19,6 +19,7 @@
 | MaxCompute | `pip install hscredit[db-maxcompute]` | PyODPS DB-API + 原生表读写 |
 | Redis | `pip install hscredit[db-redis]` | redis-py 原生 ConnectionPool / BlockingConnectionPool |
 | MongoDB | `pip install hscredit[db-mongodb]` | PyMongo MongoClient 内建连接池 |
+| Elasticsearch | `pip install "hscredit[db-elasticsearch]"` | Elasticsearch 8.17 至 8.x，官方 Python 客户端原生连接池 |
 | 全部数据库 | `pip install hscredit[database-all]` | 安装以上全部数据库驱动 |
 
 缺少驱动时只会在创建对应 `Database` 时抛出中文 `DependencyError`，不会阻止其他 hscredit 模块导入。
@@ -220,6 +221,46 @@ mongo_db.delete("model_score", {"user_id": 1001})
 - MongoDB `delete()` 默认只删除首个匹配文档；批量删除必须显式传入 `many=True`。空 selector 的批量删除还必须设置 `allow_all=True`。
 
 所有写入、更新和删除返回 `NoSQLWriteResult`，统一暴露 `acknowledged`、`affected_count`、`matched_count`、`modified_count` 和 `identifiers`。需要发布订阅、pipeline、聚合等高级能力时，可使用 `db.native_client`；Redis 和 MongoDB 不接受 SQL `query()`。
+
+## 从 Elasticsearch 读取天枢日志
+
+使用 `Database("es", hosts=...)` 或 `Database("elasticsearch", ...)`。第一个读取参数接受索引、别名或月索引通配符，第二个参数是 Elasticsearch Query DSL 的 `query` 子句。连接参数沿用官方客户端，可传 `api_key` 或 `basic_auth=(用户名, 密码)`，私有 CA 使用 `ca_certs`。
+
+以下示例通过同一个项目和根执行追踪号查订单执行记录及其三方调用。将 `project_id` 和 `trace_id` 替换为实际值，索引前缀与天枢部署的 `RULE_SEARCH_INDEX_PREFIX` 一致。
+
+```python
+import os
+import pandas as pd
+from hscredit.database import Database
+
+prefix = os.getenv("RULE_SEARCH_INDEX_PREFIX", "tianshu")
+project_id = 42
+trace_id = "order-demo-001"
+project = {"term": {"project_id": project_id}}
+
+with Database("es", hosts=os.environ["RULE_SEARCH_URL"], api_key=os.environ["RULE_SEARCH_API_KEY"]) as db:
+    logs = db.read_many(
+        f"{prefix}-execution-log-v1-*",
+        {"bool": {"filter": [project, {"term": {"trace_id": trace_id}}]}},
+        projection=["id", "trace_id", "rule_code", "attempt_no", "success", "cost_ms", "created_at"],
+        sort=[{"created_at": "asc"}, {"id": "asc"}],
+    )
+    calls = db.read_many(
+        f"{prefix}-runtime-call-v1-*",
+        {"bool": {"filter": [project, {"term": {"root_trace_id": trace_id}}, {"term": {"module_type": "DATASOURCE"}}]}},
+        projection=["root_trace_id", "call_id", "action_type", "target_code", "success", "cost_ms"],
+        sort=[{"created_at": "asc"}, {"id": "asc"}],
+    )
+
+orders = pd.DataFrame.from_records(logs)
+third_party_calls = pd.DataFrame.from_records(calls)
+```
+
+天枢的 `execution-log` 按物理执行行存储，`runtime-call` 可包含同一次三方调用的多个尝试和步骤。供应商原始请求、响应和执行详情封装在加密的 `body` 中，明文按天枢日志详情的授权流程读取。ES 异步接收日志，刚执行的订单可能仍在投递中。
+
+`read_one` 返回首条命中的 `_source` 字典，无匹配时返回 `None`。`read_many` 返回字典列表，无匹配时返回 `[]`。`read` 默认与 `read_many` 一致，`many=False` 或单独指定 `limit=1` 时返回单条。`projection` 用于选取 `_source` 字段，嵌套对象和数组保留原结构。
+
+`limit` 控制总条数，默认 0 表示取全部匹配结果。`page_size` 控制单次请求的条数，默认为 1,000。跨页时使用同一时间点快照（PIT）和 `search_after`。结果列表驻留在内存中，大范围分析可用 `range` 按 `created_at` 划分时间窗，并用 `projection` 选取所需字段。
 
 ## 参数化查询与 SQL 执行
 
@@ -594,4 +635,4 @@ except DatabaseError as exc:
 `exc.cleanup_error` 查看。ClickHouse `insert_df`、StarRocks Stream Load、MaxCompute Tunnel 等
 不生成 SQL 的原生写入会显示数据库原始错误和目标操作，但 `exc.sql` 为 `None`。
 
-仓库为九类后端提供环境变量门控的真实集成测试。Redis 使用 `HSCREDIT_TEST_REDIS_URL`，MongoDB 使用 `HSCREDIT_TEST_MONGODB_URI` 和可选的 `HSCREDIT_TEST_MONGODB_DATABASE`。未配置服务时测试会明确 skip，不代表远程数据库已经验证。对应入口位于 `tests/test_database/integration/`。
+真实集成测试位于 `tests/test_database/integration/`。Redis 使用 `HSCREDIT_TEST_REDIS_URL`，MongoDB 使用 `HSCREDIT_TEST_MONGODB_URI` 和可选的 `HSCREDIT_TEST_MONGODB_DATABASE`。Elasticsearch 使用 `HSCREDIT_TEST_ELASTICSEARCH_URL` 和可选的 `HSCREDIT_TEST_ELASTICSEARCH_API_KEY`，在测试集群创建并清理独立的 `hscredit-it-*` 索引。未配置服务时对应测试会跳过。
