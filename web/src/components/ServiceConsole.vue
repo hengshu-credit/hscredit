@@ -101,14 +101,15 @@ async function copyToken(){
       </div>
     </header>
     <el-tabs v-model="tab"><el-tab-pane label="预测调试" name="test"/><el-tab-pane label="接口文档" name="docs"/></el-tabs>
-    <div :key="tab" class="console-body">
+    <div :key="tab" class="console-body" :class="{'test-body':tab==='test'}">
     <div class="endpoint"><strong>POST</strong><code>{{endpoint}}</code>
+      <el-button v-if="tab==='test'" type="primary" :disabled="!state.schema||!!schemaError||!service.enabled||!state.token.trim()||!state.text?.trim()" :loading="state.running" @click="test">发送测试请求</el-button>
       <el-button v-if="tab==='docs' && state.schema" size="small" @click="exportSchema">下载 OpenAPI 文档</el-button>
     </div>
     <el-alert v-if="schemaError" type="error" :closable="false"><template #title>{{schemaError}} <el-button link @click="load">重试</el-button></template></el-alert>
     <p v-else-if="!state.schema" role="status" class="muted">正在读取服务文档…</p>
     <template v-else>
-      <div v-if="tab==='test'">
+      <template v-if="tab==='test'">
         <div class="test-controls"><label>预测方法<el-select :model-value="state.method" aria-label="预测方法" @update:model-value="selectMethod">
           <el-option v-for="m in methods" :key="m" :value="m" :label="m==='all'?labels[m]:labels[m]+' · '+m"/>
         </el-select></label>
@@ -119,15 +120,13 @@ async function copyToken(){
         </div></div></div>
         <p v-if="state.issued" class="muted" role="status">新令牌已填入，可直接发送测试请求。</p>
         <div class="test-panes"><section><div class="pane-title"><h3>请求体</h3><el-button link @click="state.text=JSON.stringify(requestBody.example,null,2)">使用示例</el-button></div>
-          <CodeEditor v-model="state.text" :schema="requestBody.schema" label="预测请求体" :rows="9"/>
-        </section><section><div class="pane-title"><h3>响应</h3><el-tag v-if="state.result" :type="state.result.ok?'success':'danger'">HTTP {{state.result.status}}</el-tag></div>
+          <CodeEditor v-model="state.text" :schema="requestBody.schema" label="预测请求体" fill resize="none"/>
+        </section><section><div class="pane-title"><h3>响应</h3><small v-if="state.result?.id" class="call-id muted">调用编号 {{state.result.id}}</small><el-tag v-if="state.result" :type="state.result.ok?'success':'danger'">HTTP {{state.result.status}}</el-tag></div>
           <pre v-if="state.result" class="result-body">{{state.result.text}}</pre>
           <el-alert v-else-if="state.error" type="error" :title="state.error" :closable="false"/>
           <div v-else class="response-empty" role="status">{{state.running?'正在请求…':'等待发送请求'}}</div>
-          <small v-if="state.result?.id" class="muted">调用编号 {{state.result.id}}</small>
         </section></div>
-        <el-button type="primary" :disabled="!service.enabled||!state.token.trim()||!state.text?.trim()" :loading="state.running" @click="test">发送测试请求</el-button>
-      </div>
+      </template>
       <ServiceApiDocs v-else :service="service" :schema="state.schema" :endpoint="endpoint" :method="state.method" :methods="methods" :labels="labels" @method="selectMethod"/>
     </template>
     </div>
@@ -143,12 +142,18 @@ async function copyToken(){
 .service-console h2,.service-console h3{margin:0}.service-console h2{font-size:16px;overflow-wrap:anywhere}.service-console h2 .el-tag{vertical-align:middle}.service-console .panel-heading p{margin:4px 0 0;font-size:12px;overflow-wrap:anywhere}
 .service-console>.el-tabs{flex:none;padding:0 20px}.service-console :deep(.el-tabs__header){margin-bottom:0}.service-console :deep(.el-tabs__item){height:36px;font-size:13px}
 .console-body{flex:1;min-height:0;min-width:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding:16px 16px 20px 20px;font-size:13px}
+.test-body{display:flex;flex-direction:column}
+.test-body>.endpoint{flex-wrap:nowrap}.test-body>.endpoint code{flex:1}.test-body>.endpoint .el-button{flex:none}
 .endpoint{gap:8px 12px;padding:9px 12px;background:var(--soft);border:1px solid var(--line-soft);margin-bottom:20px}
 .endpoint strong{color:var(--accent-text);font-size:12px}.endpoint code,.result-body{font-family:var(--service-mono);font-variation-settings:normal;font-size:12px;line-height:1.6}
 .endpoint code{min-width:0;overflow-wrap:anywhere}.endpoint .el-button{margin-left:auto}
 .token-field{display:grid;gap:5px;min-width:0}.token-controls{display:flex;align-items:center;gap:4px}.token-controls .el-input{flex:1;min-width:0}.token-controls .el-button{margin:0}
-.test-controls,.test-panes{display:grid;gap:12px}.test-controls{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}.test-controls label{display:grid;gap:5px;font-size:13px}.test-panes{grid-template-columns:repeat(2,minmax(0,1fr));margin:16px 0}
-.pane-title{justify-content:space-between;min-height:32px;margin-bottom:5px}.pane-title h3{font-size:14px}.result-body,.response-empty{border:1px solid var(--border);background:var(--soft);margin:0;min-height:118px;padding:12px}.result-body{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.response-empty{color:var(--muted);font-size:13px}
-@container(max-width:620px){.test-controls,.test-panes{grid-template-columns:1fr}.service-console>.panel-heading,.service-console>.el-tabs{padding-inline:12px}.console-body{padding:12px}.endpoint .el-button{margin-left:0}}
-@media(max-width:900px){.console-body{overflow:visible;scrollbar-gutter:auto}}
+.test-controls,.test-panes{display:grid;gap:12px}.test-controls{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}.test-controls label{display:grid;gap:5px;font-size:13px}
+.test-panes{flex:1;min-height:240px;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(240px,1fr);margin-top:16px}
+.test-panes>section{display:flex;flex-direction:column;min-height:0;min-width:0}
+.pane-title{flex:none;justify-content:space-between;min-height:32px;margin-bottom:5px}.pane-title h3{font-size:14px}.call-id{margin-left:auto;overflow-wrap:anywhere}
+.test-panes .code-editor,.result-body,.response-empty{flex:1;min-height:0}
+.result-body,.response-empty{border:1px solid var(--border);background:var(--soft);margin:0;padding:12px}.result-body{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.response-empty{color:var(--muted);font-size:13px}
+@container(max-width:620px){.test-controls,.test-panes{grid-template-columns:1fr}.test-panes{min-height:492px}.service-console>.panel-heading,.service-console>.el-tabs{padding-inline:12px}.console-body{padding:12px}.endpoint .el-button{margin-left:0}}
+@media(max-width:900px){.console-body{overflow:visible;scrollbar-gutter:auto}.test-panes{grid-auto-rows:clamp(240px,45dvh,480px)}}
 </style>
