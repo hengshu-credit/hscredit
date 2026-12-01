@@ -10,7 +10,6 @@ from itsdangerous import TimestampSigner
 from hscredit.web import create_app
 from hscredit.web.storage import write_json
 
-
 DEFAULT = {"username": "hscredit", "password": "hscreditlab"}
 PAYLOAD = {"records": [{"评分": 450}]}
 

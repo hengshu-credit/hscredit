@@ -11,9 +11,7 @@ from .job_reports import _report_sheet, write_result_workbook
 from .storage import records
 
 
-def mine_tree_rules(
-    data, *, mode="binary", max_depth=3, min_samples_leaf=20, min_lift=1.0, top_n=5, tree_edits=(), seed=42
-):
+def mine_tree_rules(data, *, mode="binary", max_depth=3, min_samples_leaf=20, min_lift=1.0, top_n=5, tree_edits=(), seed=42):
     """按顺序应用手工分裂与剪枝。
 
     **参数**
@@ -166,9 +164,7 @@ def feature_batch_report(
     from hscredit.report import auto_feature_analysis
 
     summary = []
-    with TemporaryDirectory(dir=directory) as figures, ExcelWriter().set_filename(
-        str(Path(directory) / f"report_{name}.xlsx")
-    ) as writer:
+    with TemporaryDirectory(dir=directory) as figures, ExcelWriter().set_filename(str(Path(directory) / f"report_{name}.xlsx")) as writer:
         for source, frame in zip(_input_names(frames, input_names), frames):
             labels = _labels(frame)
             fields = list(features or [c for c in flow_fields.candidate_fields(frame) if c != group_col])
@@ -253,11 +249,7 @@ def comparison_report(*inputs, directory, name, input_names=()):
             rules = artifact.items if isinstance(artifact, Rules) else artifact.rules
             if not isinstance(artifact, Rules):
                 X = artifact.prediction_frame(frame)
-                probability = np.asarray(
-                    positive_probability(
-                        artifact.model.predict_proba(X), getattr(artifact.model, "classes_", None), positive_class=1
-                    )
-                )
+                probability = np.asarray(positive_probability(artifact.model.predict_proba(X), getattr(artifact.model, "classes_", None), positive_class=1))
             masks = [(rule, np.asarray(rule.predict(frame), dtype=bool)) for rule in rules]
             for label in labels:
                 valid = frame[label].notna().to_numpy()
@@ -324,7 +316,7 @@ def comparison_report(*inputs, directory, name, input_names=()):
                 targets = {label: (lambda df, col=label: df[col]) for label in labels}
                 reports = obj.tree.report(named_frames, target=targets, long_format=True, apply_rule_filter=False)
                 for sample, table in reports.items():
-                    tree_rows.extend({**row, "评估对象":title, "评估样本":sample} for row in records(table))
+                    tree_rows.extend({**row, "评估对象": title, "评估样本": sample} for row in records(table))
     if tree_rows:
         tables["树节点评估"] = tree_rows
     if not tables:
@@ -367,9 +359,7 @@ def exploration_report(frame, reference=None, *, directory, name, features=(), g
         raise ValueError("请选择一至三个可用于探索的字段")
     labels = frame.attrs.get(flow_fields.META, {}).get("labels", [])
     summary = explore_summary(frame[[*fields, *labels]], targets=labels, val_df=reference)
-    interaction = interactions(
-        frame, fields, group_col or None, bins, freq, {c: column_kind(c, frame[c]) for c in fields}
-    )
+    interaction = interactions(frame, fields, group_col or None, bins, freq, {c: column_kind(c, frame[c]) for c in fields})
     result = {"exploration": summary, "interaction": interaction, "tables": {"字段概况": summary["summary"]}}
     write_result_workbook(Path(directory), result, f"report_{name}.xlsx")
     return {title: rows[:2000] for title, rows in result_tables(result)}

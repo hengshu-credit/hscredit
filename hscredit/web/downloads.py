@@ -73,9 +73,7 @@ def saved_download(request):
             required.append(name)
         else:
             saved_headers[name] = value
-    config.update(
-        headers=saved_headers, required_headers=required, require_body=bool(request.body and not request.save_request)
-    )
+    config.update(headers=saved_headers, required_headers=required, require_body=bool(request.body and not request.save_request))
     if not request.save_request:
         config["body"] = ""
     return config
@@ -111,9 +109,7 @@ def fetch_content(request, max_bytes):
         headers["Content-Type"] = "application/json"
     try:
         with httpx.Client(timeout=30) as client:
-            outgoing = client.build_request(
-                request.method, request.url, headers=headers, content=request.body.encode("utf-8") or None
-            )
+            outgoing = client.build_request(request.method, request.url, headers=headers, content=request.body.encode("utf-8") or None)
             for _ in range(6):
                 url = outgoing.url
                 if url.scheme not in {"http", "https"} or not url.host or url.userinfo:
@@ -165,17 +161,7 @@ def processing_output(request):
         raise ValueError("请填写下载后的前处理脚本")
     relative = PureWindowsPath(request.output_file)
     reserved = {"input.bin", "process.py", "process.sh", "stderr.log"}
-    if (
-        relative.drive
-        or relative.root
-        or not relative.parts
-        or ".." in relative.parts
-        or request.output_file.endswith(("/", "\\"))
-        or any(
-            re.search(r'[<>:"|?*\x00-\x1f]', p) or p.endswith((".", " ")) or PureWindowsPath(p).is_reserved()
-            for p in relative.parts
-        )
-    ):
+    if relative.drive or relative.root or not relative.parts or ".." in relative.parts or request.output_file.endswith(("/", "\\")) or any(re.search(r'[<>:"|?*\x00-\x1f]', p) or p.endswith((".", " ")) or PureWindowsPath(p).is_reserved() for p in relative.parts):
         raise ValueError("输出文件须为临时目录中的相对路径")
     if relative.parts[0].casefold() in reserved:
         raise ValueError("输出文件路径与前处理工作文件冲突")

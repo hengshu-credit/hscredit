@@ -36,20 +36,17 @@ class PlatformCode(Enum):
 
     def envelope(self, trace_id, data=None, detail=None):
         success = self is PlatformCode.SUCCESS
-        return {"success": success, "code": self.code, "message": self.message, "detail": detail,
-                "traceId": trace_id, "data": data if success else {"errorCode": self.code, "errorMessage": self.message}}
+        return {"success": success, "code": self.code, "message": self.message, "detail": detail, "traceId": trace_id, "data": data if success else {"errorCode": self.code, "errorMessage": self.message}}
 
 
 def response_code_table(statuses=PlatformCode):
     """按业务码返回标准 message、HTTP 状态与适用情形。"""
-    return [{"code": s.code, "message": s.message, "http_status": s.http_status, "description": s.description}
-            for s in sorted(statuses, key=lambda item: item.code)]
+    return [{"code": s.code, "message": s.message, "http_status": s.http_status, "description": s.description} for s in sorted(statuses, key=lambda item: item.code)]
 
 
 def platform_response(request, status, data=None, detail=None, headers=None):
     trace_id = getattr(request.state, "prediction_call_id", None) or uuid4().hex
-    return JSONResponse(jsonable_encoder(status.envelope(trace_id, data, detail)), status_code=status.http_status,
-                        headers={**(headers or {}), "X-Trace-Id": trace_id})
+    return JSONResponse(jsonable_encoder(status.envelope(trace_id, data, detail)), status_code=status.http_status, headers={**(headers or {}), "X-Trace-Id": trace_id})
 
 
 class PredictionError(Exception):
@@ -82,8 +79,7 @@ async def invalid_request(request, exc):
 
 async def framework_error(request, exc):
     # 路由和请求体解析可能在进入预测函数前失败。
-    status = {400: PlatformCode.MALFORMED_REQUEST, 404: PlatformCode.RESOURCE_NOT_FOUND,
-              405: PlatformCode.METHOD_NOT_ALLOWED, 415: PlatformCode.MEDIA_TYPE_UNSUPPORTED}.get(exc.status_code, PlatformCode.SYSTEM_ERROR)
+    status = {400: PlatformCode.MALFORMED_REQUEST, 404: PlatformCode.RESOURCE_NOT_FOUND, 405: PlatformCode.METHOD_NOT_ALLOWED, 415: PlatformCode.MEDIA_TYPE_UNSUPPORTED}.get(exc.status_code, PlatformCode.SYSTEM_ERROR)
     return platform_response(request, status, headers=exc.headers)
 
 
@@ -91,5 +87,4 @@ async def internal_error(request, exc):
     return platform_response(request, PlatformCode.SYSTEM_ERROR)
 
 
-PREDICTION_ERROR_HANDLERS = {PredictionError: prediction_error, RequestValidationError: invalid_request,
-                             HTTPException: framework_error, Exception: internal_error}
+PREDICTION_ERROR_HANDLERS = {PredictionError: prediction_error, RequestValidationError: invalid_request, HTTPException: framework_error, Exception: internal_error}

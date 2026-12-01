@@ -31,38 +31,36 @@ def test_flow_regression_and_calibration_replay(tmp_path, monkeypatch):
     from hscredit.web.flow import FlowGraph, plan_graph, run_flow
     from hscredit.web.storage import Workspace
     from hscredit.web.serving import model_methods
+
     pytest.importorskip("rtdl_revisiting_models")
     data = hscredit_dataset(columns=["age_year", "loan_amt", "MOB6"]).dropna()
     data = data.loc[data.MOB6.ge(0)].sample(600, random_state=42).reset_index(drop=True)
     data["逾期"] = data.MOB6.gt(30).astype(int)
-    ws = Workspace(tmp_path/"workspace")
+    ws = Workspace(tmp_path / "workspace")
     dataset = ws.add_dataset(data, "画布回归与校准验收")
     features = ["年龄平方"]
+
     def node(key, op, **params):
         return {"id": key, "op": op, "params": params, "x": 0, "y": 0}
+
     def wire(source, target, port="out", slot="in"):
         return {"source": source, "target": target, "source_port": port, "target_port": slot}
-    parts = [{"id": key, "name": name, "ratio": ratio} for key,name,ratio in
-             [("train","训练",.6), ("test","评估",.2), ("cal","校准",.2)]]
-    nodes = [node("s","pandas_frame",dataset_id=dataset["id"]), node("f","derive_feature",field_name=features[0],expression="age_year * age_year"),
-             node("p","split_dataset",parts=parts,stratify="逾期"), node("b","pair_samples",features=features,target="逾期"),
-             node("m","train_model"), node("c","calibrate_model"), node("cr","evaluate_report"),
-             node("r","train_regression",features=features,target="loan_amt",params={"max_epochs":1,"device":"cpu"}),
-             node("rr","regression_report")]
-    edges = [wire("s","f"),wire("f","p"),wire("b","m"),wire("m","c",slot="artifact"),wire("p","c","cal","calibration"),
-             wire("c","cr"),wire("r","rr"),*[wire("p",target,slot,slot) for target in ["b","r"] for slot in ["train","test"]]]
+
+    parts = [{"id": key, "name": name, "ratio": ratio} for key, name, ratio in [("train", "训练", 0.6), ("test", "评估", 0.2), ("cal", "校准", 0.2)]]
+    nodes = [node("s", "pandas_frame", dataset_id=dataset["id"]), node("f", "derive_feature", field_name=features[0], expression="age_year * age_year"), node("p", "split_dataset", parts=parts, stratify="逾期"), node("b", "pair_samples", features=features, target="逾期"), node("m", "train_model"), node("c", "calibrate_model"), node("cr", "evaluate_report"), node("r", "train_regression", features=features, target="loan_amt", params={"max_epochs": 1, "device": "cpu"}), node("rr", "regression_report")]
+    edges = [wire("s", "f"), wire("f", "p"), wire("b", "m"), wire("m", "c", slot="artifact"), wire("p", "c", "cal", "calibration"), wire("c", "cr"), wire("r", "rr"), *[wire("p", target, slot, slot) for target in ["b", "r"] for slot in ["train", "test"]]]
     config = {"dataset_id": dataset["id"], "dataset_revision": 1, "flow_graph": {"nodes": nodes, "edges": edges}}
     reused = FlowGraph(**config["flow_graph"])
     next(e for e in reused.edges if e.target_port == "calibration").source_port = "test"
     with pytest.raises(ValueError, match="独立"):
         plan_graph(reused, set(data))
-    output = tmp_path/"run"
+    output = tmp_path / "run"
     output.mkdir()
     result = run_flow(ws, config, output, lambda *_: None)
-    assert all((output/name).is_file() for name in result["artifacts"])
+    assert all((output / name).is_file() for name in result["artifacts"])
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
-    replay = runpy.run_path(str(output/"flow.py"))["output"]
-    models = [joblib.load(output/file) for file in result["model_features"]]
+    replay = runpy.run_path(str(output / "flow.py"))["output"]
+    models = [joblib.load(output / file) for file in result["model_features"]]
     regression = next(m for m in models if getattr(m, "objective_", None) == "regression")
     assert model_methods(regression) == ["predict"]
     calibrated = next(m for m in models if type(m).__name__ == "CalibratedModel")
@@ -75,55 +73,64 @@ def test_flow_regression_and_calibration_replay(tmp_path, monkeypatch):
             np.testing.assert_allclose(predictions["预测值"], regression.predict(X))
         else:
             np.testing.assert_allclose(predictions["正类概率"], calibrated.predict_proba(X)[:, 1])
-        pd.testing.assert_frame_equal(predictions, pd.read_csv(replay/filename.name), check_exact=False, rtol=1e-5)
+        pd.testing.assert_frame_equal(predictions, pd.read_csv(replay / filename.name), check_exact=False, rtol=1e-5)
 
 
 def test_flow_pretraining_and_classical_regression_replay(tmp_path, monkeypatch):
     from hscredit.web.flow import FlowGraph, plan_graph, run_flow
     from hscredit.web.storage import Workspace
+
     pytest.importorskip("rtdl_revisiting_models")
-    data = hscredit_dataset(columns=["age_year","BASE_X187","loan_amt","MOB6"]).dropna().sample(600,random_state=42)
+    data = hscredit_dataset(columns=["age_year", "BASE_X187", "loan_amt", "MOB6"]).dropna().sample(600, random_state=42)
     data = data.reset_index(drop=True)
     data["逾期"] = data.MOB6.gt(30).astype(int)
-    features = ["age_year","BASE_X187"]
-    ws = Workspace(tmp_path/"workspace")
-    labeled = ws.add_dataset(data.iloc[:450],"已标注")
-    unlabeled = ws.add_dataset(data.iloc[450:][features],"无标签")
+    features = ["age_year", "BASE_X187"]
+    ws = Workspace(tmp_path / "workspace")
+    labeled = ws.add_dataset(data.iloc[:450], "已标注")
+    unlabeled = ws.add_dataset(data.iloc[450:][features], "无标签")
+
     def node(id, op, **params):
         return dict(id=id, op=op, x=0, y=0, params=params)
+
     def wire(source, target, slot="in", port="out"):
         return dict(source=source, target=target, target_port=slot, source_port=port)
-    net = {"pretrain_epochs":1, "params":{"max_epochs":1, "device":"cpu", "d_block":16, "n_blocks":1}}
-    nodes = [node("s","pandas_frame",dataset_id=labeled["id"]),node("u","pandas_frame",dataset_id=unlabeled["id"]),
-             node("p","split_dataset",stratify="逾期"),node("b","pair_samples",target="逾期",features=features),
-             node("c","ResNetSemiClassifier",**net),node("r","ResNetSemiRegressor",target="loan_amt",features=features,**net),
-             node("l","LinearRegression",target="loan_amt",features=features),
-             node("cr","evaluate_report"),node("rr","regression_report"),node("lr","regression_report")]
-    edges = [wire("s","p"),wire("u","c","unlabeled"),wire("b","c","samples"),wire("u","r","unlabeled"),
-             wire("c","cr"),wire("r","rr"),wire("l","lr"),
-             *[wire("p",dest,slot,slot) for dest in ["b","r","l"] for slot in ["train","test"]]]
-    graph = FlowGraph(nodes=nodes,edges=edges)
-    config = dict(dataset_id=labeled["id"],dataset_revision=1,flow_graph=graph.dict())
+
+    net = {"pretrain_epochs": 1, "params": {"max_epochs": 1, "device": "cpu", "d_block": 16, "n_blocks": 1}}
+    nodes = [
+        node("s", "pandas_frame", dataset_id=labeled["id"]),
+        node("u", "pandas_frame", dataset_id=unlabeled["id"]),
+        node("p", "split_dataset", stratify="逾期"),
+        node("b", "pair_samples", target="逾期", features=features),
+        node("c", "ResNetSemiClassifier", **net),
+        node("r", "ResNetSemiRegressor", target="loan_amt", features=features, **net),
+        node("l", "LinearRegression", target="loan_amt", features=features),
+        node("cr", "evaluate_report"),
+        node("rr", "regression_report"),
+        node("lr", "regression_report"),
+    ]
+    edges = [wire("s", "p"), wire("u", "c", "unlabeled"), wire("b", "c", "samples"), wire("u", "r", "unlabeled"), wire("c", "cr"), wire("r", "rr"), wire("l", "lr"), *[wire("p", dest, slot, slot) for dest in ["b", "r", "l"] for slot in ["train", "test"]]]
+    graph = FlowGraph(nodes=nodes, edges=edges)
+    config = dict(dataset_id=labeled["id"], dataset_revision=1, flow_graph=graph.dict())
     leak = graph.copy(deep=True)
-    bad = next(e for e in leak.edges if e.target=="c" and e.target_port=="unlabeled")
+    bad = next(e for e in leak.edges if e.target == "c" and e.target_port == "unlabeled")
     bad.source, bad.source_port = "p", "test"
     with pytest.raises(ValueError, match="独立"):
-        plan_graph(leak,set(data),workspace=ws)
-    out = tmp_path/"run"
+        plan_graph(leak, set(data), workspace=ws)
+    out = tmp_path / "run"
     out.mkdir()
-    result = run_flow(ws,config,out,lambda *_:None)
-    monkeypatch.setattr("tempfile.tempdir",str(tmp_path))
-    replay = runpy.run_path(str(out/"flow.py"))["output"]
-    models = [joblib.load(out/name) for name in result["model_features"]]
-    networks = [m.steps[-1][1] if hasattr(m,"steps") else m for m in models]
-    assert sum(hasattr(m,"_pretrained_state_") for m in networks)==2
+    result = run_flow(ws, config, out, lambda *_: None)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    replay = runpy.run_path(str(out / "flow.py"))["output"]
+    models = [joblib.load(out / name) for name in result["model_features"]]
+    networks = [m.steps[-1][1] if hasattr(m, "steps") else m for m in models]
+    assert sum(hasattr(m, "_pretrained_state_") for m in networks) == 2
     predictions = list(out.glob("predictions_*.csv"))
-    assert len(predictions)==3
+    assert len(predictions) == 3
     for path in predictions:
         frame = pd.read_csv(path)
         assert set(frame["原始行号"]) <= set(data.iloc[:450].index)
         assert np.isfinite(frame["正类概率"] if "正类概率" in frame else frame["预测值"]).all()
-        pd.testing.assert_frame_equal(frame,pd.read_csv(replay/path.name),check_exact=False,rtol=1e-5)
+        pd.testing.assert_frame_equal(frame, pd.read_csv(replay / path.name), check_exact=False, rtol=1e-5)
 
 
 @pytest.fixture(scope="module")

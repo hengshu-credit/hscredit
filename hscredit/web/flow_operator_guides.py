@@ -2,10 +2,10 @@
 
 # 独立节点分别说明适用场景、接线时需要做的选择，以及对应的 Python 调用。
 _BASIC = {
-    "exploration_report": ("汇总字段概况、分布与交叉统计。","连接数据，可先定义标签，再选一至三个探索字段。","result = flow.exploration_report(labeled_data, directory=output, name='explore', features=['age_year'])"),
-    "feature_batch_report": ("每份数据和每个客群分别分析，在同一工作簿中分别成页。","同一分析样本锚点可接多张带分类标签的数据表。设置客群字段可逐组独立分箱。","result = flow.feature_batch_report(train, test, directory=output, name='features', features=['age_year'])"),
-    "comparison_report": ("对已拟合制品和树规则在多份样本上逐标签评估。","评估对象和评估样本分别使用一个可多接的锚点。各表沿用自己的标签定义，有效样本数逐标签计算。","result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')"),
-    "mine_tree_rules": ("手工调整二叉树或多叉树，在训练样本筛选有效叶规则。","全部叶规则可接跨样本评估；有效规则按训练命中数和 LIFT 筛选，接规则集策略即可发布。","rules = flow.mine_tree_rules(samples, mode='binary', min_lift=1.0)"),
+    "exploration_report": ("汇总字段概况、分布与交叉统计。", "连接数据，可先定义标签，再选一至三个探索字段。", "result = flow.exploration_report(labeled_data, directory=output, name='explore', features=['age_year'])"),
+    "feature_batch_report": ("每份数据和每个客群分别分析，在同一工作簿中分别成页。", "同一分析样本锚点可接多张带分类标签的数据表。设置客群字段可逐组独立分箱。", "result = flow.feature_batch_report(train, test, directory=output, name='features', features=['age_year'])"),
+    "comparison_report": ("对已拟合制品和树规则在多份样本上逐标签评估。", "评估对象和评估样本分别使用一个可多接的锚点。各表沿用自己的标签定义，有效样本数逐标签计算。", "result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')"),
+    "mine_tree_rules": ("手工调整二叉树或多叉树，在训练样本筛选有效叶规则。", "全部叶规则可接跨样本评估；有效规则按训练命中数和 LIFT 筛选，接规则集策略即可发布。", "rules = flow.mine_tree_rules(samples, mode='binary', min_lift=1.0)"),
     "pandas_frame": (
         "将已登记的 DataFrame 或上传表格作为流程起点。",
         "在取数面板选定数据集及版本。多来源流程分别保存各自的快照。",
@@ -307,12 +307,7 @@ def operator_guide(key, entry):
         if key == "custom_source":
             args["frame"] = "data"
         wires = "".join(", " + k + "=" + v for k, v in args.items())
-        example = (
-            'code = """'
-            + entry["defaults"]["code"].rstrip()
-            + '\n"""\n'
-            + f"result = custom.run_operator({key!r}, code{wires})"
-        )
+        example = 'code = """' + entry["defaults"]["code"].rstrip() + '\n"""\n' + f"result = custom.run_operator({key!r}, code{wires})"
     elif key in _BASIC:
         purpose, usage, example = _BASIC[key]
     elif family == "split_dataset":
@@ -323,11 +318,7 @@ def operator_guide(key, entry):
             args.append(extra)
         example = "partitions = flow.split_dataset(" + ", ".join(args) + ")"
         if method == "condition":
-            example = (
-                "condition = {'type': 'leaf', 'field': 'age_year', 'operator': 'lt', 'value': 30}\n"
-                "parts_by_age = [dict(parts[0], condition=condition), parts[1]]\n"
-                + example.replace("parts=parts", "parts=parts_by_age")
-            )
+            example = "condition = {'type': 'leaf', 'field': 'age_year', 'operator': 'lt', 'value': 30}\n" "parts_by_age = [dict(parts[0], condition=condition), parts[1]]\n" + example.replace("parts=parts", "parts=parts_by_age")
         usage += " 分区按 parts 中的 id 取表。两个有标签的分区按顺序构成训练、评估样本。"
     elif key in _SELECT:
         purpose, options = _SELECT[key]
@@ -354,11 +345,7 @@ def operator_guide(key, entry):
         regression = family == "train_regression"
         model = fixed.get("model", "resnet" if regression else "logistic")
         purpose, param, value = _MODEL[model]
-        usage = (
-            "输入带连续目标的回归样本，或分别接入训练表和评估表。输出可接回归评估。"
-            if regression
-            else "输入分类建模样本或特征流水线，沿用主标签。输出可接概率校准、评分转换或分类评估。"
-        )
+        usage = "输入带连续目标的回归样本，或分别接入训练表和评估表。输出可接回归评估。" if regression else "输入分类建模样本或特征流水线，沿用主标签。输出可接概率校准、评分转换或分类评估。"
         usage += " params 配置构造参数，fit_params 配置训练方法参数，tuning 可连接搜索配置。"
         sample = "reg_samples" if regression else "samples"
         extra = ""
@@ -366,9 +353,7 @@ def operator_guide(key, entry):
             usage += " 将另一个字段结构相同的独立无标签分区接到 unlabeled，先预训练再用有标签样本拟合。"
             extra = ",\n                                 unlabeled=unlabeled, pretrain_epochs=3"
         result = "regressor" if regression else "classifier"
-        example = (
-            f"{result} = flow.{family}({sample}, model={model!r}, params={{{param!r}: {value!r}}}{extra})"
-        )
+        example = f"{result} = flow.{family}({sample}, model={model!r}, params={{{param!r}: {value!r}}}{extra})"
     elif family == "calibrate_model":
         method = fixed.get("method", "platt")
         purpose = _CAL[method]

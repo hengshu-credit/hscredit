@@ -37,6 +37,7 @@ class Algorithm:
 
         algorithm = algorithm_catalog()["WOEEncoder"]
     """
+
     label: str
     family: str
     fixed: dict
@@ -47,18 +48,10 @@ class Algorithm:
 
 
 ENCODERS = {name: getattr(encoders, name) for name in encoders.__all__ if name != "BaseEncoder"}
-ENCODER_LABELS = {"WOEEncoder": "WOE 编码", "TargetEncoder": "目标编码", "CountEncoder": "计数编码",
-                  "OneHotEncoder": "独热编码", "OrdinalEncoder": "序数编码", "QuantileEncoder": "分位数编码",
-                  "CatBoostEncoder": "CatBoost 编码", "CardinalityEncoder": "高基数编码"}
-BIN_LABELS = {"uniform": "等距", "quantile": "等频", "tree": "决策树", "chi": "卡方", "best_ks": "最优 KS",
-              "best_iv": "最优 IV", "mdlp": "MDLP", "or_tools": "运筹优化", "cp_sat": "约束规划", "cart": "CART",
-              "kmeans": "KMeans 聚类", "monotonic": "单调", "genetic": "遗传算法", "smooth": "平滑",
-              "kernel_density": "核密度", "best_lift": "最优 LIFT", "target_bad_rate": "目标坏率"}
+ENCODER_LABELS = {"WOEEncoder": "WOE 编码", "TargetEncoder": "目标编码", "CountEncoder": "计数编码", "OneHotEncoder": "独热编码", "OrdinalEncoder": "序数编码", "QuantileEncoder": "分位数编码", "CatBoostEncoder": "CatBoost 编码", "CardinalityEncoder": "高基数编码"}
+BIN_LABELS = {"uniform": "等距", "quantile": "等频", "tree": "决策树", "chi": "卡方", "best_ks": "最优 KS", "best_iv": "最优 IV", "mdlp": "MDLP", "or_tools": "运筹优化", "cp_sat": "约束规划", "cart": "CART", "kmeans": "KMeans 聚类", "monotonic": "单调", "genetic": "遗传算法", "smooth": "平滑", "kernel_density": "核密度", "best_lift": "最优 LIFT", "target_bad_rate": "目标坏率"}
 CALIBRATION_LABELS = {"platt": "Platt 校准", "isotonic": "保序校准", "beta": "Beta 校准", "histogram": "直方图校准"}
-SCORE_CLASSES = {"standard": ("标准评分转换", score_transformer.StandardScoreTransformer),
-                 "linear": ("线性评分转换", score_transformer.LinearScoreTransformer),
-                 "quantile": ("分位数评分转换", score_transformer.QuantileScoreTransformer),
-                 "boxcox": ("Box-Cox 评分转换", score_transformer.BoxCoxScoreTransformer)}
+SCORE_CLASSES = {"standard": ("标准评分转换", score_transformer.StandardScoreTransformer), "linear": ("线性评分转换", score_transformer.LinearScoreTransformer), "quantile": ("分位数评分转换", score_transformer.QuantileScoreTransformer), "boxcox": ("Box-Cox 评分转换", score_transformer.BoxCoxScoreTransformer)}
 
 
 @lru_cache(maxsize=None)
@@ -82,8 +75,8 @@ def pretrain_options(model):
     info = model_catalog()[model]
     if not info["available"]:
         return {}
-    cls = getattr(import_module(info["module"]),info["class_name"])
-    return parameter_specs(cls.pretrain, include={"batch_size","early_stopping_rounds","validation_fraction","finetune_params"})
+    cls = getattr(import_module(info["module"]), info["class_name"])
+    return parameter_specs(cls.pretrain, include={"batch_size", "early_stopping_rounds", "validation_fraction", "finetune_params"})
 
 
 @lru_cache(maxsize=1)
@@ -105,8 +98,9 @@ def mining_options():
         options = mining_options()
     """
     from hscredit.report.mining import SingleFeatureRuleMiner
-    options = parameter_specs(SingleFeatureRuleMiner,exclude={"target","method","max_n_bins","min_lift","min_samples"})
-    for name in ("min_n_bins","min_bin_size","n_jobs"):
+
+    options = parameter_specs(SingleFeatureRuleMiner, exclude={"target", "method", "max_n_bins", "min_lift", "min_samples"})
+    for name in ("min_n_bins", "min_bin_size", "n_jobs"):
         options[name]["default"] = 1
     return options
 
@@ -134,22 +128,22 @@ def algorithm_catalog():
         if name == "CalibratedModel" or info["module"].endswith("calibration.methods"):
             continue
         package = info["module"].split(".")[3]
-        subgroup = {"classical":"经典模型", "boosting":"提升模型", "net":"神经网络", "rules":"规则模型",
-                    "scorecard":"评分卡", "calibration":"经典模型"}[package]
+        subgroup = {"classical": "经典模型", "boosting": "提升模型", "net": "神经网络", "rules": "规则模型", "scorecard": "评分卡", "calibration": "经典模型"}[package]
         result[name] = Algorithm(info["name"], "train_model", {"model": model}, name, unavailable=info["reason"], subgroup=subgroup)
         if subgroup == "神经网络":
-            result[name+"Regressor"] = Algorithm(info["name"]+" 回归", "train_regression", {"model": model}, name, unavailable=info["reason"], subgroup=subgroup)
+            result[name + "Regressor"] = Algorithm(info["name"] + " 回归", "train_regression", {"model": model}, name, unavailable=info["reason"], subgroup=subgroup)
             reason = info["reason"]
             if model == "tabpfn" and not reason:
                 try:
                     from hscredit.core.models.net._pfn_training import load_finetuning
+
                     load_finetuning()
                 except (ImportError, OSError, RuntimeError, ValueError):
                     reason = "TabPFN 预训练需要支持微调的 tabpfn>=9.2 和 Python 3.10+"
-            for suffix, family, task in [("Classifier","train_model","分类"), ("Regressor","train_regression","回归")]:
-                result[name+"Semi"+suffix] = Algorithm(name+" 预训练＋"+task, family, {"model":model}, name, unavailable=reason, subgroup="半监督学习")
+            for suffix, family, task in [("Classifier", "train_model", "分类"), ("Regressor", "train_regression", "回归")]:
+                result[name + "Semi" + suffix] = Algorithm(name + " 预训练＋" + task, family, {"model": model}, name, unavailable=reason, subgroup="半监督学习")
     for key, info in regressor_catalog().items():
-        result[key] = Algorithm(info["name"], "train_regression", {"model":key}, key, unavailable=info["reason"], subgroup=info["group"])
+        result[key] = Algorithm(info["name"], "train_regression", {"model": key}, key, unavailable=info["reason"], subgroup=info["group"])
     managed = {"target"}
     for name, cls in ENCODERS.items():
         options = parameter_specs(cls, exclude=managed | {"return_df", "features", "passthrough_target", "task", "model_type"})
@@ -157,24 +151,23 @@ def algorithm_catalog():
             options["n_jobs"]["default"] = 1
         if name == "GBMEncoder":
             for engine in ("XGBoost", "LightGBM", "CatBoost"):
-                result[engine+name] = Algorithm(engine+" 编码", "encode_features", {"encoder": name, "model_type": engine.lower()}, name,
-                                               options, model_catalog()[engine.lower()]["reason"])
+                result[engine + name] = Algorithm(engine + " 编码", "encode_features", {"encoder": name, "model_type": engine.lower()}, name, options, model_catalog()[engine.lower()]["reason"])
         else:
             result[name] = Algorithm(ENCODER_LABELS[name], "encode_features", {"encoder": name}, name, options)
     for method, cls in OptimalBinning._method_classes().items():
         excluded = managed | {"method", "max_n_bins", "custom_objective"}
-        options = {**parameter_specs(cls,exclude=excluded), **parameter_specs(OptimalBinning, exclude=excluded)}
+        options = {**parameter_specs(cls, exclude=excluded), **parameter_specs(OptimalBinning, exclude=excluded)}
         objectives = OptimalBinning.available_objectives(method)
         if objectives:
-            options["objective"]["choices"] = [None,*objectives]
+            options["objective"]["choices"] = [None, *objectives]
         else:
-            options.pop("objective",None)
-            options.pop("objective_params",None)
+            options.pop("objective", None)
+            options.pop("objective_params", None)
         options["n_jobs"]["default"] = 1
         if method == "smooth":
             options["smoothing_method"] = parameter_specs(cls)["method"]
         options["min_n_bins"]["default"] = options["min_bin_size"]["default"] = 1
-        result[cls.__name__] = Algorithm(BIN_LABELS[method]+"分箱", "bin_features", {"method": method}, cls.__name__, options)
+        result[cls.__name__] = Algorithm(BIN_LABELS[method] + "分箱", "bin_features", {"method": method}, cls.__name__, options)
     for method, label in CALIBRATION_LABELS.items():
         cls = ProbabilityCalibrator.CALIB_METHODS[method]
         options = parameter_specs(cls)
@@ -189,7 +182,8 @@ def algorithm_catalog():
         result[cls.__name__] = Algorithm(label, "score_model", {"method": method}, cls.__name__, options)
     return result
 
-TRANSFORM_FAMILIES = {"bin_features","encode_features","woe_encode","null_filter","iv_filter"}
+
+TRANSFORM_FAMILIES = {"bin_features", "encode_features", "woe_encode", "null_filter", "iv_filter"}
 
 
 def native_transform(family, params, raw_features):

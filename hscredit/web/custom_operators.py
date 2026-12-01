@@ -29,6 +29,7 @@ class Port:
 
         port = Port("frame", "数据表", ("frame",))
     """
+
     key: str
     label: str
     types: tuple
@@ -56,6 +57,7 @@ class Contract:
 
         contract = CONTRACTS["custom_feature"]
     """
+
     category: str
     inputs: tuple
     outputs: tuple
@@ -81,7 +83,7 @@ class Contract:
 
             args = CONTRACTS["custom_split"].arguments
         """
-        return ("frame",) if self.category=="数据获取" else tuple(p.key for p in self.inputs)
+        return ("frame",) if self.category == "数据获取" else tuple(p.key for p in self.inputs)
 
     @property
     def signature(self):
@@ -173,42 +175,21 @@ def call_flow(call):
 
 
 CONTRACTS = {
-    "custom_source": Contract("数据获取", (), output("数据表", "frame"), "return frame.copy()",
-                              "当前数据集快照自动传入 frame。将输出接到数据集拆分或特征工程。"),
-    "custom_split": Contract("样本划分", (FRAME,), (TRAIN, TEST),
-                             'rows = frame.sample(frac=1, random_state=42)\ncut = int(len(rows) * 0.75)\nreturn {"train": rows.iloc[:cut].copy(), "test": rows.iloc[cut:].copy()}',
-                             "连接上游数据表，将 train、test 分别接到模型的训练集和评估集端口，另接标签定义。"),
-    "custom_feature": Contract("特征工程", (FRAME,), output("衍生数据表", "frame"), "return frame.drop_duplicates().copy()",
-                               "可接在数据获取或数据集拆分之后，输出可继续连接字段选择、拆分或筛选。"),
-    "custom_merge": Contract("数据合并", (Port("left","左数据表",("frame",)),Port("right","右数据表",("frame",))),
-                             output("合并数据表","frame"), 'import pandas as pd\nreturn pd.concat([left, right], ignore_index=True)',
-                             "连接左右两张表，字段与左表不同时请声明输出字段。"),
-    "custom_tuning": Contract("模型调参", (), output("搜索配置","tuning"),
-                              'return {"search_space": {"C": [0.1, 1.0, 10.0]}}',
-                              "返回包含搜索空间的配置字典，接到模型的搜索配置端口。"),
-    "custom_mining": Contract("数据挖掘", (SAMPLES,), output("候选规则", "rules"), call_flow("mine_rules(samples)"),
-                              "接入训练与评估样本，候选规则可接到规则集策略。"),
-    "custom_selection": Contract("特征筛选", (SAMPLES,), output("特征流水线", "pipeline"), call_flow("null_filter(samples, threshold=0.95)"),
-                                 "接入训练与评估样本或特征流水线，筛选步骤的输出可接到编码器或分类模型。"),
-    "custom_encoder": Contract("编码器", (SAMPLES,), output("特征流水线", "pipeline"), call_flow("woe_encode(samples)"),
-                               "接入已绑定的样本或分箱流水线，输出可接到分类模型训练。"),
-    "custom_binner": Contract("分箱器", (SAMPLES,), output("特征流水线", "pipeline"), call_flow("bin_features(samples, max_bins=5)"),
-                              "接入已绑定的样本或筛选流水线，输出可接到 WOE 编码。"),
-    "custom_classifier": Contract("分类模型", (SAMPLES,), output("分类模型", "artifact"), call_flow('train_model(samples, model="logistic")'),
-                                  "接入训练与评估样本或特征流水线，模型可接概率校准、评分转换或分类评估。"),
-    "custom_regressor": Contract("回归模型", (TRAIN, TEST), output("回归模型", "regression_artifact"),
-                                 call_flow('train_regression(train, test, model="LinearRegression")'),
-                                 "分别连接经过同一回归标签定义的训练与评估分区，自动沿用目标和候选特征。"),
-    "custom_calibration": Contract("概率校准", (ARTIFACT, Port("calibration", "独立校准集", ("frame",))), output("校准模型", "artifact"),
-                                   call_flow('calibrate_model(artifact, calibration, method="platt")'),
-                                   "连接分类模型和独立于训练、评估的数据分区，校准结果可接到评分转换或分类评估。"),
-    "custom_score": Contract("评分转换", (ARTIFACT,), output("评分模型", "artifact"), call_flow("score_model(artifact, base_score=600, pdo=20)"),
-                             "接入分类或校准模型，评分模型可接到分类与规则评估。"),
-    "custom_rules": Contract("规则", (Port("rules", "候选规则", ("rules",)),), output("规则策略", "artifact"),
-                             call_flow('combine_rules(rules, logic="or")'), "连接数据挖掘的候选规则，将策略输出接到分类与规则评估。"),
-    "custom_report": Contract("分析报告", (Port("artifact", "待评估制品", ("artifact", "regression_artifact")),), output("报告表格", "report"),
-                              'samples = artifact.samples\nreturn {"样本概况": [{"训练行数": len(samples.train), "评估行数": len(samples.test)}]}',
-                              "接入分类、回归或规则制品。返回 {表名: [行字典, ...]}，平台将表格展示在任务结果并生成 Excel。"),
+    "custom_source": Contract("数据获取", (), output("数据表", "frame"), "return frame.copy()", "当前数据集快照自动传入 frame。将输出接到数据集拆分或特征工程。"),
+    "custom_split": Contract("样本划分", (FRAME,), (TRAIN, TEST), 'rows = frame.sample(frac=1, random_state=42)\ncut = int(len(rows) * 0.75)\nreturn {"train": rows.iloc[:cut].copy(), "test": rows.iloc[cut:].copy()}', "连接上游数据表，将 train、test 分别接到模型的训练集和评估集端口，另接标签定义。"),
+    "custom_feature": Contract("特征工程", (FRAME,), output("衍生数据表", "frame"), "return frame.drop_duplicates().copy()", "可接在数据获取或数据集拆分之后，输出可继续连接字段选择、拆分或筛选。"),
+    "custom_merge": Contract("数据合并", (Port("left", "左数据表", ("frame",)), Port("right", "右数据表", ("frame",))), output("合并数据表", "frame"), "import pandas as pd\nreturn pd.concat([left, right], ignore_index=True)", "连接左右两张表，字段与左表不同时请声明输出字段。"),
+    "custom_tuning": Contract("模型调参", (), output("搜索配置", "tuning"), 'return {"search_space": {"C": [0.1, 1.0, 10.0]}}', "返回包含搜索空间的配置字典，接到模型的搜索配置端口。"),
+    "custom_mining": Contract("数据挖掘", (SAMPLES,), output("候选规则", "rules"), call_flow("mine_rules(samples)"), "接入训练与评估样本，候选规则可接到规则集策略。"),
+    "custom_selection": Contract("特征筛选", (SAMPLES,), output("特征流水线", "pipeline"), call_flow("null_filter(samples, threshold=0.95)"), "接入训练与评估样本或特征流水线，筛选步骤的输出可接到编码器或分类模型。"),
+    "custom_encoder": Contract("编码器", (SAMPLES,), output("特征流水线", "pipeline"), call_flow("woe_encode(samples)"), "接入已绑定的样本或分箱流水线，输出可接到分类模型训练。"),
+    "custom_binner": Contract("分箱器", (SAMPLES,), output("特征流水线", "pipeline"), call_flow("bin_features(samples, max_bins=5)"), "接入已绑定的样本或筛选流水线，输出可接到 WOE 编码。"),
+    "custom_classifier": Contract("分类模型", (SAMPLES,), output("分类模型", "artifact"), call_flow('train_model(samples, model="logistic")'), "接入训练与评估样本或特征流水线，模型可接概率校准、评分转换或分类评估。"),
+    "custom_regressor": Contract("回归模型", (TRAIN, TEST), output("回归模型", "regression_artifact"), call_flow('train_regression(train, test, model="LinearRegression")'), "分别连接经过同一回归标签定义的训练与评估分区，自动沿用目标和候选特征。"),
+    "custom_calibration": Contract("概率校准", (ARTIFACT, Port("calibration", "独立校准集", ("frame",))), output("校准模型", "artifact"), call_flow('calibrate_model(artifact, calibration, method="platt")'), "连接分类模型和独立于训练、评估的数据分区，校准结果可接到评分转换或分类评估。"),
+    "custom_score": Contract("评分转换", (ARTIFACT,), output("评分模型", "artifact"), call_flow("score_model(artifact, base_score=600, pdo=20)"), "接入分类或校准模型，评分模型可接到分类与规则评估。"),
+    "custom_rules": Contract("规则", (Port("rules", "候选规则", ("rules",)),), output("规则策略", "artifact"), call_flow('combine_rules(rules, logic="or")'), "连接数据挖掘的候选规则，将策略输出接到分类与规则评估。"),
+    "custom_report": Contract("分析报告", (Port("artifact", "待评估制品", ("artifact", "regression_artifact")),), output("报告表格", "report"), 'samples = artifact.samples\nreturn {"样本概况": [{"训练行数": len(samples.train), "评估行数": len(samples.test)}]}', "接入分类、回归或规则制品。返回 {表名: [行字典, ...]}，平台将表格展示在任务结果并生成 Excel。"),
 }
 
 
@@ -244,8 +225,7 @@ def check_function(kind, code):
         fn = functions[0]
         args = fn.args
         names = tuple(a.arg for a in [*args.args, *args.kwonlyargs])
-        if (names == contract.arguments and not args.posonlyargs and not args.vararg and not args.kwarg and
-                not args.defaults and not any(args.kw_defaults) and not fn.decorator_list):
+        if names == contract.arguments and not args.posonlyargs and not args.vararg and not args.kwarg and not args.defaults and not any(args.kw_defaults) and not fn.decorator_list:
             return
     raise ValueError(f"此类算子的入口签名应为 {contract.signature}")
 
@@ -284,11 +264,9 @@ def _matches_type(kind, value):
             return probability and not regression
         return callable(getattr(model, "predict", None)) and (regression or not probability)
     if kind == "report":
-        return isinstance(value, dict) and bool(value) and all(
-            isinstance(k, str) and k.strip() and isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
-            for k, rows in value.items())
+        return isinstance(value, dict) and bool(value) and all(isinstance(k, str) and k.strip() and isinstance(rows, list) and all(isinstance(row, dict) for row in rows) for k, rows in value.items())
     if kind == "tuning":
-        return isinstance(value,dict)
+        return isinstance(value, dict)
     return False
 
 
@@ -316,7 +294,7 @@ def run_operator(kind, code, output_columns=(), **inputs):
     contract = CONTRACTS[kind]
     if set(inputs) != set(contract.arguments):
         raise ValueError("输入参数应为：" + "、".join(contract.arguments))
-    for port in ((FRAME,) if kind=="custom_source" else contract.inputs):
+    for port in ((FRAME,) if kind == "custom_source" else contract.inputs):
         if not any(_matches_type(t, inputs[port.key]) for t in port.types):
             raise ValueError(f"输入端口 {port.key}（{port.label}）需要 {' 或 '.join(port.types)}")
     namespace = {"__name__": "__hscredit_custom__"}
@@ -340,8 +318,9 @@ def run_operator(kind, code, output_columns=(), **inputs):
                 json.dumps(value, allow_nan=False)
             except (ValueError, TypeError) as exc:
                 raise ValueError("报告表格需要可保存为 JSON 的值，请将非有限数值和缺失值转换为 None") from exc
-    if kind=="custom_tuning":
+    if kind == "custom_tuning":
         from .flow_operators import configure_search
+
         return configure_search(**result)
     return result
 
@@ -366,4 +345,5 @@ def save_report(tables, directory, name):
         path = save_report(tables, output, "n6")
     """
     from .job_reports import write_result_workbook
+
     return write_result_workbook(directory, {"tables": tables}, f"report_{name}.xlsx")

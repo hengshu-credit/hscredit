@@ -17,8 +17,10 @@ def test_tianshu_indices_and_deep_pagination():
     calls = f"{prefix}-runtime-call-v1-2026.11"
     indices = [executions + month for month in ("2026.10", "2026.11")] + [calls]
     fields = {
-        "trace_id": {"type": "keyword"}, "root_trace_id": {"type": "keyword"},
-        "module_type": {"type": "keyword"}, "id": {"type": "long"},
+        "trace_id": {"type": "keyword"},
+        "root_trace_id": {"type": "keyword"},
+        "module_type": {"type": "keyword"},
+        "id": {"type": "long"},
     }
     with Database("es", hosts=os.environ["HSCREDIT_TEST_ELASTICSEARCH_URL"], api_key=os.getenv("HSCREDIT_TEST_ELASTICSEARCH_API_KEY")) as db:
         client = db.native_client
@@ -27,10 +29,7 @@ def test_tianshu_indices_and_deep_pagination():
             for index in indices:
                 client.indices.create(index=index, mappings={"properties": fields})
                 created.append(index)
-            bulk(client, (
-                {"_index": indices[n % 2], "_source": {"id": n, "trace_id": f"order-{n}", "body": "sealed"}}
-                for n in range(10003)
-            ))
+            bulk(client, ({"_index": indices[n % 2], "_source": {"id": n, "trace_id": f"order-{n}", "body": "sealed"}} for n in range(10003)))
             for n, module in enumerate(("DATASOURCE", "DATABASE")):
                 client.index(index=calls, document={"id": n, "module_type": module, "root_trace_id": "order-17"})
             client.indices.refresh(index=indices)

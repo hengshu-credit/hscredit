@@ -32,16 +32,15 @@ def test_response_code_table_matches_wire_and_service_document(tmp_path):
         schema = client.get(admin + "/schema", headers=ADMIN).json()
         operation = schema["paths"][endpoint]["post"]
         documented = {row["code"]: row for row in operation["x-response-codes"]}
-        examples = [(http, e["value"]) for http, response in operation["responses"].items()
-                    for e in response["content"]["application/json"]["examples"].values()]
-        assert set(documented) == {example["code"] for _,example in examples}
+        examples = [(http, e["value"]) for http, response in operation["responses"].items() for e in response["content"]["application/json"]["examples"].values()]
+        assert set(documented) == {example["code"] for _, example in examples}
         for http, example in examples:
             row = documented[example["code"]]
             assert row == by_code[row["code"]]
             assert row["message"] == example["message"] and row["http_status"] == int(http)
         assert "200001" in documented and "202001" not in documented
-        bad = client.post(endpoint, headers=token, json={"records":[{}]})
-        assert (bad.json()["message"],bad.status_code)==(by_code["100002"]["message"],by_code["100002"]["http_status"])
+        bad = client.post(endpoint, headers=token, json={"records": [{}]})
+        assert (bad.json()["message"], bad.status_code) == (by_code["100002"]["message"], by_code["100002"]["http_status"])
 
 
 def publish(client):
@@ -57,9 +56,7 @@ def test_wire_bodies_errors_and_access_scope(tmp_path):
         _, _, other = publish(client)
         raw = ('{ "records": [{"评分":499,"流水":9876543210987654321},{"评分":500}] }\n').encode()
         headers = {**token, "Content-Type": "application/json", "Origin": "https://client.example", "Cookie": "a=secret", "X-API-Key": "secret"}
-        cases = [(raw, headers, 200, "000000", "成功"), (raw, {"Content-Type": "application/json"}, 401, "300001", "Token 已过期或失效"),
-                 (b'{"records":', headers, 400, "100003", "请求格式无效"), (b'{"records":[{}]}', headers, 400, "100002", "必填字段缺失"),
-                 (b"\xff", headers, 400, "100003", "请求格式无效")]
+        cases = [(raw, headers, 200, "000000", "成功"), (raw, {"Content-Type": "application/json"}, 401, "300001", "Token 已过期或失效"), (b'{"records":', headers, 400, "100003", "请求格式无效"), (b'{"records":[{}]}', headers, 400, "100002", "必填字段缺失"), (b"\xff", headers, 400, "100003", "请求格式无效")]
         ids = []
         for body, auth, expected, code, message in cases:
             response = client.post(endpoint + "?channel=web&access_token=secret", headers=auth, content=body)
@@ -79,8 +76,7 @@ def test_wire_bodies_errors_and_access_scope(tmp_path):
             if expected == 200:
                 assert envelope["detail"] is None
                 assert envelope["data"]["classes"] == [0, 1]
-                assert envelope["data"]["predictions"] == [{"prediction": 1, "probabilities": [0.0, 1.0]},
-                                                          {"prediction": 0, "probabilities": [1.0, 0.0]}]
+                assert envelope["data"]["predictions"] == [{"prediction": 1, "probabilities": [0.0, 1.0]}, {"prediction": 0, "probabilities": [1.0, 0.0]}]
             else:
                 assert envelope["data"] == {"errorCode": code, "errorMessage": message}
             assert detail["status"] == expected and detail["duration_ms"] >= 0

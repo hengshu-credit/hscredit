@@ -273,8 +273,7 @@ def make_model(key, params, seed):
     if native_class is None:
         entry = catalog[key]
     else:
-        entry = next((info for info in catalog.values() if info["class_name"] == native_class.__name__
-                      and getattr(importlib.import_module(info["module"]), info["class_name"]) is native_class), None)
+        entry = next((info for info in catalog.values() if info["class_name"] == native_class.__name__ and getattr(importlib.import_module(info["module"]), info["class_name"]) is native_class), None)
         if entry is None:
             raise ValueError("请选择目录中登记的 hscredit 模型类")
     if not entry["available"]:

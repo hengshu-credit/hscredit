@@ -33,7 +33,12 @@ def test_read_many_preserves_order_and_uses_latest_snapshot(driver):
     selector = {"term": {"trace_id": "sample"}}
     result = read_many(
         {"db_type": "es", "hosts": "http://localhost:9200"},
-        "logs-*", selector, projection=["id"], sort=["created_at"], limit=3, page_size=2,
+        "logs-*",
+        selector,
+        projection=["id"],
+        sort=["created_at"],
+        limit=3,
+        page_size=2,
     )
     assert result == [{"id": 5}, {"id": 6}, {"id": 7}]
     first, second = [call.kwargs for call in driver.search.call_args_list]

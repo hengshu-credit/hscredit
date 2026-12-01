@@ -13,17 +13,10 @@ from .parameters import parameter_specs
 from .targets import validate_columns
 from .flow_fields import candidate_fields, preserve_context, META
 
-
-SELECTORS = {
-    name: cls for name in selectors.__all__
-    if inspect.isclass(cls := getattr(selectors, name))
-    and issubclass(cls, selectors.BaseFeatureSelector) and cls is not selectors.BaseFeatureSelector
-}
+SELECTORS = {name: cls for name in selectors.__all__ if inspect.isclass(cls := getattr(selectors, name)) and issubclass(cls, selectors.BaseFeatureSelector) and cls is not selectors.BaseFeatureSelector}
 REFERENCE = {"PSISelector", "StabilityAwareSelector"}
 ESTIMATORS = {"random_forest": RandomForestClassifier, "extra_trees": ExtraTreesClassifier, "logistic": LogisticRegression}
-SUPERVISED = {"IVSelector", "KSSelector", "LiftSelector", "StabilityAwareSelector", "FeatureImportanceSelector",
-              "NullImportanceSelector", "RFESelector", "SequentialFeatureSelector", "StepwiseSelector", "BorutaSelector",
-              "FTestSelector", "MutualInfoSelector", "Chi2Selector"}
+SUPERVISED = {"IVSelector", "KSSelector", "LiftSelector", "StabilityAwareSelector", "FeatureImportanceSelector", "NullImportanceSelector", "RFESelector", "SequentialFeatureSelector", "StepwiseSelector", "BorutaSelector", "FTestSelector", "MutualInfoSelector", "Chi2Selector"}
 DEFAULT_STAGES = [{"method": "NullSelector"}, {"method": "VarianceSelector"}]
 
 
@@ -84,8 +77,7 @@ def option_specs(method):
         if method == "BorutaSelector":
             specs["estimator"].update(default="auto", choices=["auto", *ESTIMATORS])
         specs["estimator_params"] = {"default": {}, "description": "基础分类器的构造参数（JSON 对象）"}
-    choices = {"strategy": ["sequential", "intersection"], "corr_method": ["pearson", "spearman", "kendall"],
-               "tie_policy": ["fractional", "legacy"], "missing_policy": ["exclude", "legacy"]}
+    choices = {"strategy": ["sequential", "intersection"], "corr_method": ["pearson", "spearman", "kendall"], "tie_policy": ["fractional", "legacy"], "missing_policy": ["exclude", "legacy"]}
     if method == "CorrSelector":
         choices["method"] = choices["corr_method"]
     if method == "StepwiseSelector":
@@ -182,7 +174,7 @@ def uses_target(method, options, *, include_optional=False):
     if method == "CompositeFeatureSelector":
         return any(uses_target(s["method"], s.get("options", {}), include_optional=include_optional) for s in options.get("selectors", DEFAULT_STAGES))
     if method == "ScorecardFeatureSelection":
-        iv, corr = options.get("iv_threshold", .02), options.get("corr_threshold", .7)
+        iv, corr = options.get("iv_threshold", 0.02), options.get("corr_threshold", 0.7)
         return (iv is not None and iv is not False) or (corr is not None and corr is not False and options.get("corr_weights") is None)
     return method in SUPERVISED
 
@@ -206,6 +198,7 @@ class Selection:
 
         selected = fit_selector(samples, method="VarianceSelector")
     """
+
     out: object
     fitted: object
 
@@ -233,6 +226,7 @@ class SelectorStage:
 
         stage = SelectorStage("IVSelector", {}, "坏样本", None, ["年龄"], 0)
     """
+
     method: str
     options: dict
     target: str
@@ -261,10 +255,10 @@ class SelectorStage:
         reference = self.reference
         if reference is not None and self.prefix_count:
             reference = reference[self.features]
-            for step in steps[-self.prefix_count:]:
+            for step in steps[-self.prefix_count :]:
                 reference = step.transform(reference)
         selector = build_selector(self.method, self.options, self.target or None, reference)
-        return selector, y if uses_target(self.method,self.options,include_optional=True) else None
+        return selector, y if uses_target(self.method, self.options, include_optional=True) else None
 
 
 @dataclass
@@ -288,6 +282,7 @@ class PipelineSelection:
 
         projection = PipelineSelection(["年龄"], "坏样本", steps, selector)
     """
+
     features: list
     target: str
     steps: list
@@ -339,16 +334,16 @@ def fit_selector(data, reference=None, *, method, target="", features=None, opti
 
         result = fit_selector(samples, method="IVSelector", options={"threshold":0.02})
     """
-    if isinstance(method,type):
+    if isinstance(method, type):
         if SELECTORS.get(method.__name__) is not method:
             raise ValueError("请选择目录中登记的 hscredit 筛选器类")
-        method=method.__name__
+        method = method.__name__
     paired = isinstance(data, Samples)
     train = data.train if paired else data
     if paired:
         target, features = data.target, data.features
     else:
-        labels = train.attrs.get(META,{}).get("labels",[])
+        labels = train.attrs.get(META, {}).get("labels", [])
         target = target or (labels[0] if labels else "")
         allowed = candidate_fields(train)
         if set(features or []) - set(allowed):
@@ -375,19 +370,17 @@ def fit_selector(data, reference=None, *, method, target="", features=None, opti
         X, y = X.loc[y.notna()], y.dropna()
     selector.fit(X, y)
     if paired:
-        stage = SelectorStage(method,options,target,original_reference,features,len(prefix))
-        lineage = dict(search_origin=data.search_origin or data,
-                       search_steps=(*(data.search_steps or data.fitted_steps),*data.steps,stage))
+        stage = SelectorStage(method, options, target, original_reference, features, len(prefix))
+        lineage = dict(search_origin=data.search_origin or data, search_steps=(*(data.search_steps or data.fitted_steps), *data.steps, stage))
     if prefix:
         out = replace(data, steps=(), fitted_steps=(*prefix, selector), **lineage)
         return Selection(out, PipelineSelection(features, target, prefix, selector))
-    out = preserve_context(selector.transform(train),train)
+    out = preserve_context(selector.transform(train), train)
     if paired:
         report_train = data.report_train
         if report_train is not None:
-            report_train=preserve_context(selector.transform(report_train),report_train)
-        out = Samples(out, preserve_context(selector.transform(data.test),data.test), list(selector.selected_features_), target,
-                      report_train=report_train, **lineage)
+            report_train = preserve_context(selector.transform(report_train), report_train)
+        out = Samples(out, preserve_context(selector.transform(data.test), data.test), list(selector.selected_features_), target, report_train=report_train, **lineage)
     return Selection(out, selector)
 
 
@@ -409,7 +402,7 @@ def apply_selection(fitted, data):
 
         filtered_test = selection.apply_selection(selected.fitted, test)
     """
-    return preserve_context(fitted.transform(data),data)
+    return preserve_context(fitted.transform(data), data)
 
 
 def save_selection(result, directory, name, terminal=False):
@@ -440,7 +433,7 @@ def save_selection(result, directory, name, terminal=False):
     if terminal:
         data = result.out
         if isinstance(result.fitted, PipelineSelection):
-            frames = {key:preserve_context(result.fitted.transform(frame),frame) for key,frame in output_frames(data).items()}
+            frames = {key: preserve_context(result.fitted.transform(frame), frame) for key, frame in output_frames(data).items()}
         else:
             frames = output_frames(data) if isinstance(data, Samples) else data
         files.extend(save_frames(frames, directory, name))

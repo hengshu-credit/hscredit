@@ -310,9 +310,7 @@ def partition_frame(
             else:
                 if ratios is None or len(ratios) != len(names):
                     raise ValueError("分区比例须与名称逐一对应")
-                if any(value is None or not math.isfinite(value) or value <= 0 for value in ratios) or not math.isclose(
-                    sum(ratios), 1, rel_tol=0, abs_tol=1e-8
-                ):
+                if any(value is None or not math.isfinite(value) or value <= 0 for value in ratios) or not math.isclose(sum(ratios), 1, rel_tol=0, abs_tol=1e-8):
                     raise ValueError("每份比例必须大于 0，且合计为 100%")
                 total = data[field].nunique() if method == "group" else len(data) - (gap * (len(names) - 1) if method == "time" else 0)
                 if total < len(names):
@@ -325,9 +323,7 @@ def partition_frame(
                     kwargs = {"cutoff": boundaries[index - 1]} if boundaries is not None else {"test_size": int(counts[index])}
                     remaining, part = time_train_test_split(remaining, field, gap=gap, **kwargs)
                 elif method == "group":
-                    remaining, part = group_train_test_split(
-                        remaining, groups=remaining[field], test_size=int(counts[index]), random_state=random_state
-                    )
+                    remaining, part = group_train_test_split(remaining, groups=remaining[field], test_size=int(counts[index]), random_state=random_state)
                 else:
                     remaining, part = train_test_split(
                         remaining,

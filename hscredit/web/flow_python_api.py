@@ -13,7 +13,7 @@ from .storage import Workspace
 from .targets import LabelLogicParams
 
 
-def _members(owner,names):
+def _members(owner, names):
     """读取可信模块或类中指定成员的签名与文档首句。
 
     **参数**
@@ -31,7 +31,7 @@ def _members(owner,names):
 
         members = _members(pd.DataFrame, ["head","groupby"])
     """
-    result={}
+    result = {}
     for name in sorted(set(names)):
         try:
             obj = getattr(owner, name, None)
@@ -40,16 +40,15 @@ def _members(owner,names):
             continue
         if obj is None:
             continue
-        params=[]
+        params = []
         try:
-            signature=inspect.signature(obj)
-            params=[p.name for p in signature.parameters.values() if p.name not in {"self","cls"}
-                    and p.kind in (p.POSITIONAL_OR_KEYWORD,p.KEYWORD_ONLY)]
-            detail=str(signature)
-        except (ValueError,TypeError):
-            detail=""
-        doc=inspect.getdoc(obj) or ""
-        result[name]={"signature":detail,"params":params,"callable":callable(obj),"doc":doc.partition("\n")[0]}
+            signature = inspect.signature(obj)
+            params = [p.name for p in signature.parameters.values() if p.name not in {"self", "cls"} and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+            detail = str(signature)
+        except (ValueError, TypeError):
+            detail = ""
+        doc = inspect.getdoc(obj) or ""
+        result[name] = {"signature": detail, "params": params, "callable": callable(obj), "doc": doc.partition("\n")[0]}
     return result
 
 
@@ -71,8 +70,8 @@ def completion_catalog():
 
         items = completion_catalog()["flow"]
     """
-    functions={operator_family(key) for key in OPERATORS}|{"select_fields","save_frames","save_artifact"}
-    flow=_members(flow_operators,functions)
+    functions = {operator_family(key) for key in OPERATORS} | {"select_fields", "save_frames", "save_artifact"}
+    flow = _members(flow_operators, functions)
     flow["label_definition"]["params"].extend(LabelLogicParams.schema()["properties"])
     # 只补全画布登记过的类。模块路径同时用于识别导入语句与构造参数。
     modules = {}
@@ -83,13 +82,13 @@ def completion_catalog():
                 modules.setdefault(module, set()).add(name)
     return {
         **{module: _members(import_module(module), names) for module, names in modules.items()},
-        "flow":flow,
-        "sources":_members(flow_sources,["read_snapshot","read_table","download_frame","load_datasets","pickle_dataframe"]),
-        "selection":_members(flow_selectors,["fit_selector","apply_selection","save_selection"]),
-        "custom":_members(custom_operators,["run_operator","save_report"]),
-        "workspace":_members(Workspace,["read_dataset","dataset_version","list","add_dataset","normalize_frame"]),
-        "pd":_members(pd,["DataFrame","Series","concat","merge","to_numeric","to_datetime","isna","notna","read_csv","read_parquet","read_excel"]),
-        "np":_members(np,["array","asarray","where","select","isnan","isfinite","mean","abs","log","log1p","clip","nan"]),
-        "DataFrame":_members(pd.DataFrame,["columns","index","shape","dtypes","loc","iloc","copy","assign","merge","join","groupby","drop","dropna","fillna","query","sort_values","head","tail","describe","to_csv","to_parquet"]),
-        "Series":_members(pd.Series,["index","dtype","astype","gt","ge","lt","le","eq","ne","isin","between","where","mask","isna","notna","fillna","clip","map","apply","sum","mean","to_numpy","value_counts"]),
+        "flow": flow,
+        "sources": _members(flow_sources, ["read_snapshot", "read_table", "download_frame", "load_datasets", "pickle_dataframe"]),
+        "selection": _members(flow_selectors, ["fit_selector", "apply_selection", "save_selection"]),
+        "custom": _members(custom_operators, ["run_operator", "save_report"]),
+        "workspace": _members(Workspace, ["read_dataset", "dataset_version", "list", "add_dataset", "normalize_frame"]),
+        "pd": _members(pd, ["DataFrame", "Series", "concat", "merge", "to_numeric", "to_datetime", "isna", "notna", "read_csv", "read_parquet", "read_excel"]),
+        "np": _members(np, ["array", "asarray", "where", "select", "isnan", "isfinite", "mean", "abs", "log", "log1p", "clip", "nan"]),
+        "DataFrame": _members(pd.DataFrame, ["columns", "index", "shape", "dtypes", "loc", "iloc", "copy", "assign", "merge", "join", "groupby", "drop", "dropna", "fillna", "query", "sort_values", "head", "tail", "describe", "to_csv", "to_parquet"]),
+        "Series": _members(pd.Series, ["index", "dtype", "astype", "gt", "ge", "lt", "le", "eq", "ne", "isin", "between", "where", "mask", "isna", "notna", "fillna", "clip", "map", "apply", "sum", "mean", "to_numpy", "value_counts"]),
     }

@@ -5,11 +5,10 @@
 """
 
 import logging
-import warnings
 from typing import Union, List, Dict, Optional, Any, Tuple
 import numpy as np
 import pandas as pd
-from scipy.cluster.vq import kmeans2
+from scipy.cluster.vq import ClusterError, kmeans2
 from ...exceptions import NotFittedError
 from .base import BaseBinning
 
@@ -301,50 +300,44 @@ class KMeansBinning(BaseBinning):
         :param n_bins: 目标分箱数
         :return: 切分点数组
         """
-        # 准备数据
-        X_reshaped = x.values.reshape(-1, 1).astype(np.float64)
-
-        # 使用 scipy 的 kmeans2 进行聚类
-        # 设置 random_state 为可复现性
+        values = x.to_numpy(dtype=np.float64)
+        unique_values = np.unique(values)
+        n_bins = min(n_bins, len(unique_values))
         rng = np.random.RandomState(self.random_state)
-
-        # 执行多次聚类取最佳结果
         best_centers = None
         best_inertia = np.inf
 
         for _ in range(self.n_init):
+            # 保留按样本抽取的起点，仅在抽到相同数值时补足互异中心。
+            initial = rng.choice(values, size=n_bins, replace=False)
+            distinct = np.unique(initial)
+            if len(distinct) < n_bins:
+                remaining = np.setdiff1d(unique_values, distinct, assume_unique=True)
+                initial = np.concatenate([distinct, rng.choice(remaining, n_bins - len(distinct), replace=False)])
             try:
-                centers, labels = kmeans2(X_reshaped, n_bins, iter=self.max_iter, minit="points", missing="warn", seed=rng)
-
-                # 计算惯性（簇内平方和）
-                inertia = 0
-                for i in range(n_bins):
-                    cluster_points = X_reshaped[labels == i]
-                    if len(cluster_points) > 0:
-                        inertia += np.sum((cluster_points - centers[i]) ** 2)
-
-                if inertia < best_inertia:
-                    best_inertia = inertia
-                    best_centers = centers
-            except Exception:
+                centers, labels = kmeans2(values, initial, iter=self.max_iter, minit="matrix", missing="raise")
+            except ClusterError:
                 continue
 
+            inertia = np.sum((values - centers[labels]) ** 2)
+            if inertia < best_inertia:
+                best_inertia = inertia
+                best_centers = centers
+
         if best_centers is None:
-            # 如果聚类失败，使用等频分箱作为备选
-            return np.percentile(x, np.linspace(0, 100, n_bins + 1)[1:-1])
+            # 按样本分位数回退，限制切点的唯一值序号，确保每箱都有训练样本。
+            quantiles = np.percentile(values, np.arange(1, n_bins) * (100.0 / n_bins))
+            ranks = np.searchsorted(unique_values, quantiles)
+            previous = 0
+            for i, rank in enumerate(ranks):
+                last_available = len(unique_values) - len(ranks) + i
+                ranks[i] = min(max(previous + 1, rank), last_available)
+                previous = ranks[i]
+            return unique_values[ranks]
 
-        # 获取聚类中心并排序
-        centers = best_centers.flatten()
-        sorted_indices = np.argsort(centers)
-        sorted_centers = centers[sorted_indices]
-
-        # 确定切分点（相邻聚类中心的中点）
-        if len(sorted_centers) > 1:
-            splits = (sorted_centers[:-1] + sorted_centers[1:]) / 2
-        else:
-            splits = np.array([])
-
-        return splits
+        centers = np.sort(best_centers)
+        midpoints = centers[:-1] / 2.0 + centers[1:] / 2.0
+        return np.where(midpoints > centers[:-1], midpoints, centers[1:])
 
     def _fit_categorical(self, x: pd.Series, y: pd.Series) -> np.ndarray:
         """对类别型特征进行分箱.

@@ -141,6 +141,7 @@ def test_experiment_external_evaluation_scorecard_and_export_prediction(prepared
     assert config["cv"] is None
     if folds is None:
         from hscredit.core.models import ModelTuner
+
         monkeypatch.setattr(ModelTuner, "fit", lambda *args, **kwargs: pytest.fail("单模型关闭 CV 和搜索时应该直接训练"))
     config.update(kind="model", models=["logistic"], model_params={"logistic": {"max_iter": 100}}, test_dataset=config["evaluation_datasets"][0], evaluation_datasets=[], amount="金额", scorecard=True, cv=folds)
     result = experiment(workspace, config, output, lambda *args: None)

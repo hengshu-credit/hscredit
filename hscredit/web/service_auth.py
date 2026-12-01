@@ -7,7 +7,6 @@ import secrets
 from itsdangerous import BadSignature, TimestampSigner
 from pydantic import BaseModel, constr
 
-
 DEFAULT_USERNAME = "hscredit"
 DEFAULT_PASSWORD = "hscreditlab"
 TOKEN_LIFETIME = 30 * 60

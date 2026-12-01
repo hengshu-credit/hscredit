@@ -34,27 +34,16 @@ def test_registered_guides_have_current_examples():
         section = chapters.split(" `" + key + "`\n", 1)[1].split("\n## ", 1)[0]
         assert "```python\n" + guide["example"] + "\n```" in section
         tree = ast.parse(guide["example"])
-        calls = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and isinstance(n.func.value, ast.Name)
-            and n.func.value.id in modules
-        ]
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.value.id in modules]
         assert calls, key
         for call in calls:
             fn = getattr(modules[call.func.value.id], call.func.attr)
-            inspect.signature(fn).bind(
-                *[None for _ in call.args], **{kw.arg: None for kw in call.keywords if kw.arg}
-            )
+            inspect.signature(fn).bind(*[None for _ in call.args], **{kw.arg: None for kw in call.keywords if kw.arg})
 
 
 def test_multibranch_code_shares_only_the_immutable_python_source(tmp_path, monkeypatch):
     ws = Workspace(tmp_path / "ws")
-    ids = [
-        ws.add_dataset(pd.DataFrame({"天数": v}), str(i))["id"] for i, v in enumerate([[0, 31], [5, 30, 45]])
-    ]
+    ids = [ws.add_dataset(pd.DataFrame({"天数": v}), str(i))["id"] for i, v in enumerate([[0, 31], [5, 30, 45]])]
     code = 'target = {\n    "坏样本": lambda df: df["天数"].gt(30),\n}'
 
     def node(id, op, **params):
@@ -69,9 +58,7 @@ def test_multibranch_code_shares_only_the_immutable_python_source(tmp_path, monk
         ],
         edges=[dict(source="a", target="y"), dict(source="b", target="y", target_port="in_2")],
     )
-    result = run_flow(
-        ws, dict(flow_graph=graph, dataset_id=ids[0], dataset_revision=1), tmp_path, lambda *_: None
-    )
+    result = run_flow(ws, dict(flow_graph=graph, dataset_id=ids[0], dataset_revision=1), tmp_path, lambda *_: None)
     script = tmp_path / "flow.py"
     text = script.read_text(encoding="utf8")
     assert text.count(code) == 1 and text.count("target_code=labeled_data_target_code") == 2
@@ -96,14 +83,10 @@ def test_default_split_stays_short_and_modified_ports_are_explicit(tmp_path):
 
     n = FlowNode(id="p", op="split_random", x=0, y=0)
     parts = default_flow_parts()
-    script = flow_code(
-        [(n, {"parts": parts, "method": "random", "seed": 42}, [], "n1")], tmp_path, "sample", 1
-    )
+    script = flow_code([(n, {"parts": parts, "method": "random", "seed": 42}, [], "n1")], tmp_path, "sample", 1)
     assert "parts=" not in script
     parts[0]["id"] = "development"
-    script = flow_code(
-        [(n, {"parts": parts, "method": "random", "seed": 42}, [], "n1")], tmp_path, "sample", 1
-    )
+    script = flow_code([(n, {"parts": parts, "method": "random", "seed": 42}, [], "n1")], tmp_path, "sample", 1)
     assert "'development'" in script and "parts=" in script
     data = pd.DataFrame({"x": range(100)})
     defaults = split_dataset(data)
@@ -117,7 +100,8 @@ def test_native_operator_references_and_editor_signatures():
 
     catalog = operator_catalog()
     assert catalog["QuantileBinning"]["implementation_api"] == (
-        "hscredit.core.binning.OptimalBinning", "hscredit.core.binning.QuantileBinning",
+        "hscredit.core.binning.OptimalBinning",
+        "hscredit.core.binning.QuantileBinning",
     )
     assert catalog["Ridge"]["implementation_api"] == ("sklearn.linear_model.Ridge",)
     assert catalog["custom_split"]["implementation_api"] == ()

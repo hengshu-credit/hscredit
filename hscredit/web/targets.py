@@ -62,53 +62,53 @@ class TargetOptions(BaseModel):
 
 
 class LabelParams(TargetOptions):
-    label_mode: Literal["target","overdue","python"] = "target"
-    target_code: str = Field("",max_length=32000,title="Python 标签字典")
-    source_fields: List[str] = Field(default_factory=list,title="标签输入字段")
-    inferred_sources: List[str] = Field(default_factory=list,title="字典引用的字段")
+    label_mode: Literal["target", "overdue", "python"] = "target"
+    target_code: str = Field("", max_length=32000, title="Python 标签字典")
+    source_fields: List[str] = Field(default_factory=list, title="标签输入字段")
+    inferred_sources: List[str] = Field(default_factory=list, title="字典引用的字段")
     opaque_sources: bool = False
 
     @root_validator(skip_on_failure=True)
-    def native_dictionary(cls,values):
-        if values.get("label_mode")=="python":
-            if (values.get("task_type")=="regression" or values.get("target") is not None or
-                    any(values.get(k) for k in ("overdue","dpds","evaluation_targets","positive_labels"))):
+    def native_dictionary(cls, values):
+        if values.get("label_mode") == "python":
+            if values.get("task_type") == "regression" or values.get("target") is not None or any(values.get(k) for k in ("overdue", "dpds", "evaluation_targets", "positive_labels")):
                 raise ValueError("Python 标签字典用于分类，请单独配置")
             from .flow_target_code import parse_target_program
-            program=parse_target_program(values["target_code"])
-            prior=values.get("target_order") or []
-            index=values.get("primary_index",0)
-            if prior and prior!=list(program.names) and index<len(prior):
-                values["primary_index"]=program.names.index(prior[index]) if prior[index] in program.names else 0
-            values.update(target_order=list(program.names),inferred_sources=list(program.sources),opaque_sources=program.opaque)
+
+            program = parse_target_program(values["target_code"])
+            prior = values.get("target_order") or []
+            index = values.get("primary_index", 0)
+            if prior and prior != list(program.names) and index < len(prior):
+                values["primary_index"] = program.names.index(prior[index]) if prior[index] in program.names else 0
+            values.update(target_order=list(program.names), inferred_sources=list(program.sources), opaque_sources=program.opaque)
         return values
 
-    task_type: Literal["classification","regression"] = Field("classification",title="任务类型")
-    target: Optional[Union[str,LabelDictionary]] = Field(None,title="标签定义")
-    primary_index: int = Field(0,ge=0,title="主标签位置")
+    task_type: Literal["classification", "regression"] = Field("classification", title="任务类型")
+    target: Optional[Union[str, LabelDictionary]] = Field(None, title="标签定义")
+    primary_index: int = Field(0, ge=0, title="主标签位置")
     positive_label: Any = 1
     evaluation_targets: List[str] = Field(default_factory=list)
-    positive_labels: Dict[str,Any] = Field(default_factory=dict)
-    drop_missing: bool = Field(True,title="删除主标签缺失的行")
+    positive_labels: Dict[str, Any] = Field(default_factory=dict)
+    drop_missing: bool = Field(True, title="删除主标签缺失的行")
 
     class Config:
         extra = "forbid"
 
     def recipe(self):
         # 历史口径的标识保存在 DataFrame.attrs 中，未使用的编辑器字段不改变其身份。
-        exclude={"inferred_sources","opaque_sources"}
-        if self.label_mode!="python":
-            exclude.update({"target_code","source_fields"})
+        exclude = {"inferred_sources", "opaque_sources"}
+        if self.label_mode != "python":
+            exclude.update({"target_code", "source_fields"})
         return self.dict(exclude=exclude)
 
-    @validator("overdue","dpds",pre=True)
-    def accept_scalar(cls,value):
-        return [value] if isinstance(value,(str,int,float)) else value
+    @validator("overdue", "dpds", pre=True)
+    def accept_scalar(cls, value):
+        return [value] if isinstance(value, (str, int, float)) else value
 
 
 class LabelLogicParams(LabelParams):
-    target: Optional[Union[str,Dict[str,LabelField]]] = Field(None,title="标签逻辑")
-    label_mode: Literal["target","dict","overdue","python"] = "target"
+    target: Optional[Union[str, Dict[str, LabelField]]] = Field(None, title="标签逻辑")
+    label_mode: Literal["target", "dict", "overdue", "python"] = "target"
 
 
 def validate_columns(data, columns):
@@ -116,10 +116,11 @@ def validate_columns(data, columns):
         raise ValueError("请选择数据集中存在且不重复的字段")
 
 
-def source_columns(config,columns=None):
-    if config.get("label_mode")=="python":
+def source_columns(config, columns=None):
+    if config.get("label_mode") == "python":
         from .flow_target_code import input_fields
-        return input_fields(config,columns)
+
+        return input_fields(config, columns)
     if config.get("label_mode") == "overdue":
         return config.get("overdue", [])
     if isinstance(config.get("target"), dict):

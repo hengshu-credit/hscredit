@@ -86,9 +86,9 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
     """按所选字段投影版本快照，复用任务的标签、坏样本及 PSI 口径计算预览统计。"""
     source = workspace.dataset_version(identifier, revision, include_examples=False)
     sources = source_columns(dict(labels, kind="explore"))
-    validate_library_params({"kind":"explore", "library_params":library_params or {}})
+    validate_library_params({"kind": "explore", "library_params": library_params or {}})
     params = (library_params or {}).get("summary", {})
-    dimensions = [params[k] for k in ("date","group") if isinstance(params.get(k),str) and params[k]]
+    dimensions = [params[k] for k in ("date", "group") if isinstance(params.get(k), str) and params[k]]
     columns = list(dict.fromkeys([*features, *sources, *dimensions]))
     if len(set(features)) != len(features) or set(columns) - {c["name"] for c in source["columns"]}:
         raise ValueError("请选择数据集中存在且不重复的分析字段")
@@ -115,11 +115,9 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
                 if "children" not in col:
                     mapping[col["label"]] = col["key"]
                 elif col["label"] in {"统计详情", "分布详情"}:
-                    mapping.update({c["label"]:c["key"] for c in col["children"]})
-            result["summary"].extend({key:row.get(metric) for metric,key in mapping.items()
-                                      if metric not in {"IV","KS","AUC","趋势","PSI"} and not metric.endswith("重要性")}
-                                     for row in basic["summary"])
-    return {"summary":result["summary"], "summary_columns":result["summary_columns"]}
+                    mapping.update({c["label"]: c["key"] for c in col["children"]})
+            result["summary"].extend({key: row.get(metric) for metric, key in mapping.items() if metric not in {"IV", "KS", "AUC", "趋势", "PSI"} and not metric.endswith("重要性")} for row in basic["summary"])
+    return {"summary": result["summary"], "summary_columns": result["summary_columns"]}
 
 
 def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None):

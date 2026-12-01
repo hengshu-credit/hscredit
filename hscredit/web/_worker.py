@@ -33,6 +33,7 @@ def run(root, identifier):
         with _threaded_agg_rendering():
             if config["kind"] == "flow":
                 from .flow import run_flow
+
                 result = run_flow(workspace, config, directory, progress, execution=execution)
             elif config["kind"] == "explore":
                 progress(10, "正在计算数据探索结果")

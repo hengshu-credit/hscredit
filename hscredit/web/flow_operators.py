@@ -41,6 +41,7 @@ class Source:
 
         source = select_fields(data, target="坏样本", features=["年龄"])
     """
+
     frame: pd.DataFrame
     features: list
     target: str
@@ -72,6 +73,7 @@ class Samples:
 
         samples = Samples(train, test, ["年龄"], "坏样本")
     """
+
     train: pd.DataFrame
     test: pd.DataFrame
     features: list
@@ -144,6 +146,7 @@ class Rules:
 
         group = Rules(samples, [rule])
     """
+
     samples: Samples
     items: list
     tree: object = None
@@ -171,6 +174,7 @@ class Artifact:
 
         artifact = Artifact(samples, fitted_model)
     """
+
     samples: Samples
     model: object
     rules: tuple = ()
@@ -197,12 +201,13 @@ class Artifact:
         fields = self.samples.features
         if self.rules:
             from hscredit.core.rules.rule import get_columns_from_query
+
             fields = getattr(self.model, "feature_names_in_", None)
             if fields is None:
                 fields = sorted({c for rule in self.rules for c in get_columns_from_query(rule.expr)})
         missing = [c for c in fields if c not in frame]
         if missing:
-            raise ValueError("评估样本缺少预测字段："+"、".join(missing))
+            raise ValueError("评估样本缺少预测字段：" + "、".join(missing))
         return frame[list(fields)]
 
 
@@ -283,9 +288,7 @@ def split_samples(source, *, method="random", test_ratio=0.25, time_col="", cuto
     """
     if method == "oot" and (not cutoff or not time_col):
         raise ValueError("时间外验证需要时间字段和起始日期")
-    request = SplitRequest(expected_revision=1, method=method, stratify=source.target if method == "random" else None,
-                           random_state=seed, time_col=time_col or None, oot_start=cutoff or None,
-                           parts=[SplitPart(name="训练", ratio=1-test_ratio), SplitPart(name="评估", ratio=test_ratio)])
+    request = SplitRequest(expected_revision=1, method=method, stratify=source.target if method == "random" else None, random_state=seed, time_col=time_col or None, oot_start=cutoff or None, parts=[SplitPart(name="训练", ratio=1 - test_ratio), SplitPart(name="评估", ratio=test_ratio)])
     (_, train), (_, test) = split_frame(source.frame, request)
     if any(part[source.target].nunique() != 2 for part in (train, test)):
         raise ValueError("训练与评估分区均须包含两类标签，请调整样本划分")
@@ -331,7 +334,7 @@ def default_flow_parts():
 
         parts = default_flow_parts()
     """
-    return [{"id":"train","name":"训练集","ratio":0.7},{"id":"test","name":"测试集","ratio":0.3}]
+    return [{"id": "train", "name": "训练集", "ratio": 0.7}, {"id": "test", "name": "测试集", "ratio": 0.3}]
 
 
 def split_dataset(frame, *, parts=None, method="random", seed=42, stratify="", time_col="", group_col="", time_mode="ratio", cutoffs=None, gap=0, oot_start="", oot_end="", labels=None):
@@ -364,32 +367,30 @@ def split_dataset(frame, *, parts=None, method="random", seed=42, stratify="", t
         partitions = flow.split_dataset(labeled_data, parts=parts, method='random', seed=42)
     """
     if parts is None:
-        parts=default_flow_parts()
+        parts = default_flow_parts()
     if isinstance(frame, Source):
         frame = frame.frame
     if labels is not None:
-        frame=flow_fields.apply_definition(frame,labels)
+        frame = flow_fields.apply_definition(frame, labels)
     if method == "stratified":
         if not stratify:
             raise ValueError("分层抽样需要选择分层字段")
         method = "random"
-    if method=="condition":
+    if method == "condition":
         from .split_tree import condition_mask
         from .storage import column_kind
+
         remaining = frame
         result = flow_fields.Partitions()
-        kinds = {col:column_kind(col,frame[col]) for col in frame}
-        for part,rule in zip(parts,partition_conditions(parts)):
-            mask = condition_mask(remaining,rule,kinds)
+        kinds = {col: column_kind(col, frame[col]) for col in frame}
+        for part, rule in zip(parts, partition_conditions(parts)):
+            mask = condition_mask(remaining, rule, kinds)
             result[part["id"]] = remaining.loc[mask]
             remaining = remaining.loc[~mask]
         result[parts[-1]["id"]] = remaining
         return result
-    request = SplitRequest(expected_revision=1, method=method, random_state=seed, stratify=(stratify or None) if method=="random" else None,
-                           time_col=time_col or None, group_col=group_col or None, time_mode=time_mode, cutoffs=cutoffs or [],
-                           gap=gap, oot_start=oot_start or None, oot_end=oot_end or None,
-                           parts=[SplitPart(name=p["name"], ratio=p["ratio"]) for p in parts])
-    return flow_fields.Partitions((p["id"],subset) for p,(_,subset) in zip(parts,split_frame(frame,request)))
+    request = SplitRequest(expected_revision=1, method=method, random_state=seed, stratify=(stratify or None) if method == "random" else None, time_col=time_col or None, group_col=group_col or None, time_mode=time_mode, cutoffs=cutoffs or [], gap=gap, oot_start=oot_start or None, oot_end=oot_end or None, parts=[SplitPart(name=p["name"], ratio=p["ratio"]) for p in parts])
+    return flow_fields.Partitions((p["id"], subset) for p, (_, subset) in zip(parts, split_frame(frame, request)))
 
 
 def partition_conditions(parts):
@@ -410,8 +411,9 @@ def partition_conditions(parts):
         conditions = partition_conditions(parts)
     """
     from .split_tree import validate_tree
-    rules = [{"condition":p.get("condition"),"action":{"type":"dataset","name":p["name"]}} for p in parts[:-1]]
-    validate_tree({"type":"condition","rules":rules,"otherwise":{"type":"dataset","name":parts[-1]["name"]}},1)
+
+    rules = [{"condition": p.get("condition"), "action": {"type": "dataset", "name": p["name"]}} for p in parts[:-1]]
+    validate_tree({"type": "condition", "rules": rules, "otherwise": {"type": "dataset", "name": parts[-1]["name"]}}, 1)
     return [r["condition"] for r in rules]
 
 
@@ -465,13 +467,14 @@ def concat_frames(left, right, *, join="outer"):
         stacked_data = flow.concat_frames(left=train, right=test, join='inner')
     """
     from .storage import MAX_DATASET_COLUMNS, MAX_DATASET_ROWS
+
     columns = concat_columns(left.columns, right.columns, join)
-    if len(left)+len(right)>MAX_DATASET_ROWS or len(columns)>MAX_DATASET_COLUMNS:
+    if len(left) + len(right) > MAX_DATASET_ROWS or len(columns) > MAX_DATASET_COLUMNS:
         raise ValueError("合并结果超过平台数据集大小上限")
-    result=pd.concat([left.reindex(columns=columns), right.reindex(columns=columns)], ignore_index=True)
-    meta=flow_fields.combined_context(left.attrs.get(flow_fields.META,{}),right.attrs.get(flow_fields.META,{}),columns)
+    result = pd.concat([left.reindex(columns=columns), right.reindex(columns=columns)], ignore_index=True)
+    meta = flow_fields.combined_context(left.attrs.get(flow_fields.META, {}), right.attrs.get(flow_fields.META, {}), columns)
     if meta:
-        result.attrs[flow_fields.META]=meta
+        result.attrs[flow_fields.META] = meta
     return result
 
 
@@ -494,6 +497,7 @@ def _merge_keys(on, left_on, right_on):
 
         left_keys, right_keys = _merge_keys(["客户"], None, None)
     """
+
     def names(keys):
         """将单列或复合关联键统一成有序列表。
 
@@ -512,6 +516,7 @@ def _merge_keys(on, left_on, right_on):
             left_keys = names("客户号")
         """
         return [keys] if isinstance(keys, str) else list(keys or [])
+
     shared, left, right = map(names, (on, left_on, right_on))
     if shared:
         if left or right:
@@ -524,7 +529,7 @@ def _merge_keys(on, left_on, right_on):
     return left, right
 
 
-def merge_schema(left, right, on=None, left_on=None, right_on=None, suffixes=("_x","_y")):
+def merge_schema(left, right, on=None, left_on=None, right_on=None, suffixes=("_x", "_y")):
     """验证关联键与重名后缀，推导实际拼接列和两侧改名映射。
 
     **参数**
@@ -547,22 +552,22 @@ def merge_schema(left, right, on=None, left_on=None, right_on=None, suffixes=("_
         columns, lhs, rhs = merge_schema(["id","x"], ["id","x"], on=["id"])
     """
     lhs, rhs = _merge_keys(on, left_on, right_on)
-    for label, keys, columns in [("左表",lhs,left),("右表",rhs,right)]:
+    for label, keys, columns in [("左表", lhs, left), ("右表", rhs, right)]:
         missing = [key for key in keys if key not in columns]
         if missing:
-            raise ValueError(label+"缺少关联键："+"、".join(missing))
-    shared = {a for a,b in zip(lhs,rhs) if a==b}
+            raise ValueError(label + "缺少关联键：" + "、".join(missing))
+    shared = {a for a, b in zip(lhs, rhs) if a == b}
     overlap = (set(left) & set(right)) - shared
-    left_names={c:c+suffixes[0] for c in overlap}
-    right_names={c:c+suffixes[1] for c in overlap}
-    columns = [left_names.get(c,c) for c in left]
-    columns.extend(right_names.get(c,c) for c in right if c not in shared)
-    if len(set(columns))!=len(columns):
+    left_names = {c: c + suffixes[0] for c in overlap}
+    right_names = {c: c + suffixes[1] for c in overlap}
+    columns = [left_names.get(c, c) for c in left]
+    columns.extend(right_names.get(c, c) for c in right if c not in shared)
+    if len(set(columns)) != len(columns):
         raise ValueError("拼接后的字段重名，请调整左右后缀或重命名输入字段")
-    return columns,left_names,right_names
+    return columns, left_names, right_names
 
 
-def merge_columns(left,right,on=None,left_on=None,right_on=None,suffixes=("_x","_y")):
+def merge_columns(left, right, on=None, left_on=None, right_on=None, suffixes=("_x", "_y")):
     """按关联配置返回输出表列名，供旧调用和预览使用。
 
     **参数**
@@ -584,10 +589,10 @@ def merge_columns(left,right,on=None,left_on=None,right_on=None,suffixes=("_x","
 
         columns = merge_columns(["id","x"], ["id","y"], on="id")
     """
-    return merge_schema(left,right,on,left_on,right_on,suffixes)[0]
+    return merge_schema(left, right, on, left_on, right_on, suffixes)[0]
 
 
-def merge_frames(left, right, *, how="inner", on=None, left_on=None, right_on=None, suffixes=("_x","_y")):
+def merge_frames(left, right, *, how="inner", on=None, left_on=None, right_on=None, suffixes=("_x", "_y")):
     """按业务键横向补充字段，适用于主表关联客户属性。
 
     **参数**
@@ -612,14 +617,16 @@ def merge_frames(left, right, *, how="inner", on=None, left_on=None, right_on=No
         joined_data = flow.merge_frames(data[['用户编码', 'loan_amt']], attributes, on=['用户编码'], how='left')
     """
     from .storage import MAX_DATASET_COLUMNS, MAX_DATASET_ROWS
-    if how not in {"inner","left","right","outer"}:
+
+    if how not in {"inner", "left", "right", "outer"}:
         raise ValueError("请选择有效的横向关联方式")
-    columns,left_names,right_names = merge_schema(left.columns,right.columns,on,left_on,right_on,suffixes)
-    lhs,rhs = _merge_keys(on,left_on,right_on)
-    if len(columns)>MAX_DATASET_COLUMNS:
+    columns, left_names, right_names = merge_schema(left.columns, right.columns, on, left_on, right_on, suffixes)
+    lhs, rhs = _merge_keys(on, left_on, right_on)
+    if len(columns) > MAX_DATASET_COLUMNS:
         raise ValueError("合并结果超过平台字段数上限")
     # 多对多匹配可能远大于输入，先按键频数计算行数，再构造实际结果。
-    if (len(left)+1)*(len(right)+1)>MAX_DATASET_ROWS:
+    if (len(left) + 1) * (len(right) + 1) > MAX_DATASET_ROWS:
+
         def counts(frame, keys, name):
             """按复合键统计各键行数，用于在合并前估算结果大小。
 
@@ -639,18 +646,19 @@ def merge_frames(left, right, *, how="inner", on=None, left_on=None, right_on=No
 
                 sizes = counts(left, ["客户号"], "left")
             """
-            keys_frame = frame[keys].set_axis(range(len(keys)),axis=1)
+            keys_frame = frame[keys].set_axis(range(len(keys)), axis=1)
             for col in keys_frame.select_dtypes(include="category"):
                 keys_frame[col] = keys_frame[col].astype(object)
-            return keys_frame.groupby(list(keys_frame),dropna=False,sort=False,observed=True).size().rename(name).reset_index()
-        sizes = counts(left,lhs,"left").merge(counts(right,rhs,"right"),on=list(range(len(lhs))),how=how)
-        if (sizes["left"].fillna(1)*sizes["right"].fillna(1)).sum()>MAX_DATASET_ROWS:
+            return keys_frame.groupby(list(keys_frame), dropna=False, sort=False, observed=True).size().rename(name).reset_index()
+
+        sizes = counts(left, lhs, "left").merge(counts(right, rhs, "right"), on=list(range(len(lhs))), how=how)
+        if (sizes["left"].fillna(1) * sizes["right"].fillna(1)).sum() > MAX_DATASET_ROWS:
             raise ValueError("合并结果超过平台行数上限，请检查重复关联键")
-    keys = {"on":lhs} if lhs==rhs else {"left_on":lhs,"right_on":rhs}
-    result=left.merge(right,how=how,suffixes=suffixes,**keys).loc[:,columns]
-    meta=flow_fields.combined_context(left.attrs.get(flow_fields.META,{}),right.attrs.get(flow_fields.META,{}),columns,left_names,right_names)
+    keys = {"on": lhs} if lhs == rhs else {"left_on": lhs, "right_on": rhs}
+    result = left.merge(right, how=how, suffixes=suffixes, **keys).loc[:, columns]
+    meta = flow_fields.combined_context(left.attrs.get(flow_fields.META, {}), right.attrs.get(flow_fields.META, {}), columns, left_names, right_names)
     if meta:
-        result.attrs[flow_fields.META]=meta
+        result.attrs[flow_fields.META] = meta
     return result
 
 
@@ -674,10 +682,11 @@ def derive_feature(frame, *, field_name, expression):
         derived_data = flow.derive_feature(data, field_name='金额平方', expression='loan_amt * loan_amt')
     """
     from .processing import field_type, parse_expression_text, process_frame
+
     parsed = parse_expression_text(expression, {name: field_type(frame[name]) for name in frame})
     result, _, _ = process_frame(frame, [{"target": field_name, "mode": "add", "expression": parsed["expression"]}])
     if flow_fields.META in frame.attrs:
-        result.attrs[flow_fields.META]=frame.attrs[flow_fields.META]
+        result.attrs[flow_fields.META] = frame.attrs[flow_fields.META]
     return result
 
 
@@ -705,7 +714,7 @@ def save_frames(value, directory, name):
     for port, frame in frames.items():
         filename = f"dataset_{name}_{port}.parquet"
         # 交集可能为零列，通过索引保存这类结果的行数。
-        frame.to_parquet(Path(directory)/filename,index=frame.shape[1] == 0)
+        frame.to_parquet(Path(directory) / filename, index=frame.shape[1] == 0)
         files.append(filename)
     return files
 
@@ -727,9 +736,9 @@ def output_frames(value):
 
         frames = output_frames(samples)
     """
-    if isinstance(value,Samples):
-        return {"train":value.report_train if value.report_train is not None else value.train,"test":value.test}
-    return value if isinstance(value,dict) else {"out":value}
+    if isinstance(value, Samples):
+        return {"train": value.report_train if value.report_train is not None else value.train, "test": value.test}
+    return value if isinstance(value, dict) else {"out": value}
 
 
 def pair_samples(train, test, *, target, features, positive_label=1, all_features=False):
@@ -758,7 +767,7 @@ def pair_samples(train, test, *, target, features, positive_label=1, all_feature
         features = [c for c in train if c != target and c in test]
     a = select_fields(train, target=target, features=features, positive_label=positive_label)
     b = select_fields(test, target=target, features=features, positive_label=positive_label)
-    return Samples(a.frame,b.frame,features,target)
+    return Samples(a.frame, b.frame, features, target)
 
 
 def iv_filter(samples, *, threshold=0.02):
@@ -803,9 +812,7 @@ def bin_features(samples, *, method="quantile", max_bins=5, options=None):
 
         binned_samples = flow.bin_features(samples, method='quantile', max_bins=4)
     """
-    cls, settings = native_transform(
-        "bin_features", {"method": method, "max_bins": max_bins, "options": options}, samples.raw_features
-    )
+    cls, settings = native_transform("bin_features", {"method": method, "max_bins": max_bins, "options": options}, samples.raw_features)
     return samples.then(cls(**settings))
 
 
@@ -884,9 +891,7 @@ def fit_transforms(samples):
 DEFAULT_METRIC_CODE = "def metric(y_true, y_pred):\n    import numpy as np\n    return float(np.mean(np.abs(y_true - y_pred)))"
 
 
-def configure_search(*, search_space, n_trials=10, cv=3, sampler="tpe", metric="auto", validation_fraction=.2,
-                     sampler_kwargs=None, hub_package="samplers/auto_sampler", hub_class="AutoSampler",
-                     metric_params=None, metric_code="", metric_direction="minimize"):
+def configure_search(*, search_space, n_trials=10, cv=3, sampler="tpe", metric="auto", validation_fraction=0.2, sampler_kwargs=None, hub_package="samplers/auto_sampler", hub_class="AutoSampler", metric_params=None, metric_code="", metric_direction="minimize"):
     """为模型声明候选参数空间和选模指标，接入模型后才开始搜索。
 
     **参数**
@@ -916,9 +921,8 @@ def configure_search(*, search_space, n_trials=10, cv=3, sampler="tpe", metric="
         classifier = flow.train_model(samples, model='logistic', tuning=search)
     """
     from .flow_search import resolve_metric, validate_sampler
-    config = dict(search_space=search_space,n_trials=n_trials,cv=cv,sampler=sampler,metric=metric,
-                  validation_fraction=validation_fraction,sampler_kwargs=sampler_kwargs or {},hub_package=hub_package,
-                  hub_class=hub_class,metric_params=metric_params or {},metric_code=metric_code,metric_direction=metric_direction)
+
+    config = dict(search_space=search_space, n_trials=n_trials, cv=cv, sampler=sampler, metric=metric, validation_fraction=validation_fraction, sampler_kwargs=sampler_kwargs or {}, hub_package=hub_package, hub_class=hub_class, metric_params=metric_params or {}, metric_code=metric_code, metric_direction=metric_direction)
     validate_sampler(config)
     resolve_metric(config)
     flow_training.search_dimensions(config)
@@ -952,20 +956,17 @@ def _train_samples(samples, model, params, seed, regression, unlabeled, pretrain
     """
     origin = samples.search_origin if tuning and samples.search_origin is not None else samples
     replay = origin is not samples
-    pending = (*samples.search_steps,*samples.steps) if replay else samples.steps
+    pending = (*samples.search_steps, *samples.steps) if replay else samples.steps
     fitted = () if replay else samples.fitted_steps
     if unlabeled is not None:
         validate_columns(unlabeled, origin.features)
-    recipe = dict(model=model, settings=params or {}, seed=seed, regression=regression, pending=pending,
-                  fitted=fitted, unlabeled=unlabeled, pretraining=pretraining)
-    runtime = flow_training.training_arguments(fit_params,origin.train,samples.search_origin.train if samples.search_origin else None)
-    estimator, summary = flow_training.train(origin.train[origin.features],origin.train[origin.target],
-                                             recipe=recipe,fit_params=runtime,tuning=tuning)
-    return Artifact(origin,estimator,tuning=summary)
+    recipe = dict(model=model, settings=params or {}, seed=seed, regression=regression, pending=pending, fitted=fitted, unlabeled=unlabeled, pretraining=pretraining)
+    runtime = flow_training.training_arguments(fit_params, origin.train, samples.search_origin.train if samples.search_origin else None)
+    estimator, summary = flow_training.train(origin.train[origin.features], origin.train[origin.target], recipe=recipe, fit_params=runtime, tuning=tuning)
+    return Artifact(origin, estimator, tuning=summary)
 
 
-def train_model(samples, test=None, *, model="logistic", params=None, seed=42, unlabeled=None, pretrain_epochs=10,
-                pretraining_ratio=0.5, pretrain_params=None, fit_params=None, tuning=None,labels=None):
+def train_model(samples, test=None, *, model="logistic", params=None, seed=42, unlabeled=None, pretrain_epochs=10, pretraining_ratio=0.5, pretrain_params=None, fit_params=None, tuning=None, labels=None):
     """调用所选分类器拟合训练分区，可连接搜索配置及独立预训练数据。
 
     **参数**
@@ -994,26 +995,25 @@ def train_model(samples, test=None, *, model="logistic", params=None, seed=42, u
         from hscredit.core.models import LogisticRegression
         classifier = flow.train_model(samples, model=LogisticRegression, params={'C': 0.5})
     """
-    if isinstance(samples,pd.DataFrame):
+    if isinstance(samples, pd.DataFrame):
         if test is None:
             raise ValueError("请连接独立评估集")
-        if labels is not None and labels.get("task_type","classification")!="classification":
+        if labels is not None and labels.get("task_type", "classification") != "classification":
             raise ValueError("分类模型需要分类标签定义")
         if labels is not None:
-            samples,test=flow_fields.apply_definition(samples,labels),flow_fields.apply_definition(test,labels)
-        samples=flow_fields.model_samples(samples,test)
+            samples, test = flow_fields.apply_definition(samples, labels), flow_fields.apply_definition(test, labels)
+        samples = flow_fields.model_samples(samples, test)
     else:
         if test is not None:
             raise ValueError("建模样本已包含独立评估集")
-        samples=flow_fields.bind_pair(samples,labels,"classification")
-    if samples.train.attrs.get(flow_fields.META,{}).get("task_type")=="regression":
+        samples = flow_fields.bind_pair(samples, labels, "classification")
+    if samples.train.attrs.get(flow_fields.META, {}).get("task_type") == "regression":
         raise ValueError("分类模型不能使用回归建模样本")
-    pretraining = dict(max_epochs=pretrain_epochs,pretraining_ratio=pretraining_ratio,**(pretrain_params or {}))
-    return _train_samples(samples,model,params,seed,False,unlabeled,pretraining,fit_params,tuning)
+    pretraining = dict(max_epochs=pretrain_epochs, pretraining_ratio=pretraining_ratio, **(pretrain_params or {}))
+    return _train_samples(samples, model, params, seed, False, unlabeled, pretraining, fit_params, tuning)
 
 
-def train_regression(train, test=None, *, target="", features=(), model="resnet", params=None, seed=42, unlabeled=None,
-                     pretrain_epochs=10, pretraining_ratio=0.5, pretrain_params=None, fit_params=None, tuning=None,labels=None):
+def train_regression(train, test=None, *, target="", features=(), model="resnet", params=None, seed=42, unlabeled=None, pretrain_epochs=10, pretraining_ratio=0.5, pretrain_params=None, fit_params=None, tuning=None, labels=None):
     """调用所选回归器拟合连续目标，可连接搜索配置及独立预训练数据。
 
     **参数**
@@ -1043,33 +1043,33 @@ def train_regression(train, test=None, *, target="", features=(), model="resnet"
 
         regressor = flow.train_regression(reg_samples, model='resnet', params={'max_epochs': 5})
     """
-    if isinstance(train,(flow_fields.Partitions,Samples)):
-        train=flow_fields.bind_pair(train,labels,"regression")
+    if isinstance(train, (flow_fields.Partitions, Samples)):
+        train = flow_fields.bind_pair(train, labels, "regression")
     elif labels is not None:
-        if test is None or labels.get("task_type")!="regression":
+        if test is None or labels.get("task_type") != "regression":
             raise ValueError("回归训练需要回归标签定义及训练、评估分区")
-        train,test=flow_fields.model_samples(flow_fields.apply_definition(train,labels),flow_fields.apply_definition(test,labels)),None
-    bound=train if isinstance(train,Samples) else None
+        train, test = flow_fields.model_samples(flow_fields.apply_definition(train, labels), flow_fields.apply_definition(test, labels)), None
+    bound = train if isinstance(train, Samples) else None
     if bound is not None:
-        if test is not None or bound.train.attrs.get(flow_fields.META,{}).get("task_type")!="regression":
+        if test is not None or bound.train.attrs.get(flow_fields.META, {}).get("task_type") != "regression":
             raise ValueError("请接入回归建模样本，或分别接入训练集和评估集")
-        train,test=bound.train,bound.test
+        train, test = bound.train, bound.test
     if test is None:
         raise ValueError("请接入独立评估集")
-    meta=train.attrs.get(flow_fields.META,{})
-    if meta.get("task_type")=="regression" and meta.get("labels"):
-        inherited=meta["labels"][0]
-        if target and target!=inherited:
+    meta = train.attrs.get(flow_fields.META, {})
+    if meta.get("task_type") == "regression" and meta.get("labels"):
+        inherited = meta["labels"][0]
+        if target and target != inherited:
             raise ValueError("模型目标与上游回归标签不一致")
-        target=inherited
-        if bound is None and test.attrs.get(flow_fields.META,{}).get("labels")==meta["labels"]:
-            bound=flow_fields.model_samples(train,test)
-            train,test=bound.train,bound.test
+        target = inherited
+        if bound is None and test.attrs.get(flow_fields.META, {}).get("labels") == meta["labels"]:
+            bound = flow_fields.model_samples(train, test)
+            train, test = bound.train, bound.test
     if flow_fields.META in train.attrs:
         allowed = set(flow_fields.candidate_fields(train)) & set(flow_fields.candidate_fields(test))
-        if set(features)-allowed:
+        if set(features) - allowed:
             raise ValueError("回归输入特征不能包含标签、标签来源或报告专用字段")
-        features = features or [c for c in train if c in allowed and c!=target]
+        features = features or [c for c in train if c in allowed and c != target]
     if target in features:
         raise ValueError("目标字段不能作为输入特征")
 
@@ -1095,9 +1095,9 @@ def train_regression(train, test=None, *, target="", features=(), model="resnet"
         clean[target] = flow_fields.regression_values(clean[target])
         return clean
 
-    samples = replace(bound,features=features) if bound is not None else Samples(labeled(train), labeled(test), features, target)
-    pretraining = dict(max_epochs=pretrain_epochs,pretraining_ratio=pretraining_ratio,**(pretrain_params or {}))
-    return _train_samples(samples,model,params,seed,True,unlabeled,pretraining,fit_params,tuning)
+    samples = replace(bound, features=features) if bound is not None else Samples(labeled(train), labeled(test), features, target)
+    pretraining = dict(max_epochs=pretrain_epochs, pretraining_ratio=pretraining_ratio, **(pretrain_params or {}))
+    return _train_samples(samples, model, params, seed, True, unlabeled, pretraining, fit_params, tuning)
 
 
 def calibrate_model(artifact, calibration, *, method="platt", positive_label=None, options=None):
@@ -1122,19 +1122,19 @@ def calibrate_model(artifact, calibration, *, method="platt", positive_label=Non
         calibrated = flow.calibrate_model(classifier, calibration, method='platt')
     """
     from hscredit.core.models import CalibratedModel, ProbabilityCalibrator
+
     samples = artifact.samples
     if positive_label is None:
         # 标签节点输出统一为 0/1；原始校准表复用训练时的同一份定义。
-        meta=samples.train.attrs.get(flow_fields.META,{})
-        if meta.get("definition") and not calibration.attrs.get(flow_fields.META,{}).get("labels"):
-            calibration=flow_fields.apply_definition(calibration,meta["definition"])
-        positive_label=1
+        meta = samples.train.attrs.get(flow_fields.META, {})
+        if meta.get("definition") and not calibration.attrs.get(flow_fields.META, {}).get("labels"):
+            calibration = flow_fields.apply_definition(calibration, meta["definition"])
+        positive_label = 1
     data = select_fields(calibration, target=samples.target, features=samples.features, positive_label=positive_label)
     if data.frame[data.target].nunique() != 2:
         raise ValueError("独立校准集必须包含正负两类样本")
     settings = dict(options or {})
-    calibrator = ProbabilityCalibrator(method=method, model=artifact.model, calib_ratio=None, positive_class=1,
-                                      n_bins=settings.pop("n_bins", 10), calibrator_params=settings)
+    calibrator = ProbabilityCalibrator(method=method, model=artifact.model, calib_ratio=None, positive_class=1, n_bins=settings.pop("n_bins", 10), calibrator_params=settings)
     calibrator.fit(data.frame[data.features], data.frame[data.target])
     return Artifact(samples, CalibratedModel(artifact.model, calibrator))
 
@@ -1163,8 +1163,9 @@ def mine_rules(samples, *, method="quantile", max_bins=5, min_lift=1.0, min_samp
         mined_rules = flow.mine_rules(samples, min_lift=1.0, min_samples=10, top_n=5)
     """
     from hscredit.report.mining import SingleFeatureRuleMiner
-    settings = {"min_n_bins":1, "min_bin_size":1, "n_jobs":1, **(options or {})}
-    miner = SingleFeatureRuleMiner(method=method,max_n_bins=max_bins,min_lift=min_lift,min_samples=min_samples,**settings)
+
+    settings = {"min_n_bins": 1, "min_bin_size": 1, "n_jobs": 1, **(options or {})}
+    miner = SingleFeatureRuleMiner(method=method, max_n_bins=max_bins, min_lift=min_lift, min_samples=min_samples, **settings)
     miner.fit(samples.train[samples.features], samples.train[samples.target])
     rules = miner.get_rules(top_n=top_n)
     if not rules:
@@ -1194,13 +1195,14 @@ def combine_rules(*groups, logic="or", name="组合策略", description=""):
     """
     from hscredit.core.models import combine_rules as native_ruleset, RulesClassifier
     from hscredit.core.rules import Rule
+
     samples = groups[0].samples
     if any(group.samples is not samples for group in groups):
         raise ValueError("组合规则须来自同一个样本划分节点")
     unique = {}
     for group in groups:
         for rule in group.items:
-            unique.setdefault(rule.expr,rule)
+            unique.setdefault(rule.expr, rule)
     if not unique:
         raise ValueError("没有达到训练筛选条件的有效规则，请调整最小 LIFT 或最少命中数")
     rules, used_names = [], set()
@@ -1210,9 +1212,9 @@ def combine_rules(*groups, logic="or", name="组合策略", description=""):
         while label in used_names:
             number += 1
             suffix = f" ({number})"
-            label = (rule.name or "规则")[:100-len(suffix)]+suffix
+            label = (rule.name or "规则")[: 100 - len(suffix)] + suffix
         used_names.add(label)
-        rules.append(Rule(rule.expr,name=label,description=rule.description,weight=rule.weight,n_jobs=1))
+        rules.append(Rule(rule.expr, name=label, description=rule.description, weight=rule.weight, n_jobs=1))
     rules = tuple(rules)
     return Artifact(samples, RulesClassifier(native_ruleset(*rules, name=name, description=description, logic=logic, n_jobs=1), n_jobs=1), rules, logic)
 
@@ -1239,6 +1241,7 @@ def define_rule(samples, *, name="业务规则", expression="", description=""):
     """
     from hscredit.core.rules.rule import get_columns_from_query
     from .serving import validated_rules
+
     rules = validated_rules([{"name": name, "expression": expression}])
     rules[0].description = description
     if not set(get_columns_from_query(rules[0].expr)) <= set(samples.features):
@@ -1269,6 +1272,7 @@ def score_model(artifact, *, base_score=600, pdo=20, method="standard", options=
         scorecard = flow.score_model(classifier, method='standard', options={'direction': 'descending'})
     """
     from hscredit.core.models import ProbabilityScoreCard
+
     samples = artifact.samples
     settings = {"base_score": base_score, "pdo": pdo, **(options or {})}
     model = ProbabilityScoreCard(model=artifact.model, prefit=True, method=method, **settings)
@@ -1298,12 +1302,12 @@ def save_artifact(artifact, directory, name):
     directory = Path(directory)
     joblib.dump(artifact.model, directory / f"model_{name}.joblib")
     if artifact.tuning is not None:
-        write_json(directory / f"tuning_{name}.json",artifact.tuning)
+        write_json(directory / f"tuning_{name}.json", artifact.tuning)
     if artifact.rules:
         write_json(directory / f"rules_{name}.json", [{"name": r.name, "expression": r.expr} for r in artifact.rules])
 
 
-def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE","R²"), datasets=(), input_names=()):
+def regression_report(artifact, directory, name, *, metrics=("MAE", "MSE", "RMSE", "R²"), datasets=(), input_names=()):
     """评估连续目标预测误差，按已配置的时间或分组维度拆解结果。
 
     **参数**
@@ -1327,14 +1331,17 @@ def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE",
     """
     from hscredit.report._regression_model import error_values, METRICS
     from .job_reports import write_result_workbook
+
     samples = artifact.samples
     rows = []
-    tables = {"回归评估指标":rows}
+    tables = {"回归评估指标": rows}
     from .flow_business import _input_names
-    extras = dict(zip(_input_names(datasets,input_names),datasets))
-    if extras.keys() & {"训练集","评估集"}:
+
+    extras = dict(zip(_input_names(datasets, input_names), datasets))
+    if extras.keys() & {"训练集", "评估集"}:
         raise ValueError("追加样本名称与默认分区重名")
     details = []
+
     def summarize(part):
         """调用原生回归误差指标，补充分区的样本数和报告金额。
 
@@ -1352,46 +1359,47 @@ def regression_report(artifact, directory, name, *, metrics=("MAE","MSE","RMSE",
 
             summary = summarize(part)
         """
-        valid=part.dropna(subset=["true"])
-        native=error_values(valid.true,valid.pred)
-        values={key:native[METRICS["r2" if key=="R²" else key.lower()]] for key in metrics}
-        if samples.train.attrs.get(flow_fields.META,{}).get("task_type")=="regression":
-            values["有效目标数"]=len(valid)
+        valid = part.dropna(subset=["true"])
+        native = error_values(valid.true, valid.pred)
+        values = {key: native[METRICS["r2" if key == "R²" else key.lower()]] for key in metrics}
+        if samples.train.attrs.get(flow_fields.META, {}).get("task_type") == "regression":
+            values["有效目标数"] = len(valid)
         if "amount" in part:
-            values["金额合计"]=part.amount.sum(min_count=1)
-        return {"样本数":len(part),**values}
+            values["金额合计"] = part.amount.sum(min_count=1)
+        return {"样本数": len(part), **values}
+
     for role, frame in [("训练集", samples.report_train if samples.report_train is not None else samples.train), ("评估集", samples.test), *extras.items()]:
-        meta=frame.attrs.get(flow_fields.META,{})
-        roles=meta.get("roles",{})
-        group_names=meta.get("groups") or ([roles["group"]] if "group" in roles else [])
+        meta = frame.attrs.get(flow_fields.META, {})
+        roles = meta.get("roles", {})
+        group_names = meta.get("groups") or ([roles["group"]] if "group" in roles else [])
         y = frame[(meta.get("labels") or [samples.target])[0]]
         predictions = artifact.model.predict(frame[samples.features])
-        part=pd.DataFrame({"true":y,"pred":predictions})
+        part = pd.DataFrame({"true": y, "pred": predictions})
         if roles.get("amount"):
-            part["amount"]=pd.to_numeric(frame[roles["amount"]],errors="raise")
-        rows.append({"分区":role,**summarize(part)})
-        dimensions=[(c,"分组") for c in group_names]
+            part["amount"] = pd.to_numeric(frame[roles["amount"]], errors="raise")
+        rows.append({"分区": role, **summarize(part)})
+        dimensions = [(c, "分组") for c in group_names]
         if roles.get("date"):
-            dimensions.append((roles["date"],"月份"))
-        for column,title in dimensions:
-            groups=frame[column]
-            if title=="月份":
-                groups=pd.to_datetime(groups,errors="raise").dt.to_period("M").astype("string")
-            table=tables.setdefault("回归评估 / "+title,[])
-            for value,subset in part.groupby(groups,dropna=False,observed=True):
-                table.append({"分区":role,**({"分组字段":column} if title=="分组" else {}),title:str(value),**summarize(subset)})
+            dimensions.append((roles["date"], "月份"))
+        for column, title in dimensions:
+            groups = frame[column]
+            if title == "月份":
+                groups = pd.to_datetime(groups, errors="raise").dt.to_period("M").astype("string")
+            table = tables.setdefault("回归评估 / " + title, [])
+            for value, subset in part.groupby(groups, dropna=False, observed=True):
+                table.append({"分区": role, **({"分组字段": column} if title == "分组" else {}), title: str(value), **summarize(subset)})
         if role != "训练集":
-            detail=flow_fields.prediction_details(frame,{"原始行号":frame.index,"真实值":y,"预测值":predictions})
+            detail = flow_fields.prediction_details(frame, {"原始行号": frame.index, "真实值": y, "预测值": predictions})
             if extras:
-                detail["评估样本"]=role
+                detail["评估样本"] = role
             details.append(detail)
-    pd.concat(details,ignore_index=True).to_csv(Path(directory)/f"predictions_{name}.csv",index=False,encoding="utf-8-sig")
-    tables={title:display_table(pd.DataFrame(data)) for title,data in tables.items()}
+    pd.concat(details, ignore_index=True).to_csv(Path(directory) / f"predictions_{name}.csv", index=False, encoding="utf-8-sig")
+    tables = {title: display_table(pd.DataFrame(data)) for title, data in tables.items()}
     write_result_workbook(Path(directory), {"tables": tables}, f"report_{name}.xlsx")
     return tables
 
 
-def add_group_summary(tables,path,frames,meta,default_target):
+def add_group_summary(tables, path, frames, meta, default_target):
     """按各分组维度分别汇总多标签样本分布并写入同一工作簿。
 
     **参数**
@@ -1412,22 +1420,21 @@ def add_group_summary(tables,path,frames,meta,default_target):
 
         tables = add_group_summary(tables, path, frames, meta, "坏样本")
     """
-    if len(meta.get("groups",[]))<2:
+    if len(meta.get("groups", [])) < 2:
         return tables
-    rows=[]
-    for role,frame in frames.items():
+    rows = []
+    for role, frame in frames.items():
         for column in meta["groups"]:
-            for group,subset in frame.groupby(column,dropna=False,observed=True):
+            for group, subset in frame.groupby(column, dropna=False, observed=True):
                 for label in meta.get("labels") or [default_target]:
-                    row={"分区":role,"分组字段":column,"分组取值":str(group),"标签":label,"样本数":len(subset),
-                         "有效标签数":subset[label].count(),"坏样本率":subset[label].mean()}
+                    row = {"分区": role, "分组字段": column, "分组取值": str(group), "标签": label, "样本数": len(subset), "有效标签数": subset[label].count(), "坏样本率": subset[label].mean()}
                     if meta["roles"].get("amount"):
-                        row["金额合计"]=pd.to_numeric(subset[meta["roles"]["amount"]],errors="raise").sum(min_count=1)
+                        row["金额合计"] = pd.to_numeric(subset[meta["roles"]["amount"]], errors="raise").sum(min_count=1)
                     rows.append(row)
-    result=pd.DataFrame(rows)
-    tables["分组样本统计"]=display_table(result)
-    with pd.ExcelWriter(path,engine="openpyxl",mode="a",if_sheet_exists="new") as writer:
-        result.to_excel(writer,sheet_name="分组样本统计",index=False)
+    result = pd.DataFrame(rows)
+    tables["分组样本统计"] = display_table(result)
+    with pd.ExcelWriter(path, engine="openpyxl", mode="a", if_sheet_exists="new") as writer:
+        result.to_excel(writer, sheet_name="分组样本统计", index=False)
     return tables
 
 
@@ -1457,62 +1464,61 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
     from hscredit.report import auto_model_report, ruleset_analysis, swap_out_report
     from hscredit.core.binning import OptimalBinning
     from .flow_business import _input_names
+
     samples, model = artifact.samples, artifact.model
     directory = Path(directory)
-    extras = dict(zip(_input_names(datasets,input_names),datasets))
-    if extras.keys() & {"训练集","评估集"}:
+    extras = dict(zip(_input_names(datasets, input_names), datasets))
+    if extras.keys() & {"训练集", "评估集"}:
         raise ValueError("追加样本名称与默认分区重名")
     evaluations = {"评估集": samples.test} if not samples.test.empty else {}
     evaluations.update(extras)
     if not evaluations:
         raise ValueError("请将带标签的数据表连接到追加评估样本端口")
     details = []
-    for role,frame in evaluations.items():
+    for role, frame in evaluations.items():
         X = artifact.prediction_frame(frame)
-        target = (frame.attrs.get(flow_fields.META,{}).get("labels") or [samples.target])[0]
-        probability = positive_probability(model.predict_proba(X),getattr(model,"classes_",None),positive_class=1)
-        detail = flow_fields.prediction_details(frame,{"原始行号":X.index,"真实标签":frame[target],"正类概率":probability,"预测":np.asarray(model.predict(X))})
+        target = (frame.attrs.get(flow_fields.META, {}).get("labels") or [samples.target])[0]
+        probability = positive_probability(model.predict_proba(X), getattr(model, "classes_", None), positive_class=1)
+        detail = flow_fields.prediction_details(frame, {"原始行号": X.index, "真实标签": frame[target], "正类概率": probability, "预测": np.asarray(model.predict(X))})
         if extras:
             detail["评估样本"], detail["评估主标签"] = role, target
         details.append(detail)
-    pd.concat(details,ignore_index=True).to_csv(directory/f"predictions_{name}.csv",index=False,encoding="utf-8-sig")
+    pd.concat(details, ignore_index=True).to_csv(directory / f"predictions_{name}.csv", index=False, encoding="utf-8-sig")
     path = str(directory / f"report_{name}.xlsx")
     frames = {"训练集": samples.report_train if samples.report_train is not None else samples.train, **evaluations}
-    meta = samples.train.attrs.get(flow_fields.META,{})
+    meta = samples.train.attrs.get(flow_fields.META, {})
     names = meta.get("labels") or [samples.target]
-    target = {n:(lambda frame,col=n:frame[col]) for n in names} if len(names)>1 else names[0]
+    target = {n: (lambda frame, col=n: frame[col]) for n in names} if len(names) > 1 else names[0]
     if artifact.rules:
         rules = list(artifact.rules)
         combined = reduce((lambda a, b: a & b) if artifact.logic == "and" else (lambda a, b: a | b), rules)
         if extras:
             from hscredit.excel import ExcelWriter
             from .job_reports import _report_sheet
-            tables = {"报告目录":[]}
+
+            tables = {"报告目录": []}
             with ExcelWriter().set_filename(path) as writer:
-                for i,(role,frame) in enumerate(evaluations.items(),1):
-                    sample_meta = frame.attrs.get(flow_fields.META,{})
+                for i, (role, frame) in enumerate(evaluations.items(), 1):
+                    sample_meta = frame.attrs.get(flow_fields.META, {})
                     labels = sample_meta.get("labels") or [samples.target]
                     targets = {col: frame[col] for col in labels}
-                    sheet = _report_sheet(writer,role)
+                    sheet = _report_sheet(writer, role)
                     if sheet.title == "变量分箱":
                         sheet.title = "样本 · 变量分箱"
-                    swap_out_report(frame,rules if artifact.logic=="or" else combined,target=targets,save=writer,sheet=sheet,
-                                    bin_params={"method":method,"max_n_bins":bins,"min_n_bins":1,"min_bin_size":1},n_jobs=1,**sample_meta.get("roles",{}))
-                    entry = {"评估样本":role,"工作表":sheet.title,"标签":"、".join(labels)}
+                    swap_out_report(frame, rules if artifact.logic == "or" else combined, target=targets, save=writer, sheet=sheet, bin_params={"method": method, "max_n_bins": bins, "min_n_bins": 1, "min_bin_size": 1}, n_jobs=1, **sample_meta.get("roles", {}))
+                    entry = {"评估样本": role, "工作表": sheet.title, "标签": "、".join(labels)}
                     if "变量分箱" in writer.workbook.sheetnames:
-                        detail_sheet=writer.workbook["变量分箱"]
-                        detail_sheet.title=f"分箱明细 {i}"
-                        entry["变量分箱"]=detail_sheet.title
+                        detail_sheet = writer.workbook["变量分箱"]
+                        detail_sheet.title = f"分箱明细 {i}"
+                        entry["变量分箱"] = detail_sheet.title
                     tables["报告目录"].append(entry)
-                    tables[role+" / 组合命中"]=display_table(combined.report(frame,target=targets))
-                    tables[role+" / 规则累积"]=display_table(ruleset_analysis(frame,rules,target=targets,n_jobs=1))
+                    tables[role + " / 组合命中"] = display_table(combined.report(frame, target=targets))
+                    tables[role + " / 规则累积"] = display_table(ruleset_analysis(frame, rules, target=targets, n_jobs=1))
             return tables
-        swap_out_report(samples.test, rules if artifact.logic == "or" else combined, target=target, save=path,
-                        bin_params={"method":method,"max_n_bins": bins, "min_n_bins": 1, "min_bin_size": 1}, n_jobs=1,
-                        **meta.get("roles",{}))
-        tables = {role+" / 组合命中": display_table(combined.report(frame, target=samples.target)) for role, frame in frames.items()}
+        swap_out_report(samples.test, rules if artifact.logic == "or" else combined, target=target, save=path, bin_params={"method": method, "max_n_bins": bins, "min_n_bins": 1, "min_bin_size": 1}, n_jobs=1, **meta.get("roles", {}))
+        tables = {role + " / 组合命中": display_table(combined.report(frame, target=samples.target)) for role, frame in frames.items()}
         tables["评估集 / 规则累积"] = display_table(ruleset_analysis(samples.test, rules, target=samples.target, n_jobs=1))
-        return add_group_summary(tables,path,frames,meta,samples.target)
+        return add_group_summary(tables, path, frames, meta, samples.target)
     train_x = samples.train[samples.features]
     numeric = train_x.select_dtypes(include="number")
     rules = {}
@@ -1520,32 +1526,31 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
         binner = OptimalBinning(method=method, max_n_bins=bins, min_n_bins=1, min_bin_size=1, n_jobs=1).fit(numeric, samples.train[samples.target])
         rules = binner.splits_
     groups = {}
-    for role,frame in frames.items():
-        field_meta=frame.attrs.get(flow_fields.META,meta)
-        labels=tuple(field_meta.get("labels") or [samples.target])
-        dimensions=tuple(sorted(field_meta.get("roles",{}).items()))
-        definition=json.dumps(field_meta.get("definition"),ensure_ascii=False,sort_keys=True) if extras else ""
-        group=groups.setdefault((labels,dimensions,tuple(field_meta.get("groups",[])),definition),{})
-        columns=list(dict.fromkeys([*samples.features,*flow_fields.retained_columns(field_meta),*labels]))
-        group[role]=frame[columns]
+    for role, frame in frames.items():
+        field_meta = frame.attrs.get(flow_fields.META, meta)
+        labels = tuple(field_meta.get("labels") or [samples.target])
+        dimensions = tuple(sorted(field_meta.get("roles", {}).items()))
+        definition = json.dumps(field_meta.get("definition"), ensure_ascii=False, sort_keys=True) if extras else ""
+        group = groups.setdefault((labels, dimensions, tuple(field_meta.get("groups", [])), definition), {})
+        columns = list(dict.fromkeys([*samples.features, *flow_fields.retained_columns(field_meta), *labels]))
+        group[role] = frame[columns]
     tables, catalog = {}, []
-    for i,((labels,dimensions,_,_),group) in enumerate(groups.items(),1):
-        target={col:(lambda frame,c=col:frame[c]) for col in labels} if len(labels)>1 else labels[0]
-        report=auto_model_report(model,datasets=group,target=target,features=samples.features,rules=rules,
-                                 method=method,max_n_bins=bins,verbose=False,n_jobs=1)
-        filename=f"report_{name}.xlsx" if i==1 else f"report_{name}_labels_{i}.xlsx"
-        report.to_excel(str(directory/filename),method=method,max_n_bins=bins,mode="strict",return_result=True,
-                        with_plots=False,**dict(dimensions)).ensure_publishable()
-        group_tables={"跨样本评估指标":display_table(report.get_metrics())}
-        if len(labels)>1:
+    for i, ((labels, dimensions, _, _), group) in enumerate(groups.items(), 1):
+        target = {col: (lambda frame, c=col: frame[c]) for col in labels} if len(labels) > 1 else labels[0]
+        report = auto_model_report(model, datasets=group, target=target, features=samples.features, rules=rules, method=method, max_n_bins=bins, verbose=False, n_jobs=1)
+        filename = f"report_{name}.xlsx" if i == 1 else f"report_{name}_labels_{i}.xlsx"
+        report.to_excel(str(directory / filename), method=method, max_n_bins=bins, mode="strict", return_result=True, with_plots=False, **dict(dimensions)).ensure_publishable()
+        group_tables = {"跨样本评估指标": display_table(report.get_metrics())}
+        if len(labels) > 1:
             from hscredit.report._model_protocol import display_label
+
             for label in labels:
-                group_tables["标签评估 / "+label]=display_table(report.get_metrics(label=display_label(label)))
-        group_meta=next(iter(group.values())).attrs.get(flow_fields.META,meta)
-        add_group_summary(group_tables,str(directory/filename),group,group_meta,labels[0])
-        prefix=f"口径组 {i} / " if len(groups)>1 else ""
-        tables.update({prefix+k:v for k,v in group_tables.items()})
-        catalog.append({"工作簿":filename,"样本":"、".join(group),"标签":"、".join(labels)})
-    if extras or len(catalog)>1:
-        tables["报告目录"]=catalog
+                group_tables["标签评估 / " + label] = display_table(report.get_metrics(label=display_label(label)))
+        group_meta = next(iter(group.values())).attrs.get(flow_fields.META, meta)
+        add_group_summary(group_tables, str(directory / filename), group, group_meta, labels[0])
+        prefix = f"口径组 {i} / " if len(groups) > 1 else ""
+        tables.update({prefix + k: v for k, v in group_tables.items()})
+        catalog.append({"工作簿": filename, "样本": "、".join(group), "标签": "、".join(labels)})
+    if extras or len(catalog) > 1:
+        tables["报告目录"] = catalog
     return tables

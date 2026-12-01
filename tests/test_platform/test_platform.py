@@ -92,7 +92,7 @@ def test_explore_preview_uses_selected_version_without_creating_job(client, fram
     assert response.status_code == 200, response.text
     charts = response.json()
     assert charts["total"] == len(frame)
-    assert charts["distributions"][0]["five_number"] == pytest.approx(frame["评分"].quantile([0, .25, .5, .75, 1]))
+    assert charts["distributions"][0]["five_number"] == pytest.approx(frame["评分"].quantile([0, 0.25, 0.5, 0.75, 1]))
     assert charts["pairs"][0]["pearson"] == pytest.approx(frame["评分"].corr(frame["金额"]))
     assert charts["target_counts"][0]["坏样本"] == frame["标签"].sum()
     bad = client.post(url, params={"target": "标签", "population": "bad"}, json=config).json()
@@ -109,8 +109,7 @@ def test_explore_axis_settings_and_target_bins(client):
     frame = pd.DataFrame({"金额": [1, 2, 3, 4, 5, 6], "期限": [1, 4, 4, 5, 5, 8], "渠道": list("AABABC"), "逾期": [0, 8, 0, 9, 0, 10]})
     identifier = client.app.state.workspace.add_dataset(frame, "分轴目标验证")["id"]
     url = f"/api/datasets/{identifier}/explore-preview"
-    body = {"revision": 1, "features": ["金额", "期限", "渠道"], "labels": {"overdue": ["逾期"], "dpds": [7]},
-            "axis_options": {"金额": {"bins": 2}, "期限": {"bins": 4}, "渠道": {"top_n": 1}}}
+    body = {"revision": 1, "features": ["金额", "期限", "渠道"], "labels": {"overdue": ["逾期"], "dpds": [7]}, "axis_options": {"金额": {"bins": 2}, "期限": {"bins": 4}, "渠道": {"top_n": 1}}}
     view = client.post(url, params={"target": "逾期_7+"}, json=body).json()
     amount, term, channel = view["distributions"]
     assert [row["样本数"] for row in amount["distribution"]] == [3, 3]
@@ -340,34 +339,36 @@ def test_target_preview_boundaries_and_independent_populations(client, operator,
     assert client.post(f"/api/datasets/{identifier}/target-preview", json={**params, "handle_missing_target": "raise"}).status_code == 400
 
 
-@pytest.mark.parametrize("periods", [[], ["MOB1"], ["MOB1","MOB3","MOB6"]])
+@pytest.mark.parametrize("periods", [[], ["MOB1"], ["MOB1", "MOB3", "MOB6"]])
 def test_selected_field_statistics_use_all_configured_labels(client, frame, periods, monkeypatch):
-    for i,col in enumerate(periods,1):
-        frame[col]=(frame.index*i)%25
-        frame.loc[i::11,col]=np.nan
-    ws=client.app.state.workspace
-    ds=ws.add_dataset(frame,"字段统计")
-    reads=[]
-    original=ws.read_dataset
-    def read(identifier,revision=None,*,columns=None):
-        reads.append((revision,columns))
-        return original(identifier,revision,columns=columns)
-    monkeypatch.setattr(ws,"read_dataset",read)
-    labels={"label_mode":"overdue","overdue":periods,"dpds":[7]} if periods else {}
-    fields=["金额","评分"]
-    result=client.post(f"/api/datasets/{ds['id']}/field-summary",json={"revision":1,"features":fields,"labels":labels})
-    assert result.status_code==200,result.text
-    data=result.json()
-    assert reads==[(1,[*fields,*periods])]
-    expected=frame.summary(features=fields,n_jobs=1,**({"overdue":periods,"dpds":[7]} if periods else {}))
-    if len(periods)>1:
-        assert [col["label"] for col in data["summary_columns"]]==list(expected.columns.get_level_values(0).unique())
-        expected.columns=[" / ".join(col) for col in expected.columns]
-    field="统计详情 / 特征名" if len(periods)>1 else "特征名"
-    actual=pd.DataFrame(data["summary"]).set_index(field)
-    expected=expected.set_index(field)
-    keys=[k for k in expected if k.split(" / ")[-1] in {"样本数","缺失数","IV","KS","AUC"}]
-    np.testing.assert_allclose(actual.loc[fields,keys].astype(float),expected.loc[fields,keys].astype(float),equal_nan=True,atol=1e-9)
+    for i, col in enumerate(periods, 1):
+        frame[col] = (frame.index * i) % 25
+        frame.loc[i::11, col] = np.nan
+    ws = client.app.state.workspace
+    ds = ws.add_dataset(frame, "字段统计")
+    reads = []
+    original = ws.read_dataset
+
+    def read(identifier, revision=None, *, columns=None):
+        reads.append((revision, columns))
+        return original(identifier, revision, columns=columns)
+
+    monkeypatch.setattr(ws, "read_dataset", read)
+    labels = {"label_mode": "overdue", "overdue": periods, "dpds": [7]} if periods else {}
+    fields = ["金额", "评分"]
+    result = client.post(f"/api/datasets/{ds['id']}/field-summary", json={"revision": 1, "features": fields, "labels": labels})
+    assert result.status_code == 200, result.text
+    data = result.json()
+    assert reads == [(1, [*fields, *periods])]
+    expected = frame.summary(features=fields, n_jobs=1, **({"overdue": periods, "dpds": [7]} if periods else {}))
+    if len(periods) > 1:
+        assert [col["label"] for col in data["summary_columns"]] == list(expected.columns.get_level_values(0).unique())
+        expected.columns = [" / ".join(col) for col in expected.columns]
+    field = "统计详情 / 特征名" if len(periods) > 1 else "特征名"
+    actual = pd.DataFrame(data["summary"]).set_index(field)
+    expected = expected.set_index(field)
+    keys = [k for k in expected if k.split(" / ")[-1] in {"样本数", "缺失数", "IV", "KS", "AUC"}]
+    np.testing.assert_allclose(actual.loc[fields, keys].astype(float), expected.loc[fields, keys].astype(float), equal_nan=True, atol=1e-9)
 
 
 def test_overdue_summary_matches_native_multi_label_summary(client, frame):

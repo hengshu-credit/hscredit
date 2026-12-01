@@ -263,6 +263,40 @@ def test_kmeans_does_not_change_global_random_state():
     assert state[2:] == after[2:]
 
 
+@pytest.mark.filterwarnings("error:One of the clusters is empty")
+def test_kmeans_repeated_rows_preserve_weighted_centers():
+    from hscredit.core.binning import KMeansBinning
+
+    X = pd.DataFrame({"变量": np.repeat([0.0, 1.0, 10.0, 11.0], [160, 40, 10, 10])})
+    y = np.arange(len(X)) % 2
+    params = dict(max_n_bins=2, min_bin_size=1, n_init=1, max_iter=10, random_state=7, n_jobs=1)
+    for binner in (KMeansBinning(**params), OptimalBinning(method="kmeans", **params)):
+        binner.fit(X, y)
+        # 两个中心分别为 40/200 和 210/20，切点取中心的中点。
+        np.testing.assert_allclose(binner.splits_["变量"], [5.35])
+        assert binner.transform(X)["变量"].value_counts().sort_index().tolist() == [200, 20]
+
+
+def test_kmeans_exhausted_empty_cluster_retries_keep_populated_bins(monkeypatch):
+    from scipy.cluster.vq import ClusterError
+    from hscredit.core.binning import KMeansBinning, kmeans_binning
+
+    starts = []
+
+    def empty_cluster(data, k, iter, minit, missing):
+        assert minit == "matrix" and missing == "raise"
+        assert len(np.unique(k)) == len(k) == 3
+        starts.append(k.copy())
+        raise ClusterError()
+
+    monkeypatch.setattr(kmeans_binning, "kmeans2", empty_cluster)
+    X = pd.DataFrame({"变量": np.repeat([0, 1, 2, 3], [100, 2, 2, 2])})
+    model = KMeansBinning(max_n_bins=3, n_init=2, random_state=7, min_bin_size=1, n_jobs=1)
+    bins = model.fit_transform(X, np.arange(len(X)) % 2)
+    assert len(starts) == 2
+    assert bins["变量"].value_counts().sort_index().tolist() == [100, 2, 4]
+
+
 def test_unsupported_lift_filter_is_rejected_instead_of_ignored():
     from hscredit.core.binning import BestLiftBinning
 

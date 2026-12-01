@@ -129,10 +129,10 @@ def fit_estimator(X, y, *, model, settings, seed, regression, pending, fitted, u
         return estimator
     numeric = transformed.select_dtypes(include="number").columns.tolist()
     pipeline = estimator_pipeline(estimator, native, numeric, [c for c in transformed if c not in numeric])
-    pipeline.fit(transformed, y, **{"model__"+key:value for key,value in runtime.items()})
+    pipeline.fit(transformed, y, **{"model__" + key: value for key, value in runtime.items()})
     if model == "NGBRegressor" and not hasattr(estimator, "n_features_in_"):
         estimator.n_features_in_ = estimator.n_features
-    return Pipeline([*((f"step_{i}",step) for i,step in enumerate(steps)), *pipeline.steps]) if steps else pipeline
+    return Pipeline([*((f"step_{i}", step) for i, step in enumerate(steps)), *pipeline.steps]) if steps else pipeline
 
 
 class _FoldModel(ModelWorkflowMixin, BaseEstimator):
@@ -256,6 +256,7 @@ class FoldClassifier(ClassifierMixin, _FoldModel):
 
         model = FoldClassifier(recipe, C=0.5)
     """
+
     @property
     def classes_(self):
         """暴露最终分类器的实际类别顺序。
@@ -314,6 +315,7 @@ class FoldRegressor(RegressorMixin, _FoldModel):
 
         model = FoldRegressor(recipe, alpha=1.0)
     """
+
     pass
 
 
@@ -335,11 +337,12 @@ def search_dimensions(config):
         dims = search_dimensions({"sampler":"grid","search_space":{"C":[0.1,1.0]}})
     """
     from hscredit.core.models.tuning.space_adapter import normalize_search_space
+
     space = config["search_space"]
     if not isinstance(space, dict) or not space:
         raise ValueError("请为超参数搜索节点配置非空搜索空间")
     dims = normalize_search_space(space)
-    if config["sampler"]=="grid" and any(d["type"]!="categorical" or "prior" in d for d in dims.values()):
+    if config["sampler"] == "grid" and any(d["type"] != "categorical" or "prior" in d for d in dims.values()):
         raise ValueError("网格搜索需要为每个参数提供离散候选值列表")
     return dims
 
@@ -368,24 +371,26 @@ def train(X, y, *, recipe, fit_params, tuning):
     if tuning is None:
         return fit_estimator(X, y, **recipe, fit_params=fit_params), None
     from hscredit.core.models.tuning.space_adapter import SearchSpaceAdapter
+
     dims = search_dimensions(tuning)
     from .flow_search import resolve_metric, resolve_sampler
-    metric = resolve_metric(tuning,recipe["regression"],execute=True)
-    sampler = resolve_sampler(tuning,dims,recipe["seed"])
+
+    metric = resolve_metric(tuning, recipe["regression"], execute=True)
+    sampler = resolve_sampler(tuning, dims, recipe["seed"])
     estimator = FoldRegressor(recipe) if recipe["regression"] else FoldClassifier(recipe)
     estimator.target = y.name
-    best = estimator.tune(X, y, search_space=tuning["search_space"], fit_params=fit_params, metric=metric,
-                          sampler=sampler, cv=tuning["cv"], validation_fraction=tuning.get("validation_fraction",.2), n_trials=tuning["n_trials"],
-                          direction=tuning.get("metric_direction","minimize") if tuning["metric"]=="custom" else None,
-                          random_state=recipe["seed"], n_jobs=1, retention="summary", verbose=False, show_progress_bar=False, catch=())
+    best = estimator.tune(X, y, search_space=tuning["search_space"], fit_params=fit_params, metric=metric, sampler=sampler, cv=tuning["cv"], validation_fraction=tuning.get("validation_fraction", 0.2), n_trials=tuning["n_trials"], direction=tuning.get("metric_direction", "minimize") if tuning["metric"] == "custom" else None, random_state=recipe["seed"], n_jobs=1, retention="summary", verbose=False, show_progress_bar=False, catch=())
     tuner = best.tuner
     adapter = SearchSpaceAdapter(tuning["search_space"])
-    summary = {"指标":metric if isinstance(metric,str) else tuning["metric"], "优化方向":tuner.study_.direction.name.lower(),
-               "验证方式":"单次留出" if tuning["cv"] is None else "交叉验证",
-               **({"验证集比例":tuning.get("validation_fraction",.2)} if tuning["cv"] is None else {"折数":tuning["cv"]}),
-               "采样方法":tuning.get("hub_package") if tuning["sampler"]=="hub" else tuning["sampler"],
-               "最佳参数":{k:tuner.best_params_[k] for k in dims}, "最佳得分":tuner.best_score_,
-               "试验":[{"编号":t.number,"得分":t.value,"参数":adapter.public_params(t)}
-                     for t in tuner.study_.trials if t.value is not None]}
+    summary = {
+        "指标": metric if isinstance(metric, str) else tuning["metric"],
+        "优化方向": tuner.study_.direction.name.lower(),
+        "验证方式": "单次留出" if tuning["cv"] is None else "交叉验证",
+        **({"验证集比例": tuning.get("validation_fraction", 0.2)} if tuning["cv"] is None else {"折数": tuning["cv"]}),
+        "采样方法": tuning.get("hub_package") if tuning["sampler"] == "hub" else tuning["sampler"],
+        "最佳参数": {k: tuner.best_params_[k] for k in dims},
+        "最佳得分": tuner.best_score_,
+        "试验": [{"编号": t.number, "得分": t.value, "参数": adapter.public_params(t)} for t in tuner.study_.trials if t.value is not None],
+    }
     tuner.release_training_data()
     return best.model_, summary

@@ -168,8 +168,7 @@ def install_serving(app, workspace):
 
     def public(metadata):
         settings = metadata.get("service_auth", {})
-        return {**{k: v for k, v in metadata.items() if k not in {"token_hash", "service_auth"}},
-                "username": settings.get("username", DEFAULT_USERNAME), "default_credentials": "password_hash" not in settings}
+        return {**{k: v for k, v in metadata.items() if k not in {"token_hash", "service_auth"}}, "username": settings.get("username", DEFAULT_USERNAME), "default_credentials": "password_hash" not in settings}
 
     def publish(name, model, *, source=None, model_file=None, model_key=None, input_fields=None, field_types=None, threshold=None):
         name = name.strip()
@@ -195,8 +194,7 @@ def install_serving(app, workspace):
 
                 components = model.rules if isinstance(model.rules, list) else [model.rules]
                 features = sorted(set(c for rule in components for c in dependencies(rule)))
-            metadata = {"id": identifier, "name": name, "created_at": now(), "enabled": True, "features": [str(f) for f in features], "source": source, "threshold": threshold, "endpoint": f"/services/{identifier}/predict", "service_auth": new_credentials(),
-                        **description, "model_file": model_file, "model_key": model_key, "field_types": {f: field_types[f] for f in features if field_types and f in field_types}}
+            metadata = {"id": identifier, "name": name, "created_at": now(), "enabled": True, "features": [str(f) for f in features], "source": source, "threshold": threshold, "endpoint": f"/services/{identifier}/predict", "service_auth": new_credentials(), **description, "model_file": model_file, "model_key": model_key, "field_types": {f: field_types[f] for f in features if field_types and f in field_types}}
             write_json(directory / "metadata.json", metadata)
         except Exception:
             shutil.rmtree(directory)
@@ -342,9 +340,7 @@ def install_serving(app, workspace):
     def service_token_expiry(identifier: str, request: Request, authorization: Optional[str] = Header(None)):
         _, issued_at = authenticate(identifier, authorization)
         expires_at = issued_at + timedelta(seconds=TOKEN_LIFETIME)
-        return platform_response(request, PlatformCode.SUCCESS,
-                                 data={"expires_at": expires_at, "valid_until": expires_at + timedelta(seconds=TOKEN_GRACE)},
-                                 headers={"Cache-Control": "no-store"})
+        return platform_response(request, PlatformCode.SUCCESS, data={"expires_at": expires_at, "valid_until": expires_at + timedelta(seconds=TOKEN_GRACE)}, headers={"Cache-Control": "no-store"})
 
     @inference.get("/{identifier}/openapi.json")
     def external_schema(identifier: str, request: Request, authorization: Optional[str] = Header(None)):

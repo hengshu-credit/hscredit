@@ -54,7 +54,7 @@ def dataset_columns(frame, *, index_examples=False):
         series = frame[col]
         examples = series.drop_duplicates().head(50)
         sample = {"example_indices": examples.index.tolist()} if index_examples else {"values": records(examples.to_frame("value"))}
-        columns.append({"name": col, "dtype": str(series.dtype), "kind": column_kind(col,series), "missing": int(series.isna().sum()), "unique": int(series.nunique()), **sample})
+        columns.append({"name": col, "dtype": str(series.dtype), "kind": column_kind(col, series), "missing": int(series.isna().sum()), "unique": int(series.nunique()), **sample})
     return columns
 
 
@@ -103,7 +103,7 @@ class Workspace:
                 if subset is not None:
                     return subset
             if not path.exists():
-                raise FileNotFoundError("流程不存在" if kind=="flows" else "数据集或任务不存在")
+                raise FileNotFoundError("流程不存在" if kind == "flows" else "数据集或任务不存在")
             return json.loads(path.read_text(encoding="utf-8"))
 
     def update(self, kind, identifier, **changes):
@@ -143,7 +143,7 @@ class Workspace:
     def prepare_dataset(frame, *, index_examples=False):
         """校验数据并统一生成字段统计，导入和加工使用同一口径。"""
         frame = Workspace.normalize_frame(frame)
-        columns = dataset_columns(frame,index_examples=index_examples)
+        columns = dataset_columns(frame, index_examples=index_examples)
         return frame, {"rows": len(frame), "columns": columns, "missing_rate": float(frame.isna().mean().mean()), "duplicates": int(frame.duplicated().sum())}
 
     @staticmethod
@@ -257,7 +257,7 @@ class Workspace:
         for job in self.list("jobs"):
             if job["status"] in {"排队中", "运行中", "停止中"}:
                 config = job["config"]
-                if job["kind"] == "flow" and any(n["params"].get("dataset_id")==identifier for n in config["flow_graph"]["nodes"]):
+                if job["kind"] == "flow" and any(n["params"].get("dataset_id") == identifier for n in config["flow_graph"]["nodes"]):
                     return True
                 if identifier in {job["dataset_id"], (config.get("test_dataset") or {}).get("id"), (config.get("psi_dataset") or {}).get("id"), *(b["id"] for b in config.get("evaluation_datasets", []))}:
                     return True

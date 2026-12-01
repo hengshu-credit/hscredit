@@ -27,6 +27,7 @@ class SnapshotRef(ConfigModel):
 
         SnapshotRef(id="sample", revision=1)
     """
+
     id: str = Field(min_length=1)
     revision: int = Field(1, ge=1)
 
@@ -54,6 +55,7 @@ class SaveFlow(ConfigModel):
 
         SaveFlow(name="模型流程", expected_revision=0, graph=graph)
     """
+
     name: str = Field(min_length=1, max_length=80)
     expected_revision: int = Field(ge=0)
     graph: FlowGraph
@@ -84,8 +86,7 @@ def execution_source(flow):
     nodes = graph.get("nodes", [])
     if graph.get("version", 1) == 1 and flow.get("legacy_binding"):
         connected = {edge["target"] for edge in graph.get("edges", [])}
-        if any((n["op"] == "custom_source" and not n.get("params", {}).get("dataset_id"))
-               or (n["op"] == "read_source" and n["id"] not in connected) for n in nodes):
+        if any((n["op"] == "custom_source" and not n.get("params", {}).get("dataset_id")) or (n["op"] == "read_source" and n["id"] not in connected) for n in nodes):
             return flow["legacy_binding"]
     for node in nodes:
         params = node.get("params", {})
@@ -123,7 +124,7 @@ def summary(flow):
     }
 
 
-def install_flow_library(app,workspace):
+def install_flow_library(app, workspace):
     """注册命名流程列表、读取和版本化保存接口。
 
     **参数**
@@ -141,6 +142,7 @@ def install_flow_library(app,workspace):
 
         install_flow_library(app, workspace)
     """
+
     @app.get("/api/flows")
     def list_flows():
         """按最近更新时间列出工作空间中保存的流程。
@@ -159,11 +161,11 @@ def install_flow_library(app,workspace):
 
             flows = client.get("/api/flows").json()
         """
-        items=sorted(workspace.list("flows"),key=lambda f:f["updated_at"],reverse=True)
+        items = sorted(workspace.list("flows"), key=lambda f: f["updated_at"], reverse=True)
         return [summary(f) for f in items]
 
     @app.get("/api/flows/{identifier}")
-    def open_flow(identifier:str):
+    def open_flow(identifier: str):
         """读取已保存流程的完整记录。
 
         **参数**
@@ -180,7 +182,7 @@ def install_flow_library(app,workspace):
 
             record = client.get(f"/api/flows/{flow_id}").json()
         """
-        return workspace.get("flows",identifier)
+        return workspace.get("flows", identifier)
 
     @app.delete("/api/flows/{identifier}")
     def delete_flow(identifier: str, expected_revision: int = Query(..., ge=1)):
@@ -209,7 +211,7 @@ def install_flow_library(app,workspace):
             return {"id": identifier}
 
     @app.put("/api/flows/{identifier}")
-    def save_flow(identifier:str,request:SaveFlow):
+    def save_flow(identifier: str, request: SaveFlow):
         """按期望版本创建或更新流程，在同一把工作空间锁内检查重名。
 
         **参数**
@@ -227,28 +229,26 @@ def install_flow_library(app,workspace):
 
             reply = client.put(f"/api/flows/{flow_id}", json=payload)
         """
-        name=request.name.strip()
+        name = request.name.strip()
         if not name:
             raise ValueError("请输入流程名称")
-        content=request.dict(exclude={"expected_revision","graph"})
-        content.update(name=name,graph=request.graph.dict(exclude_unset=True))
+        content = request.dict(exclude={"expected_revision", "graph"})
+        content.update(name=name, graph=request.graph.dict(exclude_unset=True))
         with workspace.lock:
-            directory=workspace.path("flows",identifier)
-            path=directory/"metadata.json"
-            previous=workspace.get("flows",identifier) if path.exists() else None
-            revision=previous["revision"] if previous else 0
+            directory = workspace.path("flows", identifier)
+            path = directory / "metadata.json"
+            previous = workspace.get("flows", identifier) if path.exists() else None
+            revision = previous["revision"] if previous else 0
             if previous and "script_draft" not in request.__fields_set__:
-                content["script_draft"]=previous.get("script_draft")
-            if previous and all(previous.get(k)==v for k,v in content.items()):
+                content["script_draft"] = previous.get("script_draft")
+            if previous and all(previous.get(k) == v for k, v in content.items()):
                 return summary(previous)
-            if revision!=request.expected_revision:
-                raise HTTPException(409,"已保存的流程版本发生变化，请重新打开或另存为新流程")
-            if (not previous or previous["name"]!=name) and any(
-                f["id"]!=identifier and f["name"].casefold()==name.casefold() for f in workspace.list("flows")
-            ):
-                raise HTTPException(409,"已有同名流程，请更换名称")
-            stamp=now()
-            record=dict(content,id=identifier,revision=revision+1,created_at=previous["created_at"] if previous else stamp,updated_at=stamp)
+            if revision != request.expected_revision:
+                raise HTTPException(409, "已保存的流程版本发生变化，请重新打开或另存为新流程")
+            if (not previous or previous["name"] != name) and any(f["id"] != identifier and f["name"].casefold() == name.casefold() for f in workspace.list("flows")):
+                raise HTTPException(409, "已有同名流程，请更换名称")
+            stamp = now()
+            record = dict(content, id=identifier, revision=revision + 1, created_at=previous["created_at"] if previous else stamp, updated_at=stamp)
             directory.mkdir(exist_ok=True)
-            write_json(path,record)
+            write_json(path, record)
             return summary(record)

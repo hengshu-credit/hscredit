@@ -16,7 +16,7 @@ from hscredit.web.storage import Workspace
 def frame():
     rng = np.random.RandomState(32)
     df = pd.DataFrame(rng.normal(size=(144, 4)), columns=list("abcd"))
-    df["标签"] = (df.a + .4 * df.b + rng.normal(size=len(df)) * .5 > 0).astype(int)
+    df["标签"] = (df.a + 0.4 * df.b + rng.normal(size=len(df)) * 0.5 > 0).astype(int)
     return df
 
 
@@ -28,8 +28,7 @@ def test_every_selector_fits_real_class_and_reports(method, frame, tmp_path):
         "RFESelector": {"n_features_to_select": 2, "estimator": "logistic"},
         "SequentialFeatureSelector": {"n_features_to_select": 2, "cv": 2, "estimator": "logistic"},
         "RegexSelector": {"pattern": "^(a|c)$"},
-        "CompositeFeatureSelector": {"strategy": "intersection", "selectors": [
-            {"method": "RegexSelector", "options": {"pattern": "[ab]"}}, {"method": "RegexSelector", "options": {"pattern": "[bc]"}}]},
+        "CompositeFeatureSelector": {"strategy": "intersection", "selectors": [{"method": "RegexSelector", "options": {"pattern": "[ab]"}}, {"method": "RegexSelector", "options": {"pattern": "[bc]"}}]},
     }.get(method, {})
     result = selection.fit_selector(frame, method=method, target="标签", options=options)
     assert type(result.fitted).__name__ == method
@@ -42,8 +41,8 @@ def test_every_selector_fits_real_class_and_reports(method, frame, tmp_path):
 
 
 def test_paired_selector_never_learns_from_holdout(frame):
-    train = frame.iloc[:96].assign(a=1.)
-    test = frame.iloc[96:].assign(b=1.)
+    train = frame.iloc[:96].assign(a=1.0)
+    test = frame.iloc[96:].assign(b=1.0)
     samples = pair_samples(train, test, features=["a", "b", "c"], target="标签")
     first = selection.fit_selector(samples, method="VarianceSelector")
     second = selection.fit_selector(first.out, method="RegexSelector", options={"pattern": "^[ab]$"})
@@ -59,14 +58,14 @@ def test_selector_catalog_and_replay_named_partitions(frame, tmp_path, monkeypat
     assert {op for op, spec in catalog.items() if "selector_options" in spec} == selection.SELECTORS.keys()
     ws = Workspace(tmp_path / "ws")
     ds = ws.add_dataset(frame, "筛选样本")
+
     def node(key, op, **params):
         return dict(id=key, op=op, params=params, x=0, y=0)
+
     def edge(source, target, sp="out", tp="in"):
         return dict(source=source, target=target, source_port=sp, target_port=tp)
-    graph = FlowGraph(nodes=[node("data", "pandas_frame", dataset_id=ds["id"]), node("split", "split_dataset"),
-                             node("fit", "RegexSelector", target="标签", options={"pattern": "^b$"}), node("use", "apply_selection")],
-                      edges=[edge("data", "split"), edge("split", "fit", "train"), edge("split", "use", "test", "data"),
-                             edge("fit", "use", "fitted", "fitted")])
+
+    graph = FlowGraph(nodes=[node("data", "pandas_frame", dataset_id=ds["id"]), node("split", "split_dataset"), node("fit", "RegexSelector", target="标签", options={"pattern": "^b$"}), node("use", "apply_selection")], edges=[edge("data", "split"), edge("split", "fit", "train"), edge("split", "use", "test", "data"), edge("fit", "use", "fitted", "fitted")])
     output = tmp_path / "run"
     output.mkdir()
     result = run_flow(ws, {"dataset_id": ds["id"], "dataset_revision": 1, "flow_graph": graph.dict()}, output, lambda *_: None)
@@ -94,7 +93,7 @@ def test_reference_and_parameter_validation(frame):
 
 
 def test_unsupervised_keeps_rows_with_missing_labels():
-    data = pd.DataFrame({"字段": [1, 1, 9], "标签": [1., 0., np.nan]})
+    data = pd.DataFrame({"字段": [1, 1, 9], "标签": [1.0, 0.0, np.nan]})
     result = selection.fit_selector(data, method="VarianceSelector", target="标签")
     pd.testing.assert_frame_equal(result.out, data)
 
@@ -108,7 +107,7 @@ def test_after_binning_reuses_fit_for_model_and_third_partition(frame, tmp_path)
     assert list(third) == ["b", "标签"] and third.b.nunique() <= 5
     assert third.index.equals(raw.index)
     model = train_model(result.out).model
-    np.testing.assert_allclose(model.predict_proba(raw[["a", "b"]]), model[len(result.out.fitted_steps):].predict_proba(third[["b"]]))
+    np.testing.assert_allclose(model.predict_proba(raw[["a", "b"]]), model[len(result.out.fitted_steps) :].predict_proba(third[["b"]]))
     _, _, files = selection.save_selection(result, tmp_path, "n", terminal=True)
     saved = pd.read_parquet(tmp_path / next(f for f in files if f.endswith("test.parquet")))
     expected = selection.apply_selection(result.fitted, samples.test)

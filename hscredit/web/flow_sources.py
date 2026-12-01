@@ -73,6 +73,7 @@ class DownloadRequest(DownloadOptions):
 
         DownloadRequest(url="https://example.org/loans.csv", format="csv")
     """
+
     url: str = Field(min_length=1, max_length=8192)
     format: Literal["auto", "csv", "xlsx", "parquet"] = "auto"
     name: str = Field("", max_length=150)
@@ -96,6 +97,7 @@ class DownloadRequest(DownloadOptions):
 
             policy = DownloadRequest.Config.extra
         """
+
         extra = "forbid"
 
 
@@ -143,6 +145,7 @@ def load_datasets(key):
         frame = load_datasets("germancredit")
     """
     from hscredit.utils.datasets import germancredit, load_iris, load_titanic
+
     loaders = {"hscredit_dataset": demo_frame, "germancredit": germancredit, "iris": load_iris, "titanic": load_titanic}
     if key not in loaders:
         raise ValueError("未知内置数据集")
@@ -168,6 +171,7 @@ def pickle_dataframe(file, *, source_name=None):
         frame = pickle_dataframe(path, source_name="样本.pkl")
     """
     from hscredit.utils.io import load_pickle
+
     value = load_pickle(file, source_name=source_name)
     if isinstance(value, pd.DataFrame):
         return value
@@ -201,31 +205,31 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
 
         frame = read_snapshot(workspace, asset["id"], asset["revision"])
     """
-    if os.environ.get("HSCREDIT_FLOW_REFRESH")!="1":
-        return workspace.read_dataset(dataset_id,revision)
-    config=acquisition or {}
-    encoding=config.get("encoding","utf-8-sig")
-    sheet=config.get("sheet","")
-    if source=="load_datasets":
-        result=load_datasets(config.get("builtin","hscredit_dataset"))
-    elif source=="query_database":
+    if os.environ.get("HSCREDIT_FLOW_REFRESH") != "1":
+        return workspace.read_dataset(dataset_id, revision)
+    config = acquisition or {}
+    encoding = config.get("encoding", "utf-8-sig")
+    sheet = config.get("sheet", "")
+    if source == "load_datasets":
+        result = load_datasets(config.get("builtin", "hscredit_dataset"))
+    elif source == "query_database":
         import asyncio
         import json
         from .database_import import DatabaseImportRequest, query_dataframe
-        connection=json.loads(os.environ["HSCREDIT_FLOW_DB_CONNECTION"+suffix])
-        sql=config.get("sql") or os.environ["HSCREDIT_FLOW_SQL"+suffix]
-        result=asyncio.run(query_dataframe(DatabaseImportRequest(**connection,name="流程取数",sql=sql)))
-    elif source=="download_table":
-        url=os.environ.get("HSCREDIT_FLOW_URL"+suffix) or config.get("url","")
-        result=download_frame(DownloadRequest(url=url,format=config.get("format","auto"),encoding=encoding,sheet=sheet,
-                                              **replay_request(config,suffix)))
-    elif source=="pandas_frame" and frame is not None and not config.get("filename"):
-        result=frame
-    elif source in {"load_pickle","pandas_frame"}:
-        path=Path(os.environ.get("HSCREDIT_FLOW_FILE"+suffix) or config.get("filename") or os.environ["HSCREDIT_FLOW_FILE"+suffix])
-        result=pickle_dataframe(path) if source=="load_pickle" else read_table(path.read_bytes(),path.name,encoding=encoding,sheet=sheet)
+
+        connection = json.loads(os.environ["HSCREDIT_FLOW_DB_CONNECTION" + suffix])
+        sql = config.get("sql") or os.environ["HSCREDIT_FLOW_SQL" + suffix]
+        result = asyncio.run(query_dataframe(DatabaseImportRequest(**connection, name="流程取数", sql=sql)))
+    elif source == "download_table":
+        url = os.environ.get("HSCREDIT_FLOW_URL" + suffix) or config.get("url", "")
+        result = download_frame(DownloadRequest(url=url, format=config.get("format", "auto"), encoding=encoding, sheet=sheet, **replay_request(config, suffix)))
+    elif source == "pandas_frame" and frame is not None and not config.get("filename"):
+        result = frame
+    elif source in {"load_pickle", "pandas_frame"}:
+        path = Path(os.environ.get("HSCREDIT_FLOW_FILE" + suffix) or config.get("filename") or os.environ["HSCREDIT_FLOW_FILE" + suffix])
+        result = pickle_dataframe(path) if source == "load_pickle" else read_table(path.read_bytes(), path.name, encoding=encoding, sheet=sheet)
     else:
-        raise ValueError("未知的取数方式："+source)
+        raise ValueError("未知的取数方式：" + source)
     return workspace.normalize_frame(result)
 
 
@@ -247,6 +251,7 @@ def install_flow_sources(app, workspace):
 
         install_flow_sources(app, workspace)
     """
+
     @app.post("/api/flow/sources/download")
     def download(request: DownloadRequest, connection: Request):
         """获取链接中的表格并登记为可重放的快照。
@@ -325,8 +330,7 @@ def install_flow_sources(app, workspace):
         """
         frame = load_datasets(key)
         if key == "hscredit_dataset":
-            defaults = {"default_target": DEMO_TARGET, "default_features": [c for c in frame if c not in CONTEXT_COLUMNS and c != DEMO_TARGET],
-                        "default_date": "授信时间", "default_amount": "loan_amt"}
+            defaults = {"default_target": DEMO_TARGET, "default_features": [c for c in frame if c not in CONTEXT_COLUMNS and c != DEMO_TARGET], "default_date": "授信时间", "default_amount": "loan_amt"}
             return workspace.add_dataset(frame, "衡枢现金贷样例", defaults=defaults)
         target = {"germancredit": "class", "titanic": "survived", "iris": "target"}[key]
         return workspace.add_dataset(frame, key, defaults={"default_target": target})

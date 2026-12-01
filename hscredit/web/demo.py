@@ -10,6 +10,7 @@ DEMO_TARGET = "MOB6大于30天"
 def demo_frame():
     """读取统一样例列并衍生保留无效值的二分类标签。"""
     from hscredit.utils.datasets import HSCREDIT_EXAMPLE_COLUMNS, hscredit_dataset
+
     data = hscredit_dataset(columns=HSCREDIT_EXAMPLE_COLUMNS)
     overdue = pd.to_numeric(data["MOB6"], errors="coerce")
     valid = overdue.notna() & np.isfinite(overdue) & overdue.ge(0)
@@ -20,6 +21,7 @@ def demo_frame():
 def load_demo(workspace):
     """导入统一 88 列，不抽样；额外添加一个保留无效值为缺失的二分类标签。"""
     from hscredit.utils.datasets import HSCREDIT_EXAMPLE_COLUMNS
+
     with workspace.lock:
         existing = next((d for d in workspace.list("datasets") if d.get("source") == "hscredit_dataset"), None)
         if existing:

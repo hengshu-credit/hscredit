@@ -110,8 +110,11 @@ class ElasticsearchAdapter(BaseDatabaseAdapter):
             except Exception as cleanup_error:
                 if isinstance(exc, Exception):
                     raise database_error_from(
-                        DatabaseQueryError, f"读取 Elasticsearch 索引 {index!r} 失败",
-                        cause=exc, params=search["query"], cleanup_error=cleanup_error,
+                        DatabaseQueryError,
+                        f"读取 Elasticsearch 索引 {index!r} 失败",
+                        cause=exc,
+                        params=search["query"],
+                        cleanup_error=cleanup_error,
                     )
             raise
         self.client.close_point_in_time(id=pit_id)

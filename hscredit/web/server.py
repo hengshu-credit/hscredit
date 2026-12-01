@@ -491,6 +491,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     @app.post("/api/datasets")
     def upload(file: UploadFile = File(...), name: str = Form(""), encoding: str = Form("utf-8-sig"), sheet: str = Form("")):
         from .flow_sources import read_table
+
         content = file.file.read(100 * 1024 * 1024 + 1)
         if len(content) > 100 * 1024 * 1024:
             raise HTTPException(413, "文件大小不能超过 100 MB")
@@ -703,8 +704,10 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
         return workspace.replace_dataset(identifier, data, expected_revision=request.expected_revision, processing={"description": f"恢复到版本 {request.revision}", "restored_revision": request.revision, "rules": [], "at": now()}, template=template)
 
     from .flow_sources import install_flow_sources
+
     install_flow_sources(app, workspace)
     from .flow_library import execution_source, install_flow_library, summary as flow_summary
+
     install_flow_library(app, workspace)
 
     @app.get("/api/flow/operators")
@@ -714,16 +717,18 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     @app.post("/api/flow/label-dictionary")
     def inspect_label_dictionary(request: LabelCodeRequest):
         from .flow_target_code import parse_target_program
-        program=parse_target_program(request.code)
-        return {"names":program.names,"sources":program.sources,"opaque":program.opaque}
+
+        program = parse_target_program(request.code)
+        return {"names": program.names, "sources": program.sources, "opaque": program.opaque}
 
     @app.post("/api/flow/fields")
     def flow_fields_preview(request: FramePortRequest):
-        return {"columns":port_columns(workspace,request)}
+        return {"columns": port_columns(workspace, request)}
 
     @app.get("/api/flow/python-api")
     def flow_python_api():
         from .flow_python_api import completion_catalog
+
         return completion_catalog()
 
     @app.post("/api/code/format-python")
@@ -746,15 +751,15 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
         error = None
         frame_fields = {}
         try:
-            steps = plan_graph(request.flow_graph, {c["name"] for c in source["columns"]}, (request.dataset_id, request.dataset_revision), workspace,frame_fields=frame_fields)
+            steps = plan_graph(request.flow_graph, {c["name"] for c in source["columns"]}, (request.dataset_id, request.dataset_revision), workspace, frame_fields=frame_fields)
         except ValueError as exc:
             error = str(exc)
             frame_fields.clear()
             steps = draft_steps(request.flow_graph)
-        steps=list(steps)
-        names=code_variable_names(steps)
-        frame_fields={names[key.split(".")[0]]+key[len(key.split(".")[0]):]:fields for key,fields in frame_fields.items()}
-        return {"error": error, "frame_fields":frame_fields, "code": flow_code(steps, workspace.root, request.dataset_id, request.dataset_revision, error)}
+        steps = list(steps)
+        names = code_variable_names(steps)
+        frame_fields = {names[key.split(".")[0]] + key[len(key.split(".")[0]) :]: fields for key, fields in frame_fields.items()}
+        return {"error": error, "frame_fields": frame_fields, "code": flow_code(steps, workspace.root, request.dataset_id, request.dataset_revision, error)}
 
     def prepare_job(config, source):
         config["dataset_revision"] = source.get("revision", 1)
@@ -810,8 +815,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
         return {"id": uuid4().hex, "kind": config["kind"], "dataset_id": source["id"], "dataset_revision": config["dataset_revision"], "dataset_name": source["name"], "status": "排队中", "progress": 0, "message": "等待执行", "created_at": now(), "config": config, "artifacts": []}
 
     def create_jobs(request, bindings, connection, *, batch=False, saved_flow=None):
-        if request.kind == "flow" and request.flow_graph and any(n.op.startswith("custom_") or n.params.get("label_mode")=="python" or
-                (n.op=="configure_search" and n.params.get("metric")=="custom") for n in request.flow_graph.nodes):
+        if request.kind == "flow" and request.flow_graph and any(n.op.startswith("custom_") or n.params.get("label_mode") == "python" or (n.op == "configure_search" and n.params.get("metric") == "custom") for n in request.flow_graph.nodes):
             if not connection.client or connection.client.host not in {"127.0.0.1", "::1"}:
                 raise HTTPException(403, "请在平台所在的本机运行自定义 Python 算子、标签字典或选模指标")
         with workspace.lock:
@@ -845,8 +849,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
                     directories.append(directory)
                     write_json(directory / "metadata.json", job)
                 if saved_flow is not None:
-                    workspace.update("flows", saved_flow["id"], job_id=jobs[0]["id"],
-                                     revision=saved_flow["revision"] + 1, updated_at=now())
+                    workspace.update("flows", saved_flow["id"], job_id=jobs[0]["id"], revision=saved_flow["revision"] + 1, updated_at=now())
             except Exception:
                 for directory in directories:
                     shutil.rmtree(directory)
@@ -865,7 +868,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
             if not source:
                 raise ValueError("请先编辑画布并绑定数据来源，再运行流程")
             request = JobRequest(kind="flow", dataset_id=source["id"], dataset_revision=source["revision"], flow_graph=flow["graph"])
-            job, = create_jobs(request, [(source["id"], source["revision"])], connection, saved_flow=flow)
+            (job,) = create_jobs(request, [(source["id"], source["revision"])], connection, saved_flow=flow)
             return {"job": job, "flow": flow_summary(workspace.get("flows", identifier))}
 
     @app.post("/api/jobs/batch", status_code=202)

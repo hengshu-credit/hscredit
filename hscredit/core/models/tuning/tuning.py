@@ -240,6 +240,7 @@ class TuningSampler:
         if sampler_cls is None and allow_fallback:
             sampler_cls = next((getattr(module, name) for name in dir(module) if name.endswith("Sampler")), None)
         from optuna.samplers import BaseSampler
+
         if not isinstance(sampler_cls, type) or not issubclass(sampler_cls, BaseSampler):
             raise ValueError(f"OptunaHub 包 {package} 中没有指定的 BaseSampler 类 {class_name}")
         return cls._instantiate(sampler_cls, kwargs)

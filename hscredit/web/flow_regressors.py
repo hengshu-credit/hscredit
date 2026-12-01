@@ -6,7 +6,6 @@ from inspect import signature
 
 from .parameters import parameter_specs
 
-
 TREES = {"n_estimators": 100, "max_depth": 6, "min_samples_leaf": 1}
 BOOST = {"n_estimators": 100, "learning_rate": 0.05}
 REGRESSORS = {
@@ -50,21 +49,18 @@ def regressor_catalog():
         try:
             cls = getattr(import_module(module), name)
             if module.startswith("sklearn."):
-                extra = parameter_specs(cls,exclude=set(params)|{"random_state","n_jobs","estimator","init","warm_start"})
+                extra = parameter_specs(cls, exclude=set(params) | {"random_state", "n_jobs", "estimator", "init", "warm_start"})
             else:
-                candidates = {"subsample","colsample_bytree","reg_lambda","reg_alpha","max_depth","min_child_samples",
-                              "min_child_weight","l2_leaf_reg","random_strength","minibatch_frac","col_sample","tol","natural_gradient"}
-                extra = parameter_specs(cls,include=candidates-set(params))
-                if name=="XGBRegressor":
-                    extra.update({k:{"description":"XGBoost 原生构造参数"} for k in ("subsample","colsample_bytree","reg_lambda","reg_alpha","min_child_weight")})
-            fit_options = parameter_specs(cls.fit,include={"sample_weight","check_input","verbose"})
+                candidates = {"subsample", "colsample_bytree", "reg_lambda", "reg_alpha", "max_depth", "min_child_samples", "min_child_weight", "l2_leaf_reg", "random_strength", "minibatch_frac", "col_sample", "tol", "natural_gradient"}
+                extra = parameter_specs(cls, include=candidates - set(params))
+                if name == "XGBRegressor":
+                    extra.update({k: {"description": "XGBoost 原生构造参数"} for k in ("subsample", "colsample_bytree", "reg_lambda", "reg_alpha", "min_child_weight")})
+            fit_options = parameter_specs(cls.fit, include={"sample_weight", "check_input", "verbose"})
             if "sample_weight" in fit_options:
                 fit_options["sample_weight"]["description"] = "有效训练分区的权重字段名或逐行权重数组"
         except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as exc:
             reason = f"依赖不可用：{exc}"
-        catalog[name] = dict(name=label, class_name=name, module=module, group=group, params=params,
-                             extra_params=extra,fit_params=fit_options,choices={"kernel": ["rbf", "linear", "poly", "sigmoid"]} if name=="SVR" else {},
-                             available=not reason, reason=reason)
+        catalog[name] = dict(name=label, class_name=name, module=module, group=group, params=params, extra_params=extra, fit_params=fit_options, choices={"kernel": ["rbf", "linear", "poly", "sigmoid"]} if name == "SVR" else {}, available=not reason, reason=reason)
     return catalog
 
 

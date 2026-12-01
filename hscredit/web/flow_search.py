@@ -10,8 +10,7 @@ from hscredit.core.models.tuning._metrics import Metric, TuningObjective
 from hscredit.core.models.tuning._regression import RegressionMetric
 from hscredit.core.models.tuning.tuning import TuningSampler
 
-HUB_SAMPLERS = {**TuningSampler.OPTUNAHUB_SAMPLERS,
-                "simulated_annealing":("samplers/simulated_annealing","SimulatedAnnealingSampler")}
+HUB_SAMPLERS = {**TuningSampler.OPTUNAHUB_SAMPLERS, "simulated_annealing": ("samplers/simulated_annealing", "SimulatedAnnealingSampler")}
 
 
 @lru_cache(maxsize=1)
@@ -32,6 +31,7 @@ def search_catalog():
 
         choices = search_catalog()["samplers"]
     """
+
     def choice(value, label):
         """生成下拉列表中的算法选项。
 
@@ -50,20 +50,19 @@ def search_catalog():
 
             option = choice("grid", "网格搜索")
         """
-        return {"value":value,"label":label}
+        return {"value": value, "label": label}
+
     return {
-        "samplers":{
-            "Optuna":[choice(k,v) for k,v in TuningSampler.BUILTIN_SAMPLERS.items()],
-            "OptunaHub":[choice(k,v[1]) for k,v in HUB_SAMPLERS.items()]+[choice("hub","其他 OptunaHub 采样器")],
+        "samplers": {
+            "Optuna": [choice(k, v) for k, v in TuningSampler.BUILTIN_SAMPLERS.items()],
+            "OptunaHub": [choice(k, v[1]) for k, v in HUB_SAMPLERS.items()] + [choice("hub", "其他 OptunaHub 采样器")],
         },
-        "metric_parameters": {**{k:str(inspect.signature(getattr(TuningObjective,k))) for k in TuningObjective.BUILTIN_OBJECTIVES
-                                if set(inspect.signature(getattr(TuningObjective,k)).parameters)-{"y_true","y_prob","kwargs"}},
-                              **{"hscredit:"+r["标识"]:r["参数"] for r in list_metrics().to_dict("records")}},
-        "metrics":{
-            "通用":[choice("auto","自动（分类 AUC / 回归 RMSE）"),choice("custom","自定义 Python 指标")],
-            "分类":[choice(k,k.upper()) for k in Metric.BUILTIN_METRICS],
-            "回归":[choice(k,k.upper()) for k in RegressionMetric.BUILTIN_METRICS],
-            "hscredit 指标":[choice("hscredit:"+row["标识"],row["用途"]+" · "+row["标识"]) for row in list_metrics().to_dict("records")],
+        "metric_parameters": {**{k: str(inspect.signature(getattr(TuningObjective, k))) for k in TuningObjective.BUILTIN_OBJECTIVES if set(inspect.signature(getattr(TuningObjective, k)).parameters) - {"y_true", "y_prob", "kwargs"}}, **{"hscredit:" + r["标识"]: r["参数"] for r in list_metrics().to_dict("records")}},
+        "metrics": {
+            "通用": [choice("auto", "自动（分类 AUC / 回归 RMSE）"), choice("custom", "自定义 Python 指标")],
+            "分类": [choice(k, k.upper()) for k in Metric.BUILTIN_METRICS],
+            "回归": [choice(k, k.upper()) for k in RegressionMetric.BUILTIN_METRICS],
+            "hscredit 指标": [choice("hscredit:" + row["标识"], row["用途"] + " · " + row["标识"]) for row in list_metrics().to_dict("records")],
         },
     }
 
@@ -87,14 +86,13 @@ def _metric_function(code):
     """
     try:
         tree = ast.parse(code)
-        compile(tree,"<自定义指标>","exec")
-    except (ValueError,SyntaxError,RecursionError) as exc:
+        compile(tree, "<自定义指标>", "exec")
+    except (ValueError, SyntaxError, RecursionError) as exc:
         raise ValueError(f"自定义指标代码有误：{exc}") from exc
-    if len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef):
+    if len(tree.body) == 1 and isinstance(tree.body[0], ast.FunctionDef):
         fn = tree.body[0]
         args = fn.args
-        if (fn.name=="metric" and [p.arg for p in args.args]==["y_true","y_pred"] and
-                not (args.posonlyargs or args.vararg or args.kwarg or args.kwonlyargs or args.defaults or fn.decorator_list)):
+        if fn.name == "metric" and [p.arg for p in args.args] == ["y_true", "y_pred"] and not (args.posonlyargs or args.vararg or args.kwarg or args.kwonlyargs or args.defaults or fn.decorator_list):
             return tree
     raise ValueError("自定义指标须定义 def metric(y_true, y_pred)，导入语句可放在函数内")
 
@@ -120,29 +118,29 @@ def resolve_metric(config, regression=None, *, execute=False):
     """
     key = config["metric"]
     params = config.get("metric_params") or {}
-    if key=="custom":
-        tree = _metric_function(config.get("metric_code",""))
+    if key == "custom":
+        tree = _metric_function(config.get("metric_code", ""))
         if execute:
-            namespace = {"__name__":"__hscredit_metric__"}
-            exec(compile(tree,"<自定义指标>","exec"),namespace)
+            namespace = {"__name__": "__hscredit_metric__"}
+            exec(compile(tree, "<自定义指标>", "exec"), namespace)
             return namespace["metric"]
         return
-    if key=="auto":
+    if key == "auto":
         return "rmse" if regression else "auc"
-    if regression is not None and (key in RegressionMetric.BUILTIN_METRICS)!=regression:
+    if regression is not None and (key in RegressionMetric.BUILTIN_METRICS) != regression:
         raise ValueError("搜索指标与模型任务不符")
     registered = {item["value"] for item in search_catalog()["metrics"]["hscredit 指标"]}
-    if key in registered or (key not in Metric.BUILTIN_METRICS and "hscredit:"+key in registered):
-        if key.split(":")[-1]=="psi" and params.get("expected") is None:
+    if key in registered or (key not in Metric.BUILTIN_METRICS and "hscredit:" + key in registered):
+        if key.split(":")[-1] == "psi" and params.get("expected") is None:
             raise ValueError("PSI 指标需要在指标参数 expected 中配置基准分数数组")
         try:
-            return get_metric(key.split(":")[-1],**params)
-        except (TypeError,ValueError) as exc:
+            return get_metric(key.split(":")[-1], **params)
+        except (TypeError, ValueError) as exc:
             raise ValueError(f"指标参数无效：{exc}") from exc
     if key in TuningObjective.BUILTIN_OBJECTIVES and params:
-        return TuningObjective.get(key,**params)
+        return TuningObjective.get(key, **params)
     if key not in Metric.BUILTIN_METRICS and key not in RegressionMetric.BUILTIN_METRICS:
-        raise ValueError("未知的选模指标："+key)
+        raise ValueError("未知的选模指标：" + key)
     if params:
         raise ValueError("所选指标不接受额外指标参数")
     return key
@@ -166,12 +164,12 @@ def validate_sampler(config):
         validate_sampler({"sampler":"grid"})
     """
     name = config["sampler"]
-    if name=="hub":
-        if not re.fullmatch(r"samplers/[a-zA-Z0-9_]+",config.get("hub_package","")) or not config.get("hub_class","").isidentifier():
+    if name == "hub":
+        if not re.fullmatch(r"samplers/[a-zA-Z0-9_]+", config.get("hub_package", "")) or not config.get("hub_class", "").isidentifier():
             raise ValueError("请填写 OptunaHub 包路径 samplers/包名及采样器类名")
     elif name not in TuningSampler.BUILTIN_SAMPLERS and name not in HUB_SAMPLERS:
-        raise ValueError("未知的采样方法："+name)
-    if name=="grid" and "search_space" in config.get("sampler_kwargs",{}):
+        raise ValueError("未知的采样方法：" + name)
+    if name == "grid" and "search_space" in config.get("sampler_kwargs", {}):
         raise ValueError("网格采样器的 search_space 由节点搜索空间提供")
 
 
@@ -196,9 +194,9 @@ def resolve_sampler(config, dims, seed):
     """
     name = config["sampler"]
     kwargs = dict(config.get("sampler_kwargs") or {})
-    if name=="grid":
-        kwargs["search_space"] = {k:d["choices"] for k,d in dims.items()}
+    if name == "grid":
+        kwargs["search_space"] = {k: d["choices"] for k, d in dims.items()}
     if name in TuningSampler.BUILTIN_SAMPLERS or name in TuningSampler.OPTUNAHUB_SAMPLERS:
-        return TuningSampler.create(name,**{"seed":seed,**kwargs})
-    package,class_name = (config["hub_package"],config["hub_class"]) if name=="hub" else HUB_SAMPLERS[name]
-    return TuningSampler.from_hub(package,class_name,**{"seed":seed,**kwargs})
+        return TuningSampler.create(name, **{"seed": seed, **kwargs})
+    package, class_name = (config["hub_package"], config["hub_class"]) if name == "hub" else HUB_SAMPLERS[name]
+    return TuningSampler.from_hub(package, class_name, **{"seed": seed, **kwargs})

@@ -29,31 +29,30 @@ def label_names(config):
         label_names({"target":"坏样本"})
     """
     target = config.get("target")
-    if config.get("label_mode")=="dict" and (not isinstance(target,dict) or not target):
+    if config.get("label_mode") == "dict" and (not isinstance(target, dict) or not target):
         raise ValueError("请填写非空的标签字典")
-    if config.get("task_type")=="regression":
-        if not isinstance(target,str) or not target.strip():
+    if config.get("task_type") == "regression":
+        if not isinstance(target, str) or not target.strip():
             raise ValueError("回归标签需要选择一个连续目标字段")
-        if (config.get("label_mode")=="overdue" or config.get("overdue") or config.get("dpds")
-                or config.get("evaluation_targets") or config.get("primary_index") or config.get("del_grey")
-                or config.get("handle_missing_target") in {"positive","negative"}):
+        if config.get("label_mode") == "overdue" or config.get("overdue") or config.get("dpds") or config.get("evaluation_targets") or config.get("primary_index") or config.get("del_grey") or config.get("handle_missing_target") in {"positive", "negative"}:
             raise ValueError("回归标签仅支持单个连续目标及缺失行处理")
         return [target]
-    if config.get("label_mode")=="python":
+    if config.get("label_mode") == "python":
         from .flow_target_code import parse_target_program
-        names=list(parse_target_program(config["target_code"]).names)
+
+        names = list(parse_target_program(config["target_code"]).names)
     elif config.get("label_mode") == "overdue":
         if target or not config.get("overdue") or not config.get("dpds"):
             raise ValueError("逾期模式需要单独配置 overdue 和 dpds")
-        names = list(dict.fromkeys(overdue_label(c,d,config["overdue_operator"]) for c in config["overdue"] for d in config["dpds"]))
-    elif isinstance(target,dict):
+        names = list(dict.fromkeys(overdue_label(c, d, config["overdue_operator"]) for c in config["overdue"] for d in config["dpds"]))
+    elif isinstance(target, dict):
         names = config.get("target_order") or list(target)
     else:
-        names = [n for n in [target,*config.get("evaluation_targets",[])] if n]
-    index = config.get("primary_index",0)
-    if not names or not 0<=index<len(names) or len(set(names))!=len(names):
+        names = [n for n in [target, *config.get("evaluation_targets", [])] if n]
+    index = config.get("primary_index", 0)
+    if not names or not 0 <= index < len(names) or len(set(names)) != len(names):
         raise ValueError("请选择有效的标签口径及主标签")
-    return [names[index],*names[:index],*names[index+1:]]
+    return [names[index], *names[:index], *names[index + 1 :]]
 
 
 def report_columns(meta):
@@ -73,7 +72,7 @@ def report_columns(meta):
 
         report_columns({"roles":{"amount":"金额"}})
     """
-    return list(dict.fromkeys([*meta.get("roles",{}).values(),*meta.get("groups",[]),*meta.get("report_fields",[])]))
+    return list(dict.fromkeys([*meta.get("roles", {}).values(), *meta.get("groups", []), *meta.get("report_fields", [])]))
 
 
 def retained_columns(meta):
@@ -93,7 +92,7 @@ def retained_columns(meta):
 
         retained_columns({"labels":["坏样本"]})
     """
-    return list(dict.fromkeys([*meta.get("labels",[]),*report_columns(meta)]))
+    return list(dict.fromkeys([*meta.get("labels", []), *report_columns(meta)]))
 
 
 def context_columns(meta):
@@ -113,7 +112,7 @@ def context_columns(meta):
 
         context_columns({"labels":["逾期"],"sources":["MOB6"]})
     """
-    return list(dict.fromkeys([*retained_columns(meta),*meta.get("sources",[])]))
+    return list(dict.fromkeys([*retained_columns(meta), *meta.get("sources", [])]))
 
 
 def protected_fields(meta):
@@ -133,8 +132,8 @@ def protected_fields(meta):
 
         protected_fields({"labels":["坏样本"],"roles":{"date":"日期"}})
     """
-    report_only=set(report_columns(meta))-set(meta.get("train_roles",[]))
-    return report_only.union(meta.get("report_fields",[]),meta.get("labels",[]),meta.get("sources",[]))
+    report_only = set(report_columns(meta)) - set(meta.get("train_roles", []))
+    return report_only.union(meta.get("report_fields", []), meta.get("labels", []), meta.get("sources", []))
 
 
 def candidate_fields(frame):
@@ -154,11 +153,11 @@ def candidate_fields(frame):
 
         features = candidate_fields(labeled_data)
     """
-    reserved = protected_fields(frame.attrs.get(META,{}))
+    reserved = protected_fields(frame.attrs.get(META, {}))
     return [name for name in frame if name not in reserved]
 
 
-def combined_context(left,right,columns,left_names=None,right_names=None):
+def combined_context(left, right, columns, left_names=None, right_names=None):
     """在拼接后合并两侧仍可用的字段角色，并跟随后缀改名。
 
     **参数**
@@ -181,10 +180,11 @@ def combined_context(left,right,columns,left_names=None,right_names=None):
     """
     if not left and not right:
         return {}
-    labels,sources,roles,extra=[],[],{},[]
-    groups,train_roles,excluded=[],[],set()
-    task=None
-    for meta,renamed in [(left,left_names or {}),(right,right_names or {})]:
+    labels, sources, roles, extra = [], [], {}, []
+    groups, train_roles, excluded = [], [], set()
+    task = None
+    for meta, renamed in [(left, left_names or {}), (right, right_names or {})]:
+
         def output(name):
             """查找合并后字段的最终名称。
 
@@ -202,26 +202,25 @@ def combined_context(left,right,columns,left_names=None,right_names=None):
 
                 column = output("年龄")
             """
-            return renamed.get(name,name)
-        new_labels=[output(c) for c in meta.get("labels",[]) if output(c) in columns]
+            return renamed.get(name, name)
+
+        new_labels = [output(c) for c in meta.get("labels", []) if output(c) in columns]
         if new_labels:
-            side_task=meta.get("task_type","classification")
-            task=task or side_task
-            if side_task==task and (task!="regression" or not labels):
+            side_task = meta.get("task_type", "classification")
+            task = task or side_task
+            if side_task == task and (task != "regression" or not labels):
                 labels.extend(new_labels)
             sources.extend(new_labels)
-        sources.extend(output(c) for c in meta.get("sources",[]) if output(c) in columns)
-        extra.extend(output(c) for c in meta.get("report_fields",[]) if output(c) in columns)
-        groups.extend(output(c) for c in meta.get("groups",[meta.get("roles",{}).get("group")]) if c and output(c) in columns)
-        train_roles.extend(output(c) for c in meta.get("train_roles",[]) if output(c) in columns)
+        sources.extend(output(c) for c in meta.get("sources", []) if output(c) in columns)
+        extra.extend(output(c) for c in meta.get("report_fields", []) if output(c) in columns)
+        groups.extend(output(c) for c in meta.get("groups", [meta.get("roles", {}).get("group")]) if c and output(c) in columns)
+        train_roles.extend(output(c) for c in meta.get("train_roles", []) if output(c) in columns)
         excluded.update(output(c) for c in protected_fields(meta))
-        for key,col in meta.get("roles",{}).items():
-            name=output(col)
-            if name in columns and roles.setdefault(key,name)!=name:
+        for key, col in meta.get("roles", {}).items():
+            name = output(col)
+            if name in columns and roles.setdefault(key, name) != name:
                 extra.append(name)
-    return dict(labels=list(dict.fromkeys(labels)),sources=list(dict.fromkeys(sources)),roles=roles,report_fields=list(dict.fromkeys(extra)),
-                groups=list(dict.fromkeys(groups)),train_roles=list(dict.fromkeys(c for c in train_roles if c not in excluded)),
-                **({"task_type":task} if task else {}))
+    return dict(labels=list(dict.fromkeys(labels)), sources=list(dict.fromkeys(sources)), roles=roles, report_fields=list(dict.fromkeys(extra)), groups=list(dict.fromkeys(groups)), train_roles=list(dict.fromkeys(c for c in train_roles if c not in excluded)), **({"task_type": task} if task else {}))
 
 
 def preserve_context(out, frame):
@@ -269,16 +268,17 @@ def prediction_details(frame, values):
 
         detail = prediction_details(test, {"预测值": prediction})
     """
-    meta=frame.attrs.get(META,{})
-    result=dict(values)
-    for name in meta.get("labels",[])[1:]:
-        result[f"真实标签（{name}）"]=frame[name].to_numpy()
+    meta = frame.attrs.get(META, {})
+    result = dict(values)
+    for name in meta.get("labels", [])[1:]:
+        result[f"真实标签（{name}）"] = frame[name].to_numpy()
     for name in report_columns(meta):
-        column=name
+        column = name
         while column in result:
-            column="报告字段 · "+column
-        result[column]=frame[name].to_numpy()
+            column = "报告字段 · " + column
+        result[column] = frame[name].to_numpy()
     from pandas import DataFrame
+
     return DataFrame(result)
 
 
@@ -329,43 +329,44 @@ def labeled_frame(frame, config):
     if config.get("overdue"):
         if config.get("target"):
             raise ValueError("现有标签与逾期口径只能选择一种")
-        config={"label_mode":"overdue","overdue_operator":">",**config}
+        config = {"label_mode": "overdue", "overdue_operator": ">", **config}
     names = label_names(config)
-    sources = source_columns(config,frame.columns)
+    sources = source_columns(config, frame.columns)
     # 画布上的一个分区可只包含一类，是否可训练在组成建模样本时检查。
-    task=config.get("task_type","classification")
-    if task=="regression":
-        name=names[0]
+    task = config.get("task_type", "classification")
+    if task == "regression":
+        name = names[0]
         if name not in frame:
-            raise ValueError("回归目标字段不存在："+name)
-        raw=frame[name]
+            raise ValueError("回归目标字段不存在：" + name)
+        raw = frame[name]
         if pd.api.types.is_datetime64_any_dtype(raw) or pd.api.types.is_timedelta64_dtype(raw) or pd.api.types.is_bool_dtype(raw):
             raise ValueError("回归目标须为有限数值")
-        numeric=regression_values(raw,allow_empty=True)
-        if config.get("handle_missing_target")=="raise" and raw.isna().any():
+        numeric = regression_values(raw, allow_empty=True)
+        if config.get("handle_missing_target") == "raise" and raw.isna().any():
             raise ValueError("回归目标含缺失值")
-        labels={name:numeric}
-    elif config.get("label_mode")=="python":
+        labels = {name: numeric}
+    elif config.get("label_mode") == "python":
         from .flow_target_code import evaluate_target_program
-        labels=evaluate_target_program(frame,config)
+
+        labels = evaluate_target_program(frame, config)
     else:
-        labels = label_map(frame,config,evaluation=True)
+        labels = label_map(frame, config, evaluation=True)
     out = frame.copy()
     for name in names:
-        if name in frame and isinstance(config.get("target"),dict):
-            definition=config["target"][name]
-            if not isinstance(definition,dict) or definition.get("field")!=name or definition.get("operator"):
+        if name in frame and isinstance(config.get("target"), dict):
+            definition = config["target"][name]
+            if not isinstance(definition, dict) or definition.get("field") != name or definition.get("operator"):
                 raise ValueError(f"标签名「{name}」与已有字段冲突，请修改标签名称")
-        elif name in frame and config.get("label_mode")=="overdue":
+        elif name in frame and config.get("label_mode") == "overdue":
             raise ValueError(f"标签名「{name}」与已有字段冲突")
         out[name] = labels[name].to_numpy()
-    meta = dict(frame.attrs.get(META,{}))
-    meta.update(task_type=task,labels=names,sources=list(dict.fromkeys([*meta.get("labels",[]),*meta.get("sources",[]),*sources])))
-    out.attrs[META]=meta
-    return out.loc[out[names[0]].notna()].copy() if config.get("drop_missing",True) else out
+    meta = dict(frame.attrs.get(META, {}))
+    meta.update(task_type=task, labels=names, sources=list(dict.fromkeys([*meta.get("labels", []), *meta.get("sources", []), *sources])))
+    out.attrs[META] = meta
+    return out.loc[out[names[0]].notna()].copy() if config.get("drop_missing", True) else out
 
 
-def model_samples(train,test):
+def model_samples(train, test):
     """从标注一致的两个分区构造建模样本，隔离训练目标缺失行。
 
     **参数**
@@ -384,30 +385,31 @@ def model_samples(train,test):
         samples = model_samples(train, test)
     """
     from .flow_operators import Samples
-    meta = train.attrs.get(META,{})
-    other = test.attrs.get(META,{})
-    if not meta.get("labels") or meta["labels"]!=other.get("labels") or meta.get("task_type","classification")!=other.get("task_type","classification"):
+
+    meta = train.attrs.get(META, {})
+    other = test.attrs.get(META, {})
+    if not meta.get("labels") or meta["labels"] != other.get("labels") or meta.get("task_type", "classification") != other.get("task_type", "classification"):
         raise ValueError("训练集和评估集需要配置相同的标签口径及主标签")
-    if meta!=other:
-        common=set(train)&set(test)
-        missing=(set(retained_columns(meta))|set(retained_columns(other)))-common
+    if meta != other:
+        common = set(train) & set(test)
+        missing = (set(retained_columns(meta)) | set(retained_columns(other))) - common
         if missing:
-            raise ValueError("训练集和评估集缺少共同报告字段："+"、".join(sorted(missing)))
-        meta=combined_context(meta,other,common)
-        train,test=train.copy(deep=False),test.copy(deep=False)
-        train.attrs[META]=test.attrs[META]=meta
+            raise ValueError("训练集和评估集缺少共同报告字段：" + "、".join(sorted(missing)))
+        meta = combined_context(meta, other, common)
+        train, test = train.copy(deep=False), test.copy(deep=False)
+        train.attrs[META] = test.attrs[META] = meta
     target = meta["labels"][0]
     features = [c for c in candidate_fields(train) if c in test]
     valid = train.loc[train[target].notna()].copy()
-    if meta.get("task_type")=="regression":
+    if meta.get("task_type") == "regression":
         if valid.empty:
             raise ValueError("训练分区没有有效的回归目标")
     else:
         try:
-            valid[target]=validate_labels(valid[target]).astype(int)
+            valid[target] = validate_labels(valid[target]).astype(int)
         except ValueError as exc:
             raise ValueError("训练分区主标签需要同时包含好坏样本（0 和 1）") from exc
-    return Samples(valid,test,features,target,report_train=train if len(valid)!=len(train) else None)
+    return Samples(valid, test, features, target, report_train=train if len(valid) != len(train) else None)
 
 
 def define_labels(frame, test=None, **config):
@@ -429,12 +431,12 @@ def define_labels(frame, test=None, **config):
 
         labeled_data = flow.define_labels(data, overdue=['MOB6'], dpds=[30])
     """
-    if isinstance(config.get("overdue"),str):
-        config["overdue"]=[config["overdue"]]
-    if isinstance(config.get("dpds"),(float,int)):
-        config["dpds"]=[config["dpds"]]
-    train = labeled_frame(frame,config)
-    return train if test is None else model_samples(train,labeled_frame(test,config))
+    if isinstance(config.get("overdue"), str):
+        config["overdue"] = [config["overdue"]]
+    if isinstance(config.get("dpds"), (float, int)):
+        config["dpds"] = [config["dpds"]]
+    train = labeled_frame(frame, config)
+    return train if test is None else model_samples(train, labeled_frame(test, config))
 
 
 def label_definition(frame=None, **config):
@@ -456,12 +458,12 @@ def label_definition(frame=None, **config):
         label_rules = flow.label_definition(overdue=['MOB6'], dpds=[30])
         labeled_data = flow.label_definition(data, **label_rules)
     """
-    config=LabelLogicParams(**config).recipe()
+    config = LabelLogicParams(**config).recipe()
     label_names(config)
-    return config if frame is None else apply_definition(frame,config)
+    return config if frame is None else apply_definition(frame, config)
 
 
-def apply_definition(frame,labels):
+def apply_definition(frame, labels):
     """给当前分区绑定规则，同一口径已应用时直接沿用。
 
     **参数**
@@ -479,10 +481,10 @@ def apply_definition(frame,labels):
 
         labeled = apply_definition(data, labels)
     """
-    if frame.attrs.get(META,{}).get("definition")==labels:
+    if frame.attrs.get(META, {}).get("definition") == labels:
         return frame
-    out=labeled_frame(frame,labels)
-    out.attrs[META]["definition"]=labels
+    out = labeled_frame(frame, labels)
+    out.attrs[META]["definition"] = labels
     return out
 
 
@@ -506,18 +508,19 @@ def bind_pair(pair, labels, task):
         samples = bind_pair(partitions, labels, "classification")
     """
     from .flow_operators import Samples
-    if labels is not None and labels.get("task_type","classification")!=task:
+
+    if labels is not None and labels.get("task_type", "classification") != task:
         raise ValueError("标签定义与模型任务类型不符")
-    if isinstance(pair,Partitions):
+    if isinstance(pair, Partitions):
         if labels is None:
             raise ValueError("未定义标签的建模样本需要连接标签定义")
-        return model_samples(*(apply_definition(frame,labels) for frame in pair.values()))
-    if isinstance(pair,Samples) and labels is not None:
-        if pair.train.attrs.get(META,{}).get("definition")==labels:
+        return model_samples(*(apply_definition(frame, labels) for frame in pair.values()))
+    if isinstance(pair, Samples) and labels is not None:
+        if pair.train.attrs.get(META, {}).get("definition") == labels:
             return pair
         if pair.steps or pair.fitted_steps or pair.search_origin is not None:
             raise ValueError("请在拟合筛选或编码步骤前绑定标签定义")
-        return model_samples(apply_definition(pair.train,labels),apply_definition(pair.test,labels))
+        return model_samples(apply_definition(pair.train, labels), apply_definition(pair.test, labels))
     return pair
 
 
@@ -541,20 +544,20 @@ def filter_columns(columns, fields, mode, protected):
 
         filter_columns(["年龄","标签"], ["年龄"], "keep", {"标签"})
     """
-    if mode not in {"exclude","keep"} or len(fields)!=len(set(fields)):
+    if mode not in {"exclude", "keep"} or len(fields) != len(set(fields)):
         raise ValueError("请选择有效的字段集筛选方式和不重复的字段")
-    missing = set(fields)-set(columns)
+    missing = set(fields) - set(columns)
     if missing:
-        raise ValueError("字段集包含不存在的字段："+"、".join(sorted(missing)))
-    if mode=="keep" and not fields:
+        raise ValueError("字段集包含不存在的字段：" + "、".join(sorted(missing)))
+    if mode == "keep" and not fields:
         raise ValueError("仅保留字段集时请至少选择一个字段")
-    if mode=="keep":
+    if mode == "keep":
         return [c for c in fields if c not in protected]
-    excluded = set(fields)|protected
+    excluded = set(fields) | protected
     return [c for c in columns if c not in excluded]
 
 
-def field_context(previous,columns,*,date,group,amount,report_fields,train_roles):
+def field_context(previous, columns, *, date, group, amount, report_fields, train_roles):
     """合并旧有字段角色和本次配置，校验报告字段及允许入模的维度。
 
     **参数**
@@ -577,24 +580,24 @@ def field_context(previous,columns,*,date,group,amount,report_fields,train_roles
 
         meta = field_context({}, data.columns, date="", group=[], amount="", report_fields=[], train_roles=[])
     """
-    roles=dict(previous.get("roles",{}))
-    group_fields=[group] if isinstance(group,str) and group else list(group)
-    prior_groups=previous.get("groups",[roles["group"]] if "group" in roles else [])
-    groups=list(dict.fromkeys(group_fields or prior_groups))
-    roles.update({k:v for k,v in dict(date=date,amount=amount,group=next(iter(groups),None)).items() if v})
-    specified={v for v in [date,amount,*group_fields] if v}
-    report_only=list(dict.fromkeys([*previous.get("report_fields",[]),*report_fields]))
-    inherited=(set(roles.values())|set(groups))-specified-set(report_only)
-    training=[c for c in previous.get("train_roles",[]) if c in inherited]
-    meta={**previous,"roles":roles,"groups":groups,"report_fields":report_only,"train_roles":list(dict.fromkeys([*training,*train_roles]))}
-    if set(report_columns(meta))-set(columns):
+    roles = dict(previous.get("roles", {}))
+    group_fields = [group] if isinstance(group, str) and group else list(group)
+    prior_groups = previous.get("groups", [roles["group"]] if "group" in roles else [])
+    groups = list(dict.fromkeys(group_fields or prior_groups))
+    roles.update({k: v for k, v in dict(date=date, amount=amount, group=next(iter(groups), None)).items() if v})
+    specified = {v for v in [date, amount, *group_fields] if v}
+    report_only = list(dict.fromkeys([*previous.get("report_fields", []), *report_fields]))
+    inherited = (set(roles.values()) | set(groups)) - specified - set(report_only)
+    training = [c for c in previous.get("train_roles", []) if c in inherited]
+    meta = {**previous, "roles": roles, "groups": groups, "report_fields": report_only, "train_roles": list(dict.fromkeys([*training, *train_roles]))}
+    if set(report_columns(meta)) - set(columns):
         raise ValueError("请选择上游存在的报告字段")
-    if set(train_roles)-specified or set(train_roles)&protected_fields(meta):
+    if set(train_roles) - specified or set(train_roles) & protected_fields(meta):
         raise ValueError("参与训练的报告字段必须来自时间、分组或金额字段，并排除标签、标签来源和专用保留字段")
     return meta
 
 
-def field_set(data, *, mode="exclude", fields=(), date="", group="", amount="", report_fields=(),train_roles=(),labels=None):
+def field_set(data, *, mode="exclude", fields=(), date="", group="", amount="", report_fields=(), train_roles=(), labels=None):
     """规定哪些列用于训练，以及哪些列随样本保留用于报告。
 
     **参数**
@@ -621,11 +624,12 @@ def field_set(data, *, mode="exclude", fields=(), date="", group="", amount="", 
     """
     from dataclasses import replace
     from .flow_operators import Samples
+
     if labels is not None:
-        data=bind_pair(data,labels,labels.get("task_type","classification")) if isinstance(data,(Samples,Partitions)) else apply_definition(data,labels)
-    if isinstance(data,Partitions):
-        return Partitions((name,field_set(frame,mode=mode,fields=fields,date=date,group=group,amount=amount,report_fields=report_fields,train_roles=train_roles))
-                          for name,frame in data.items())
+        data = bind_pair(data, labels, labels.get("task_type", "classification")) if isinstance(data, (Samples, Partitions)) else apply_definition(data, labels)
+    if isinstance(data, Partitions):
+        return Partitions((name, field_set(frame, mode=mode, fields=fields, date=date, group=group, amount=amount, report_fields=report_fields, train_roles=train_roles)) for name, frame in data.items())
+
     def project(frame, candidates):
         """把同一组字段选择和报告维度应用到一个分区。
 
@@ -644,28 +648,29 @@ def field_set(data, *, mode="exclude", fields=(), date="", group="", amount="", 
 
             new_train, features = project(train, candidates)
         """
-        meta = dict(frame.attrs.get(META,{}))
-        if isinstance(data,Samples):
-            meta.setdefault("labels",[data.target])
-        meta=field_context(meta,frame.columns,date=date,group=group,amount=amount,report_fields=report_fields,train_roles=train_roles)
+        meta = dict(frame.attrs.get(META, {}))
+        if isinstance(data, Samples):
+            meta.setdefault("labels", [data.target])
+        meta = field_context(meta, frame.columns, date=date, group=group, amount=amount, report_fields=report_fields, train_roles=train_roles)
         protected = protected_fields(meta)
-        selected = filter_columns(frame.columns,fields,mode,set(protected))
+        selected = filter_columns(frame.columns, fields, mode, set(protected))
         features = [c for c in selected if c in candidates]
         features.extend(c for c in meta["train_roles"] if c not in protected and c not in features)
-        out=frame.loc[:,list(dict.fromkeys([*features,*(c for c in retained_columns(meta) if c in frame)]))].copy()
-        out.attrs[META]=meta
-        return out,features
-    if isinstance(data,Samples):
-        train,features=project(data.train,data.features)
-        test,_=project(data.test,features)
+        out = frame.loc[:, list(dict.fromkeys([*features, *(c for c in retained_columns(meta) if c in frame)]))].copy()
+        out.attrs[META] = meta
+        return out, features
+
+    if isinstance(data, Samples):
+        train, features = project(data.train, data.features)
+        test, _ = project(data.test, features)
         if not features:
             raise ValueError("字段集筛选后没有可训练的特征")
         origin = data.search_origin
         if origin is not None:
-            origin = field_set(origin,mode=mode,fields=fields,date=date,group=group,amount=amount,report_fields=report_fields,train_roles=train_roles)
-        report_train=project(data.report_train,features)[0] if data.report_train is not None else None
-        return replace(data,train=train,test=test,features=features,search_origin=origin,report_train=report_train)
-    return project(data,candidate_fields(data))[0]
+            origin = field_set(origin, mode=mode, fields=fields, date=date, group=group, amount=amount, report_fields=report_fields, train_roles=train_roles)
+        report_train = project(data.report_train, features)[0] if data.report_train is not None else None
+        return replace(data, train=train, test=test, features=features, search_origin=origin, report_train=report_train)
+    return project(data, candidate_fields(data))[0]
 
 
 class Partitions(dict):
@@ -685,6 +690,7 @@ class Partitions(dict):
 
         partitions = Partitions(train=train, test=test)
     """
+
     @cached_property
     def samples(self):
         """将恰好两份分区按顺序绑定为建模样本。
@@ -703,8 +709,8 @@ class Partitions(dict):
 
             samples = partitions.samples
         """
-        if len(self)!=2:
+        if len(self) != 2:
             raise ValueError("建模样本端口需要两个分区，依次作为训练集和评估集")
-        if not next(iter(self.values())).attrs.get(META,{}).get("labels"):
+        if not next(iter(self.values())).attrs.get(META, {}).get("labels"):
             return self
         return model_samples(*self.values())
