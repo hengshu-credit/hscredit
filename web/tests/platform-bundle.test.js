@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict'
+import {readFileSync, readdirSync} from 'node:fs'
+import {test} from 'node:test'
+
+test('安装包仅携带当前入口及其递归引用的前端资源', () => {
+  const platform = new URL('../../hscredit/resources/platform/', import.meta.url)
+  const assets = new URL('assets/', platform)
+  const files = readdirSync(assets, {withFileTypes: true}).filter(entry => entry.isFile()).map(entry => entry.name)
+  const html = readFileSync(new URL('index.html', platform), 'utf8')
+  const pending = Array.from(html.matchAll(/(?:src|href)="\/assets\/([^"]+)"/g), match => match[1])
+  assert.ok(pending.some(name => name.endsWith('.js')), '入口应加载平台脚本')
+  const reachable = new Set()
+  while (pending.length) {
+    const name = pending.pop()
+    if (reachable.has(name)) continue
+    reachable.add(name)
+    assert.ok(files.includes(name), '入口引用的资源不存在：' + name)
+    if (/\.(js|css)$/.test(name)) {
+      const source = readFileSync(new URL(name, assets), 'utf8')
+      pending.push(...files.filter(asset => !reachable.has(asset) && source.includes(asset)))
+    }
+  }
+  assert.deepEqual(files.filter(name => !reachable.has(name)), [], '存在旧构建资源，请从 web 目录重新构建')
+})

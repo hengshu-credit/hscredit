@@ -59,6 +59,9 @@
 
 .. rubric:: 分类与类别不平衡损失
 
+.. autoclass:: hscredit.core.models.BrierLoss
+   :members:
+
 .. autoclass:: hscredit.core.models.FocalLoss
    :members:
    :show-inheritance:

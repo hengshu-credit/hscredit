@@ -75,7 +75,7 @@ def launch(host="127.0.0.1", port=8765, *, data_dir=None, background=False, open
         loopback = False
     if not loopback and (not token or len(token) < 16):
         raise ValueError("非本机监听必须设置至少 16 位的访问令牌 token")
-    app = create_app(data_dir=data_dir, token=token, max_concurrent_jobs=max_concurrent_jobs)
+    app = create_app(data_dir=data_dir, token=token, max_concurrent_jobs=max_concurrent_jobs, local_only=loopback)
     if demo:
         from .demo import load_demo
 

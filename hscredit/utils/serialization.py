@@ -28,16 +28,21 @@ def _validate_digest(expected_sha256):
         raise SerializationError("制品SHA256摘要必须为64位十六进制字符串")
 
 
+def artifact_sha256(file):
+    """分块读取制品，返回发布时的 SHA-256 身份。"""
+    digest = hashlib.sha256()
+    with Path(file).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def verify_artifact_digest(file, expected_sha256=None):
     """仅核对当前文件摘要；需反序列化时使用load_verified_pickle以避免路径替换竞态。"""
     if expected_sha256 is None:
         return
     _validate_digest(expected_sha256)
-    digest = hashlib.sha256()
-    with Path(file).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != expected_sha256.lower():
+    if artifact_sha256(file) != expected_sha256.lower():
         raise SerializationError("制品摘要不匹配，已拒绝反序列化")
 
 

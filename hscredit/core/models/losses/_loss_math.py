@@ -5,7 +5,7 @@ from numbers import Real
 import numpy as np
 
 
-def binary_inputs(y_true, y_pred):
+def binary_inputs(y_true, y_pred, *, clip=True):
     """校验一维二分类标签及概率；端点仅用于数值稳定性截断。"""
     try:
         y = np.asarray(y_true, dtype=float)
@@ -18,7 +18,7 @@ def binary_inputs(y_true, y_pred):
         raise ValueError("标签必须为 0（好样本）或 1（坏样本）。")
     if not np.all(np.isfinite(p)) or np.any((p < 0) | (p > 1)):
         raise ValueError("预测值必须是 [0, 1] 内的有限坏样本概率。")
-    return y, np.clip(p, 1e-7, 1 - 1e-7)
+    return y, np.clip(p, 1e-7, 1 - 1e-7) if clip else p
 
 
 def nonnegative(**parameters):

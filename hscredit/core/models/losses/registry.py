@@ -17,6 +17,7 @@ def _losses():
         AsymmetricFocalLoss,
         BadDebtLoss,
         BalancedFocalLoss,
+        BrierLoss,
         CostSensitiveLoss,
         ExpectedProfitLoss,
         ExpectedValueLoss,
@@ -31,6 +32,7 @@ def _losses():
     )
 
     return {
+        "brier_loss": (BrierLoss, "二分类概率均方误差"),
         "weighted_bce": (WeightedBCELoss, "类别加权交叉熵"),
         "cost_sensitive": (CostSensitiveLoss, "漏判与误判成本"),
         "focal": (FocalLoss, "聚焦难样本"),

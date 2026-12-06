@@ -24,6 +24,7 @@ python -m pip install hscredit
 |:---|:---|
 | `pip install hscredit[boost]` | XGBoost、LightGBM、CatBoost、NGBoost 等 Boosting 模型 |
 | `pip install hscredit[net]` | ResNet、FTTransformer、TabM、TabPFN 全部 net 模型依赖及既有 TabNet 依赖 |
+| `pip install "hscredit[graph]"` | PyG 图分类。逐模型 Notebook 验证于 Python 3.12、Torch 2.8 CPU 和 PyG 2.7；GravNet 的近邻扩展需按 Torch 版本安装。见[图学习指南](articles/graph-learning-guide.md)。 |
 | `pip install hscredit[tune]` | Optuna 参数调优和调参看板 |
 | `pip install "hscredit[web]"` | 用 `python -m hscredit web` 启动[风控平台](platform.md) |
 | `pip install hscredit` | 已内置 SHAP 模型解释、特征重要性和单样本分析 |

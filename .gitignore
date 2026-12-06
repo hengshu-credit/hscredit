@@ -251,6 +251,7 @@ CLAUDE.md
 outputs
 *.db
 examples/26_test_model.ipynb
+/examples/test.ipynb
 examples/*.joblib
 examples/建模模板-*.ipynb
 examples/*/*.csv

@@ -200,7 +200,10 @@ def test_service_token_is_independent_persistent_rotatable_and_rules_are_safe(tm
         payload = {"records": [{"评分": 499}, {"评分": 500}]}
         assert client.post(endpoint, json=payload).status_code == 401
         assert client.post(endpoint, json=payload, headers=headers).status_code == 401
-        access_token = service_token(client, service)
+        credentials = {"username": "初始用户", "password": "服务独立口令"}
+        assert client.put(f"/api/services/{service['id']}/credentials", headers=headers, json=credentials).is_success
+        assert client.patch(f"/api/services/{service['id']}", headers=headers, json={"enabled": True}).is_success
+        access_token = service_token(client, service, **credentials)
         auth = {"Authorization": "Bearer " + access_token}
         predicted = client.post(endpoint, json=payload, headers=auth)
         assert predicted.status_code == 200, predicted.text

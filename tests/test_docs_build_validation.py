@@ -68,6 +68,7 @@ def test_accepts_complete_docs_artifacts(tmp_path):
         '<li class="toctree-l4"><a href="classical_models.html">经典模型 hscredit.core.models.classical</a></li>'
         '<li class="toctree-l4"><a href="boosting.html">提升模型 hscredit.core.models.boosting</a></li>'
         '<li class="toctree-l4"><a href="net.html">神经网络 hscredit.core.models.net</a></li>'
+        '<li class="toctree-l4"><a href="graph.html">图分类模型</a></li>'
         '<li class="toctree-l4"><a href="model_rules.html">规则模型 hscredit.core.models.rules</a></li>'
         '<li class="toctree-l4"><a href="scorecard.html">评分卡 hscredit.core.models.scorecard</a></li>'
         '<li class="toctree-l4"><a href="calibration.html">概率校准 hscredit.core.models.calibration</a></li>'
@@ -109,6 +110,7 @@ def test_accepts_complete_docs_artifacts(tmp_path):
     "link",
     [
         '<li class="toctree-l4"><a href="net.html">神经网络 hscredit.core.models.net</a></li>',
+        '<li class="toctree-l4"><a href="graph.html">图分类模型</a></li>',
         '<li class="toctree-l4"><a href="tuning.html">参数搜索 hscredit.core.models.tuning</a></li>',
     ],
 )
@@ -122,7 +124,7 @@ def test_rejects_missing_model_api_menu_entry(tmp_path, link):
 
 
 def test_rejects_nested_or_reordered_model_menu(tmp_path):
-    """模型菜单必须按顺序直接生成九个带模块路径的 API 入口。"""
+    """模型菜单应按预期顺序生成各子包的直接入口。"""
     _write(
         tmp_path / "api" / "modeling.html",
         '<li class="toctree-l3 current"><a href="#">模型 hscredit.core.models</a><ul>'
@@ -137,7 +139,7 @@ def test_rejects_nested_or_reordered_model_menu(tmp_path):
 
     errors = collect_validation_errors(tmp_path)
 
-    assert any("模型菜单" in error and "经典模型 hscredit.core.models.classical、提升模型 hscredit.core.models.boosting、神经网络 hscredit.core.models.net、规则模型 hscredit.core.models.rules、评分卡 hscredit.core.models.scorecard、概率校准 hscredit.core.models.calibration、模型解释 hscredit.core.models.explainability、损失函数 hscredit.core.models.losses、参数搜索 hscredit.core.models.tuning" in error for error in errors)
+    assert any("模型菜单" in error and "经典模型 hscredit.core.models.classical、提升模型 hscredit.core.models.boosting、神经网络 hscredit.core.models.net、图分类模型、规则模型 hscredit.core.models.rules、评分卡 hscredit.core.models.scorecard、概率校准 hscredit.core.models.calibration、模型解释 hscredit.core.models.explainability、损失函数 hscredit.core.models.losses、参数搜索 hscredit.core.models.tuning" in error for error in errors)
 
 
 @pytest.mark.parametrize(
@@ -223,6 +225,7 @@ def test_api_package_indexes_cover_source_packages():
                 "classical": "classical_models",
                 "boosting": "boosting",
                 "net": "net",
+                "graph": "graph",
                 "rules": "model_rules",
                 "scorecard": "scorecard",
                 "calibration": "calibration",

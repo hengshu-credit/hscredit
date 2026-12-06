@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import secrets
+from functools import lru_cache
 
 from itsdangerous import BadSignature, TimestampSigner
 from pydantic import BaseModel, constr
@@ -30,8 +31,22 @@ def new_credentials(credentials=None):
     settings = {"signing_key": secrets.token_urlsafe(32)}
     if credentials is not None:
         salt = secrets.token_hex(16)
-        settings.update(username=credentials.username, salt=salt, password_hash=password_digest(credentials.password, salt))
+        settings.update(username=credentials.username, salt=salt, password_hash=password_digest(credentials.password, salt), default_password=credentials.password == DEFAULT_PASSWORD)
     return settings
+
+
+@lru_cache(maxsize=256)
+def _legacy_default_password(salt, digest):
+    return hmac.compare_digest(password_digest(DEFAULT_PASSWORD, salt), digest)
+
+
+def uses_default_password(settings):
+    """识别旧服务显式设置过的开发密码；密码轮换时缓存键也随之改变。"""
+    if "password_hash" not in settings:
+        return True
+    if "default_password" in settings:
+        return settings["default_password"]
+    return _legacy_default_password(settings["salt"], settings["password_hash"])
 
 
 def credentials_match(settings, credentials):

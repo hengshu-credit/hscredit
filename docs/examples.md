@@ -1,8 +1,10 @@
 # 独立 Notebook 教程
 
-流程画布的 159 个节点共用一套输入示例，可从[算子手册](flow-operators/index.md)进入，并下载配套的可执行 Notebook。
+根目录的 `examples/test.ipynb` 预留给本地试验。示例执行器、绘图检查和源码分发均排除该草稿。
 
-每节下方的完整代码块都包含自己的 import、数据加载和实际调用，可直接复制到新的 Notebook 运行，不依赖前文变量或其他 Notebook。数据使用 `hscredit_dataset(columns=HSCREDIT_EXAMPLE_COLUMNS)` 全量按列加载，不做行采样。固定字段与选择口径见[演示字段集](examples-dataset.md)。原有其他 Notebook 和报告继续保留。
+流程画布算子的接线和调用方式见[算子手册](flow-operators/index.md)。图学习流程的完整示例见下表的 `06_graph_models`。
+
+每节下方的完整代码块都包含自己的 import、数据加载和实际调用，可直接复制到新的 Notebook 运行，不依赖前文变量或其他 Notebook。表格风控教程使用 `hscredit_dataset(columns=HSCREDIT_EXAMPLE_COLUMNS)` 全量按列加载。图模型教程在各节注明图数据来源、预测目标和留出单位。固定字段与选择口径见[演示字段集](examples-dataset.md)。原有其他 Notebook 和报告继续保留。
 
 | Notebook | 内容 |
 | --- | --- |
@@ -12,6 +14,7 @@
 | {download}`04_models <../examples/04_models.ipynb>` | 分类与风险调整金额回归、训练/测试/OOT、逐模型调参、续训、校准、评分、报告、SHAP 与部署 |
 | {download}`05_scorecard <../examples/05_scorecard.ipynb>` | 分箱评分卡、超参数搜索、取整评分、报告、JSON 与 Python/SQL/Java 部署代码 |
 | {download}`06_net <../examples/06_net.ipynb>` | 五种表格网络的分类/回归、预训练、微调、优化器、损失、调参、报告与推理制品 |
+| {download}`06_graph_models <../examples/06_graph_models.ipynb>` | 19 个独立 PyG 实验，涵盖固定验证集选参、训练、交互图及训练／验证／测试分区的标准模型报告 |
 | {download}`07_rules <../examples/07_rules.ipynb>` | 规则运算、分类器、规则流程、多标签效果、策略置换、报告与规则制品 |
 | {download}`08_rule_mining <../examples/08_rule_mining.ipynb>` | 单/多特征与多标签挖掘、人工二叉树、多叉树、节点调整、三数据集报告 |
 | {download}`09_excel <../examples/09_excel.ipynb>` | 格式、多级表头、图片、原生透视表、已有工作簿追加与另存 |

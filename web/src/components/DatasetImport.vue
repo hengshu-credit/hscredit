@@ -3,6 +3,7 @@ import {computed, h, reactive, ref, shallowRef, watch} from 'vue'
 import {ElDialog} from 'element-plus'
 import {Upload} from '@element-plus/icons-vue'
 import FilePickerButton from './FilePickerButton.vue'
+import GraphDatasetImport from './GraphDatasetImport.vue'
 import {api} from '../api'
 import {rememberForm,writeDraft} from '../form-drafts'
 
@@ -134,8 +135,10 @@ async function submit() {
     <el-tabs v-if="!lockedSource" v-model="source">
       <el-tab-pane label="本地文件" name="file" :disabled="busy"/>
       <el-tab-pane label="数据库查询" name="database" :disabled="busy"/>
+      <el-tab-pane label="图数据集" name="graph" :disabled="busy"/>
     </el-tabs>
-    <el-form label-position="top" :disabled="busy" @submit.prevent="submit">
+    <GraphDatasetImport v-if="source==='graph'" @imported="d=>{open=false;emit('imported',d,{})}"/>
+    <el-form v-else label-position="top" :disabled="busy" @submit.prevent="submit">
       <template v-if="source === 'file'">
         <div class="upload-zone" role="button" tabindex="0" @keydown.enter.prevent="!busy && fileInput.click()"
           @keydown.space.prevent="!busy && fileInput.click()" @click="!busy && fileInput.click()"
@@ -190,7 +193,7 @@ async function submit() {
     <el-alert v-if="error" type="error" :closable="false" :title="error" show-icon/>
     <template #footer>
       <el-button v-if="!embedded" :disabled="busy" @click="open=false">取消</el-button>
-      <el-button type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : embedded?'导入数据集':'导入并预览'}}</el-button>
+      <el-button v-if="source!=='graph'" type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : embedded?'导入数据集':'导入并预览'}}</el-button>
     </template>
     <WindowResizeHandle v-if="!embedded"/>
   </component>

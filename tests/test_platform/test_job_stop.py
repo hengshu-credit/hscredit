@@ -60,11 +60,24 @@ def test_stop_kills_worker_and_child_and_cancels_queue(tmp_path, monkeypatch):
 
 
 def test_parallel_jobs_release_one_slot_and_keep_results_separate(tmp_path, monkeypatch):
+    monkeypatch.setattr("hscredit.utils.parallel.get_physical_cpu_count", lambda: 8)
+    monkeypatch.setenv("MKL_NUM_THREADS", "1")
     with TestClient(create_app(tmp_path)) as client:
         dataset = client.app.state.workspace.add_dataset(pd.DataFrame({"x": [1, 2]}), "并发验证")
         script = tmp_path / "worker.py"
         script.write_text(
-            "import json, sys, time\n" "from pathlib import Path\n" "job = sys.argv[1]\n" "Path('ready').touch()\n" "while not Path('finish').exists(): time.sleep(.05)\n" "Path('output.txt').write_text(job)\n" "Path('outcome.json').write_text(json.dumps({'ok': True, 'result': {'artifacts': ['output.txt']}}))\n",
+            """import json, os, sys, time
+from pathlib import Path
+
+job = sys.argv[1]
+budget = [os.environ[key] for key in ("HSCREDIT_PLATFORM_CPU_BUDGET", "LOKY_MAX_CPU_COUNT", "MKL_NUM_THREADS")]
+Path("budget.json").write_text(json.dumps(budget))
+Path("ready").touch()
+while not Path("finish").exists():
+    time.sleep(.05)
+Path("output.txt").write_text(job)
+Path("outcome.json").write_text(json.dumps({"ok": True, "result": {"artifacts": ["output.txt"]}}))
+""",
             encoding="utf-8",
         )
         monkeypatch.setattr(client.app.state.jobs, "_command", lambda job: [sys.executable, str(script), job])
@@ -76,6 +89,9 @@ def test_parallel_jobs_release_one_slot_and_keep_results_separate(tmp_path, monk
             return client.get(f"/api/jobs/{job}").json()["status"]
 
         wait_until(lambda: all((jobs / job / "ready").exists() for job in (first, second)))
+        for job in (first, second):
+            assert json.loads((jobs / job / "budget.json").read_text()) == ["4", "4", "1"]
+            assert client.get(f"/api/jobs/{job}").json()["cpu_budget"] == 4
         assert [status(job) for job in (first, second, third)] == ["运行中", "运行中", "排队中"]
         assert client.post(f"/api/jobs/{first}/stop").json()["status"] == "停止中"
         wait_until(lambda: (jobs / third / "ready").exists())

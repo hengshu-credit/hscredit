@@ -167,17 +167,83 @@ class Workspace:
             summary["splitting"] = splitting
         return self._write_new_dataset(name, summary, lambda path: frame.to_parquet(path, index=False))
 
-    def _write_new_dataset(self, name, summary, write_data):
+    def add_graph_dataset(self, payload, name):
+        """注册带任务标签的图 JSON 快照，文件与元数据一起发布。
+
+        **参数**
+
+        :param payload: 包含 task、graph 及可选异构目标类型的 JSON 字典。
+        :param name: 资产的显示名称，长度为 1 到 150 个字符。
+
+        **输出结果**
+
+        :return: 含 id、revision、kind、监督目标数和图规模的元数据字典。
+
+        **参考引用**
+
+        :func:`hscredit.web.graph_datasets.parse_graph_dataset`。
+
+        **参考样例**
+
+        >>> from tempfile import TemporaryDirectory
+        >>> from hscredit.web.storage import Workspace
+        >>> from hscredit.web.graph_datasets import karate_dataset
+        >>> with TemporaryDirectory() as folder:
+        ...     meta = Workspace(folder).add_graph_dataset(karate_dataset(), "俱乐部")
+        ...     assert meta["graph"]["nodes"] == 34
+        """
+        from .graph_datasets import parse_graph_dataset
+
+        summary = parse_graph_dataset(payload).summary()
+        metadata = {"kind": "graph", "graph": summary, "rows": summary["targets"], "columns": []}
+        return self._write_new_dataset(name, metadata, lambda path: write_json(path, payload), filename="graph.json")
+
+    def read_graph_dataset(self, identifier, revision=None):
+        """读取指定版本的图拓扑、特征和监督目标。
+
+        **参数**
+
+        :param identifier: 注册图数据集返回的 id。
+        :param revision: 快照版本，None 表示当前版本。
+
+        **输出结果**
+
+        :return: GraphDataset，可交给图划分算子。
+
+        **参考引用**
+
+        :meth:`add_graph_dataset`、:func:`hscredit.web.flow_graph_learning.split_graph`。
+
+        **参考样例**
+
+        >>> from tempfile import TemporaryDirectory
+        >>> from hscredit.web.storage import Workspace
+        >>> from hscredit.web.graph_datasets import karate_dataset
+        >>> with TemporaryDirectory() as folder:
+        ...     workspace = Workspace(folder)
+        ...     meta = workspace.add_graph_dataset(karate_dataset(), "俱乐部")
+        ...     graph = workspace.read_graph_dataset(meta["id"], meta["revision"])
+        ...     assert len(graph.labels) == 34
+        """
+        from .graph_datasets import parse_graph_dataset
+
+        with self.lock:
+            meta = self.dataset_version(identifier, revision, include_examples=False)
+            if meta.get("kind") != "graph":
+                raise ValueError("请选择已登记的图数据集")
+            return parse_graph_dataset(json.loads((self.path("datasets", identifier) / "graph.json").read_text(encoding="utf-8")))
+
+    def _write_new_dataset(self, name, summary, write_data, *, filename="data.parquet"):
         name = str(name).strip()
         if not name or len(name) > 150:
             raise ValueError("数据集名称长度必须为 1 到 150 个字符")
         identifier = uuid4().hex
-        metadata = {"id": identifier, "name": name, **summary, "created_at": now(), "revision": 1, "data_file": "data.parquet", "history": []}
+        metadata = {"id": identifier, "name": name, **summary, "created_at": now(), "revision": 1, "data_file": filename, "history": []}
         with self.lock:
             directory = self.path("datasets", identifier)
             directory.mkdir()
             try:
-                write_data(directory / "data.parquet")
+                write_data(directory / filename)
                 write_json(directory / "metadata.json", metadata)
             except Exception:
                 shutil.rmtree(directory)
@@ -205,6 +271,9 @@ class Workspace:
                 number += 1
             fields = {k: v for k, v in source.items() if k in {"rows", "columns", "missing_rate", "duplicates", "note"} or k.startswith("default_")}
 
+            if source.get("kind") == "graph":
+                fields.update(kind="graph", graph=source["graph"])
+                return self._write_new_dataset(name, fields, lambda path: shutil.copyfile(self.path("datasets", identifier) / "graph.json", path), filename="graph.json")
             return self._write_new_dataset(name, fields, lambda path: shutil.copyfile(self.data_path(source), path))
 
     def add_split_datasets(self, parts, *, source, config, excluded_rows, paths=None, plan_id=None, plan_revision=None, groups=None, pinned=False):
@@ -240,6 +309,8 @@ class Workspace:
             return json.loads(snapshot.read_text(encoding="utf-8"))
 
     def data_path(self, metadata):
+        if metadata.get("kind") == "graph":
+            raise ValueError("图数据集请使用图学习画布节点")
         filename = metadata.get("data_file", "data.parquet")
         if not re.fullmatch(r"data(?:-[0-9a-f]{32})?\.parquet", filename):
             raise ValueError("数据文件标识不合法")

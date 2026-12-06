@@ -327,7 +327,7 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
             <div class="panel-heading asset-heading">
               <div class="panel-heading-tools">
                 <h2>数据资产</h2>
-                <span class="muted">CSV / Excel / Parquet / 数据库</span>
+                <span class="muted">CSV / Excel / Parquet / 图 JSON / 数据库</span>
                 <el-popover v-if="selected?.note" v-model:visible="noteOpen" placement="bottom-end" :width="compact?280:420" trigger="click">
                   <div class="popover-scroll">{{selected.note}}</div>
                   <WindowResizeHandle/>
@@ -343,17 +343,17 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
             <TableFrame v-else :max-height="theme.table==='fixed'?420:''" v-slot="{tableSize}">
               <el-table v-bind="tableSize" ref="assetTable" :data="assetTree" default-expand-all :indent="24" stripe @row-click="clickAsset" @row-dblclick="toggleAssetBranch" row-key="id" :row-class-name="({row})=>row.id===datasetId?'current-row':''">
                 <el-table-column label="数据集名称" min-width="240"><template #default="{row}">
-                  <span class="dataset-name" :class="{'dataset-group':row.isGroup||row.group_path}" :title="row.children.length?(row.isGroup?'双击展开或折叠':'单击预览，双击展开或折叠'):undefined"><el-icon><FolderOpened v-if="row.isGroup||row.group_path"/><Coin v-else/></el-icon>{{row.name}}</span>
+                  <span class="dataset-name" :class="{'dataset-group':row.isGroup||row.group_path}" :title="row.children.length?(row.isGroup?'双击展开或折叠':'单击预览，双击展开或折叠'):undefined"><el-icon><FolderOpened v-if="row.isGroup||row.group_path"/><Coin v-else/></el-icon>{{row.name}}<small v-if="row.kind==='graph'"> · 图</small></span>
                 </template></el-table-column>
                 <el-table-column prop="rows" label="样本量" width="96" sortable/>
-                <el-table-column label="字段数" width="80"><template #default="{row}"><template v-if="!row.isGroup">{{row.columns.length}}</template></template></el-table-column>
-                <el-table-column label="缺失比例" width="96"><template #default="{row}"><template v-if="!row.isGroup">{{(row.missing_rate*100).toFixed(2)}}%</template></template></el-table-column>
+                <el-table-column label="字段数" width="80"><template #default="{row}"><template v-if="!row.isGroup&&row.kind!=='graph'">{{row.columns.length}}</template></template></el-table-column>
+                <el-table-column label="缺失比例" width="96"><template #default="{row}"><template v-if="!row.isGroup&&row.kind!=='graph'">{{(row.missing_rate*100).toFixed(2)}}%</template></template></el-table-column>
                 <el-table-column label="导入时间" min-width="160"><template #default="{row}"><template v-if="!row.isGroup">{{new Date(row.created_at).toLocaleString()}}</template></template></el-table-column>
                 <el-table-column label="操作" width="224" :fixed="compact?undefined:'right'"><template #default="{row}">
                   <template v-if="!row.isGroup">
                     <el-button v-if="row.parent_id&&!row.group_path" link type="primary" title="调整生成此子集的方案" @click.stop="editSplit(row)">重划</el-button>
-                    <el-button link type="primary" :title="row.group_path?'调整分组并更新整体方案':row.parent_id?'划分此子集':'配置数据集划分'" @click.stop="openSplit(row)">{{row.parent_id&&!row.group_path?'细分':'划分'}}</el-button>
-                    <el-button v-if="!row.parent_id" link type="primary" title="复制数据集并配置新划分" :loading="copyingId===row.id" :disabled="!!copyingId" @click.stop="copyAndSplit(row)">复制</el-button>
+                    <el-button v-if="row.kind!=='graph'" link type="primary" :title="row.group_path?'调整分组并更新整体方案':row.parent_id?'划分此子集':'配置数据集划分'" @click.stop="openSplit(row)">{{row.parent_id&&!row.group_path?'细分':'划分'}}</el-button>
+                    <el-button v-if="!row.parent_id&&row.kind!=='graph'" link type="primary" title="复制数据集并配置新划分" :loading="copyingId===row.id" :disabled="!!copyingId" @click.stop="copyAndSplit(row)">复制</el-button>
                     <el-button link type="primary" title="加工字段" @click.stop="openProcessing(row)">加工</el-button>
                     <el-button v-if="!row.group_path" link type="primary" title="修改数据集名称" @click.stop="renameDataset(row)">改名</el-button>
                     <el-button v-if="row.parent_id&&!row.group_path" link type="danger" title="删除所属划分方案" @click.stop="removeSplit(row)">删除</el-button>
@@ -362,13 +362,18 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
                 </template></el-table-column>
               </el-table>
             </TableFrame></section>
-          <DatasetPreview v-if="selected" :key="`${selected.id}:${selected.revision||1}`" :dataset="selected" :theme-key="themeKey">
+          <section v-if="selected?.graph" class="panel">
+            <h2>{{selected.name}}</h2>
+            <p>{{selected.graph.graph_type==='heterogeneous'?'异构图':'同构图'}} · {{selected.graph.nodes}} 个节点 · {{selected.graph.edges}} 条有向边 · {{selected.rows}} 个{{({node:'节点',edge:'边',subgraph:'子图',graph:'整图'})[selected.graph.task]}}标签</p>
+            <el-button @click="navigate('flow/new?graph='+selected.id+'&revision='+selected.revision)">创建图建模流程</el-button>
+          </section>
+          <DatasetPreview v-else-if="selected" :key="`${selected.id}:${selected.revision||1}`" :dataset="selected" :theme-key="themeKey">
             <el-button v-if="selected.parent_id&&!selected.group_path" title="调整所属划分方案" @click="editSplit(selected)">重划</el-button>
             <el-button v-else @click="openSplit(selected)">划分</el-button>
             <el-button :icon="Operation" title="加工字段" @click="openProcessing(selected)">加工</el-button>
           </DatasetPreview>
-          <DatasetSummary v-if="selected" :dataset="selected"/>
-          <DatasetCorrelation v-if="selected" :key="`correlation:${selected.id}:${selected.revision||1}`" :dataset="selected" :theme-key="themeKey"/>
+          <DatasetSummary v-if="selected&&selected.kind!=='graph'" :dataset="selected"/>
+          <DatasetCorrelation v-if="selected&&selected.kind!=='graph'" :key="`correlation:${selected.id}:${selected.revision||1}`" :dataset="selected" :theme-key="themeKey"/>
         </template>
         <FlowLibrary v-model:submitted-id="libraryRunId" v-else-if="page==='flow'&&flowSection==='library'" :jobs="jobs" :datasets="datasets" :compact="compact" :stopping="stoppingJobs" @created="registerJob" @stop="stopJob" @open="openFlowReport"/>
         <template v-else-if="page==='flow'&&flowSection==='report'">
@@ -380,6 +385,7 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
         <template v-else>
           <SamplePlan :compact="page==='explore'" v-if="page!=='services'" :context="sampleContext" :primary="datasetId" :plan="samplePlan" :tree="assetTree" @primary="selectPrimary"><el-popover v-if="selected?.note" v-model:visible="noteOpen" placement="bottom-end" :width="compact?280:420" trigger="click"><template #reference><el-button class="dataset-note-trigger" text :icon="InfoFilled">数据说明</el-button></template><div class="popover-scroll">{{selected.note}}</div><WindowResizeHandle/></el-popover><el-button link type="primary" @click="navigate('datasets')">管理数据集 <el-icon><ArrowRight/></el-icon></el-button></SamplePlan>
           <ServiceWorkbench v-if="page==='services'" :from-node="serviceSource" :dataset="selected" :datasets="datasets"/>
+          <el-empty v-else-if="selected?.kind==='graph'" description="请在流程画布使用图数据集"><el-button @click="navigate('flow/new')">打开流程画布</el-button></el-empty>
           <p v-else-if="busy && page==='explore' && !selected" class="muted" role="status">正在读取数据集…</p>
           <el-empty v-else-if="!selected"  :description="datasets.length?'请选择用于本次分析的主样本':'请先导入数据集'"><el-button v-if="!datasets.length" type="primary" @click="navigate('datasets');uploadOpen=true">导入数据集</el-button></el-empty>
           <StrategyWorkbench :catalog="catalog.parameters" :sample-plan="samplePlan" @sample-context="strategyContext=$event" :key="selected.id+':'+selected.revision" v-else-if="page==='strategy'" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets"/>

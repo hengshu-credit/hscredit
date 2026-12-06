@@ -16,6 +16,7 @@ class PlatformCode(Enum):
     MALFORMED_REQUEST = ("100003", "请求格式无效", 400, "请求体无法解析，请检查 JSON 语法。")
     METHOD_NOT_ALLOWED = ("100004", "请求方法不支持", 405, "HTTP 方法与路由不匹配。调用预测接口使用 POST，获取 OpenAPI 文档使用 GET。")
     MEDIA_TYPE_UNSUPPORTED = ("100005", "请求内容类型不支持", 415, "预测请求需要 JSON 内容，请使用 Content-Type: application/json。")
+    PAYLOAD_TOO_LARGE = ("100006", "请求正文过大", 413, "请求正文最多 8 MiB，请拆分批次。")
     RESULT_ERROR = ("200001", "规则执行失败", 422, "规则集计算失败，请结合 detail 核对规则表达式与输入值。")
     MODEL_EXECUTION_ERROR = ("202001", "模型执行失败", 422, "模型预测失败，请结合 detail 核对输入字段类型和值。")
     TOKEN_INVALID = ("300001", "Token 已过期或失效", 401, "缺少有效的服务令牌。请使用该服务当前的 Bearer 令牌。")
@@ -79,7 +80,7 @@ async def invalid_request(request, exc):
 
 async def framework_error(request, exc):
     # 路由和请求体解析可能在进入预测函数前失败。
-    status = {400: PlatformCode.MALFORMED_REQUEST, 404: PlatformCode.RESOURCE_NOT_FOUND, 405: PlatformCode.METHOD_NOT_ALLOWED, 415: PlatformCode.MEDIA_TYPE_UNSUPPORTED}.get(exc.status_code, PlatformCode.SYSTEM_ERROR)
+    status = {400: PlatformCode.MALFORMED_REQUEST, 404: PlatformCode.RESOURCE_NOT_FOUND, 405: PlatformCode.METHOD_NOT_ALLOWED, 413: PlatformCode.PAYLOAD_TOO_LARGE, 415: PlatformCode.MEDIA_TYPE_UNSUPPORTED}.get(exc.status_code, PlatformCode.SYSTEM_ERROR)
     return platform_response(request, status, headers=exc.headers)
 
 

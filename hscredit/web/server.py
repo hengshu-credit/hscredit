@@ -378,10 +378,15 @@ def _validate_model_value(model, key, value, entry=None):
         raise ValueError(f"模型参数 {key} 必须为整数")
 
 
-def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
+def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_only=None, record_prediction_bodies=None):
     """创建本地工作台应用；同一数据目录同时只允许一个实例。"""
     # Windows 注册表可能将 SVG 登记为 image/svg，浏览器在 nosniff 下无法显示。
     mimetypes.add_type("image/svg+xml", ".svg")
+    if any(option is not None and not isinstance(option, bool) for option in (local_only, record_prediction_bodies)):
+        raise ValueError("local_only 和 record_prediction_bodies 必须是布尔值")
+    local_only = not token if local_only is None else local_only
+    if not local_only and (not isinstance(token, str) or len(token) < 16):
+        raise ValueError("非本机模式必须配置至少 16 位的平台访问令牌")
     workspace = Workspace(data_dir)
     manager = JobManager(workspace, max_concurrent_jobs)
 
@@ -433,7 +438,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
     async def protect(request, call_next):
         host = request.headers.get("host", "")
         hostname = urlsplit("http://" + host).hostname
-        if not token and hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
+        if local_only and hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
             if request.url.path.startswith("/services/"):
                 from .prediction_response import PlatformCode, platform_response
 
@@ -497,6 +502,25 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
             raise HTTPException(413, "文件大小不能超过 100 MB")
         data = read_table(content, file.filename or "", encoding, sheet)
         return workspace.add_dataset(data, name.strip() or Path(file.filename).stem)
+
+    @app.post("/api/datasets/graph")
+    def upload_graph(file: UploadFile = File(...), name: str = Form("")):
+        import json
+
+        content = file.file.read(100 * 1024 * 1024 + 1)
+        if len(content) > 100 * 1024 * 1024:
+            raise HTTPException(413, "图文件不能超过 100 MB")
+        try:
+            payload = json.loads(content.decode("utf-8-sig"))
+        except (UnicodeError, ValueError) as exc:
+            raise ValueError("图文件必须是 UTF-8 编码的 JSON") from exc
+        return workspace.add_graph_dataset(payload, name.strip() or Path(file.filename or "图数据集").stem)
+
+    @app.post("/api/datasets/graph/demo")
+    def demo_graph():
+        from .graph_datasets import karate_dataset
+
+        return workspace.add_graph_dataset(karate_dataset(), "Zachary 空手道俱乐部")
 
     @app.post("/api/datasets/database")
     async def database_dataset(request: DatabaseImportRequest):
@@ -966,7 +990,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None):
 
     from .serving import install_serving
 
-    calls = install_serving(app, workspace)
+    calls = install_serving(app, workspace, local_only=local_only, record_bodies=local_only if record_prediction_bodies is None else record_prediction_bodies)
     static = Path(__file__).resolve().parent.parent / "resources" / "platform"
     if static.exists():
         app.mount("/", StaticFiles(directory=static, html=True), name="平台页面")

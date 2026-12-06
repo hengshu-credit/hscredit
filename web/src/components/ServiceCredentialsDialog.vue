@@ -32,7 +32,7 @@ async function submit(){
   <el-dialog :model-value="true" :title="editing?'设置服务账密':'获取服务令牌'" width="min(440px,95vw)" append-to-body
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" @close="emit('close')">
     <el-form label-position="top" @submit.prevent="submit">
-      <p class="muted">{{service.name}} · {{service.default_credentials?'使用全局默认账密':'使用独立账密'}}</p>
+      <p class="muted">{{service.name}} · {{service.credentials_required?'待设置独立账密':service.default_credentials?'使用本机默认账密':'使用独立账密'}}</p>
       <el-form-item label="服务账号"><el-input v-model="username" aria-label="服务账号" autocomplete="off" maxlength="100"/></el-form-item>
       <el-form-item :label="editing?'新服务密码':'服务密码'"><el-input v-model="password" :aria-label="editing?'新服务密码':'服务密码'" type="password" show-password :autocomplete="editing?'new-password':'current-password'" maxlength="256"/></el-form-item>
       <p class="muted">{{editing?'保存后，该服务已签发的令牌会立即失效。':'签发后 30 分钟开始换新，旧令牌可继续使用 3 分钟。'}}</p>

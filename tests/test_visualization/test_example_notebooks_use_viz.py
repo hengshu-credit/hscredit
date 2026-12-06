@@ -4,6 +4,8 @@ import ast
 import json
 from pathlib import Path
 
+from scripts.validate_examples import discover_examples
+
 import numpy as np
 import pandas as pd
 
@@ -47,9 +49,7 @@ def test_example_notebooks_do_not_draw_with_low_level_libraries():
     examples_dir = Path(__file__).resolve().parents[2] / "examples"
     violations = []
 
-    for path in sorted(examples_dir.glob("*.ipynb")):
-        if path.name == "建模参考代码.ipynb":
-            continue
+    for path in discover_examples(examples_dir):
         notebook = json.loads(path.read_text(encoding="utf-8"))
         for cell_index, cell in enumerate(notebook.get("cells", [])):
             if cell.get("cell_type") != "code":

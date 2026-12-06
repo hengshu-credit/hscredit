@@ -4,6 +4,21 @@
 随机种子、pickle IO、数据描述、Pandas 扩展（``df.summary()`` / ``df.save()`` /
 ``df.show()``）、日志等通用工具。``import hscredit`` 时自动注册 Pandas 扩展方法。
 
+.. rubric:: 展开不同版本的特征字典
+
+``df.expand_features()`` 默认读取 ``features`` 列，自动收集所有记录中出现过的键。
+各行缺失的键填为 ``NaN``，数值和数值字符串转为浮点数。
+原字典列保留，同名特征列在原位置更新，新列按键首次出现的顺序追加。
+
+.. code-block:: python
+
+   import pandas as pd
+   import hscredit
+
+   credit_apply = pd.DataFrame({"features": [{"score": "610"}, {"score": 625, "limit": 3000}]})
+   credit_apply = credit_apply.expand_features()
+   # limit 列为 [NaN, 3000.0]。字典列名不同时可传入 column="特征"。
+
 .. rubric:: DataFrame.show 的参数与用法
 
 在 Notebook 中输入 ``table.show?``，或在 Python 中执行 ``help(table.show)``，

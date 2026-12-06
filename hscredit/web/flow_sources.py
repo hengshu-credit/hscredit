@@ -205,6 +205,8 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
 
         frame = read_snapshot(workspace, asset["id"], asset["revision"])
     """
+    if source == "graph_dataset":
+        return workspace.read_graph_dataset(dataset_id, revision)
     if os.environ.get("HSCREDIT_FLOW_REFRESH") != "1":
         return workspace.read_dataset(dataset_id, revision)
     config = acquisition or {}

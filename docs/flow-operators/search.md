@@ -37,6 +37,26 @@ search = flow.configure_search(search_space={'C': [0.1, 1.0]}, sampler='grid', c
 classifier = flow.train_model(samples, model='logistic', tuning=search)
 ```
 
+## 图超参数搜索 `graph_search`
+
+在同一验证集比较参数组合。
+
+- 输入　无上游端口
+- 输出　固定验证集搜索配置
+
+将搜索配置接到图模型训练的 tuning 端口，每个参数填写候选列表。
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `candidates` | 见节点初始配置 | 参数候选列表 |
+| `metric` | `'log_loss'` | 验证指标 可选 accuracy、macro_f1、log_loss。 |
+
+**调用示例**
+
+```python
+search = flow.graph_search(candidates={'learning_rate': [0.003, 0.01]}, metric='log_loss')
+```
+
 ## 自定义模型调参 `custom_tuning`
 
 返回包含搜索空间的配置字典，接到模型的搜索配置端口。

@@ -91,11 +91,11 @@ async function copyToken(){
 </script>
 <template>
   <section class="panel service-console" :aria-label="service.name+'服务详情'">
-    <header class="panel-heading"><div><h2>{{service.name}} <el-tag :type="service.enabled?'success':'info'">{{service.enabled?'已上线':'已下线'}}</el-tag></h2>
+    <header class="panel-heading"><div><h2>{{service.name}} <el-tag :type="service.enabled?'success':'info'">{{service.credentials_required?'待设置账密':service.enabled?'已上线':'已下线'}}</el-tag></h2>
       <p class="muted">{{sourceLabel}}<template v-if="modelType"> · {{modelType}}</template><template v-if="service.model_file"> · {{service.model_file}}</template><template v-if="service.model_key && service.model_file==='model.joblib'">（{{service.model_key}}）</template></p></div>
       <div class="service-actions"><el-button @click="emit('calls')">调用记录</el-button>
         <el-dropdown trigger="click" @command="action=>action==='settings'?credentialMode='settings':emit('toggle')"><el-button>服务管理 ▾</el-button><template #dropdown><el-dropdown-menu>
-          <el-dropdown-item command="toggle">{{service.enabled?'下线服务':'上线服务'}}</el-dropdown-item>
+          <el-dropdown-item command="toggle" :disabled="service.credentials_required">{{service.enabled?'下线服务':'上线服务'}}</el-dropdown-item>
           <el-dropdown-item command="settings">设置服务账密</el-dropdown-item>
         </el-dropdown-menu></template></el-dropdown>
       </div>

@@ -1,9 +1,15 @@
 """验证同一任务的多个部署单独绑定制品、输入、方法及调用记录。"""
 
+import hashlib
+import json
+
+import cloudpickle
 import joblib
 import numpy as np
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
+from sklearn.base import BaseEstimator
 from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -13,6 +19,130 @@ from tests.test_platform.service_client import service_token
 from hscredit.web import create_app
 from hscredit.web.serving import predict_records
 from hscredit.web.storage import now, write_json
+
+
+def _upload(client, content, **options):
+    return client.post("/api/services/upload", data={"name": "预测验收", "trusted": "true", **options}, files={"file": ("model.pkl", content)})
+
+
+def test_python_artifact_digest_and_online_predictions_match(tmp_path, monkeypatch):
+    from hscredit import LogisticRegression as CreditLR
+    from hscredit.web import serving
+
+    X = pd.DataFrame({"特征": [-3, -2, -1, 1, 2, 3]})
+    model = CreditLR(calculate_stats=False).fit(X, [0, 1, 0, 1, 0, 1])
+    path = tmp_path / "已验证的制品.pkl"
+    model.save_artifact(path)
+    content = path.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    with TestClient(create_app(tmp_path)) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(serving.joblib, "load", lambda *_: pytest.fail("摘要不匹配时不能加载模型"))
+            rejected = _upload(client, content, expected_sha256="0" * 64)
+            assert rejected.status_code == 400 and "SHA-256" in rejected.json()["detail"]
+        assert client.get("/api/services").json() == []
+        response = _upload(client, content, expected_sha256=digest.upper())
+        assert response.status_code == 201, response.text
+        service = response.json()
+        assert service["artifact_sha256"] == client.get(f"/api/services/{service['id']}/schema").json()["x-artifact-sha256"] == digest
+        assert (client.app.state.workspace.path("services", service["id"]) / "model.joblib").read_bytes() == content
+        auth = {"Authorization": "Bearer " + service_token(client, service)}
+        actual = client.post(service["endpoint"], headers=auth, params={"method": "predict_proba"}, json={"records": X.to_dict("records")})
+        np.testing.assert_allclose([row["probabilities"] for row in actual.json()["data"]["predictions"]], model.predict_proba(X))
+
+
+class _ProbabilityFixture:
+    classes_ = np.array([0, 1])
+
+    def __init__(self, row):
+        self.row = row
+
+    def predict_proba(self, X):
+        return np.tile(self.row, (len(X), 1))
+
+
+@pytest.mark.parametrize("bad_row", [[-0.2, 1.2], [0.4, 0.4], [0.1, np.nan]])
+def test_invalid_probabilities_have_the_same_contract_in_http_and_python(tmp_path, bad_row):
+    from hscredit.core.models._contracts import positive_probability
+
+    with pytest.raises(ValueError):
+        positive_probability([bad_row], [0, 1])
+    with TestClient(create_app(tmp_path)) as client:
+        response = _upload(client, cloudpickle.dumps(_ProbabilityFixture(bad_row)))
+        assert response.status_code == 201, response.text
+        service = response.json()
+        auth = {"Authorization": "Bearer " + service_token(client, service)}
+        response = client.post(service["endpoint"], headers=auth, json={"records": [{"x": 1}]})
+        assert response.status_code == 422
+        assert response.json()["code"] == "202001" and not response.json()["success"]
+
+
+def test_categorical_lightgbm_upload_replays_python_predictions_after_restart(tmp_path):
+    pytest.importorskip("lightgbm")
+    from hscredit import LightGBM
+
+    dtype = pd.CategoricalDtype(["丙", "乙", "甲"], ordered=False)
+    frame = pd.DataFrame({"渠道": pd.Categorical(["甲", "丙", "乙"] * 30, dtype=dtype), "数值": np.tile(np.arange(5), 18)})
+    model = LightGBM(n_estimators=3, n_jobs=1, validation_fraction=0, early_stopping_rounds=None).fit(frame, np.tile([0, 1, 0], 30))
+    sample = frame.iloc[[1, 2, 0]].copy()
+    sample.iloc[-1, 0] = None
+    expected = model.predict_proba(sample)
+    path = tmp_path / "模型.pkl"
+    model.save_inference(path)
+    with TestClient(create_app(tmp_path)) as client:
+        response = _upload(client, path.read_bytes())
+        assert response.status_code == 201, response.text
+        service = response.json()
+    with TestClient(create_app(tmp_path)) as client:
+        auth = {"Authorization": "Bearer " + service_token(client, service)}
+        records = json.loads(sample.iloc[:, ::-1].to_json(orient="records"))
+        response = client.post(service["endpoint"], params={"method": "predict_proba"}, headers=auth, json={"records": records})
+        assert response.status_code == 200, response.text
+        np.testing.assert_allclose([row["probabilities"] for row in response.json()["data"]["predictions"]], expected)
+        invalid = client.post(service["endpoint"], headers=auth, json={"records": [{"渠道": "未知渠道", "数值": 1}]})
+        assert invalid.status_code == 400 and "渠道" in invalid.json()["detail"]
+
+
+def test_graph_artifact_rejected_before_table_service_publication(tmp_path):
+    pytest.importorskip("torch_geometric")
+    from hscredit import GraphData, GraphSAGE
+
+    graph = GraphData(np.eye(4, dtype=np.float32), [[0, 1, 2], [1, 2, 3]], y=[0, 1, 0, 1])
+    model = GraphSAGE(max_epochs=1, hidden_dim=4, device="cpu", validation_fraction=0).fit(graph)
+    path = tmp_path / "graph.pkl"
+    model.save(path)
+    with TestClient(create_app(tmp_path), raise_server_exceptions=False) as client:
+        response = _upload(client, path.read_bytes())
+        assert response.status_code == 400 and "图模型" in response.json()["detail"]
+        assert client.get("/api/services").json() == []
+
+
+def test_table_pipeline_restores_wire_types_at_its_input_only(tmp_path):
+    from hscredit.core.models._contracts import FeatureSchema
+
+    dtype = pd.CategoricalDtype(["乙", "甲"], ordered=True)
+    train = pd.DataFrame({"机构": pd.Categorical(["甲", "乙"], dtype=dtype), "编号": pd.array([2**53 + 1, None], dtype="Int64"), "时间": pd.date_range("2026-12-01", periods=2, tz="Asia/Shanghai")})
+
+    class TypedPredictor(BaseEstimator):
+        def fit(self, X, y=None):
+            self.feature_schema_ = FeatureSchema.from_data(X)
+            return self
+
+        def predict(self, frame):
+            return frame["机构"].cat.codes + frame["编号"].fillna(0).mod(2) + frame["时间"].dt.hour
+
+    predictor = Pipeline([("predictor", TypedPredictor())]).fit(train)
+    records = [{"时间": "2026-11-30T16:00:00Z", "机构": "甲", "编号": 2**53 + 1}, {"时间": "2026-12-02T00:00:00+08:00", "机构": "乙", "编号": None}]
+    with TestClient(create_app(tmp_path)) as client:
+        uploaded = _upload(client, cloudpickle.dumps(predictor))
+        assert uploaded.status_code == 201, uploaded.text
+        service = uploaded.json()
+        auth = {"Authorization": "Bearer " + service_token(client, service)}
+        response = client.post(service["endpoint"], headers=auth, json={"records": records})
+        assert response.status_code == 200, response.text
+        assert [row["prediction"] for row in response.json()["data"]["predictions"]] == predictor.predict(train).tolist() == [2, 0]
+        invalid = client.post(service["endpoint"], headers=auth, json={"records": [{**records[0], "编号": 1.5}]})
+        assert invalid.status_code == 400 and "编号" in invalid.json()["detail"]
 
 
 def test_multi_artifact_deployments_and_method_specific_outputs(tmp_path):

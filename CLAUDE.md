@@ -8,7 +8,9 @@ HSCredit（衡枢真信）是一个面向金融信贷场景的 Python 3.9+ 信�
 
 ## 验证数据集约定
 
-修改代码后，使用 `examples/hscredit_yyp.xlsx`（真实放款数据）验证功能是否正常：
+公开样例使用 `hscredit_dataset(columns=["age_year", "loan_amt", "MOB1"])` 按需投影。逾期标签可用 `MOB1 > 7`，先明确缺失值和观察窗口。数据字段与业务口径见 `hscredit/resources/datasets/README.md`。
+
+下表仅适用于本机历史工作簿 `examples/hscredit_yyp.xlsx`：
 
 | 场景 | 验证参数 |
 |------|----------|
@@ -143,7 +145,7 @@ hscredit/
 pip install hscredit[boost]       # XGBoost / LightGBM / CatBoost / NGBoost
 pip install hscredit[net]         # PyTorch / TabNet
 pip install hscredit[tune]        # Optuna 超参调优
-pip install hscredit[explain]     # SHAP
+pip install hscredit[graph]       # PyTorch Geometric 图模型；SHAP 已随基础包安装
 pip install hscredit[pmml]        # PMML 导出
 pip install hscredit[all]         # 所有可选依赖
 ```
@@ -153,7 +155,7 @@ pip install hscredit[all]         # 所有可选依赖
 ### 开发前必读
 
 1. **修改前**：完整研究项目结构和相关功能的实现方式，所有改动必须与现有实现风格保持一致且逻辑连贯
-2. **修改后**：使用 `examples/hscredit_yyp.xlsx` 验证所有模块功能点（模块导入、方法使用、输出内容、输出格式）不受本次改动影响
+2. **修改后**：按上方数据集说明投影实际需要的字段，核对相关入口的数值、制品和输出格式。涉及历史工作簿的用例使用 `examples/hscredit_yyp.xlsx`。
 3. **分箱**：所有分箱使用 `hscredit.core.binning` 中的分箱器，所有分箱指标计算使用 `compute_bin_stats`
 4. **规则**：所有规则使用 `hscredit.core.rules.rule` 中的 `Rule` 类实现，报告指标计算使用 `Rule.report`
 5. **中文输出**：所有 DataFrame 列名、错误信息、报告内容使用中文

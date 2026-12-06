@@ -118,6 +118,35 @@ result = flow.feature_batch_report(train, test, directory=output, name='features
 result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')
 ```
 
+## 图模型报告 `graph_report`
+
+使用与 ML 和 net 相同的模型报告。
+
+- 输入　`in` → `trained`。接收 图学习器及保留的划分
+- 输出　评估表
+
+对比各分区的 KS、AUC、分箱、Lift 和稳定性。图任务附页提供分类效果与交互图，每个分区可查看负类概率最高的 5 个漏判和正类概率最高的 5 个误报。
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `with_plots` | `True` | 导出评估图与交互图 |
+| `bins` | `10` | 评估时对模型输出划分的箱数。 |
+| `method` | `'quantile'` | 报告分箱方法 |
+| `report_class` | `None` | 报告正类编号 |
+| `include_sample_records` | `True` | 输出部署样例与难样本 |
+| `feature_view` | `'auto'` | 图报告变量视图 可选 auto、embedding。 |
+| `features` | `None` | 显式选择本步骤使用的候选列。 |
+| `amount` | `None` | 目标金额字段 |
+| `date` | `None` | 目标日期字段 |
+| `group` | `None` | 目标分组字段 |
+| `weight_col` | `None` | 加权指标对照字段 |
+
+**调用示例**
+
+```python
+result = flow.graph_report(trained, directory=output, name='model', bins=5, with_plots=True)
+```
+
 ## 自定义分析报告 `custom_report`
 
 接入分类、回归或规则制品。返回 {表名: [行字典, ...]}，平台将表格展示在任务结果并生成 Excel。

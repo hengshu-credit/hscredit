@@ -16,7 +16,17 @@ def importance_table(report):
     return table
 
 
-def write_importance(report, writer, sheet, row, filepath, with_plots, title="1、SHAP 特征重要性"):
+def write_contribution_chart(report, writer, sheet, row, filepath, table, label_max_features):
+    """把原生重要性占比与累积占比绘在同一张图，返回图片后的行号。"""
+    folder = Path(filepath).parent / (Path(filepath).stem + "_assets")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "feature_contribution.png"
+    report._save_feature_contribution(table, path, label_max_features)
+    end, _ = writer.insert_pic2sheet(sheet, str(path), (row, 2), figsize=(680, 340))
+    return end
+
+
+def write_importance(report, writer, sheet, row, filepath, with_plots, title="1、SHAP 特征重要性", *, label_max_features=10):
     from ..excel import dataframe2excel
     from ..core.viz import plot_model_feature_importance
     from ..core.viz.style import get_defaults
@@ -29,6 +39,21 @@ def write_importance(report, writer, sheet, row, filepath, with_plots, title="1�
         result = getattr(report, "_execution_result", None)
         if result is not None:
             result.failure("SHAP 特征重要性", explanation["失败原因"])
+        native = report._get_model_input_table()
+        if with_plots and native["特征重要性%"].notna().any():
+            row, _ = dataframe2excel(
+                native,
+                writer,
+                sheet_name=sheet,
+                start_row=row,
+                title=title.replace("SHAP 特征重要性", "入模特征贡献"),
+                index=False,
+                decimal=None,
+                custom_cols=["特征重要性"],
+                custom_format="0.0000",
+                percent_cols=["特征重要性%", "累积特征重要性%"],
+            )
+            return write_contribution_chart(report, writer, sheet, row + 1, filepath, native, label_max_features) + 3
         return row
     table = importance_table(report)
     meta = explanation["元信息"]

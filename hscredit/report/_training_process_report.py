@@ -111,6 +111,7 @@ def process_tables(report):
             result["最终模型训练" if name == "训练记录" else name] = table[columns].copy()
     if "最终评估" in raw and not raw["最终评估"].empty:
         result["最终模型评估"] = raw["最终评估"]
+    result["评估样本口径"] = report.get_evaluation_sample_counts()
     return result
 
 

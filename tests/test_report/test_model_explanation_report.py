@@ -1,6 +1,7 @@
 """ModelReport 模型解释集成测试。"""
 
 import pandas as pd
+import pytest
 from openpyxl import load_workbook
 from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier
@@ -19,11 +20,39 @@ def _report(enabled=False):
 def test_model_report_explanation_is_opt_in_and_structured():
     disabled = _report(False)
     assert disabled.explain_config["enabled"] is False
-    assert "模型解释" not in disabled.to_dict()
+    disabled._report_warning("前次导出图形失败")
+    payload = disabled.to_dict()
+    assert "模型解释" not in payload and payload["报告状态"]["完整"]
+    assert next(item for item in payload["报告状态"]["章节"] if item["章节"] == "模型解释")["状态"] == "不适用"
     enabled = _report(True)
     explanation = enabled.get_model_explanation()
     assert {"元信息", "全局解释", "稳定性", "代表样本", "样本解释", "原因码"} <= set(explanation)
-    assert "模型解释" in enabled.to_dict()
+    payload = enabled.to_dict()
+    assert "模型解释" in payload and payload["报告状态"]["完整"]
+
+
+@pytest.mark.parametrize("policy", ["ignore", "warn", "raise"])
+def test_explanation_failure_in_json_keeps_reason_and_metrics(monkeypatch, policy):
+    report = _report(True)
+    report.explain_config["on_explain_error"] = policy
+
+    def fail(*args, **kwargs):
+        raise ValueError("解释器无法对齐背景样本")
+
+    monkeypatch.setattr("hscredit.report.model_explanation.ModelExplainer.explain", fail)
+    if policy == "raise":
+        with pytest.raises(RuntimeError, match="无法对齐背景样本"):
+            report.to_dict()
+        return
+    if policy == "warn":
+        with pytest.warns(UserWarning, match="无法对齐背景样本"):
+            payload = report.to_dict()
+    else:
+        payload = report.to_dict()
+    assert payload["metrics"] and not payload["报告状态"]["完整"]
+    section = next(item for item in payload["报告状态"]["章节"] if item["章节"] == "模型解释")
+    assert section["状态"] == "失败" and "无法对齐背景样本" in section["说明"]
+    assert payload["模型解释"]["失败原因"] == section["说明"]
 
 
 def test_model_report_appends_seventh_sheet(tmp_path):

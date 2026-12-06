@@ -74,7 +74,7 @@ def test_token_expiry_uses_signed_issue_time_and_checks_service(tmp_path, monkey
 
 def test_legacy_credentials_and_service_isolation(tmp_path):
     admin = {"Authorization": "Bearer management-token"}
-    with TestClient(create_app(tmp_path, token="management-token")) as client:
+    with TestClient(create_app(tmp_path, token="management-token", local_only=True)) as client:
         base, other = create_service(client, admin), create_service(client, admin)
         workspace = client.app.state.workspace
         identifier = base.rsplit("/", 1)[1]
@@ -100,7 +100,7 @@ def test_legacy_credentials_and_service_isolation(tmp_path):
         invalid = client.post(base + "/token", json=DEFAULT)
         assert invalid.status_code == 401 and invalid.json()["code"] == "300002"
         assert client.post(other + "/predict", headers=other_token, json=PAYLOAD).is_success
-    with TestClient(create_app(tmp_path, token="management-token")) as client:
+    with TestClient(create_app(tmp_path, token="management-token", local_only=True)) as client:
         current = login(client, base, updated)
         token_op = client.get(base + "/openapi.json", headers=current).json()["paths"][base + "/token"]["post"]
         assert token_op["security"] == []
@@ -109,3 +109,27 @@ def test_legacy_credentials_and_service_isolation(tmp_path):
         client.patch("/api" + base, headers=admin, json={"enabled": False})
         assert client.post(base + "/token", json=updated).json()["code"] == "900002"
         assert client.post(base + "/predict", headers=current, json=PAYLOAD).status_code == 503
+
+
+def test_shared_listener_requires_credentials_for_new_and_existing_services(tmp_path):
+    admin = {"Authorization": "Bearer management-token"}
+    with TestClient(create_app(tmp_path)) as client:
+        legacy = create_service(client)
+        old_token = login(client, legacy)
+    with TestClient(create_app(tmp_path, token="management-token")) as client:
+        created = client.post("/api/services", headers=admin, json={"name": "共享", "rules": [{"name": "低分", "expression": "评分 < 500"}]}).json()
+        assert created["credentials_required"] and not created["enabled"]
+        for base in [legacy, "/services/" + created["id"]]:
+            assert client.post(base + "/token", json=DEFAULT).status_code == 503
+            assert client.patch("/api" + base, headers=admin, json={"enabled": True}).status_code == 400
+        assert client.post(legacy + "/predict", headers=old_token, json=PAYLOAD).status_code == 503
+        current = "/services/" + created["id"]
+        assert client.get("/api" + current + "/calls", headers=admin).json()["retention_days"] == 30
+        assert client.put("/api" + current + "/credentials", headers=admin, json=DEFAULT).status_code == 400
+        creds = {"username": "风险服务", "password": "独立测试口令"}
+        assert client.put("/api" + current + "/credentials", headers=admin, json=creds).status_code == 200
+        assert client.patch("/api" + current, headers=admin, json={"enabled": True}).json()["enabled"]
+        result = client.post(current + "/predict", headers=login(client, current, creds), json=PAYLOAD)
+        assert result.json()["data"]["predictions"][0]["prediction"] == 1
+        detail = client.get("/api" + current + "/calls/" + result.headers["x-request-id"], headers=admin).json()
+        assert detail["request_body"]["encoding"] == detail["response_body"]["encoding"] == "omitted"

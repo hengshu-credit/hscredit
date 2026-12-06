@@ -44,6 +44,7 @@ extensions = [
     "dataset_summary",  # 从文档随附的 Excel 生成特征摘要预览
     "readme_showcase",
     "navigation_titles",
+    "seo",
 ]
 
 autosummary_generate = True
@@ -124,6 +125,38 @@ html_show_sphinx = False
 html_extra_path = ["CNAME", ".nojekyll"]
 html_title = f"hscredit {release} 文档"
 html_short_title = "hscredit"
+html_context = {
+    "seo_site_url": "https://hscredit.hengshucredit.com",
+    "seo_site_name": "hscredit（衡枢真信）",
+    "seo_default_description": (
+        "hscredit（衡枢真信）是面向金融信贷风控的开源 Python 工具箱，覆盖数据探索、"
+        "特征分箱、WOE 编码、变量筛选、评分卡、机器学习建模、规则挖掘、策略回测与风控报告。"
+    ),
+    "seo_default_keywords": (
+        "金融信贷,信贷风控,信用风险建模,Python 风控,评分卡,特征分箱,WOE,IV,KS,PSI,"
+        "策略回测,机器学习,hscredit"
+    ),
+    "seo_descriptions": {
+        "index": (
+            "hscredit（衡枢真信）金融信贷风控文档，提供 Python 信用风险建模、评分卡、"
+            "特征分箱、WOE/IV、规则策略、模型评估和报告交付指南。"
+        ),
+        "showcase": (
+            "查看 hscredit 在金融信贷风控中的完整示例，涵盖数据探索、特征分箱、评分卡、"
+            "规则挖掘、模型评估和 Excel 报告。"
+        ),
+        "overview": (
+            "按任务查找 hscredit 风控建模入口，覆盖数据、变量工程、模型训练、评分、解释、"
+            "部署、策略和监控。"
+        ),
+        "credit-risk-modeling-guide": (
+            "金融信贷风控建模实践指南，解释逾期标签、特征分箱、WOE/IV、评分卡、KS/PSI、"
+            "规则挖掘和策略回测，并提供 hscredit Python 示例入口。"
+        ),
+        "installation": "安装 hscredit 金融信贷风控 Python 工具箱，配置基础能力、可选模型、数据库和 Web 工作台。",
+        "platform": "使用 hscredit 风控平台完成数据集划分、变量分析、规则挖掘、模型比较和预测服务发布。",
+    },
+}
 # 品牌 Logo（hengshucredit 动态霓虹 SVG，蓝紫粉同步渐变）与同款 favicon
 html_logo = "_static/hengshucredit_logo.svg"
 html_favicon = "_static/hengshucredit_logo.svg"

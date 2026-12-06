@@ -1,6 +1,8 @@
 """模型与 RuleSet 服务发布、独立令牌鉴权及接口说明。"""
 
 import ast
+import hashlib
+import io
 import json
 import shutil
 from datetime import timedelta
@@ -15,11 +17,16 @@ from pydantic import BaseModel, Field, conint
 from sklearn.pipeline import Pipeline
 from typing import Any, Dict, List, Literal, Optional
 
+from hscredit.core.models._contracts import validate_probability_matrix
+from hscredit.exceptions import SerializationError
+from hscredit.utils.json import json_safe
+from hscredit.utils.serialization import ARTIFACT_FORMAT, artifact_sha256, unpack_artifact
+from .prediction_input import input_schema, prediction_frame
 from .prediction_schema import OUTPUT_FIELDS, prediction_document
 from .prediction_response import PREDICTION_ERROR_HANDLERS, PlatformCode, PredictionError, platform_response, response_code_table
 from .storage import now, write_json
-from .service_calls import RecordPrediction, ServiceCalls
-from .service_auth import DEFAULT_USERNAME, TOKEN_GRACE, TOKEN_LIFETIME, ServiceCredentials, credentials_match, issue_token, new_credentials, token_issued_at
+from .service_calls import PredictionBodyLimit, RecordPrediction, ServiceCalls
+from .service_auth import DEFAULT_PASSWORD, DEFAULT_USERNAME, TOKEN_GRACE, TOKEN_LIFETIME, ServiceCredentials, credentials_match, issue_token, new_credentials, token_issued_at, uses_default_password
 
 
 def validated_rules(items):
@@ -97,6 +104,13 @@ class CallRetention(BaseModel):
 PredictionMethod = Literal["all", "predict", "predict_proba", "predict_score"]
 
 
+def _load_service_model(source, *, publishing=False):
+    payload = joblib.load(source)
+    # 旧裸对象与带协议包络的 save_artifact 文件都可用于发布；包络在首次发布时校验。
+    envelope = isinstance(payload, dict) and payload.get("format") == ARTIFACT_FORMAT
+    return unpack_artifact(payload, metadata_policy="strict" if publishing and envelope else "ignore")
+
+
 def model_methods(model):
     estimator = model.steps[-1][1] if isinstance(model, Pipeline) else model
     if getattr(estimator, "objective_", None) == "regression":
@@ -142,13 +156,11 @@ def predict_records(model, frame, method, threshold):
     use_threshold = "predict" in outputs and threshold is not None and "predict_proba" in methods
     result = pd.DataFrame(index=frame.index)
     if "predict_proba" in outputs or use_threshold:
-        probabilities = np.asarray(model.predict_proba(frame))
-        if probabilities.ndim != 2 or probabilities.shape[0] != len(frame) or not np.isfinite(probabilities).all():
-            raise ValueError("模型返回的概率矩阵无效")
+        probabilities = validate_probability_matrix(model.predict_proba(frame), classes=classes, n_samples=len(frame))
         if classes is None and threshold is not None and probabilities.shape[1] == 2:
             classes = [0, 1]
-        if classes is not None and probabilities.shape[1] != len(classes):
-            raise ValueError("概率列数与模型类别数不一致")
+        if use_threshold and (classes is None or set(classes) != {0, 1}):
+            raise ValueError("服务的分类阈值要求模型类别为 0 和 1")
     if "predict" in outputs:
         result[OUTPUT_FIELDS["predict"]] = (probabilities[:, list(classes).index(1)] >= threshold).astype(int) if use_threshold else prediction_column(model.predict(frame), frame)
     if "predict_proba" in outputs:
@@ -163,17 +175,26 @@ def predict_records(model, frame, method, threshold):
     return {"classes": np.asarray(classes).tolist() if classes is not None else None, "predictions": result.to_dict(orient="records")}
 
 
-def install_serving(app, workspace):
+def install_serving(app, workspace, *, local_only, record_bodies):
     calls = ServiceCalls(workspace)
+
+    def needs_credentials(metadata):
+        return not local_only and uses_default_password(metadata.get("service_auth", {}))
 
     def public(metadata):
         settings = metadata.get("service_auth", {})
-        return {**{k: v for k, v in metadata.items() if k not in {"token_hash", "service_auth"}}, "username": settings.get("username", DEFAULT_USERNAME), "default_credentials": "password_hash" not in settings}
+        pending = needs_credentials(metadata)
+        return {**{k: v for k, v in metadata.items() if k not in {"token_hash", "service_auth"}}, "username": settings.get("username", DEFAULT_USERNAME), "enabled": metadata["enabled"] and not pending, "default_credentials": not pending and "password_hash" not in settings, "credentials_required": pending}
 
-    def publish(name, model, *, source=None, model_file=None, model_key=None, input_fields=None, field_types=None, threshold=None):
+    def publish(name, model, *, source=None, model_file=None, model_key=None, input_fields=None, field_types=None, threshold=None, uploaded_content=None, digest=None):
         name = name.strip()
         if not name:
             raise ValueError("服务名称不能为空")
+        if isinstance(model, Pipeline) and not model.steps:
+            raise ValueError("模型流水线缺少预测步骤")
+        estimator = model.steps[-1][1] if isinstance(model, Pipeline) else model
+        if getattr(estimator, "is_graph_model", False):
+            raise ValueError("图模型需要图结构输入；当前预测服务仅接收表格记录，请在 Python 或图工作流中推理")
         description = describe_model(model)
         if not description["methods"]:
             raise ValueError("文件不包含可预测的模型")
@@ -181,9 +202,19 @@ def install_serving(app, workspace):
         directory = workspace.path("services", identifier)
         directory.mkdir()
         try:
-            joblib.dump(model, directory / "model.joblib")
+            if uploaded_content is None:
+                joblib.dump(model, directory / "model.joblib")
+            else:
+                # 输入已经以服务相同的加载器读取。保留原制品，避免损坏自定义 Pipeline。
+                (directory / "model.joblib").write_bytes(uploaded_content)
+            schema = input_schema(model)
             model_fields = getattr(model, "feature_names_in_", None)
-            features = list(model_fields) if model_fields is not None and len(model_fields) else list(input_fields or [])
+            if schema is not None:
+                features = list(schema.names)
+            elif model_fields is not None and len(model_fields):
+                features = list(model_fields)
+            else:
+                features = list(input_fields or [])
             if not features and hasattr(model, "rules"):
                 from hscredit.core.rules.rule import get_columns_from_query
 
@@ -194,8 +225,40 @@ def install_serving(app, workspace):
 
                 components = model.rules if isinstance(model.rules, list) else [model.rules]
                 features = sorted(set(c for rule in components for c in dependencies(rule)))
-            metadata = {"id": identifier, "name": name, "created_at": now(), "enabled": True, "features": [str(f) for f in features], "source": source, "threshold": threshold, "endpoint": f"/services/{identifier}/predict", "service_auth": new_credentials(), **description, "model_file": model_file, "model_key": model_key, "field_types": {f: field_types[f] for f in features if field_types and f in field_types}}
-            write_json(directory / "metadata.json", metadata)
+            names = [str(f) for f in features]
+            if len(names) != len(set(names)):
+                raise ValueError("模型字段转换为 JSON 名称后重复")
+            types = {str(f): field_types[f] for f in features if field_types and f in field_types}
+            examples = {}
+            if schema is not None:
+                for field, dtype in zip(names, schema.dtypes):
+                    types[field] = str(dtype)
+                    if isinstance(dtype, pd.CategoricalDtype):
+                        try:
+                            examples[field] = json_safe(dtype.categories[0]) if len(dtype.categories) else None
+                        except TypeError as exc:
+                            raise ValueError(f"字段 {field} 的类别无法表示为 JSON 值") from exc
+            metadata = {
+                **description,
+                "id": identifier,
+                "name": name,
+                "created_at": now(),
+                "enabled": local_only,
+                "features": names,
+                "field_types": types,
+                "field_examples": examples,
+                "source": source,
+                "model_file": model_file,
+                "model_key": model_key,
+                "artifact_sha256": digest or artifact_sha256(directory / "model.joblib"),
+                "threshold": threshold,
+                "endpoint": f"/services/{identifier}/predict",
+                "service_auth": new_credentials(),
+            }
+            with workspace.lock:
+                write_json(directory / "metadata.json", metadata)
+                if not local_only:
+                    calls.set_retention(identifier, 30)
         except Exception:
             shutil.rmtree(directory)
             raise
@@ -216,6 +279,8 @@ def install_serving(app, workspace):
         issued_at = token_issued_at(metadata, authorization)
         if issued_at is None:
             raise PredictionError(PlatformCode.TOKEN_INVALID, "服务令牌无效", headers={"WWW-Authenticate": "Bearer"})
+        if needs_credentials(metadata):
+            raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "共享服务须先设置独立账密")
         if not metadata["enabled"]:
             raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "服务已下线")
         return metadata, issued_at
@@ -280,7 +345,7 @@ def install_serving(app, workspace):
         return publish(request.name, model)
 
     @app.post("/api/services/upload", status_code=201)
-    def upload_model(file: UploadFile = File(...), name: str = Form(...), trusted: bool = Form(False)):
+    def upload_model(file: UploadFile = File(...), name: str = Form(...), trusted: bool = Form(False), expected_sha256: Optional[str] = Form(None)):
         if not trusted:
             raise ValueError("模型反序列化会执行文件中的代码，仅可导入您信任的 hscredit 模型")
         if not name.strip() or len(name) > 100:
@@ -288,28 +353,39 @@ def install_serving(app, workspace):
         content = file.file.read(100 * 1024 * 1024 + 1)
         if len(content) > 100 * 1024 * 1024:
             raise ValueError("模型文件不能超过 100 MB")
-        import io
-
+        digest = hashlib.sha256(content).hexdigest()
+        if expected_sha256 is not None and digest != expected_sha256.lower():
+            raise ValueError("上传模型的 SHA-256 与指定的制品摘要不一致")
         try:
-            model = joblib.load(io.BytesIO(content))
+            model = _load_service_model(io.BytesIO(content), publishing=True)
+        except SerializationError as exc:
+            raise ValueError(f"制品校验失败：{exc}") from exc
         except Exception as exc:
-            raise ValueError("无法读取模型，请上传 hscredit 导出的 pickle/joblib 推理对象") from exc
-        return publish(name, model, source="手工上传", model_file=Path((file.filename or "").replace("\\", "/")).name)
+            raise ValueError("无法读取模型，请上传 hscredit 导出的可信 pickle/joblib 制品") from exc
+        return publish(name, model, source="手工上传", model_file=Path((file.filename or "").replace("\\", "/")).name, uploaded_content=content, digest=digest)
 
     @app.patch("/api/services/{identifier}")
     def update_service(identifier: str, request: ServiceState):
-        return public(workspace.update("services", identifier, enabled=request.enabled))
+        with workspace.lock:
+            if request.enabled and needs_credentials(workspace.get("services", identifier)):
+                raise ValueError("共享服务须先设置独立账密再上线")
+            return public(workspace.update("services", identifier, enabled=request.enabled))
 
     @app.put("/api/services/{identifier}/credentials")
     def set_credentials(identifier: str, credentials: ServiceCredentials):
-        return public(workspace.update("services", identifier, service_auth=new_credentials(credentials)))
+        if not local_only and credentials.password == DEFAULT_PASSWORD:
+            raise ValueError("共享服务须设置独立密码")
+        settings = new_credentials(credentials)
+        with workspace.lock:
+            state = {"enabled": False} if needs_credentials(workspace.get("services", identifier)) else {}
+            return public(workspace.update("services", identifier, service_auth=settings, **state))
 
     @app.get("/api/services/{identifier}/schema")
     def service_schema(identifier: str, request: Request):
         metadata = public(workspace.get("services", identifier))
         # 旧服务没有记录制品类型和方法，从已部署的独立副本读取。
         if "methods" not in metadata:
-            metadata.update(describe_model(joblib.load(workspace.path("services", identifier) / "model.joblib")))
+            metadata.update(describe_model(_load_service_model(workspace.path("services", identifier) / "model.joblib")))
         if metadata.get("model_type") == "RulesClassifier" and metadata.get("classes") is None:
             metadata["classes"] = [0, 1]
         return prediction_document(metadata, PredictRequest, str(request.base_url).rstrip("/"))
@@ -318,12 +394,15 @@ def install_serving(app, workspace):
     from fastapi.middleware.cors import CORSMiddleware
 
     inference = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, exception_handlers=PREDICTION_ERROR_HANDLERS)
+    inference.add_middleware(PredictionBodyLimit)
     cors = CORSMiddleware(inference, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"], expose_headers=["X-Trace-Id", "X-Request-ID"])
-    app.mount("/services", RecordPrediction(cors, workspace, calls))
+    app.mount("/services", RecordPrediction(cors, workspace, calls, record_bodies=record_bodies))
 
     @inference.post("/{identifier}/token")
     def service_token(identifier: str, request: Request, credentials: ServiceCredentials):
         metadata = service_metadata(identifier)
+        if needs_credentials(metadata):
+            raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "共享服务须先设置独立账密再上线")
         if "service_auth" not in metadata:
             # 旧服务第一次换取令牌时建立签名密钥；并发调用共用同一份配置。
             with workspace.lock:
@@ -352,11 +431,12 @@ def install_serving(app, workspace):
         metadata, _ = authenticate(identifier, authorization)
         if any(set(metadata["features"]) - set(row) for row in payload.records):
             raise PredictionError(PlatformCode.REQUIRED_FIELD_MISSING, "样本缺少模型所需字段，请查看接口文档")
-        frame = pd.DataFrame(payload.records)
-        if metadata["features"]:
-            frame = frame.loc[:, metadata["features"]]
         # 每次加载独立对象，避免 Rule 等有预测状态的模型被并发请求改写。
-        model = joblib.load(workspace.path("services", identifier) / "model.joblib")
+        model = _load_service_model(workspace.path("services", identifier) / "model.joblib")
+        try:
+            frame = prediction_frame(model, payload.records, metadata["features"])
+        except ValueError as exc:
+            raise PredictionError(PlatformCode.PARAMETER_INVALID, str(exc)) from exc
         try:
             data = predict_records(model, frame, method, metadata.get("threshold"))
         except PredictionError:

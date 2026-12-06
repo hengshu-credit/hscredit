@@ -148,6 +148,16 @@ class JobManager:
     def _run(self, identifier):
         directory = self.workspace.path("jobs", identifier)
         environment = os.environ.copy()
+        from hscredit.utils.parallel import get_physical_cpu_count
+
+        cpu_budget = max(1, get_physical_cpu_count() // self.max_concurrent_jobs)
+        environment["HSCREDIT_PLATFORM_CPU_BUDGET"] = str(cpu_budget)
+        environment["LOKY_MAX_CPU_COUNT"] = str(cpu_budget)
+        # 在子进程导入数值库前分配预算，已有更小的线程数仍生效。
+        for name in ("OMP_THREAD_LIMIT", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            configured = environment.get(name, "")
+            limit = min(int(configured), cpu_budget) if configured.isdigit() and int(configured) > 0 else cpu_budget
+            environment[name] = str(limit)
         environment.update(HSCREDIT_LIGHT_IMPORT="1", MPLBACKEND="Agg", PYTHONIOENCODING="utf-8")
         environment["HSCREDIT_PLATFORM_PARENT_PID"] = str(os.getpid())
         environment["HSCREDIT_PLATFORM_PARENT_CREATED"] = str(psutil.Process().create_time())
@@ -164,7 +174,7 @@ class JobManager:
                     process._hscredit_created = psutil.Process(process.pid).create_time()
                 except psutil.NoSuchProcess:
                     pass
-                self.workspace.update("jobs", identifier, status="运行中", started_at=now(), worker_pid=process.pid, message="正在启动计算")
+                self.workspace.update("jobs", identifier, status="运行中", started_at=now(), worker_pid=process.pid, cpu_budget=cpu_budget, message="正在启动计算")
             last_progress = None
             while process.poll() is None:
                 with self.condition:

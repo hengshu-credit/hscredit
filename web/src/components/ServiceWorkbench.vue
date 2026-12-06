@@ -147,7 +147,7 @@ onMounted(async()=>{
           <div v-show="!collapsedGroups.has(label)" :id="'service-group-'+label" class="group-services">
             <button v-for="row in rows" :key="row.id" class="service-item" type="button"
               :aria-current="row.id===activeId?'true':undefined" @click="selectService(row)">
-              <span class="service-name"><strong>{{row.name}}</strong><el-tag size="small" :type="row.enabled?'success':'info'">{{row.enabled?'已上线':'已下线'}}</el-tag></span>
+              <span class="service-name"><strong>{{row.name}}</strong><el-tag size="small" :type="row.enabled?'success':'info'">{{row.credentials_required?'待设置账密':row.enabled?'已上线':'已下线'}}</el-tag></span>
               <small v-if="row.source && row.source!=='手工上传'">{{sourceLabel(row)}}<template v-if="row.model_file"> · {{row.model_file}}</template></small>
               <small v-else-if="row.model_file">{{row.model_file}}</small>
             </button>
@@ -170,7 +170,7 @@ onMounted(async()=>{
         <el-form-item label="文件来源"><el-checkbox v-model="trusted">我确认文件来自可信来源</el-checkbox><span class="form-help">pickle/joblib 反序列化可以执行代码，请仅导入您信任的模型。</span></el-form-item>
       </template>
       <template v-if="source==='rules'"><el-form-item label="字段提示来源"><el-select v-model="fieldSource" clearable filterable placeholder="选择参考数据集"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name"/></el-select></el-form-item><el-form-item label="组合逻辑"><el-select v-model="logic"><el-option label="任一命中" value="or"/><el-option label="全部命中" value="and"/></el-select></el-form-item><el-form-item class="full-width" label="RuleSet 规则（JSON数组，包含 name 和 expression）"><CodeEditor v-model="rulesText" :schema="rulesSchema" :expression-context="{fields:ruleFields, embedded:true}" label="RuleSet 规则" :rows="5"/></el-form-item></template>
-    </div><div class="submit-bar"><p class="muted">新服务使用全局默认账密，可在「服务管理」中修改。</p><el-button type="primary" :loading="busy" :disabled="!name.trim()||(source==='job'&&!files.includes(file))||(source==='upload'&&(!upload||!trusted))" @click="publish">上线服务</el-button></div></el-form>
+    </div><div class="submit-bar"><p class="muted">共享部署请在「服务管理」中设置独立账密后上线。</p><el-button type="primary" :loading="busy" :disabled="!name.trim()||(source==='job'&&!files.includes(file))||(source==='upload'&&(!upload||!trusted))" @click="publish">发布服务</el-button></div></el-form>
     <WindowResizeHandle/>
   </el-dialog>
   <ServiceCalls v-if="callService" :key="callService.id" :service="callService" @close="callService=null"/>

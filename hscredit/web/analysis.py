@@ -13,6 +13,7 @@ from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
+from hscredit.core.models._contracts import FeatureSchema, positive_probability
 from .targets import label_map, overdue_options, source_columns, training_label, validate_columns
 from .storage import records, write_json
 from .explore_time import time_distribution
@@ -352,7 +353,8 @@ def train(data, config, directory, progress, extra_frames=None):
             tuner.release_training_data()
         else:
             estimator.fit(X_train, y_train, **fit_options)
-        probabilities = estimator.predict_proba(X_test)[:, list(estimator.classes_).index(1)]
+        estimator.feature_schema_ = FeatureSchema.from_data(X_train)
+        probabilities = positive_probability(estimator.predict_proba(X_test), estimator.classes_, positive_class=1)
         predictions = (probabilities >= config["threshold"]).astype(int)
         fitted[key] = estimator
         pd.DataFrame({"原始行号": test_rows, "真实标签": y_test.to_numpy(), "坏样本概率": probabilities, "预测标签": predictions}).to_csv(directory / f"predictions_{key}.csv", index=False, encoding="utf-8-sig")

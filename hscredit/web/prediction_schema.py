@@ -50,6 +50,8 @@ def input_field(dtype):
         schema.update(type="number", examples=[0.0])
     elif kind.startswith("bool"):
         schema.update(type="boolean", examples=[False])
+    elif kind.startswith("datetime64") and "," in kind:
+        schema.update(type="string", format="date-time", examples=["2025-01-01T00:00:00+00:00"])
     elif kind.startswith("date"):
         schema.update(type="string", examples=["2025-01-01"])
     elif kind.startswith(("str", "string")):
@@ -63,6 +65,9 @@ def prediction_document(metadata, request_model, base_url):
     methods = metadata["methods"]
     classes = metadata.get("classes")
     inputs = {name: input_field(metadata.get("field_types", {}).get(name, "")) for name in metadata["features"]}
+    for name, example in metadata.get("field_examples", {}).items():
+        if name in inputs:
+            inputs[name]["examples"] = [example]
     # Pydantic v1 缓存生成结果，不能把某个服务的输入字段写入共享 Schema。
     request = deepcopy(request_model.model_json_schema() if hasattr(request_model, "model_json_schema") else request_model.schema())
     records = request["properties"]["records"]
@@ -111,6 +116,7 @@ def prediction_document(metadata, request_model, base_url):
         PlatformCode.RESOURCE_NOT_FOUND: "服务不存在",
         PlatformCode.METHOD_NOT_ALLOWED: None,
         PlatformCode.MEDIA_TYPE_UNSUPPORTED: "请使用 application/json",
+        PlatformCode.PAYLOAD_TOO_LARGE: "请拆分批次后重试",
         (PlatformCode.RESULT_ERROR if metadata["model_type"] == "RulesClassifier" else PlatformCode.MODEL_EXECUTION_ERROR): "输入数据无法预测",
         PlatformCode.SERVICE_UNAVAILABLE: "服务已下线",
         PlatformCode.SYSTEM_ERROR: None,
@@ -165,6 +171,7 @@ def prediction_document(metadata, request_model, base_url):
         "paths": {token_path: {"post": token_op}, token_path + "/expiry": {"get": expiry_op}, metadata["endpoint"]: {"post": operation}},
         "components": {"securitySchemes": {"serviceToken": {"type": "http", "scheme": "bearer", "description": f"使用服务账密 POST {token_path} 获取 data.access_token"}}},
         "x-model-type": metadata["model_type"],
+        **({"x-artifact-sha256": metadata["artifact_sha256"]} if metadata.get("artifact_sha256") else {}),
         "x-required-features": list(inputs),
         "x-classes": classes,
     }

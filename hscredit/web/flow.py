@@ -229,7 +229,137 @@ class SnapshotParams(ConfigModel):
     acquisition: Acquisition = Field(default_factory=Acquisition)
 
 
-DATA_SOURCES = {"pandas_frame": "pandas 数据表", "load_pickle": "Pickle 数据表", "load_datasets": "衡枢内置数据集", "download_table": "链接下载", "query_database": "数据库直连"}
+DATA_SOURCES = {"pandas_frame": "pandas 数据表", "load_pickle": "Pickle 数据表", "load_datasets": "衡枢内置数据集", "download_table": "链接下载", "query_database": "数据库直连", "graph_dataset": "图数据集"}
+
+
+class GraphSplitParams(ConfigModel):
+    """一次分层留出，验证与测试目标互斥。
+
+    **参数**
+
+    :param mode: auto 按任务选择，inductive 留出独立图，transductive 共享图结构。
+    :param validation_ratio: 验证比例，默认 0.2。
+    :param test_ratio: 测试比例，默认 0.2。
+    :param seed: 分层抽样种子，默认 42。
+
+    **输出结果**
+
+    固定划分配置。
+
+    **参考引用**
+
+    :func:`~hscredit.web.flow_graph_learning.split_graph`。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        config = GraphSplitParams(seed=42)
+    """
+
+    mode: Literal["auto", "inductive", "transductive"] = Field("auto", title="图划分模式")
+    validation_ratio: float = Field(0.2, gt=0, lt=1, title="验证比例")
+    test_ratio: float = Field(0.2, gt=0, lt=1, title="测试比例")
+    seed: int = Field(42, ge=0, le=4294967295, title="划分种子")
+
+
+class GraphSearchParams(ConfigModel):
+    """配置固定验证集上的参数网格。
+
+    **参数**
+
+    :param candidates: 参数名称到候选列表的字典。
+    :param metric: 验证指标，默认 log_loss。
+
+    **输出结果**
+
+    传给图训练节点的选模配置。
+
+    **参考引用**
+
+    :func:`~hscredit.web.flow_graph_learning.graph_search`。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        config = GraphSearchParams(candidates={'hidden_dim': [16, 32]})
+    """
+
+    candidates: Dict[str, List[Any]] = Field(default_factory=lambda: {"learning_rate": [0.003, 0.01]}, title="参数候选列表")
+    metric: Literal["accuracy", "macro_f1", "log_loss"] = Field("log_loss", title="验证指标")
+
+
+class GraphTrainParams(ConfigModel):
+    """指定 PyG 学习器和训练参数。
+
+    **参数**
+
+    :param learner: 已注册的图模型名称。
+    :param params: 传给该模型的构造参数。
+
+    **输出结果**
+
+    训练节点配置。
+
+    **参考引用**
+
+    :func:`~hscredit.web.flow_graph_learning.train_graph`。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        config = GraphTrainParams(learner='HGT', params={'heads': 2})
+    """
+
+    learner: str = Field("GraphSAGE", title="图学习器")
+    params: Dict[str, Any] = Field(default_factory=lambda: {"max_epochs": 12, "hidden_dim": 32}, title="模型参数")
+
+
+class GraphReportParams(ConfigModel):
+    """导出标准模型报告并附上图任务分析。
+
+    **参数**
+
+    :param with_plots: 是否嵌入标准评估图并另存交互图，默认 True。
+    :param bins: 分箱数上限。
+    :param method: 分箱方法。
+    :param report_class: 标准章节使用的正类编号。
+    :param include_sample_records: 是否输出部署样例，以及各分区漏判、误报概率最高的各 5 个难样本。
+    :param feature_view: 分析原始变量或分类头输入表示。
+    :param features: 可选的报告变量列表。
+    :param amount: 目标级金额字段。
+    :param date: 目标级日期字段。
+    :param group: 目标级分组字段。
+    :param weight_col: 生成加权指标对照的目标级权重字段。
+
+    **输出结果**
+
+    图报告节点配置。
+
+    **参考引用**
+
+    :func:`~hscredit.web.flow_graph_learning.graph_report`。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        config = GraphReportParams(with_plots=False)
+    """
+
+    with_plots: bool = Field(True, title="导出评估图与交互图")
+    bins: int = Field(10, ge=2, le=50, title="分箱数上限")
+    method: str = Field("quantile", title="报告分箱方法")
+    report_class: Optional[int] = Field(None, ge=0, title="报告正类编号")
+    include_sample_records: bool = Field(True, title="输出部署样例与难样本")
+    feature_view: Literal["auto", "embedding"] = Field("auto", title="图报告变量视图")
+    features: Optional[List[str]] = Field(None, title="分析变量（可选）")
+    amount: Optional[str] = Field(None, title="目标金额字段")
+    date: Optional[str] = Field(None, title="目标日期字段")
+    group: Optional[str] = Field(None, title="目标分组字段")
+    weight_col: Optional[str] = Field(None, title="加权指标对照字段")
 
 
 class SplitParams(ConfigModel):
@@ -1308,6 +1438,15 @@ OPERATORS = {
 }
 
 OPERATORS.update(BUSINESS_OPERATORS)
+OPERATORS.update(
+    {
+        "graph_dataset": ("图数据集", "数据获取", (), "graph_data", SnapshotParams),
+        "split_graph": ("图目标划分", "样本划分", ("graph_data",), "graph_split", GraphSplitParams),
+        "graph_search": ("图超参数搜索", "模型调参", (), "graph_search", GraphSearchParams),
+        "train_graph": ("图模型训练", "分类模型", ("graph_split", "graph_search"), "graph_model", GraphTrainParams),
+        "graph_report": ("图模型报告", "分析报告", ("graph_model",), "report", GraphReportParams),
+    }
+)
 ALGORITHMS = algorithm_catalog()
 ALGORITHM_SCHEMAS = {"train_model": EstimatorParams, "train_regression": RegressionFields, "encode_features": EncoderFields, "bin_features": BinningFields, "calibrate_model": CalibrationFields, "score_model": AlgorithmOptions}
 LEGACY_OPERATORS = {"train_model", "train_regression", "bin_features", "calibrate_model", "score_model", "woe_encode", "split_dataset", "split_samples", "null_filter", "iv_filter", "read_source", "pair_samples", "define_labels"}
@@ -1373,6 +1512,11 @@ for key, (label, group, inputs, output, schema) in list(OPERATORS.items()):
     ports["labels"] = dict(id="labels", label="标签定义（可选）", binding="labels", types=["label_config"])
     MODEL_PORTS[key] = ports
     OPERATORS[key] = (label, group, (*inputs, "tuning", "label_config", "split_pair"), output, schema)
+
+MODEL_PORTS["train_graph"] = {
+    "in": dict(id="in", label="固定图划分", binding="samples", types=["graph_split"]),
+    "tuning": dict(id="tuning", label="验证搜索（可选）", binding="tuning", types=["graph_search"]),
+}
 
 for key in [*SPLITTERS, "field_set"]:
     label, group, inputs, output, schema = OPERATORS[key]
@@ -1453,7 +1597,7 @@ for key, contract in custom.CONTRACTS.items():
     OPERATORS[key] = ("自定义" + contract.category, contract.category, kinds, out, CustomSourceParams if key == "custom_source" else CustomFrameParams if out in {"frame", "partitions"} else CustomParams)
 
 FRAME_TERMINALS = {"split_dataset", *SPLITTERS, "merge_frames", "concat_frames", "apply_selection", "derive_feature", "define_labels", "field_set"} | {key for key in custom.CONTRACTS if OPERATORS[key][3] in {"frame", "partitions"}}
-REPORTS = PREDICTION_REPORTS | set(REPORT_INPUTS) | {"exploration_report"}
+REPORTS = PREDICTION_REPORTS | set(REPORT_INPUTS) | {"exploration_report", "graph_report"}
 PARTITION_OUTPUTS = {key for key, spec in OPERATORS.items() if spec[3] == "partitions"}
 
 
@@ -1695,6 +1839,10 @@ def operator_catalog():
 
     readers = {"pandas_frame": read_table, "query_database": query_dataframe, "load_datasets": load_datasets, "download_table": download_frame, "load_pickle": pickle_dataframe}
     from .flow_operator_guides import operator_guide
+    from .storage import Workspace
+    from .flow_graph_learning import GRAPH_LEARNERS, graph_learners_for
+
+    readers["graph_dataset"] = Workspace.read_graph_dataset
 
     catalog = {}
     for key, (label, group, inputs, output, schema) in OPERATORS.items():
@@ -1704,6 +1852,9 @@ def operator_catalog():
             for field in ("target", "positive_label"):
                 entry["params"].pop(field, None)
                 entry["defaults"].pop(field, None)
+        if key == "train_graph":
+            entry["params"]["learner"]["enum"] = list(GRAPH_LEARNERS)
+            entry["params"]["learner"]["compatible"] = {kind: {task: graph_learners_for(kind, task) for task in ("node", "edge", "subgraph", "graph")} for kind in ("homogeneous", "heterogeneous")}
         if key in LEGACY_OPERATORS:
             entry["legacy"] = True
         if key in SPLITTERS:
@@ -1798,7 +1949,7 @@ def input_parameters(op):
     if op in MODEL_PORTS:
         return {k: p["binding"] for k, p in MODEL_PORTS[op].items()}
     op = operator_family(op)
-    if op in DATA_SOURCES or op in {"configure_search", "label_definition"}:
+    if op in DATA_SOURCES or op in {"configure_search", "graph_search", "label_definition"}:
         return {}
     if op in REPORT_INPUTS:
         return {prefix: ("*frames" if op == "feature_batch_report" else "*inputs") for prefix in REPORT_INPUTS[op]}
@@ -2193,6 +2344,18 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             params["method"] = SPLITTERS[node.op][1]
         if node.op == "configure_search":
             ops.configure_search(**params)
+        if node.op == "graph_search":
+            ops.graph_search(**params)
+        if node.op == "split_graph" and params["validation_ratio"] + params["test_ratio"] >= 1:
+            raise ValueError("图训练目标比例须大于 0")
+        if node.op == "train_graph":
+            from .flow_graph_learning import GRAPH_LEARNERS, graph_learners_for
+
+            if params["learner"] not in GRAPH_LEARNERS:
+                raise ValueError("请选择已登记的图学习器")
+            sample_context = next((contexts[e.source] for e in edges if e.target_port == "in"), {})
+            if sample_context.get("graph_type") and params["learner"] not in graph_learners_for(sample_context["graph_type"], sample_context["graph_task"]):
+                raise ValueError("请选择与图类型和分类任务匹配的学习器")
         if node.op == "mine_rules" and params["options"].keys() - mining_options().keys():
             raise ValueError(label + "：包含未登记的规则挖掘参数")
         if node.op == "mine_tree_rules" and any("draft" in row for row in params["tree_edits"]):
@@ -2274,7 +2437,11 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
                 columns = set(fields)
         if (node.op in DATA_SOURCES or node.op == "custom_source" and params.get("dataset_id")) and workspace is not None:
             metadata = workspace.dataset_version(params["dataset_id"], params["revision"], include_examples=False)
+            if (node.op == "graph_dataset") != (metadata.get("kind") == "graph"):
+                raise ValueError("图数据集必须绑定图取数节点，表格数据集必须绑定表格取数节点")
             columns = set(params.get("output_columns") or [c["name"] for c in metadata["columns"]])
+            if node.op == "graph_dataset":
+                contexts[key].update(graph_type=metadata["graph"]["graph_type"], graph_task=metadata["graph"]["task"])
         if node.op == "concat_frames":
             columns = set(ops.concat_columns(columns, schemas[dependencies[1]], params["join"]))
             contexts[key] = flow_fields.combined_context(contexts[dependencies[0]], contexts[dependencies[1]], columns)
@@ -2397,7 +2564,7 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
         if node.op == "combine_rules" and len(roots) > 1:
             raise ValueError("规则组合须共用同一个样本划分节点")
         splits[key] = key if node.op in {"split_samples", "pair_samples", "define_labels", *SPLITTERS} else (splits[dependencies[0]] if dependencies else None)
-        deployable = graph.version == 2 and OPERATORS[node.op][3] in {"artifact", "regression_artifact"}
+        deployable = graph.version == 2 and OPERATORS[node.op][3] in {"artifact", "regression_artifact", "graph_model"}
         if key not in children and not deployable and node.op not in selection.SELECTORS and node.op not in REPORTS and node.op not in FRAME_TERMINALS and node.op not in {"custom_report", "label_definition"}:
             raise ValueError(label + "：请连接后续算子，流程应以报告评估结束")
         if graph.version == 2 and (node.op in selection.SELECTORS or family == "train_regression"):
@@ -2856,6 +3023,8 @@ def execute_step(node, params, args, wired, workspace, dataset=None, revision=No
 
         table = execute_step(node, node.params, [], {}, workspace)
     """
+    if node.op == "graph_dataset":
+        return workspace.read_graph_dataset(params["dataset_id"], params["revision"])
     if node.op in DATA_SOURCES:
         return workspace.read_dataset(params["dataset_id"], params["revision"])
     fn, _, fixed = operator_call(node.op, bool(args or wired))
@@ -3033,6 +3202,8 @@ def flow_code(steps, root, dataset_id, revision, error=None):
                 del params[key]
             args.extend(_visible_params(op, fn, params))
             lines.append(_call_line(variable, function, args))
+        if op == "train_graph":
+            lines.append(f"{variable}.model.save(output / 'graph_{step_id}.pkl')")
         if OPERATORS[op][3] in {"artifact", "regression_artifact"}:
             lines.append(f"flow.save_artifact({variable}, output, {step_id!r})")
         if op in selection.SELECTORS:
@@ -3105,7 +3276,7 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
     artifacts, tables, values, model_features = ["flow.py"], {}, {}, {}
     node_outputs = {}
     kinds = {n.id: n.op for n, *_ in steps}
-    used = {e.source for _, _, edges, _ in steps for e in edges}
+    consumers = Counter(e.source for _, _, edges, _ in steps for e in edges)
     original_ids = [origins.get(node.id, (node.id, "out"))[0] for node, *_ in steps]
     remaining = Counter(original_ids)
     completed = []
@@ -3122,10 +3293,11 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
             args, wire_args = bind_inputs(node.op, parents, lambda edge: port_value(values[edge.source], kinds[edge.source], edge.source_port))
             value = execute_step(node, params, args, wire_args, workspace, dataset, revision, directory, variable)
             if node.op in selection.SELECTORS:
-                summary, details, files = selection.save_selection(value, directory, variable, terminal=node.id not in used)
+                summary, details, files = selection.save_selection(value, directory, variable, terminal=not consumers[node.id])
                 tables[f"{variable} / {label}汇总"] = ops.display_table(summary)
                 tables[f"{variable} / {label}明细"] = ops.display_table(details)
                 artifacts.extend(files)
+                del summary, details
             if OPERATORS[node.op][3] in {"artifact", "regression_artifact"}:
                 ops.save_artifact(value, directory, variable)
                 artifacts.append(f"model_{variable}.joblib")
@@ -3136,12 +3308,19 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
                     tables[f"{variable} / 搜索试验"] = value.tuning["试验"]
                 if value.rules:
                     artifacts.append(f"rules_{variable}.json")
+            elif node.op == "train_graph":
+                filename = f"graph_{variable}.pkl"
+                value.model.save(directory / filename)
+                artifacts.append(filename)
+                tables[f"{variable} / 验证搜索"] = value.trials
             elif node.op == "custom_report":
                 tables.update({f"{variable} / {k}": rows for k, rows in value.items()})
                 artifacts.append(custom.save_report(value, directory, variable).name)
             elif node.op in REPORTS:
                 tables.update({f"{variable} / {k}": v for k, v in value.items()})
                 artifacts.append(f"report_{variable}.xlsx")
+                if node.op == "graph_report" and params["with_plots"]:
+                    artifacts.extend(row["文件"] for row in value["交互图"])
                 if node.op == "evaluate_report":
                     artifacts.extend(row["工作簿"] for row in value.get("报告目录", [])[1:] if "工作簿" in row)
                 if node.op in PREDICTION_REPORTS:
@@ -3153,11 +3332,19 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
                     names = {p.key: p.label for p in custom.CONTRACTS[node.op].outputs}
                 default_name = node.title or {"apply_selection": "筛选结果", "derive_feature": "衍生结果", "define_labels": "标签数据", "label_definition": "标签数据", "field_set": "字段集"}.get(node.op, "合并结果")
                 tables[f"{variable} / {label}"] = [{"数据集": names.get(port, default_name), "端口": port, "行数": len(df), "字段数": len(df.columns)} for port, df in frames.items()]
-                if node.id not in used:
+                if not consumers[node.id]:
                     artifacts.extend(ops.save_frames(value, directory, variable))
+                del frames
         except Exception as exc:
             raise ValueError(f"{variable} · {label}：{exc}") from exc
-        values[node.id] = value
+        if consumers[node.id]:
+            values[node.id] = value
+        # 同一输出可以接到多个节点或同一节点的多个端口，逐条连线释放引用。
+        for edge in parents:
+            consumers[edge.source] -= 1
+            if not consumers[edge.source]:
+                del values[edge.source]
+        del args, wire_args, value
         if len(artifacts) > first_file:
             original, port = origins.get(node.id, (node.id, "out"))
             output = node_outputs.setdefault(original, {"files": [], "ports": {}})

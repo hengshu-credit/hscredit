@@ -59,9 +59,38 @@ def test_missing_label_modes_and_strict_json():
     first = ModelReport(model, X_train=data, y_train=data.target, n_jobs=1)
     second = ModelReport(model, X_train=data, target="target", n_jobs=1)
     pd.testing.assert_frame_equal(first.get_metrics(), second.get_metrics())
-    json.loads(json.dumps(first.to_dict(), allow_nan=False))
+    payload = json.loads(json.dumps(first.to_dict(), allow_nan=False))
+    (coverage,) = payload["评估样本口径"]
+    assert (coverage["报告目标数"], coverage["有效目标数"], coverage["排除目标数"]) == (10, 9, 1)
+    assert coverage["有效目标数"] == first.get_metrics().set_index("统计项").loc["样本数", "训练集"]
     with pytest.raises(ValueError, match="缺失"):
         ModelReport(model, X_train=data, target="target", handle_missing_target="raise")
+
+
+def test_coverage_tracks_each_label_and_matches_exported_excel(tmp_path):
+    from openpyxl import load_workbook
+
+    X = pd.DataFrame({"x": range(10)})
+    model = LogisticRegression().fit(X, np.tile([0, 1], 5))
+    frame = X.assign(MOB1=[0, 1, 4, 8, np.nan] * 2)
+    report = ModelReport(model, X_train=frame, features=["x"], overdue="MOB1", dpds=[3, 7], del_grey=True, n_jobs=1)
+    counts = report.get_evaluation_sample_counts()
+    assert (counts["报告目标数"] == counts["有效目标数"] + counts["排除目标数"]).all()
+    by_label = counts[counts["口径"] == "分标签"]
+    assert set(by_label["有效目标数"]) == {4, 6}
+    for _, row in by_label.iterrows():
+        assert row["有效目标数"] == report.get_metrics(row["标签"]).set_index("统计项").loc["样本数", row["数据集"]]
+    path = tmp_path / "多口径.xlsx"
+    report.to_excel(path, with_plots=False, show_lift=False, include_sample_records=False)
+    book = load_workbook(path, read_only=True)
+    try:
+        sheet = book["7-训练与调参过程"]
+        rows = iter(sheet.values)
+        next(row for row in rows if "报告目标数" in row)
+        exported = [tuple(value for value in next(rows) if value is not None) for _ in range(len(counts))]
+        assert exported == list(counts.itertuples(index=False, name=None))
+    finally:
+        book.close()
 
 
 @pytest.mark.parametrize("amount", ["absent", [-1] * 200, [np.nan] * 200, [1] * 3, ["100"] * 200])

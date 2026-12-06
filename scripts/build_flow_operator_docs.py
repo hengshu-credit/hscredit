@@ -29,6 +29,8 @@ GROUPS = {
     "分析报告": "reports",
 }
 TYPES = {
+    "graph_data": "带任务的图数据集", "graph_split": "训练、验证与测试图目标",
+    "graph_search": "固定验证集搜索配置", "graph_model": "图学习器及保留的划分",
     "rules": "候选规则集",
     "frame": "数据表",
     "samples": "分类样本",

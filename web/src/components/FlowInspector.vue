@@ -43,6 +43,32 @@ const joinFields=computed(()=>{
   return {on:left.filter(c=>names.has(c.name)),left_on:left,right_on:right}
 })
 const joinLabels={inner:'inner · 匹配行',left:'left · 保留左表',right:'right · 保留右表',outer:'outer · 保留两表'}
+const graphSplitLabels={auto:'按任务选择',inductive:'归纳 · 独立图',transductive:'直推 · 同图留出'}
+const graphAsset=computed(()=>{
+  const parent=id=>{
+    const edge=props.graph.edges.find(item=>item.target===id && item.target_port==='in')
+    return props.graph.nodes.find(item=>item.id===edge?.source)
+  }
+  const learner=props.node.op==='graph_report'?parent(props.node.id):props.node
+  if(learner?.op!=='train_graph')return null
+  const binding=parent(parent(learner.id)?.id)?.params
+  if(!binding?.dataset_id)return null
+  return props.snapshots?.get(binding.dataset_id+'/'+binding.revision)
+    || props.datasets?.find(item=>item.id===binding.dataset_id && item.revision===binding.revision)
+})
+const graphTargetFields=computed(()=>(graphAsset.value?.graph?.target_fields || []).map(name=>({name})))
+function fieldChoices(key,field){
+  if(key!=='learner' || !field.compatible)return field.enum
+  const meta=graphAsset.value?.graph
+  return field.compatible[meta?.graph_type]?.[meta?.task] || field.enum
+}
+function enumLabel(key,value){
+  if(props.node?.op==='split_graph' && key==='mode')return graphSplitLabels[value] || value
+  if(props.node?.op==='graph_report' && key==='feature_view')return {auto:'按任务选择',embedding:'分类头输入表示'}[value] || value
+  if(key==='metric_direction')return {maximize:'最大化',minimize:'最小化'}[value] || value
+  return (key==='how'?joinLabels[value]:optionLabels[value]) || value
+}
+
 const suffixes=computed(()=>params.value.suffixes||['_x','_y'])
 function setJoinMode(mode){
   joinMode.value=mode
@@ -111,7 +137,7 @@ function change(key,value){
     const roles=[next.date,...[next.group||[]].flat(),next.amount]
     next.train_roles=(next.train_roles||[]).filter(c=>roles.includes(c)&&!next.report_fields?.includes(c))
   }
-  if(key==='metric'&&value!==params.value.metric)next.metric_params={}
+  if(props.node.op==='configure_search'&&key==='metric'&&value!==params.value.metric)next.metric_params={}
   if(key==='sampler'&&value!==params.value.sampler)next.sampler_kwargs={}
   if(key==='model'){next.params={};json.value='{}'}
   emit('update',next)
@@ -255,6 +281,7 @@ function applyCondition(){
       <el-select v-else-if="key==='pictures'" multiple :model-value="params[key]" :aria-label="field.title" @update:model-value="v=>change(key,v)">
         <el-option v-for="(title,id) in {bin:'分箱图',ks:'KS 曲线',hist:'分布图'}" :key="id" :label="title" :value="id"/>
       </el-select>
+      <FlowObjectEditor v-else-if="node.op==='graph_search'&&key==='candidates'" :model-value="params[key]" :label="field.title" @update:model-value="v=>change(key,v)"/>
       <FlowSearchSpace v-else-if="key==='search_space'" :model-value="params[key]" :targets="searchTargets" @update:model-value="v=>change(key,v)"/>
       <el-select v-else-if="spec.search_choices&&['metric','sampler'].includes(key)" filterable :model-value="params[key]" :aria-label="field.title" @change="v=>change(key,v)">
         <el-option-group v-for="(items,group) in spec.search_choices[key==='metric'?'metrics':'samplers']" :key="group" :label="group">
@@ -304,6 +331,8 @@ function applyCondition(){
       <template v-else-if="key==='suffixes'"><el-input v-for="(side,i) in ['左表后缀','右表后缀']" :key="side" :aria-label="side" :model-value="suffixes[i]" @update:model-value="v=>change(key,suffixes.map((s,j)=>i===j?v:s))"/></template>
       <FieldSelect allow-manual v-else-if="key==='features'" :model-value="params[key]" :fields="columns.filter(c=>c.name!==params.target&&!c.labelField&&!c.labelSource&&!c.reportOnly)" multiple :limit="spec.selector_options?columns.length:200" :label="field.title" @update:model-value="v=>change(key,v)"/>
       <FieldSelect allow-manual v-else-if="['time_col','group_col','stratify'].includes(key)" :model-value="params[key]" :fields="columns" :label="field.title" :clearable="key==='stratify'||['feature_batch_report','exploration_report'].includes(node.op)||!!spec.selector_options" @update:model-value="v=>change(key,v||'')"/>
+      <FieldSelect v-else-if="node.op==='graph_report'&&['amount','date','group','weight_col'].includes(key)" allow-manual clearable
+        :model-value="params[key]" :fields="graphTargetFields" :label="field.title" @update:model-value="v=>change(key,v||null)"/>
       <FlowSelectorOptions v-else-if="key==='options'&&spec.selector_options" :method="node.op" :options="params.options" :catalog="catalog" @change="v=>change(key,v)"/>
       <OptionalParameters v-else-if="key==='options'&&spec.class_options" row-editor context="estimator" :title="spec.label+'参数'"
         :specs="[]" :values="{}" :extensions="{algorithm:{label:spec.class_name,params:spec.class_options}}"
@@ -315,7 +344,7 @@ function applyCondition(){
         <el-option v-for="v in field.items.enum" :key="v" :value="v" :label="v"/>
       </el-select>
       <el-select v-else-if="field.enum" :model-value="params[key]" :aria-label="field.title" @update:model-value="v=>change(key,v)">
-        <el-option v-for="v in field.enum" :key="v" :value="v" :label="key==='metric_direction'?({maximize:'最大化',minimize:'最小化'})[v]:(key==='how'?joinLabels[v]:optionLabels[v])||v"/>
+        <el-option v-for="v in fieldChoices(key,field)" :key="v" :value="v" :label="enumLabel(key,v)"/>
       </el-select>
       <el-input-number v-else-if="['integer','number'].includes(field.type)" :model-value="params[key]" :min="field.minimum" :max="field.maximum"
         :step="field.type==='integer'?1:0.01" :step-strictly="field.type==='integer'" :aria-label="field.title" controls-position="right" @update:model-value="v=>change(key,v??field.default)"/>

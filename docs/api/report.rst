@@ -17,6 +17,10 @@
 ``overdue_operator``、``del_grey``、``handle_missing_target``。
 金额、日期和时间粒度分别使用 ``amount``、``date``、``freq``。
 
+``ModelReport.get_evaluation_sample_counts()`` 按数据集和标签列出报告目标数、有效目标数及排除目标数，沿用监督指标实际使用的标签策略。Excel 在训练与调参工作表中展示同一张表，``to_dict()`` 通过“评估样本口径”返回其记录。图模型以报告中选定的监督目标为单位。
+
+字典中的“报告状态”记录本次 JSON 输出的完整性与章节状态。解释未启用时标记为“不适用”。解释失败时，``on_explain_error="raise"`` 抛错，``"warn"`` 发出警告，``"ignore"`` 静默继续。后两种策略均保留已完成的指标和失败原因。
+
 .. code-block:: python
 
    from hscredit.report import swap_out_report, auto_model_report, auto_feature_analysis
@@ -48,11 +52,16 @@
 :download:`下载完整报告与共享 writer 示例 <../../examples/29_api_reference.ipynb>`；
 该 Notebook 使用本地真实数据，包含文件路径、工作表对象及统一保存的完整调用。
 
+图模型使用相同的 ModelReport 目录、性能、变量、稳定性、部署和训练章节。
+原图推理后按监督目标行与 ``target_masks`` 对齐，``target_frames`` 可携带金额、日期、分组或业务标识。
+多分类的标准章节使用 ``report_class`` 指定的类别概率。图任务分析页汇总分类判定，
+开启 ``include_sample_records`` 并使用类别概率时，图报告按数据集列出漏判和误报概率最高的各 5 个难样本。详见 :doc:`graph`。
+
 .. automodule:: hscredit.report
    :members:
    :imported-members:
    :show-inheritance:
-   :exclude-members: ModelReport, ExcelWriter, dataframe2excel, SingleFeatureRuleMiner, MultiFeatureRuleMiner, MultiLabelRuleMiner, TreeRuleExtractor, MultiwayTreeExtractor, RuleMetrics, calculate_rule_metrics
+   :exclude-members: GraphModelReport, ModelReport, ExcelWriter, dataframe2excel, SingleFeatureRuleMiner, MultiFeatureRuleMiner, MultiLabelRuleMiner, TreeRuleExtractor, MultiwayTreeExtractor, RuleMetrics, calculate_rule_metrics
 
 .. rubric:: 模型报告的配置、评估与导出
 
@@ -139,14 +148,22 @@ Excel 的“筛选明细”只保留实际筛选阶段的特征决策、关键�
 同名月份和类别不会跨数据集合并单元格。
 排序性与变量分析的图组在表格列宽确定后统一定位，避免首组图与后续图组错位。
 学习曲线、SHAP 重要性和回归图复用 hscredit 坐标轴样式、主题色、字号和 240 DPI 保存规范。
-模型报告的 SHAP 与重要性图统一使用 ``plot_model_feature_importance``，左侧展示
+启用 SHAP 时，模型报告使用 ``plot_model_feature_importance``，左侧展示
 重要性柱条与 SHAP 蜂群分布，最多 TOP32；右侧展示 TOP10 依赖图。
 依赖图有对应标签时按标签着色，显式无标签解释数据不伪造标签颜色。
 图直接复用报告已经校验的 SHAP 样本、背景和贡献值，不重复解释模型。
 有原生重要性时按原生值排序，否则使用平均绝对 SHAP 值；回归不按每个连续目标值分组。
-完整变量明细表不截断。启用 SHAP 后不再另绘独立的特征贡献图；未启用时仍使用统一入口展示
-TOP32 原生重要性，不隐式增加 SHAP 计算。``feature_contribution_label_max_features``
-保留调用兼容性，不控制新的整合图。
+成功生成的综合图位于「3-入模变量分析」。关闭 SHAP 时，若模型提供原生重要性，柱形表示单个变量
+占总重要性的比例，折线按表中序号累加至 100%。排序和分母均使用完整变量表。
+逻辑回归按系数绝对值计算占比，系数方向见「5-模型参数」的拟合表。
+``feature_contribution_label_max_features`` 控制贡献率图显示数值标签的特征数上限，
+默认 10，设为 0 隐藏数值，设为 ``None`` 全部标注。
+
+hscredit 的二分类逻辑回归使用 ``calculate_stats=True`` 或 ``statistics_level="full"``
+训练后，拟合表显示系数、标准误、z 统计量、P 值、95% 置信区间及 VIF，
+启用图表时另绘系数区间图。``statistics_level="coef"`` 仅计算系数相关统计。
+正则化拟合会注明区间与显著性统计采用的信息矩阵近似。训练时关闭统计或超出计算预算时，
+报告列出已拟合系数并说明原因。
 
 重要性使用 SHAP 的平均绝对贡献，另保留平均 SHAP 值的正负方向。
 树模型同时显示原生重要性与 SHAP；net 不编造 gain。两种数值的尺度不混合相加。

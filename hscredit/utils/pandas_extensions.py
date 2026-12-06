@@ -7,6 +7,7 @@ from __future__ import annotations
 - s.summary(): 单字段综合特征描述统计
 - df.eda_info(): EDA基础信息
 - df.missing_analysis(): 缺失值分析
+- df.expand_features(): 展开各版本记录中的数值特征
 - df.show(): 美化展示分箱表
 - df.save(): 保存到Excel
 - df.hscredit.apply() / df.hscredit(...).apply(): DataFrame/Series/GroupBy 严格单次并行 apply
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from functools import partial
 from html import escape
 import pandas as pd
@@ -292,6 +294,48 @@ def _missing_analysis_method(self, threshold: float = 0.0) -> pd.DataFrame:
     from ..core.eda import missing_analysis
 
     return missing_analysis(self, threshold=threshold)
+
+
+def _expand_features(self: pd.DataFrame, column: str = "features") -> pd.DataFrame:
+    """将字典列中出现过的所有键展开为浮点列，返回新表。
+
+    新字段按首次出现顺序追加，已有同名字段在原位置更新。空字典、空记录
+    和缺少的键对应 NaN。保留原字典列，非数值特征会引发 ValueError。
+
+    >>> credit_apply = credit_apply.expand_features()
+    """
+    if column not in self.columns:
+        raise KeyError(f"找不到特征字典列 {column!r}")
+    if not self.columns.is_unique:
+        raise ValueError("展开特征时，输入表的列名必须唯一")
+
+    arrays = {}
+    for pos, record in enumerate(self[column]):
+        if not isinstance(record, Mapping):
+            if pd.api.types.is_scalar(record) and pd.isna(record):
+                continue
+            raise TypeError(f"第 {pos + 1} 行的 {column!r} 必须是字典或缺失值")
+        for key, value in record.items():
+            if key not in arrays:
+                if key == column:
+                    raise ValueError(f"特征名 {key!r} 与原字典列同名")
+                arrays[key] = np.full(len(self), np.nan)
+            if value is None or value is pd.NA or value is pd.NaT:
+                continue
+            try:
+                arrays[key][pos] = float(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"第 {pos + 1} 行的特征 {key!r} 无法转换为浮点数") from exc
+
+    if not arrays:
+        return self.copy()
+    features = pd.DataFrame(arrays, index=self.index)
+    features.columns.name = self.columns.name
+    overlap = self.columns.intersection(features.columns, sort=False)
+    if overlap.empty:
+        return pd.concat([self, features], axis=1)
+    order = self.columns.union(features.columns, sort=False)
+    return pd.concat([self.drop(columns=overlap), features], axis=1).reindex(columns=order)
 
 
 # =============================================================================
@@ -1026,7 +1070,8 @@ class BinTableDisplay:
 
         html = self._styler.to_html()
         with open(filename, "w", encoding="utf-8") as f:
-            f.write(f"""
+            f.write(
+                f"""
             <!DOCTYPE html>
             <html>
             <head>
@@ -1042,7 +1087,8 @@ class BinTableDisplay:
                 {html}
             </body>
             </html>
-            """)
+            """,
+            )
         logger.info("已导出到: %s", filename)
         return self
 
@@ -1637,6 +1683,8 @@ def register_extensions():
 
     - df.missing_analysis(): 缺失值分析
 
+    - df.expand_features(): 批量展开各版本的数值特征字典
+
     - df.show(): 美化展示分箱表
 
     - df.save(): 保存到Excel
@@ -1684,6 +1732,9 @@ def register_extensions():
 
     if not hasattr(pd.DataFrame, "missing_analysis"):
         pd.DataFrame.missing_analysis = _missing_analysis_method
+
+    if not hasattr(pd.DataFrame, "expand_features"):
+        pd.DataFrame.expand_features = _expand_features
 
     # Excel保存方法
     if not hasattr(pd.DataFrame, "save"):

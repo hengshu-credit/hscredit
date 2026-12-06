@@ -2,6 +2,11 @@
 
 # 独立节点分别说明适用场景、接线时需要做的选择，以及对应的 Python 调用。
 _BASIC = {
+    "graph_dataset": ("读取已登记的图快照。", "选择图数据资产，也可以在数据管理导入图 JSON。", "graph = sources.read_snapshot(workspace, asset['id'], asset['revision'], source='graph_dataset')"),
+    "split_graph": ("按监督目标固定划分训练、验证和测试集。", "直推模式保留母图，归纳模式按独立图重排拓扑。子图可按父图留出，数据自带掩码优先。", "parts = flow.split_graph(graph, validation_ratio=0.2, test_ratio=0.2, seed=42)"),
+    "graph_search": ("在同一验证集比较参数组合。", "将搜索配置接到图模型训练的 tuning 端口，每个参数填写候选列表。", "search = flow.graph_search(candidates={'learning_rate': [0.003, 0.01]}, metric='log_loss')"),
+    "train_graph": ("拟合指定的 PyG 学习器。", "连接图划分和可选搜索配置。模型参数可设置 loss、residual 和 normalization。", "trained = flow.train_graph(parts, learner='GraphSAGE', params={'max_epochs': 12}, tuning=search)"),
+    "graph_report": ("使用与 ML 和 net 相同的模型报告。", "对比各分区的 KS、AUC、分箱、Lift 和稳定性。图任务附页提供分类效果与交互图，每个分区可查看负类概率最高的 5 个漏判和正类概率最高的 5 个误报。", "result = flow.graph_report(trained, directory=output, name='model', bins=5, with_plots=True)"),
     "exploration_report": ("汇总字段概况、分布与交叉统计。", "连接数据，可先定义标签，再选一至三个探索字段。", "result = flow.exploration_report(labeled_data, directory=output, name='explore', features=['age_year'])"),
     "feature_batch_report": ("每份数据和每个客群分别分析，在同一工作簿中分别成页。", "同一分析样本锚点可接多张带分类标签的数据表。设置客群字段可逐组独立分箱。", "result = flow.feature_batch_report(train, test, directory=output, name='features', features=['age_year'])"),
     "comparison_report": ("对已拟合制品和树规则在多份样本上逐标签评估。", "评估对象和评估样本分别使用一个可多接的锚点。各表沿用自己的标签定义，有效样本数逐标签计算。", "result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')"),

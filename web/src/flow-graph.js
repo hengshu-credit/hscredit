@@ -29,6 +29,7 @@ export function projectedFields(p,columns){
   const byName=new Map(candidates.map(c=>[c.name,c]))
   return [...(p.mode==='keep'?[...selected].map(n=>byName.get(n)).filter(Boolean):candidates.filter(c=>!selected.has(c.name))),...reserved]
 }
+Object.assign(graphLabels,{graph_data:'图数据集',graph_split:'图目标划分',graph_model:'图模型制品',graph_search:'图验证搜索配置'})
 graphLabels.tuning='超参数搜索配置'
 Object.assign(graphLabels,{label_config:'标签定义',regression_samples:'回归建模样本',split_pair:'训练 / 评估分区'})
 Object.assign(optionLabels,{auto:'自动（分类 AUC / 回归 RMSE）',tpe:'TPE 贝叶斯搜索',grid:'网格搜索',auc:'AUC',ks:'KS',rmse:'RMSE',mae:'MAE',mse:'MSE',r2:'R²'})
@@ -610,6 +611,19 @@ export function connectionError(graph,catalog,source,target,sourcePort='out',tar
   }
   return ''
 }
+// 数据资产上的“创建图建模流程”绑定当前版本，后续可直接修改节点参数。
+export function graphLearningCanvas(asset){
+  const steps=[
+    ['source','graph_dataset',0,140,{dataset_id:asset.id,revision:asset.revision}],
+    ['split','split_graph',250,140,{}],['search','graph_search',250,0,{}],
+    ['train','train_graph',510,140,{learner:asset.graph.graph_type==='heterogeneous'?'HGT':'GraphSAGE'}],
+    ['report','graph_report',760,140,{}],
+  ]
+  return {version:2,direction:'LR',groups:[],nodes:steps.map(([id,op,x,y,params])=>({id,op,x,y,params})),
+    edges:[['source','split'],['split','train'],['search','train','tuning'],['train','report']]
+      .map(([source,target,target_port='in'])=>({source,target,source_port:'out',target_port}))}
+}
+
 export function nodeParams(op,catalog,dataset){
   const p=clone(catalog[op].defaults)
   if(op==='define_labels')p.target=dataset.default_target||dataset.columns?.find(c=>c.unique===2)?.name||null

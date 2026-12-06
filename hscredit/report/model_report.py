@@ -24,6 +24,7 @@ import inspect
 import re
 import warnings
 from contextlib import contextmanager
+from functools import wraps
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -241,31 +242,44 @@ def _normalize_prediction(model, result, expected_length: int, probability: bool
     """把唯一方法结果规整为与数据集等长的一维有限数组。"""
     try:
         raw_values = np.asarray(result)
-        values = np.asarray(raw_values, dtype=float)
     except (TypeError, ValueError) as exc:
         raise ValidationError("预测结果必须是数值数组") from exc
-    if probability:
-        if np.any((values < 0) | (values > 1)):
-            raise ValidationError("概率预测必须位于 [0, 1]，原始分数请使用独立预测方法")
-        if values.ndim == 2 and values.shape[1] > 1:
-            precision = np.finfo(raw_values.dtype).eps if np.issubdtype(raw_values.dtype, np.floating) else 0.0
-            if values.shape[1] != 2 or not np.allclose(values.sum(axis=1), 1.0, rtol=max(1e-6, precision), atol=1e-8):
-                raise ValidationError("二分类概率必须为两列且每行概率和为 1")
-    if probability and values.ndim == 2 and values.shape[1] >= 2:
+    if probability and raw_values.ndim == 2 and raw_values.shape[1] >= 2:
+        from ..core.models._contracts import validate_probability_matrix
+
+        if raw_values.shape[1] != 2:
+            raise ValidationError("二分类概率必须为两列")
         classes = getattr(model, "classes_", None)
+        try:
+            values = validate_probability_matrix(raw_values, classes=classes, n_samples=expected_length)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
         positive_index = 1
         if classes is not None:
             positive = np.flatnonzero(np.asarray(classes) == 1)
             if len(positive) == 1:
                 positive_index = int(positive[0])
         values = values[:, positive_index]
-    elif values.ndim == 2 and values.shape[1] == 1:
-        values = values[:, 0]
-    elif values.ndim != 1:
-        raise ValidationError("method 返回值必须是一维数组或单列二维数组")
+    else:
+        if raw_values.ndim == 2 and raw_values.shape[1] == 1:
+            raw_values = raw_values[:, 0]
+        if raw_values.ndim != 1:
+            raise ValidationError("method 返回值必须是一维数组或单列二维数组")
+        if probability:
+            from ..core.models._contracts import _probability_values
+
+            try:
+                values = _probability_values(raw_values)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+        else:
+            try:
+                values = np.asarray(raw_values, dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("预测结果必须是数值数组") from exc
     if len(values) != expected_length:
         raise ValidationError(f"method 返回值长度 {len(values)} 与数据集长度 {expected_length} 不一致")
-    if not np.isfinite(values).all():
+    if not probability and not np.isfinite(values).all():
         raise ValidationError("method 返回值必须全部为有限数值")
     # 固定本数据集的预测快照，并释放两列概率或复用缓冲区的底层引用。
     return values.copy()
@@ -362,6 +376,11 @@ def _compare_model_worker(task) -> Tuple[str, pd.DataFrame]:
         parallel_config=config,
     )
     return name, report.summary()
+
+
+def _plot_filename_part(value):
+    """保留图表标题中的业务名称，仅对路径分隔符等文件名保留字符转义。"""
+    return re.sub(r'[%<>:"/\\|?*\x00-\x1f]', lambda match: f"%{ord(match[0]):02X}", str(value))
 
 
 def _safe_close_figs():
@@ -615,6 +634,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         "分档KS值",
     ]
     _CONDITION_COLS = ["样本占比", "坏样本率", "LIFT值", "累积LIFT值", "坏账改善", "累积坏账改善"]
+
+    _performance_title = "模型性能验证指标"
 
     def __init__(
         self,
@@ -910,6 +931,21 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             raise ValueError("多个报告数据集不能共用绑定逐行金融参数的指标；金额加权请使用 sample_weight 列名，或分别创建报告")
         self._init_from_normalized(normalized)
 
+        self.feature_names = self._report_feature_names()
+        for key in self._datasets:
+            self._metric_weight(key, weighted=True)
+        self._capture_model_context()
+
+    @wraps(__init__)
+    def __new__(cls, model=None, *args, **kwargs):
+        if cls is ModelReport and getattr(model, "is_graph_model", False):
+            from .graph_model_report import GraphModelReport
+
+            return object.__new__(GraphModelReport)
+        return object.__new__(cls)
+
+    def _report_feature_names(self):
+        """解析当前报告用于变量分析的字段。"""
         # 解析最终使用的特征名列表
         # 优先级：显式传入 features > 模型自带 feature_names_ / feature_names_in_ > 数据集列名
         model_required: Optional[List[str]] = None
@@ -920,20 +956,22 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
         if self._feature_names:
             # 显式传入：按模型实际入模特征过滤（排除 MOB1、放款金额 等非入模字段），保留传入顺序
-            self.feature_names = list(self._feature_names)
+            names = list(self._feature_names)
             if model_required:
-                self.feature_names = [f for f in self.feature_names if f in model_required]
+                names = [f for f in names if f in model_required]
+            return names
         elif model_required:
             # 未显式传入：直接从模型获取入模特征（顺序以模型为准）
-            self.feature_names = list(model_required)
+            return list(model_required)
         elif self._datasets:
             first_ds = next(iter(self._datasets.values()))
-            self.feature_names = list(first_ds.X.columns)
+            return list(first_ds.X.columns)
         else:
-            self.feature_names = []
-        for key in self._datasets:
-            self._metric_weight(key, weighted=True)
-        self._capture_model_context()
+            return []
+
+    def _supplementary_chapters(self, training_name, *, include_sample_records=True):
+        """返回工作表名称到（目录说明、渲染方法）的映射，各附页在工作簿发布前写入。"""
+        return {}
 
     def _invalidate_caches(self) -> None:
         """清除所有依赖数据集的派生结果。"""
@@ -956,11 +994,13 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         self._reference_binners = {}
         self._reference_locks = {}
 
-    def _report_warning(self, message, *args) -> None:
+    def _report_warning(self, message, *args, json_section=None) -> None:
         """保留现有日志，同时把导出中的降级明确记录为失败章节。"""
         rendered = message % args if args else str(message)
         title = "降级：" + str(message).split("[")[0].strip()
         warning = {"章节": title, "说明": rendered}
+        if json_section is not None:
+            warning["JSON章节"] = json_section
         if warning not in getattr(self, "report_warnings_", []):
             self.report_warnings_ = [*getattr(self, "report_warnings_", []), warning]
         result = getattr(self, "_execution_result", None)
@@ -1094,7 +1134,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         # 数组在序列化后可从视图变成连续内存，重绑布局相关指纹；序列化前已校验模型未变化。
         self._model_stamp_ = _model_stamp(self.model)
 
-    def _call_custom_method(self, X: pd.DataFrame):
+    def _call_custom_method(self, X, **input_aliases):
         """按签名同名注入上下文并严格调用 callable 一次。"""
         signature = inspect.signature(self.prediction_method)
         available: Dict[str, Any] = dict(self.init_params_)
@@ -1103,6 +1143,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         available.update(self.kwargs)
         available.update(self.prediction_kwargs)
         available.update({"self": self, "report": self, "x": X, "X": X})
+        available.update(input_aliases)
 
         args: List[Any] = []
         call_kwargs: Dict[str, Any] = {}
@@ -1766,8 +1807,9 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             seen.add(id(candidate))
             candidates.append(candidate)
             pending.extend(getattr(candidate, name, None) for name in ("model_", "_model", "model", "lr_model_", "lr_model", "base_model"))
-            if getattr(candidate, "steps", None):
-                pending.append(candidate.steps[-1][1])
+            steps = getattr(candidate, "steps", None)
+            if isinstance(steps, (tuple, list)) and steps and isinstance(steps[-1], (tuple, list)) and len(steps[-1]) == 2:
+                pending.append(steps[-1][1])
 
         resolved: Optional[pd.Series] = None
         for candidate in candidates:
@@ -1782,13 +1824,13 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 try:
                     values = candidate.get_feature_importances()
                 except Exception as exc:
-                    self._report_warning("读取模型重要性失败 [模型=%s]: %s", type(candidate).__name__, exc)
+                    self._report_warning("读取模型重要性失败 [模型=%s]: %s", type(candidate).__name__, exc, json_section="特征重要性")
                     values = None
             if values is None:
                 try:
                     values = getattr(candidate, "feature_importances_", None)
                 except Exception as exc:
-                    self._report_warning("读取模型重要性属性失败 [模型=%s]: %s", type(candidate).__name__, exc)
+                    self._report_warning("读取模型重要性属性失败 [模型=%s]: %s", type(candidate).__name__, exc, json_section="特征重要性")
                     values = None
             if values is None:
                 try:
@@ -1797,7 +1839,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                         coefficients = np.asarray(coefficient, dtype=float)
                         values = np.mean(np.abs(coefficients), axis=0) if coefficients.ndim > 1 else np.abs(coefficients)
                 except Exception as exc:
-                    self._report_warning("读取模型系数失败 [模型=%s]: %s", type(candidate).__name__, exc)
+                    self._report_warning("读取模型系数失败 [模型=%s]: %s", type(candidate).__name__, exc, json_section="特征重要性")
                     values = None
             if values is None:
                 continue
@@ -1859,18 +1901,15 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             raise ValueError("feature_contribution_label_max_features 必须是非负整数或 None")
         return int(value)
 
-    def _create_native_importance_figure(self):
-        """未启用解释时，仍使用统一入口展示 TOP32 原生重要性。"""
-        from ..core.viz import plot_model_feature_importance
+    def _save_feature_contribution(self, table, path, label_max_features):
+        """用入模特征表的同一排序和分母导出贡献占比柱及累积曲线。"""
+        from ..core.viz.utils import save_figure
 
-        importance = self._get_raw_feature_importance().dropna()
-        return plot_model_feature_importance(
-            self.model,
-            self._datasets[self._train_key].X[importance.index],
-            left_top_n=32,
-            feature_importance=importance,
-            show=False,
-        )
+        figure = self._create_feature_contribution_figure(table.dropna(subset=["特征重要性%"]), label_max_features)
+        try:
+            save_figure(figure, path)
+        finally:
+            _safe_close_plot_result(figure)
 
     def _create_feature_contribution_figure(
         self,
@@ -1925,7 +1964,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         primary.set(
             xlabel="序号",
             ylabel="累积特征重要性%",
-            xticks=sequence,
+            xticks=sequence[np.linspace(0, len(sequence) - 1, min(len(sequence), 20), dtype=int)],
             ylim=(0, 1),
         )
         secondary.set_ylabel("特征重要性%")
@@ -2228,16 +2267,26 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         return self._lr_coefficient_table(lr_model, coefficients)
 
     def _lr_coefficient_table(self, model, coefficients):
-        """缺少推断统计时保留二分类模型的实际系数和截距。"""
-        coefficients = np.asarray(coefficients).reshape(-1)
-        features = getattr(model, "feature_names_in_", self.feature_names)
-        if len(features) != len(coefficients):
-            features = [f"特征{i + 1}" for i in range(len(coefficients))]
-        table = pd.DataFrame({"变量": list(features), "系数": coefficients})
-        if getattr(model, "fit_intercept", True) and np.size(getattr(model, "intercept_", [])):
-            table.loc[-1] = ["截距", float(np.ravel(model.intercept_)[0])]
-            table = table.sort_index().reset_index(drop=True)
-        return table
+        """缺少推断统计时保留模型各组实际系数和对应截距。"""
+        coefficients = np.atleast_2d(coefficients)
+        features = getattr(model, "feature_names_in_", None)
+        if features is None:
+            features = self.feature_names
+        if len(features) != coefficients.shape[1]:
+            features = [f"特征{i + 1}" for i in range(coefficients.shape[1])]
+        intercepts = np.ravel(getattr(model, "intercept_", []))
+        classes = getattr(model, "classes_", np.arange(len(coefficients)))
+        tables = []
+        for index, values in enumerate(coefficients):
+            names = list(features)
+            if getattr(model, "fit_intercept", True) and index < len(intercepts):
+                names.insert(0, "截距")
+                values = np.r_[intercepts[index], values]
+            table = pd.DataFrame({"变量": names, "系数": values})
+            if len(coefficients) > 1:
+                table.insert(0, "类别", classes[index])
+            tables.append(table)
+        return pd.concat(tables, ignore_index=True)
 
     def _direct_lr_summary(self, feature_map: Optional[Dict[str, str]] = None) -> pd.DataFrame:
         """读取直接传入的 LR 统计摘要，并补充字段含义。"""
@@ -2250,15 +2299,21 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
         statistics = getattr(self._report_model, "statistics_status_", {})
         model = self._report_model
-        if statistics.get("状态") in {"未执行", "不适用", "超出预算"} or not callable(getattr(model, "summary", None)):
-            self._report_not_applicable("逻辑回归统计诊断", statistics.get("原因") or "模型未提供推断统计，展示拟合系数")
+        reason = statistics.get("原因", "")
+        if statistics.get("状态") in {"未执行", "不适用", "超出预算", "失败"} or not callable(getattr(model, "summary", None)):
+            if not reason:
+                reason = "训练时关闭了系数统计（statistics_level='none'）。" if statistics.get("级别") == "none" else "估计器仅提供拟合系数。"
+            self._report_not_applicable("逻辑回归统计诊断", reason)
             table = self._lr_coefficient_table(model, model.coef_)
         else:
             try:
                 summary = model.summary()
             except Exception as exc:
                 self._report_warning("读取逻辑回归统计摘要失败 [模型=%s]: %s", type(model).__name__, exc)
-                return pd.DataFrame()
+                if not hasattr(model, "coef_"):
+                    return pd.DataFrame()
+                reason = "无法读取训练统计摘要，列出模型保存的拟合系数。"
+                summary = self._lr_coefficient_table(model, model.coef_)
             if not isinstance(summary, pd.DataFrame):
                 self._report_warning("逻辑回归 summary() 未返回 DataFrame [模型=%s]", type(model).__name__)
                 return pd.DataFrame()
@@ -2276,6 +2331,10 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 "字段名称",
                 table[feature_column].map(feature_map).fillna(""),
             )
+        if statistics.get("级别") == "coef" and "VIF" in table and table["VIF"].isna().all():
+            table = table.drop(columns="VIF")
+            reason = f"{reason}。训练时仅计算系数统计，未计算 VIF。".lstrip("。")
+        table.attrs["统计说明"] = reason
         return table
 
     def _scorecard_scale_table(self) -> pd.DataFrame:
@@ -2906,7 +2965,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             tag = ds.label
             model_figs: List[str] = []
 
-            p = str(output_dir / f"bin_{ds_key}.png")
+            p = str(output_dir / f"bin_{_plot_filename_part(ds_key)}.png")
             try:
                 bt = self.get_bin_table(ds_key, method=method, max_n_bins=max_n_bins, margins=True)
                 bd = bt.iloc[:-1].reset_index(drop=True) if len(bt) > 1 else bt
@@ -2917,7 +2976,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 self._report_warning("生成模型评分分箱图失败 [数据集=%s, 文件=%s]: %s", tag, p, exc)
 
             if pd.Series(ds.y).nunique() == 2:
-                p = str(output_dir / f"ks_{ds_key}.png")
+                p = str(output_dir / f"ks_{_plot_filename_part(ds_key)}.png")
                 try:
                     ks_plot(
                         ds.score,
@@ -2934,12 +2993,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     self._report_warning("生成模型 KS 图失败 [数据集=%s, 文件=%s]: %s", tag, p, exc)
 
                 if show_lift:
-                    p = str(output_dir / f"lift_{ds_key}.png")
+                    p = str(output_dir / f"lift_{_plot_filename_part(ds_key)}.png")
                     try:
                         lift_plot(
                             ds.y,
                             self._risk_values(ds.y_proba),
-                            n_bins=20,
+                            n_bins=min(20, len(ds.y)),
                             title=f"{tag} LIFT曲线",
                             save=p,
                             figsize=(12, 7),
@@ -2953,7 +3012,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             else:
                 self._report_not_applicable("模型 KS/LIFT 图", f"{tag} 的默认图表标签不足两个类别")
 
-            p = str(output_dir / f"hist_{ds_key}.png")
+            p = str(output_dir / f"hist_{_plot_filename_part(ds_key)}.png")
             try:
                 hist_plot(ds.score, y_true=ds.y, title=f"{tag} 评分分布", save=p, figsize=(12, 7))
                 _safe_close_figs()
@@ -2968,11 +3027,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         if contribution_table["特征重要性%"].notna().any() and not self.explain_config["enabled"]:
             p = str(output_dir / "feature_contribution.png")
             try:
-                from ..core.viz.utils import save_figure
-
-                figure = self._create_native_importance_figure()
-                save_figure(figure, p)
-                _safe_close_plot_result(figure)
+                self._save_feature_contribution(contribution_table, p, feature_contribution_label_max_features)
                 paths["feature_contribution"] = [p]
             except Exception as exc:
                 self._report_warning("生成入模特征贡献图失败 [文件=%s]: %s", p, exc)
@@ -2996,7 +3051,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             # 分箱图：按 train/test 顺序分组
             bin_figs: List[str] = []
             for ds_key, ds in plot_datasets.items():
-                p = str(output_dir / f"bin_{feat}_{ds_key}.png")
+                p = str(output_dir / f"bin_{_plot_filename_part(feat)}_{_plot_filename_part(ds_key)}.png")
                 try:
                     ft = self.get_feature_bin_table(feat, ds_key, max_n_bins=max_n_bins, method=method, margins=True)
                     fd = ft.iloc[:-1].reset_index(drop=True) if len(ft) > 1 else ft
@@ -3018,7 +3073,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             # 处理缺失值和类别特征
             ks_figs: List[str] = []
             for ds_key, ds in plot_datasets.items():
-                p = str(output_dir / f"ks_{feat}_{ds_key}.png")
+                p = str(output_dir / f"ks_{_plot_filename_part(feat)}_{_plot_filename_part(ds_key)}.png")
                 try:
                     col_raw = ds.X[feat]
                     col = col_raw.dropna()
@@ -3047,7 +3102,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
             # PSI 图（训练集 vs 第一个非训练集），传入 y 以便图与表均包含坏样本率信息
             if len(ds_keys) >= 2:
-                p = str(output_dir / f"psi_{feat}.png")
+                p = str(output_dir / f"psi_{_plot_filename_part(feat)}.png")
                 try:
                     train_ds = plot_datasets[ds_keys[0]]
                     test_ds = plot_datasets[ds_keys[1]]
@@ -3157,7 +3212,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 model_figs: List[str] = []
                 tag = ds.label
 
-                path = str(output_dir / f"bin_{ds_key}.png")
+                path = str(output_dir / f"bin_{_plot_filename_part(ds_key)}.png")
                 try:
                     table = self.get_bin_table(ds_key, method=method, max_n_bins=max_n_bins, margins=True)
                     plot_data = table.iloc[:-1].reset_index(drop=True) if len(table) > 1 else table
@@ -3174,7 +3229,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     self._report_warning("生成模型评分分箱图失败 [数据集=%s, 文件=%s]: %s", tag, path, exc)
 
                 if pd.Series(ds.y).nunique() == 2:
-                    path = str(output_dir / f"ks_{ds_key}.png")
+                    path = str(output_dir / f"ks_{_plot_filename_part(ds_key)}.png")
                     try:
                         figure = ks_plot(
                             ds.score,
@@ -3191,12 +3246,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                         self._report_warning("生成模型 KS 图失败 [数据集=%s, 文件=%s]: %s", tag, path, exc)
 
                     if show_lift:
-                        path = str(output_dir / f"lift_{ds_key}.png")
+                        path = str(output_dir / f"lift_{_plot_filename_part(ds_key)}.png")
                         try:
                             figure = lift_plot(
                                 ds.y,
                                 self._risk_values(ds.y_proba),
-                                n_bins=20,
+                                n_bins=min(20, len(ds.y)),
                                 title=f"{tag} LIFT曲线",
                                 sample_weight=self._metric_weight(ds_key),
                                 save=path,
@@ -3210,7 +3265,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 else:
                     self._report_not_applicable("模型 KS/LIFT 图", f"{tag} 的默认图表标签不足两个类别")
 
-                path = str(output_dir / f"hist_{ds_key}.png")
+                path = str(output_dir / f"hist_{_plot_filename_part(ds_key)}.png")
                 try:
                     figure = hist_plot(
                         ds.score,
@@ -3237,11 +3292,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 group_paths: Dict[str, List[str]] = {}
                 path = str(output_dir / "feature_contribution.png")
                 try:
-                    from ..core.viz.utils import save_figure
-
-                    figure = self._create_native_importance_figure()
-                    save_figure(figure, path)
-                    _safe_close_plot_result(figure)
+                    self._save_feature_contribution(contribution_table, path, feature_contribution_label_max_features)
                     group_paths["feature_contribution"] = [path]
                 except Exception as exc:
                     self._report_warning("生成入模特征贡献图失败 [文件=%s]: %s", path, exc)
@@ -3276,7 +3327,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
                 bin_figs: List[str] = []
                 for ds_key, ds in plot_datasets.items():
-                    path = str(output_dir / f"bin_{feature}_{ds_key}.png")
+                    path = str(output_dir / f"bin_{_plot_filename_part(feature)}_{_plot_filename_part(ds_key)}.png")
                     try:
                         table = self.get_feature_bin_table(
                             feature,
@@ -3308,7 +3359,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
                 ks_figs: List[str] = []
                 for ds_key, ds in plot_datasets.items():
-                    path = str(output_dir / f"ks_{feature}_{ds_key}.png")
+                    path = str(output_dir / f"ks_{_plot_filename_part(feature)}_{_plot_filename_part(ds_key)}.png")
                     try:
                         column = ds.X[feature].dropna()
                         is_categorical = column.dtype == "object" or isinstance(column.dtype, (pd.StringDtype, pd.CategoricalDtype)) or (column.dtype in ["int64", "float64"] and column.nunique() <= 10)
@@ -3338,7 +3389,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     group_paths[f"feat_hist_{feature}"] = ks_figs
 
                 if len(ds_keys) >= 2:
-                    path = str(output_dir / f"psi_{feature}.png")
+                    path = str(output_dir / f"psi_{_plot_filename_part(feature)}.png")
                     try:
                         train_ds = plot_datasets[ds_keys[0]]
                         test_ds = plot_datasets[ds_keys[1]]
@@ -3742,7 +3793,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         :type return_result: bool
         :param transactional: 默认 False；True 将 Excel 与图片发布到独立版本目录，返回实际版本文件路径，不覆盖旧版本。
         :type transactional: bool
-        :param include_sample_records: 默认 True 输出逐行订单及模型分数；False 不导出这些明细，章节记为不适用。
+        :param include_sample_records: 是否输出少量部署测试用例。图分类报告在提供类别概率时一并输出难样本，每个分区的漏判、误报各最多 5 个。
         :type include_sample_records: bool
         :param training_sheet_index: 训练过程页编号；None 按启用章节自动选择 7 或 8，可指定未占用编号。
 
@@ -3755,14 +3806,14 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         """
         from ._training_process_report import process_sheet_name
 
-        process_sheet_name(self, training_sheet_index)
+        training_name = process_sheet_name(self, training_sheet_index)
         if not isinstance(include_sample_records, (bool, np.bool_)):
             raise ValueError("include_sample_records 必须为布尔值")
         if transactional:
             if not isinstance(filepath, (str, Path)) or not isinstance(sheet, str):
                 raise ValueError("transactional=True 需要文件路径和工作表名称，不能传入 writer 或 Worksheet")
             options = dict(locals())
-            for key in ("self", "filepath", "transactional", "process_sheet_name"):
+            for key in ("self", "filepath", "transactional", "process_sheet_name", "training_name"):
                 options.pop(key)
             return self._to_excel_transactional(filepath, options)
         from .result import ReportGenerationError, ReportResult
@@ -3770,7 +3821,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         from ._parameters import resolve_report_output, preserve_report_images, save_report_workbook
 
         requested_sheet = sheet if isinstance(sheet, str) else getattr(sheet, "title", None)
-        reserved_sheets = {"目录", "2-模型性能", "3-入模变量分析", "4-稳定性分析", "5-模型参数", "6-模型部署需求", "7-模型解释", process_sheet_name(self, training_sheet_index)}
+        supplements = self._supplementary_chapters(training_name, include_sample_records=include_sample_records)
+        reserved_sheets = {"目录", "2-模型性能", "3-入模变量分析", "4-稳定性分析", "5-模型参数", "6-模型部署需求", "7-模型解释", training_name, *supplements}
         if requested_sheet in reserved_sheets:
             raise ValueError("sheet 与模型报告的其他章节重名，请为基本信息页使用不同名称")
         writer, worksheet, destination, owned = resolve_report_output(filepath, sheet, default="1-基本信息")
@@ -3819,6 +3871,16 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 include_sample_records=include_sample_records,
                 training_sheet_index=training_sheet_index,
             )
+            for title, (_, render) in supplements.items():
+                from ._model_layout import fit_report_titles
+
+                result.current_section = f"工作表：{title}"
+                result.plan(result.current_section)
+                section = writer.get_sheet_by_name(title)
+                render(writer, section, destination, with_plots, include_sample_records, loc_cols, result)
+                fit_report_titles(section)
+                result.success(f"工作表：{title}")
+                result.ensure_publishable()
             contents_sheet = writer.workbook["目录"]
             if writer.workbook.index(contents_sheet) > writer.workbook.index(worksheet):
                 writer.move_sheet(contents_sheet, index=writer.workbook.index(worksheet))
@@ -4061,6 +4123,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         }
         from ._model_layout import write_model_contents
 
+        for title, (description, _) in self._supplementary_chapters(training_name, include_sample_records=include_sample_records).items():
+            contents.loc[len(contents)] = {"序号": int(title.split("-")[0]), "内容": title, "备注": description}
         write_model_contents(writer, contents, model_name)
 
         # ============================================================
@@ -4301,59 +4365,27 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         end_row, _ = writer.insert_value2sheet(
             ws,
             (end_row + 2, 2),
-            value=f"{section_idx}、模型性能验证指标",
+            value=f"{section_idx}、{self._performance_title}",
             style="header_middle",
             align={"horizontal": "left"},
         )
         if is_multi:
-            # 多标签模式：列为「标签 × 数据集」二级表头，行为 KS/AUC/样本数/坏样本率。
-            import itertools
-            from ..core.metrics import ks, auc
-
-            metric_items = ["KS", "AUC", "样本总数", "坏样本率"]
-            col_tuples = list(itertools.product(self._label_names, dataset_labels))
-            multi_cols = pd.MultiIndex.from_tuples(col_tuples, names=["统计项", "统计指标"])
-            rows_list: List[Dict[tuple, Any]] = []
-            for metric in metric_items:
-                row: Dict[tuple, Any] = {}
-                for lbl in self._label_names:
-                    for ds_key, ds_label in zip(ds_keys_list, dataset_labels):
-                        y_arr, proba = self._get_valid_target_arrays(ds_key, lbl)
-                        if metric == "样本总数":
-                            val = len(y_arr)
-                        elif metric == "坏样本率":
-                            val = float(y_arr.mean())
-                        elif metric == "KS":
-                            val = _safe_binary_metric(ks, y_arr, proba)
-                        else:
-                            val = _safe_binary_metric(auc, y_arr, proba)
-                        row[(lbl, ds_label)] = val
-                rows_list.append(row)
-            metrics_df = pd.DataFrame(rows_list, index=metric_items, columns=multi_cols)
-            metrics_df.index.name = "统计指标"
-            metrics_start_row = end_row + 1
-            end_row, _ = dataframe2excel(
-                metrics_df,
-                writer,
-                sheet_name=ws,
-                start_row=metrics_start_row,
-                index=True,
-                percent_rows=["KS", "AUC", "坏样本率"],
-                custom_rows=["样本总数"],
-                custom_format="#,##0",
-            )
+            metrics = pd.concat([self.get_metrics(label).set_index("统计项") for label in self._label_names], keys=self._label_names, axis=1)
+            metrics.columns.names = ["统计项", "统计指标"]
+            metrics.index.name = "统计指标"
         else:
-            metrics = self.get_metrics().replace({"统计项": {"样本数": "样本总数"}}).set_index("统计项")
-            end_row, _ = dataframe2excel(
-                metrics,
-                writer,
-                sheet_name=ws,
-                start_row=end_row + 1,
-                index=True,
-                percent_rows=["KS", "AUC", "坏样本率"],
-                custom_rows=["样本总数"],
-                custom_format="#,##0",
-            )
+            metrics = self.get_metrics().set_index("统计项")
+        metrics = metrics.rename(index={"样本数": "样本总数"})
+        end_row, _ = dataframe2excel(
+            metrics,
+            writer,
+            sheet_name=ws,
+            start_row=end_row + 1,
+            index=True,
+            percent_rows=["KS", "AUC", "坏样本率"],
+            custom_rows=["样本总数"],
+            custom_format="#,##0",
+        )
         section_idx += 1
 
         # 2.2 分月模型效果
@@ -4386,8 +4418,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         )
         from openpyxl.utils import get_column_letter
 
-        # insert_value2sheet 返回下一空行。口径标题、各层表头和首行数据连续写入。
-        table_start = end_row
+        # 章节标题下留一整行，口径标题、表头和数据从下一行连续写入。
+        table_start = end_row + 1
         start_col = 2
         for basis, weight in ([("订单口径", None), ("金额口径", amount)] if amount else [(None, None)]):
             lift_table = self._get_top_n_lift_table(amount=weight, labels=self._label_names if is_multi else None)
@@ -4591,7 +4623,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         if show_importance and self.explain_config["enabled"]:
             from ._shap_importance_report import write_importance
 
-            end_row = write_importance(self, writer, ws, end_row + 2, filepath, with_plots)
+            shap_heading_row = end_row + 2
+            end_row = write_importance(self, writer, ws, shap_heading_row, filepath, with_plots, label_max_features=feature_contribution_label_max_features)
         feature_section = 2 if show_importance and self.explain_config["enabled"] else 1
         feature_name_col: Optional[int] = None
         features_summary_rows: Dict[str, int] = {}
@@ -5016,10 +5049,14 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             writer,
             sheet_name=ws,
             start_row=features_start_row,
+            decimal=None,
+            custom_cols=["特征重要性"],
+            custom_format="0.0000",
             percent_cols=["特征重要性%", "累积特征重要性%"],
             left_cols=left_columns,
         )
         end_row = features_end_row
+        direct_lr_summary = self._direct_lr_summary(feature_map)
         contribution_figures = plot_paths.get("feature_contribution", [])
         if contribution_figures:
             try:
@@ -5027,12 +5064,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
                 with Image.open(contribution_figures[0]) as picture:
                     contribution_size = (600, round(600 * picture.height / picture.width))
-                contribution_end_row, _ = writer.insert_pic2sheet(
-                    ws,
-                    contribution_figures[0],
-                    (features_start_row, features_end_col + 1),
-                    figsize=contribution_size,
-                )
+                if direct_lr_summary.empty:
+                    contribution_end_row, _ = writer.insert_pic2sheet(ws, contribution_figures[0], (features_start_row, features_end_col + 1), figsize=contribution_size)
+                else:
+                    # LR 拟合表紧接特征贡献图，按图片实际占用行高保留间距。
+                    contribution_end_row = writer._insert_figure_row(ws, contribution_figures[:1], features_end_row + 1, 2, [contribution_size], padding=0)
                 end_row = max(end_row, contribution_end_row)
             except Exception as exc:
                 self._report_warning(
@@ -5041,9 +5077,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     contribution_figures[0],
                     exc,
                 )
+        elif with_plots and show_importance and self.explain_config["enabled"] and "失败原因" not in self.get_model_explanation():
+            link_row = features_end_row + 1
+            end_row, _ = writer.insert_value2sheet(ws, (link_row, 2), value="查看特征重要性与 SHAP 图", style="middle")
+            _insert_required_hyperlink(ws, (link_row, 2), hyperlink=f"#'3-入模变量分析'!B{shap_heading_row}", purpose="特征重要性与 SHAP 图")
         param_section += 1
 
-        direct_lr_summary = self._direct_lr_summary(feature_map)
         if not direct_lr_summary.empty:
             end_row, _ = writer.insert_value2sheet(
                 ws,
@@ -5052,14 +5091,46 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 style="header_middle",
                 align={"horizontal": "left"},
             )
-            end_row, _ = dataframe2excel(
+            lr_table_row = end_row + 1
+            end_row, lr_end_col = dataframe2excel(
                 direct_lr_summary,
                 writer,
                 sheet_name=ws,
-                start_row=end_row + 1,
+                start_row=lr_table_row,
                 decimal=None,
+                custom_cols=[c for c in ("系数", "Coef.", "Std.Err", "z", "[0.025", "0.975]", "VIF") if c in direct_lr_summary],
+                custom_format="0.0000",
                 left_cols=[column for column in ("入参字段", "Features", "变量", "feature", "特征", "字段名称") if column in direct_lr_summary.columns],
             )
+            if "P>|z|" in direct_lr_summary:
+                p_column = 2 + direct_lr_summary.columns.get_loc("P>|z|")
+                for line in range(lr_table_row + 1, lr_table_row + 1 + len(direct_lr_summary)):
+                    ws.cell(line, p_column).number_format = "0.00E+00"
+            if direct_lr_summary.attrs.get("统计说明"):
+                note_row = end_row + 1
+                end_row, _ = writer.insert_value2sheet(
+                    ws,
+                    (note_row, 2),
+                    value=direct_lr_summary.attrs["统计说明"],
+                    style="middle",
+                    end_space=(note_row, max(5, lr_end_col - 1)),
+                    align={"horizontal": "left"},
+                    wrap_text=True,
+                    auto_height=True,
+                )
+            if with_plots and {"Coef.", "Std.Err"} <= set(direct_lr_summary.columns):
+                from ..core.viz import plot_weights
+
+                feature_col = next((c for c in ("入参字段", "Features", "变量", "feature", "特征") if c in direct_lr_summary), None)
+                weights = direct_lr_summary.set_index(feature_col) if feature_col is not None else direct_lr_summary
+                if np.isfinite(weights["Std.Err"]).any():
+                    path = plot_dir / "plot_weights.png"
+                    try:
+                        fig = plot_weights(weights, save=path, figsize=(10, 5))
+                        _safe_close_plot_result(fig)
+                        end_row = writer._insert_figure_row(ws, [str(path)], end_row + 1, 2, [(680, 340)], padding=0)
+                    except Exception as exc:
+                        self._report_warning("插入逻辑回归系数区间图失败 [工作表=%s]: %s", ws.title, exc)
             param_section += 1
 
         score_conversion_sections = self._get_score_conversion_sections()
@@ -5393,7 +5464,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         write_process(self, writer, filepath, with_plots, training_name)
         for sheet_name in ("5-模型参数", "6-模型部署需求", training_name):
             if sheet_name in writer.workbook:
-                fit_metadata_sheet(writer.workbook[sheet_name], writer.style_sheet.column_dimensions["C"].width if writer.style_sheet is not None else 13)
+                label_widths = (28, 32) if sheet_name == "5-模型参数" and not direct_lr_summary.empty else (40, 60)
+                fit_metadata_sheet(writer.workbook[sheet_name], writer.style_sheet.column_dimensions["C"].width if writer.style_sheet is not None else 13, label_widths=label_widths)
         from ._model_layout import fit_report_titles
 
         # 表格全部写入后列宽才稳定，所有数据集和特征的同一组图采用相同排布。
@@ -5430,8 +5502,25 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
     # ---------- 12. to_dict ----------
 
     @report_model_current
+    def get_evaluation_sample_counts(self) -> pd.DataFrame:
+        """列出各数据集和标签用于监督指标的实际分母。图模型按报告已选的监督目标计数。
+
+        **参考样例**
+
+        >>> coverage = report.get_evaluation_sample_counts()
+        >>> assert (coverage["报告目标数"] == coverage["有效目标数"] + coverage["排除目标数"]).all()
+        """
+        rows = []
+        for key, dataset in self._datasets.items():
+            for label in (None, *self._label_names):
+                mask = self._get_target_valid_mask(key, label)
+                total, valid = len(mask), int(mask.sum())
+                rows.append({"数据集": dataset.label, "标签": self._target_name if label is None else label, "口径": "默认" if label is None else "分标签", "报告目标数": total, "有效目标数": valid, "排除目标数": total - valid})
+        return pd.DataFrame(rows)
+
+    @report_model_current
     def to_dict(self) -> Dict[str, Any]:
-        """事务性返回报告字典；任一表失败时恢复调用前缓存。"""
+        """导出数值表和报告状态，记录可选模型解释的成功、失败或未启用原因。"""
         return self._run_cache_transaction(self._to_dict_impl)
 
     def _to_dict_impl(self) -> Dict[str, Any]:
@@ -5441,13 +5530,29 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             "metrics": self.get_metrics().to_dict(orient="records"),
             "feature_importance": self.get_feature_importance().reset_index().to_dict(orient="records"),
             "training_process": {key: table.to_dict(orient="records") for key, table in self.get_training_process().items()},
+            "评估样本口径": self.get_evaluation_sample_counts().to_dict(orient="records"),
         }
         for ds_key in self._datasets:
             result[f"bin_table_{ds_key}"] = self.get_bin_table(ds_key, labels=labels_arg).to_dict(orient="records")
+        status = ReportResult()
+        status.success("核心数据计算")
+        if result["feature_importance"]:
+            status.success("特征重要性")
+        else:
+            status.skip("特征重要性", "模型未提供可对齐的特征重要性")
+        for warning in getattr(self, "report_warnings_", ()):
+            if warning.get("JSON章节"):
+                status.failure(warning["JSON章节"], warning["说明"])
         if self.explain_config["enabled"]:
             explanation = self.get_model_explanation()
-            if "失败原因" not in explanation:
-                result["模型解释"] = explanation_to_dict(explanation)
+            result["模型解释"] = explanation_to_dict(explanation)
+            if "失败原因" in explanation:
+                status.failure("模型解释", explanation["失败原因"])
+            else:
+                status.success("模型解释")
+        else:
+            status.skip("模型解释", "未启用模型解释")
+        result["报告状态"] = {"完整": status.complete, "章节": status.status_table().to_dict(orient="records")}
         from ..utils.json import json_safe
 
         return json_safe(result)
@@ -5515,6 +5620,15 @@ def auto_model_report(
     **kwargs,
 ) -> Union[ModelReport, ReportResult]:
     """一键生成模型报告.
+
+    图分类器使用同一个 ModelReport 的计算与 Excel 模板。datasets 接受同构图、异构图或 (图, y)，
+    target_masks 按数据集名称选择监督目标，target_frames 可提供等长的业务字段表。
+    report_class 指定标准章节的正类（二分类默认 1，多分类默认 0），图任务附页保留完整类别效果。
+    feature_view="embedding" 可按分类头的输入表示分析变量。return_result=True 可读取章节状态及制品。
+
+    >>> graph_report = auto_model_report(graph_model, datasets={'验证': graph},
+    ...                                  target_masks={'验证': valid_mask}, verbose=False)
+    >>> graph_metrics = graph_report.get_metrics()
 
     :param feature_psi_params: 可通过 kwargs 传入特征 PSI 参数字典，如
         ``{"min_bin_size": 1}``；同时用于特征重要性表和逐字段稳定性表。
@@ -5635,7 +5749,7 @@ def auto_model_report(
     :type data_source: Optional[str]
     :param loc_cols: 默认值为 ``None`` 。定位字段（订单号等），支持 str 或 List[str]，用于生产测试用例列
     :type loc_cols: Optional[Union[str, List[str]]]
-    :param include_sample_records: 是否输出逐行订单/模型分数测试用例，默认True；False标记该章节不适用
+    :param include_sample_records: 是否输出少量部署测试用例，默认 True。图分类报告同时用此参数控制难样本页。
     :type include_sample_records: bool
     :param training_sheet_index: 默认 None 自动连续编号；可显式指定训练过程页的未占用编号。
     :param prediction_method: 数据集唯一推理方法，默认分类模型 predict_proba、纯评分转换器 transform、回归模型 predict；支持显式方法名或 callable

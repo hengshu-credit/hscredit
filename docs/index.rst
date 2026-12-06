@@ -1,5 +1,5 @@
-hscredit 文档
-=============
+hscredit（衡枢真信）金融信贷风控 Python 工具箱
+===============================================
 
 .. raw:: html
 
@@ -62,6 +62,7 @@ hscredit 文档
    安装指南 <installation>
    功能与示例 <showcase>
    功能总览 <overview>
+   金融信贷风控建模指南 <credit-risk-modeling-guide>
    项目路线图 <ROADMAP>
    风控平台 <platform>
    流程画布算子手册 <flow-operators/index>
@@ -92,6 +93,7 @@ hscredit 文档
    模型训练与保存 <articles/model-workflow>
    预训练与续训 <api/training_lifecycle>
    损失与评估 <articles/losses-guide>
+   PyG 图学习 <articles/graph-learning-guide>
    超参数搜索 <articles/tuning-guide>
    模型解释 <articles/model-interpretability>
    报告与部署 <articles/report-resources-deployment>

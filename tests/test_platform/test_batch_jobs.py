@@ -1,12 +1,42 @@
 """批量运行保留每份样本的行归属、版本和任务记录。"""
 
 import time
+import json
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
 from hscredit.web import create_app
+
+
+def test_experiment_worker_reads_each_pinned_dataset_once(tmp_path, monkeypatch):
+    from hscredit.web._worker import run
+    from hscredit.web.storage import Workspace, write_json
+
+    ws = Workspace(tmp_path)
+    train, holdout = [ws.add_dataset(pd.DataFrame({"特征": values}), name) for values, name in (([1, 2], "开发"), ([3], "验证"))]
+    directory = ws.path("jobs", "a" * 32)
+    directory.mkdir()
+    config = {"kind": "model", "workflow": True, "dataset_id": train["id"], "dataset_revision": 1, "test_dataset": {"id": holdout["id"], "revision": 1}}
+    write_json(directory / "metadata.json", {"config": config})
+    reads = []
+    read_dataset = Workspace.read_dataset
+
+    def observed(workspace, identifier, revision, **kwargs):
+        reads.append((identifier, revision))
+        return read_dataset(workspace, identifier, revision, **kwargs)
+
+    def train_model(primary, config, directory, progress, extra_frames):
+        assert primary["特征"].tolist() == [1, 2]
+        assert next(iter(extra_frames.values()))["特征"].tolist() == [3]
+        return {"artifacts": [], "tables": {"样本数": [{"开发": len(primary)}]}}
+
+    monkeypatch.setattr(Workspace, "read_dataset", observed)
+    monkeypatch.setattr("hscredit.web.experiments.train", train_model)
+    run(tmp_path, directory.name)
+    assert json.loads((directory / "outcome.json").read_text(encoding="utf-8"))["ok"]
+    assert reads == [(train["id"], 1), (holdout["id"], 1)]
 
 
 @pytest.fixture

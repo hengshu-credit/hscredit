@@ -8,7 +8,7 @@ import HeightResizeHandle from './HeightResizeHandle.vue'
 import {api,download} from '../api'
 import {flowCanvasDraftKey as canvasKey,readDraft,writeDraft} from '../form-drafts'
 import {windowMessageBox} from '../window-message-box'
-import {nodeParams,clone,normalizeCanvas} from '../flow-graph'
+import {nodeParams,clone,normalizeCanvas,graphLearningCanvas} from '../flow-graph'
 import {dictionaryCode} from '../flow-target-code'
 import {flowDatasetForNode,inputFieldRequests} from '../flow-schema'
 import {categoryName,categoryStyle} from '../flow-categories'
@@ -225,7 +225,14 @@ async function init(){
         if(!await canSwitch()){useCanvasRoute();return}
       }
       if(props.startNew){
-        await showCanvas()
+        const query=new URLSearchParams(location.hash.split('?')[1])
+        const id=query.get('graph')
+        if(id){
+          const revision=Number(query.get('revision'))
+          const asset=await api('/datasets/'+encodeURIComponent(id)+'?revision='+revision)
+          if(asset.kind!=='graph')throw Error('请选择图快照创建图流程')
+          await showCanvas({graph:graphLearningCanvas(asset),hint:{id,revision}})
+        }else await showCanvas()
         useCanvasRoute()
         return
       }
@@ -479,7 +486,9 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
                       </section>
                       <p v-if="preview&&catalog[node.op].unavailable" class="muted">{{catalog[node.op].unavailable}}</p>
                       <div v-if="isSource(node)" class="flow-source-info">
-                        <p v-if="node.params.dataset_id">{{nodeDataset?.name||'数据集快照'}} · v{{node.params.revision}}</p><p v-else class="muted">待配置数据来源</p><p v-if="nodeDataset" class="muted">{{nodeDataset.rows}} 行 × {{nodeDataset.columns.length}} 列 · pandas DataFrame</p>
+                        <p v-if="node.params.dataset_id">{{nodeDataset?.name||'数据集快照'}} · v{{node.params.revision}}</p><p v-else class="muted">待配置数据来源</p>
+                        <p v-if="nodeDataset?.graph" class="muted">{{nodeDataset.graph.nodes}} 个节点 · {{nodeDataset.graph.edges}} 条有向边 · {{nodeDataset.rows}} 个监督目标</p>
+                        <p v-else-if="nodeDataset" class="muted">{{nodeDataset.rows}} 行 × {{nodeDataset.columns.length}} 列 · pandas DataFrame</p>
                         <FlowSourceImport :key="node.id" :op="node.op" :datasets="datasets" :node-id="node.id" :bound-id="node.params.dataset_id" :bound-revision="node.params.revision" :bound-name="nodeDataset?.name" :preset="node.params.acquisition" @loaded="bindSource" @created="emit('created')"/>
                         <FlowOperatorGuide :node="node" :catalog="catalog" :graph="graph"/>
                         <FlowImplementation :source="catalog[node.op].implementation"/>

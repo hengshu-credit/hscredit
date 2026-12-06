@@ -122,3 +122,31 @@ def test_multi_source_flow_port_order_codegen_and_replay(tmp_path, monkeypatch):
     graph.edges[1].source_port = "removed"
     with pytest.raises(ValueError, match="输出端口"):
         plan_graph(graph, set(), (a["id"], 1), ws)
+
+
+def test_forked_flow_releases_sources_before_running_join(tmp_path, monkeypatch):
+    import gc
+    import weakref
+    from hscredit.web import flow
+
+    ws = Workspace(tmp_path / "ws")
+    a, b = [ws.add_dataset(pd.DataFrame({"值": [v]}), str(v)) for v in (1, 2)]
+    nodes = [dict(id=key, op="pandas_frame", params={"dataset_id": item["id"], "revision": 1}, x=0, y=0) for key, item in (("a", a), ("b", b))]
+    nodes += [dict(id=key, op="concat_frames", params={}, x=0, y=0) for key in ("left", "right", "join")]
+    edges = [dict(source=src, target=dst, target_port=port) for dst, srcs in (("left", ("a", "b")), ("right", ("b", "a")), ("join", ("left", "right"))) for port, src in zip(("left", "right"), srcs)]
+    execute = flow.execute_step
+    sources = {}
+
+    def observe(node, *args, **kwargs):
+        if node.id == "join":
+            gc.collect()
+            assert set(sources) == {"a", "b"} and all(ref() is None for ref in sources.values())
+        result = execute(node, *args, **kwargs)
+        if node.id in {"a", "b"}:
+            sources[node.id] = weakref.ref(result)
+        return result
+
+    monkeypatch.setattr(flow, "execute_step", observe)
+    result = run_flow(ws, {"dataset_id": a["id"], "dataset_revision": 1, "flow_graph": {"nodes": nodes, "edges": edges}}, tmp_path, lambda *_: None)
+    (filename,) = [f for f in result["artifacts"] if f.endswith(".parquet")]
+    assert pd.read_parquet(tmp_path / filename)["值"].tolist() == [1, 2, 2, 1]

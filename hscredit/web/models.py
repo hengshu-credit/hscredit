@@ -143,6 +143,8 @@ def model_catalog():
             reason = f"依赖不可用：{exc}"
         if cls is not None and (not inspect.isclass(cls) or inspect.isabstract(cls) or not hasattr(cls, "fit") or not hasattr(cls, "predict_proba")):
             continue
+        if getattr(cls, "is_graph_model", False):
+            continue  # 图学习器由画布的图模型节点消费，输入需要保留拓扑。
         if missing:
             reason = "缺少依赖：" + "、".join(missing)
         if name == "CalibratedModel":

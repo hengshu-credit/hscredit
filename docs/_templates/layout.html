@@ -1,5 +1,81 @@
 {% extends "!layout.html" %}
 
+{% block extrahead %}
+  {{ super() }}
+  {% set seo_page_title = title|striptags|trim %}
+  {% set seo_description = seo_descriptions.get(pagename, seo_default_description) %}
+  {% set seo_url = seo_site_url ~ ('/' if pagename == 'index' else '/' ~ pagename ~ '.html') %}
+  {% set seo_image = seo_site_url ~ '/_static/hscredit-architecture.png' %}
+  <meta name="description" content="{{ seo_description|e }}">
+  <meta name="keywords" content="{{ seo_default_keywords|e }}">
+  <meta name="author" content="上海衡枢真信科技有限公司">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="{{ seo_url|e }}">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:type" content="{{ 'website' if pagename == 'index' else 'article' }}">
+  <meta property="og:site_name" content="{{ seo_site_name|e }}">
+  <meta property="og:title" content="{{ seo_page_title|e }}">
+  <meta property="og:description" content="{{ seo_description|e }}">
+  <meta property="og:url" content="{{ seo_url|e }}">
+  <meta property="og:image" content="{{ seo_image|e }}">
+  <meta property="og:image:alt" content="hscredit 金融信贷风控工具箱架构图">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ seo_page_title|e }}">
+  <meta name="twitter:description" content="{{ seo_description|e }}">
+  <meta name="twitter:image" content="{{ seo_image|e }}">
+  <meta name="twitter:image:alt" content="hscredit 金融信贷风控工具箱架构图">
+  <script type="application/ld+json">
+  {{ {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'WebSite',
+        '@id': seo_site_url ~ '/#website',
+        'url': seo_site_url ~ '/',
+        'name': seo_site_name,
+        'inLanguage': 'zh-CN',
+        'potentialAction': {
+          '@type': 'SearchAction',
+          'target': seo_site_url ~ '/search.html?q={search_term_string}',
+          'query-input': 'required name=search_term_string'
+        }
+      },
+      {
+        '@type': 'SoftwareApplication',
+        '@id': seo_site_url ~ '/#software',
+        'name': 'hscredit（衡枢真信）',
+        'url': seo_site_url ~ '/',
+        'applicationCategory': 'FinanceApplication',
+        'applicationSubCategory': 'Credit risk modeling',
+        'operatingSystem': 'Cross-platform',
+        'softwareVersion': release,
+        'description': seo_default_description,
+        'isAccessibleForFree': true,
+        'license': 'https://github.com/hengshu-credit/hscredit/blob/main/LICENSE',
+        'codeRepository': 'https://github.com/hengshu-credit/hscredit',
+        'publisher': {'@id': seo_site_url ~ '/#organization'}
+      },
+      {
+        '@type': 'Organization',
+        '@id': seo_site_url ~ '/#organization',
+        'name': '上海衡枢真信科技有限公司',
+        'url': 'https://hengshucredit.com/'
+      },
+      {
+        '@type': 'TechArticle',
+        '@id': seo_url ~ '#article',
+        'headline': seo_page_title,
+        'description': seo_description,
+        'url': seo_url,
+        'inLanguage': 'zh-CN',
+        'isPartOf': {'@id': seo_site_url ~ '/#website'},
+        'about': {'@id': seo_site_url ~ '/#software'}
+      }
+    ]
+  }|tojson }}
+  </script>
+{% endblock %}
+
 {% block sidebartitle %}
   {{ super() }}
   <div class="hs-brand-actions" aria-label="衡枢外部链接">

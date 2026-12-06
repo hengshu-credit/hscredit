@@ -26,8 +26,8 @@ EXCLUDED_EXAMPLE_DIRS = {
     "model_report_demo",
     "tree_viz_output",
 }
-# 外部业务参考稿不属于 hscredit 演示，依赖其独立数据库和业务文件。
-EXCLUDED_EXAMPLE_FILES = {"建模参考代码.ipynb"}
+# 根目录的本地试验本和外部业务参考稿不属于发布示例。
+EXCLUDED_EXAMPLE_FILES = {"test.ipynb", "建模参考代码.ipynb"}
 
 
 @dataclass

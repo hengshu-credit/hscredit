@@ -5,6 +5,8 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from tests.test_platform.service_client import service_token
@@ -15,10 +17,25 @@ from hscredit.web.service_calls import DAY
 ADMIN = {"Authorization": "Bearer platform-management-token"}
 
 
+def test_old_call_bodies_survive_size_column_migration(tmp_path):
+    from hscredit.web.service_calls import ServiceCalls
+    from hscredit.web.storage import Workspace
+
+    calls = ServiceCalls(Workspace(tmp_path))
+    with calls.connection() as db:
+        db.execute("CREATE TABLE calls (id TEXT PRIMARY KEY, service TEXT, started_at REAL, duration_ms REAL, status INTEGER, target TEXT, request_headers TEXT, response_headers TEXT, request_body BLOB NOT NULL, response_body BLOB NOT NULL)")
+        db.execute("INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?)", ("old-id", "service", time.time(), 1, 200, "/predict", "[]", "[]", b'{"old":true}', b"ok"))
+    calls.initialize()
+    calls.initialize()
+    detail = calls.detail("service", "old-id")
+    assert detail["request_body"] == {"encoding": "utf-8", "text": '{"old":true}'}
+    assert detail["response_body"]["text"] == "ok"
+
+
 def test_response_code_table_matches_wire_and_service_document(tmp_path):
     from hscredit.web.prediction_response import PlatformCode
 
-    with TestClient(create_app(tmp_path, token="platform-management-token")) as client:
+    with TestClient(create_app(tmp_path, token="platform-management-token", local_only=True)) as client:
         response = client.get("/api/services/response-codes", headers=ADMIN)
         response.raise_for_status()
         rows = response.json()
@@ -50,8 +67,32 @@ def publish(client):
     return service["endpoint"], {"Authorization": "Bearer " + service_token(client, service)}, "/api/services/" + service["id"]
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+def test_request_and_log_budgets_preserve_wire_response_and_trace(tmp_path, monkeypatch, chunked):
+    from hscredit.web import service_calls
+
+    with TestClient(create_app(tmp_path)) as client:
+        endpoint, token, admin = publish(client)
+        body = '{"records":[{"评分":450}]}'.encode()
+        headers = {**token, "Content-Type": "application/json"}
+        monkeypatch.setattr(service_calls, "MAX_LOG_BODY_BYTES", 8)
+        monkeypatch.setattr(service_calls, "MAX_PREDICTION_BYTES", len(body))
+        ok = client.post(endpoint, content=body, headers=headers)
+        assert ok.json()["data"]["predictions"][0]["prediction"] == 1
+        detail = client.get(admin + "/calls/" + ok.headers["x-request-id"]).json()
+        for field, size in (("request_body", len(body)), ("response_body", len(ok.content))):
+            assert detail[field] == {"encoding": "omitted", "text": "〔未保存正文〕", "bytes": size}
+        content = iter([body, b" "]) if chunked else body + b" "
+        error = client.post(endpoint, headers=headers, content=content)
+        assert error.status_code == 413 and error.json()["code"] == "100006"
+        assert error.json()["traceId"] == error.headers["x-request-id"] == error.headers["x-trace-id"]
+        detail = client.get(admin + "/calls/" + error.headers["x-request-id"]).json()
+        assert detail["status"] == 413 and detail["request_body"]["bytes"] == len(body) + 1
+        assert "413" in client.get(admin + "/schema").json()["paths"][endpoint]["post"]["responses"]
+
+
 def test_wire_bodies_errors_and_access_scope(tmp_path):
-    with TestClient(create_app(tmp_path, token="platform-management-token"), raise_server_exceptions=False) as client:
+    with TestClient(create_app(tmp_path, token="platform-management-token", local_only=True), raise_server_exceptions=False) as client:
         endpoint, token, admin = publish(client)
         _, _, other = publish(client)
         raw = ('{ "records": [{"评分":499,"流水":9876543210987654321},{"评分":500}] }\n').encode()

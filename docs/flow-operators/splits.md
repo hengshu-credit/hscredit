@@ -211,6 +211,28 @@ partitions = flow.split_dataset(labeled_data, parts=parts_by_age, method='condit
 samples = flow.split_samples(model_source, test_ratio=0.25, seed=42)
 ```
 
+## 图目标划分 `split_graph`
+
+按监督目标固定划分训练、验证和测试集。
+
+- 输入　`in` → `asset`。接收 带任务的图数据集
+- 输出　训练、验证与测试图目标
+
+直推模式保留母图，归纳模式按独立图重排拓扑。子图可按父图留出，数据自带掩码优先。
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `mode` | `'auto'` | 图划分模式 可选 auto、inductive、transductive。 |
+| `validation_ratio` | `0.2` | 验证比例 |
+| `test_ratio` | `0.2` | 测试比例 |
+| `seed` | `42` | 固定抽样或训练的伪随机序列。 |
+
+**调用示例**
+
+```python
+parts = flow.split_graph(graph, validation_ratio=0.2, test_ratio=0.2, seed=42)
+```
+
 ## 自定义样本划分 `custom_split`
 
 连接上游数据表，将 train、test 分别接到模型的训练集和评估集端口，另接标签定义。

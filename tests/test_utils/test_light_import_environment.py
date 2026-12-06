@@ -33,6 +33,17 @@ def test_environment_reports_loaded_version_mismatch(monkeypatch):
     assert report["依赖"][0]["状态"] == "导入版本与安装元数据不一致"
 
 
+def test_development_environment_check_fails_on_runtime_metadata_mismatch(monkeypatch, capsys):
+    import numpy
+    from scripts import validate_environment
+
+    monkeypatch.setattr(numpy, "__version__", "999.0")
+    monkeypatch.setattr(validate_environment, "REQUIRED_MODULES", ["numpy", "hscredit"])
+    assert validate_environment.main() == 1
+    message = capsys.readouterr().out
+    assert "numpy" in message and "导入版本与安装元数据不一致" in message and "999.0" in message
+
+
 def test_light_models_and_quantiles_load_plotting_only_on_demand():
     code = """
 import hscredit as h, pandas as pd, numpy as np, sys

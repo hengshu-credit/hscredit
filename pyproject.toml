@@ -111,6 +111,10 @@ net = [
     "tabpfn>=2.0.9; python_version < '3.10'",
     "tabpfn>=9.2; python_version >= '3.10'",
 ]
+graph = [
+    "torch>=2.1,<3",
+    "torch-geometric>=2.5,<3",
+]
 pmml = [
     # JPMML-SkLearn 尚不能转换 scikit-learn 1.9.1；仅限制 PMML 可选能力。
     "scikit-learn<1.9",
@@ -177,7 +181,7 @@ docs = [
     "myst-parser>=2.0.0",
 ]
 all = [
-    "hscredit[boost,net,pmml,tune,database-all,web,dev,docs]"
+    "hscredit[boost,net,graph,pmml,tune,database-all,web,dev,docs]"
 ]
 
 [project.scripts]

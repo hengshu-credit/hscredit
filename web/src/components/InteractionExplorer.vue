@@ -14,9 +14,10 @@ const Chart3D=defineAsyncComponent(()=>import('./Chart3D.vue'))
 const props=defineProps({result:{type:Object,required:true},job:Object,fieldPreview:Object,updating:Boolean,axisSettings:Map,formats:{type:Map,required:true},pairFormats:{type:Map,required:true},themeKey:String})
 const emit=defineEmits(['format','pair-format'])
 const filters=reactive(new Map()),show3D=ref(true),labelled=ref(true),jointView=ref('chart')
-const targetName=ref(''),population=ref('valid'),targetCounts=shallowRef(props.result.target_counts||[])
+const targetName=ref(props.result.target_counts?.[0]?.['标签']||''),population=ref('valid'),targetCounts=shallowRef(props.result.target_counts||[])
 const result=shallowRef(props.result),targetError=ref(''),loadingSample=ref(false),retry=ref(0)
 const appliedTarget=ref(''),appliedPopulation=ref('valid')
+let targetSelectionRestored=false
 const defaults={width:64,top:425,bottom:305,columns:3,chartHeight:280}
 const layout=reactive({...defaults})
 const sizes=ref({})
@@ -35,7 +36,10 @@ rememberForm('explore-view/'+viewKey,
     }
     for(const [key,value] of saved.filters)filters.set(key,value)
     jointView.value=saved.joint;show3D.value=saved.show3D;labelled.value=saved.labelled
-    targetName.value=props.fieldPreview&&!targetCounts.value.some(row=>row['标签']===saved.target)?'':saved.target||''
+    if(Object.hasOwn(saved,'target')){
+      targetSelectionRestored=true
+      targetName.value=props.fieldPreview&&!targetCounts.value.some(row=>row['标签']===saved.target)?'':saved.target||''
+    }
     population.value=saved.population||'valid'
   })
 // 预览切换为已完成任务时继续使用同一数据版本的标签口径。
@@ -43,6 +47,7 @@ const targetKey=JSON.stringify([props.job?.datasetId||props.fieldPreview?.datase
 rememberForm('explore-target/'+targetKey,
   ()=>({name:targetName.value,population:population.value}),
   saved=>{
+    targetSelectionRestored=true
     if(props.result.target_counts||!props.job?.hasTargets){
       targetName.value=targetCounts.value.some(row=>row['标签']===saved.name)?saved.name:''
     }else targetName.value=saved.name||''
@@ -60,6 +65,7 @@ watch([targetName,population,retry],async ([name,sample],_,cleanup)=>{
       if(controller.signal.aborted)return
       targetCounts.value=counts
       if(name&&!counts.some(row=>row['标签']===name)){targetName.value='';return}
+      if(!targetSelectionRestored&&!targetName.value)targetName.value=counts[0]?.['标签']||''
     }
     if(name){
       const options=props.fieldPreview?{method:'POST',body:JSON.stringify(props.fieldPreview.body)}:{}

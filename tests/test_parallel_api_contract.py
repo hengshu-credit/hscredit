@@ -170,6 +170,7 @@ PUBLIC_PARALLEL_ENTRIES = {
         "TreeRuleExtractor",
         "RuleMetrics",
         "ModelReport",
+        "GraphModelReport",
         "QuickModelReport",
         "MultiwayTreeExtractor",
         "auto_model_report",

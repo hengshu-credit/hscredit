@@ -14,6 +14,7 @@ from .flow_algorithms import native_transform
 from .analysis import display_table
 from .flow_business import comparison_report, exploration_report, feature_batch_report, mine_tree_rules
 from . import flow_training
+from .flow_graph_learning import split_graph, graph_search, train_graph, graph_report
 from . import flow_fields
 from .flow_fields import define_labels, field_set, label_definition
 from .splitting import SplitPart, SplitRequest, split_frame

@@ -12,10 +12,16 @@ from urllib.parse import unquote_plus
 from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+
+from .prediction_response import PlatformCode, platform_response
 
 logger = logging.getLogger(__name__)
 DAY = 86400
+MAX_PREDICTION_BYTES = 8 * 1024**2
+MAX_LOG_BODY_BYTES = 64 * 1024
 _PREDICTION = re.compile(r"/([a-f0-9]{32})/predict$")
 CREDENTIAL_NAME = re.compile(r"authorization|cookie|token|api[-_]?key|password|secret|credential|signature", re.I)
 
@@ -35,7 +41,11 @@ def _safe_query(raw):
     return "&".join(parts)
 
 
-def _body_view(body):
+def _body_view(body, size):
+    if size == -1:
+        return {"encoding": "omitted", "text": "〔超限正文未读取〕", "bytes": None}
+    if size is not None and size > len(body):
+        return {"encoding": "omitted", "text": "〔未保存正文〕", "bytes": size}
     try:
         return {"encoding": "utf-8", "text": body.decode("utf-8")}
     except UnicodeDecodeError:
@@ -43,7 +53,7 @@ def _body_view(body):
 
 
 class ServiceCalls:
-    """保存请求和响应原文，列表查询只读取摘要字段。"""
+    """保存调用摘要和按策略采集的正文。"""
 
     def __init__(self, workspace):
         self.path = workspace.root / "services" / "calls.sqlite3"
@@ -59,7 +69,8 @@ class ServiceCalls:
         with self.connection() as db:
             db.execute("PRAGMA auto_vacuum=FULL")
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
+            db.executescript(
+                """
                 CREATE TABLE IF NOT EXISTS retention (
                     service TEXT PRIMARY KEY, days INTEGER NOT NULL CHECK(days > 0)
                 );
@@ -70,7 +81,12 @@ class ServiceCalls:
                     request_body BLOB NOT NULL, response_body BLOB NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS calls_by_service ON calls(service, started_at DESC, id DESC);
-            """)
+            """,
+            )
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(calls)")}
+            for column in ("request_size", "response_size"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE calls ADD COLUMN {column} INTEGER")
         self.purge()
 
     @staticmethod
@@ -106,10 +122,10 @@ class ServiceCalls:
             except sqlite3.Error:
                 logger.exception("清理过期推理调用记录失败")
 
-    def append(self, identifier, service, started, duration, status, target, request_headers, response_headers, request_body, response_body):
+    def append(self, identifier, service, started, duration, status, target, request_headers, response_headers, request_body, response_body, request_size, response_size):
         with self.connection() as db:
             db.execute(
-                "INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO calls (id,service,started_at,duration_ms,status,target,request_headers,response_headers,request_body,response_body,request_size,response_size) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     identifier,
                     service,
@@ -121,6 +137,8 @@ class ServiceCalls:
                     json.dumps(response_headers, ensure_ascii=False),
                     request_body,
                     response_body,
+                    request_size,
+                    response_size,
                 ),
             )
 
@@ -162,16 +180,61 @@ class ServiceCalls:
             "duration_ms": row["duration_ms"],
             "request_headers": json.loads(row["request_headers"]),
             "response_headers": json.loads(row["response_headers"]),
-            "request_body": _body_view(row["request_body"]),
-            "response_body": _body_view(row["response_body"]),
+            "request_body": _body_view(row["request_body"], row["request_size"]),
+            "response_body": _body_view(row["response_body"], row["response_size"]),
         }
+
+
+class PredictionBodyLimit:
+    """在 FastAPI 解析 JSON 前限制请求字节，包括未声明长度的分块请求。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST":
+            return await self.app(scope, receive, send)
+        length = Headers(scope=scope).get("content-length", "").lstrip("0")
+        if length.isascii() and length.isdecimal() and (len(length) > 18 or int(length) > MAX_PREDICTION_BYTES):
+            # 极端长度不转换成 Python 整数或写入 SQLite INTEGER。
+            scope.setdefault("state", {})["declared_body_size"] = int(length) if len(length) <= 18 else -1
+            response = platform_response(Request(scope), PlatformCode.PAYLOAD_TOO_LARGE)
+            return await response(scope, receive, send)
+        size = 0
+
+        async def limited_receive():
+            nonlocal size
+            message = await receive()
+            size += len(message.get("body", b""))
+            if size > MAX_PREDICTION_BYTES:
+                raise HTTPException(status_code=413)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+class _CapturedBody:
+    """小报文保留原文，超过日志预算后仅记录大小，避免把片段伪装成完整正文。"""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.data = bytearray()
+        self.size = 0
+
+    def append(self, data):
+        self.size += len(data)
+        if self.size <= self.limit:
+            self.data.extend(data)
+        elif self.data:
+            self.data.clear()
 
 
 class RecordPrediction:
     """记录已发布预测接口的 HTTP 消息，包括参数校验及鉴权失败的响应。"""
 
-    def __init__(self, app, workspace, calls):
+    def __init__(self, app, workspace, calls, *, record_bodies=True):
         self.app, self.workspace, self.calls = app, workspace, calls
+        self.record_bodies = record_bodies
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] != "POST":
@@ -184,7 +247,8 @@ class RecordPrediction:
         identifier = uuid4().hex
         scope.setdefault("state", {})["prediction_call_id"] = identifier
         started, clock = time.time(), time.perf_counter()
-        request_body, response_body = bytearray(), bytearray()
+        limit = MAX_LOG_BODY_BYTES if self.record_bodies else 0
+        request_body, response_body = _CapturedBody(limit), _CapturedBody(limit)
         status, response_headers = None, []
         target = root + path
         if scope["query_string"]:
@@ -193,7 +257,7 @@ class RecordPrediction:
         async def capture_request():
             message = await receive()
             if message["type"] == "http.request":
-                request_body.extend(message.get("body", b""))
+                request_body.append(message.get("body", b""))
             return message
 
         async def capture_response(message):
@@ -203,10 +267,11 @@ class RecordPrediction:
                 response_headers = _safe_headers(message["headers"])
                 status = message["status"]
             elif message["type"] == "http.response.body":
-                response_body.extend(message.get("body", b""))
+                response_body.append(message.get("body", b""))
                 if not message.get("more_body", False):
                     try:
-                        await run_in_threadpool(self.calls.append, identifier, match[1], started, (time.perf_counter() - clock) * 1000, status, target, _safe_headers(scope["headers"]), response_headers, request_body, response_body)
+                        request_size = scope["state"].get("declared_body_size", request_body.size)
+                        await run_in_threadpool(self.calls.append, identifier, match[1], started, (time.perf_counter() - clock) * 1000, status, target, _safe_headers(scope["headers"]), response_headers, request_body.data, response_body.data, request_size, response_body.size)
                     except sqlite3.Error:
                         logger.exception("保存推理调用 %s 失败", identifier)
             await send(message)

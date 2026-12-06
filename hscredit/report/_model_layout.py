@@ -138,7 +138,7 @@ def configuration_table(mapping):
     return pd.DataFrame(rows, columns=["配置项", "配置值"])
 
 
-def fit_metadata_sheet(worksheet, default_column_width=None):
+def fit_metadata_sheet(worksheet, default_column_width=None, *, label_widths=(40, 60)):
     """限定参数/过程页宽度并匹配换行高度；不调整图表和业务指标格式。"""
     worksheet.sheet_view.showGridLines = False
     # 模板 C:XFD 共用一条列样式。调整 C 的列宽不能意外把所有空白列一起拉宽。
@@ -166,11 +166,18 @@ def fit_metadata_sheet(worksheet, default_column_width=None):
     def width(value):
         return sum(2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1 for char in str(value))
 
+    formats = {"0.0000": ".4f", "0.00E+00": ".2E", "0.00%": ".2%"}
+
+    def display_width(cell):
+        if isinstance(cell.value, (int, float)) and cell.number_format in formats:
+            return len(format(cell.value, formats[cell.number_format]))
+        return max(width(line) for line in str(cell.value).splitlines() or [""])
+
     merged = {cell.coordinate for area in worksheet.merged_cells.ranges for row in worksheet.iter_rows(min_row=area.min_row, max_row=area.max_row, min_col=area.min_col, max_col=area.max_col) for cell in row}
     for column in range(2, worksheet.max_column + 1):
         cells = [row[0] for row in worksheet.iter_rows(min_col=column, max_col=column) if not isinstance(row[0], MergedCell) and row[0].value is not None and row[0].coordinate not in merged]
-        desired = max((max(width(line) for line in str(cell.value).splitlines() or [""]) + 2 for cell in cells), default=12)
-        limit = 60 if column == 3 else 40 if column == 2 else 36
+        desired = max((display_width(cell) + 2 for cell in cells), default=12)
+        limit = label_widths[column - 2] if column in (2, 3) else 36
         worksheet.column_dimensions[get_column_letter(column)].width = min(limit, max(14, desired))
     for row in worksheet:
         required = worksheet.row_dimensions[row[0].row].height or 15

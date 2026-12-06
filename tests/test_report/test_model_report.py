@@ -1018,6 +1018,47 @@ class TestModelReportRegression:
             for feature, description in expected_descriptions.items():
                 assert worksheet.cell(summary_rows[feature], 3).value == description
 
+    @pytest.mark.parametrize("calculate_stats", [False, True])
+    def test_direct_lr_plots_and_inference_match_the_fitted_model(self, tmp_path, calculate_stats):
+        from hscredit.core.models import LogisticRegression
+
+        rng = np.random.default_rng(917)
+        X = pd.DataFrame(rng.normal(size=(80, 3)), columns=["金额", "期限", "年龄"])
+        y = (X["金额"] + rng.normal(size=len(X)) > 0).astype(int)
+        model = LogisticRegression(calculate_stats=calculate_stats).fit(X, y)
+        report = ModelReport(model, datasets={"训练": (X, y)}, n_jobs=2)
+        output = tmp_path / "逻辑回归.xlsx"
+        result = report.to_excel(output, with_plots=True, mode="strict", return_result=True)
+        assert result.complete
+        book = load_workbook(output)
+        sheet = book["5-模型参数"]
+        lines = list(sheet.values)
+        feature_header = _row_for_value(sheet, "序号")
+        row = _row_for_value(sheet, "4、逻辑回归拟合结果")
+        first, *others = sheet._images
+        assert first.anchor._from.col == 1
+        assert first.anchor._from.row + 1 == feature_header + X.shape[1] + 2
+        assert first._data() == (tmp_path / "逻辑回归_assets/feature_contribution.png").read_bytes()
+        table = np.asarray([r[4:6] for r in lines[feature_header : feature_header + 3]], dtype=float)
+        expected = np.sort(np.abs(model.coef_[0]))[::-1]
+        np.testing.assert_allclose(table[:, 0], expected / expected.sum())
+        np.testing.assert_allclose(table[:, 1], np.cumsum(expected) / expected.sum())
+        if calculate_stats:
+            native = model.summary()
+            assert list(lines[row + 1][2 : 2 + len(native.columns)]) == list(native.columns)
+            content = lines[row + 2 : row + 2 + len(native)]
+            assert [r[1] for r in content] == native.index.tolist()
+            np.testing.assert_allclose([r[2 : 2 + len(native.columns)] for r in content], native.to_numpy())
+            assert len(others) == 1 and others[0].anchor._from.col == 1
+            assert others[0]._data() == (tmp_path / "逻辑回归_assets/plot_weights.png").read_bytes()
+            assert any("未惩罚信息矩阵近似" in str(r[1]) for r in lines)
+        else:
+            assert not others
+            assert any("训练时关闭了系数统计" in str(r[1]) for r in lines)
+            assert all("P>|z|" not in r for r in lines)
+            np.testing.assert_allclose([r[2] for r in lines[row + 2 : row + 6]], np.r_[model.intercept_, model.coef_[0]])
+        book.close()
+
     def test_feature_contribution_figure_uses_rank_and_two_percent_axes(self):
         X = pd.DataFrame({"f0": [0.0, 1.0], "f1": [1.0, 0.0]})
         y = pd.Series([0, 1])
@@ -1506,6 +1547,9 @@ class TestModelReportRegression:
         report.to_excel(str(output), with_plots=False)
 
         performance = load_workbook(output)["2-模型性能"]
+        tail_title = next(cell for cell in performance["B"] if "模型尾部区分能力" in str(cell.value))
+        assert all(cell.value is None for cell in performance[tail_title.row + 1])
+        assert performance.cell(tail_title.row + 2, 2).value == "数据集"
         ks_cell = next(cell for row in performance.iter_rows() for cell in row if cell.value == "KS")
         auc_cell = next(cell for row in performance.iter_rows() for cell in row if cell.value == "AUC")
         sample_cell = next(cell for row in performance.iter_rows() for cell in row if cell.value == "样本总数")
@@ -1641,9 +1685,10 @@ class TestModelReportRegression:
         assert performance["C11"].number_format == "#,##0"
         assert isinstance(performance["C11"].value, int)
         assert "模型尾部区分能力" in performance["B15"].value
-        assert performance["B16"].value == "订单口径"
-        assert performance["B17"].value == "统计指标"
-        assert performance.auto_filter.ref == "B18:AJ24"
+        assert all(cell.value is None for cell in performance[16])
+        assert [cell.value for cell in performance[17] if cell.value is not None] == ["订单口径", "金额口径"]
+        assert performance["B18"].value == "统计指标"
+        assert performance.auto_filter.ref == "B19:AJ25"
         sample_total_header = next(cell for row in basic.iter_rows() for cell in row if cell.value == "样本总数")
         stats_group_row = sample_total_header.row - 1
         assert basic.cell(stats_group_row, sample_total_header.column - 1).value == "统计详情"

@@ -1,6 +1,6 @@
 # 损失函数：训练、评估与调参
 
-`hscredit.core.models.losses` 提供 16 种二分类损失。每一种损失都可以用同一个对象生成训练目标、配套评估指标和 sklearn 评分器。
+`hscredit.core.models.losses` 提供 17 种二分类损失。新增的 `brier_loss` 用逐目标概率平方误差直接优化概率质量。树模型按概率和原始分数的链式法则求导，net 和图模型通过同一 PyTorch 损失入口按监督目标归约。`get_metric('brier')` 仍可直接计算 Brier 指标。每一种损失都可以用同一个对象生成训练目标、配套评估指标和 sklearn 评分器。
 
 推荐统一从 `hscredit` 导入 `get_loss`、`get_metric`、`list_losses`、`list_metrics`。
 例如 `get_loss("cost_sensitive", fn_cost=5)` 创建训练损失，`get_metric("auc")` 创建固定概率方向的指标；
@@ -528,6 +528,26 @@ model.fit(
 p_test = model.predict_proba(X_test.to_numpy(dtype="float32"))
 print(loss.metric().evaluate(y_test, p_test))
 ```
+
+### PyG 图模型
+
+`GCN`、`GraphSAGE`、`GAT`、`GIN` 和 `HGT` 使用 PyG 消息传递层，训练循环与 `net` 共用逐样本损失边界。二分类可以直接传入固定参数的 `BaseLoss`，也可以传入 PyTorch 损失类、实例或接收 `(logits, target)` 的可调用对象。可调用对象通过 `loss_params` 绑定参数，并且在使用 `sample_weight` 时必须返回逐样本张量。
+
+```python
+from hscredit import GraphSAGE, GraphData
+from hscredit.core.models.losses import FocalLoss
+
+graph = GraphData(x=node_features, edge_index=edge_index, y=node_labels)
+model = GraphSAGE(
+    task="node",
+    loss=FocalLoss(alpha=0.75, gamma=2),
+    hidden_dim=64,
+    num_layers=2,
+)
+model.fit(graph, sample_weight=node_weights)
+```
+
+排序、TopK、KS、动态类别平衡和依赖全量样本的金融损失不应直接放入邻居采样的小批次训练。可以使用固定权重的逐样本代理损失训练，再用 `loss.metric(kind="business")` 在完整验证图上评估业务口径。
 
 ### 需要改变训练目标：实现 BaseLoss
 

@@ -62,6 +62,7 @@ def dependency_versions():
         "ngboost",
         "optuna",
         "torch",
+        "torch-geometric",
         "rtdl-revisiting-models",
         "tabpfn",
         "tabm",

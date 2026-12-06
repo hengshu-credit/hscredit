@@ -106,7 +106,7 @@ def test_cached_plot_supports_unlabelled_categorical_data_and_rejects_bad_shapes
         viz.plot_model_feature_importance(object(), X, feature_importance=pd.Series({"金额": 1}), show=False)
 
 
-def test_native_only_report_caps_top32_without_enabling_shap(monkeypatch):
+def test_native_contribution_uses_all_features_and_thread_local_figure(tmp_path, monkeypatch):
     from hscredit.core.viz.utils import _threaded_agg_rendering
 
     rng = np.random.default_rng(11)
@@ -118,11 +118,45 @@ def test_native_only_report_caps_top32_without_enabling_shap(monkeypatch):
         raise AssertionError("并行报告不能使用全局 pyplot 画布")
 
     monkeypatch.setattr(plt, "subplots", reject_global_pyplot)
+    captured = []
+
+    def verify_curve(figure, path):
+        expected = report._get_model_input_table()["特征重要性%"].to_numpy()
+        line_axis, bar_axis = figure.axes
+        np.testing.assert_allclose(line_axis.lines[0].get_ydata(), expected.cumsum())
+        np.testing.assert_allclose([p.get_height() for p in bar_axis.patches], expected)
+        assert len(expected) == 40 and expected.sum() == pytest.approx(1)
+        assert not bar_axis.texts and not line_axis.texts
+        captured.append(path)
+
+    monkeypatch.setattr("hscredit.core.viz.utils.save_figure", verify_curve)
+    path = tmp_path / "feature_contribution.png"
     with _threaded_agg_rendering():
-        fig = report._create_native_importance_figure()
-    assert len(fig.axes[0].patches) == 32
+        report._save_feature_contribution(report._get_model_input_table(), path, label_max_features=0)
+    assert captured == [path]
     assert report._model_explanation_cache is None
-    plt.close(fig)
+
+
+@pytest.mark.parametrize("failed_shap", [False, True])
+def test_regression_workbook_contains_cumulative_contribution_without_shap(tmp_path, monkeypatch, failed_shap):
+    from openpyxl import load_workbook
+
+    rng = np.random.default_rng(22)
+    X = pd.DataFrame(rng.normal(size=(35, 2)), columns=["金额", "期限"])
+    y = 3 * X["金额"] - X["期限"]
+    report = ModelReport(LinearRegression().fit(X, y), datasets={"训练": (X, y)}, n_jobs=1, explain_config={"enabled": failed_shap, "scope": "importance", "on_explain_error": "warn"})
+    if failed_shap:
+        monkeypatch.setattr(report, "get_model_explanation", lambda: {"失败原因": "解释计算不可用"})
+    path = tmp_path / "回归.xlsx"
+    result = report.to_excel(path, with_plots=True, mode="best_effort", return_result=True)
+    assert result.complete == (not failed_shap)
+    book = load_workbook(path)
+    sheet = book["3-入模变量分析"]
+    image = (tmp_path / "回归_assets/feature_contribution.png").read_bytes()
+    assert sum(pic._data() == image for pic in sheet._images) == 1
+    header = next(cell for row in sheet for cell in row if cell.value == "累积特征重要性%")
+    np.testing.assert_allclose([sheet.cell(header.row + i, header.column).value for i in (1, 2)], [0.75, 1.0])
+    book.close()
 
 
 def test_full_explanation_report_does_not_repeat_global_importance_graph(tmp_path, monkeypatch):
@@ -152,4 +186,6 @@ def test_full_explanation_report_does_not_repeat_global_importance_graph(tmp_pat
     assert not (tmp_path / "完整解释_assets/feature_contribution.png").exists()
     assert not book["7-模型解释"]._images
     assert not book["5-模型参数"]._images
+    link = next(cell for row in book["5-模型参数"] for cell in row if cell.value == "查看特征重要性与 SHAP 图")
+    assert link.hyperlink.location == "#'3-入模变量分析'!B5"
     book.close()

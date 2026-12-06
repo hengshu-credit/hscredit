@@ -5,6 +5,7 @@ import pandas as pd
 from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin, clone
 from sklearn.pipeline import Pipeline
 
+from hscredit.core.models._contracts import FeatureSchema
 from hscredit.core.models._workflow import ModelWorkflowMixin
 from .analysis import estimator_pipeline
 from .flow_regressors import REGRESSORS, make_regressor
@@ -132,7 +133,10 @@ def fit_estimator(X, y, *, model, settings, seed, regression, pending, fitted, u
     pipeline.fit(transformed, y, **{"model__" + key: value for key, value in runtime.items()})
     if model == "NGBRegressor" and not hasattr(estimator, "n_features_in_"):
         estimator.n_features_in_ = estimator.n_features
-    return Pipeline([*((f"step_{i}", step) for i, step in enumerate(steps)), *pipeline.steps]) if steps else pipeline
+    if steps:
+        pipeline = Pipeline([*((f"step_{i}", step) for i, step in enumerate(steps)), *pipeline.steps])
+    pipeline.feature_schema_ = FeatureSchema.from_data(X)
+    return pipeline
 
 
 class _FoldModel(ModelWorkflowMixin, BaseEstimator):

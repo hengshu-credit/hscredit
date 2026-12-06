@@ -10,6 +10,7 @@
    classical_models
    boosting
    net
+   graph
    model_rules
    scorecard
    calibration

@@ -21,6 +21,7 @@
 - 每种损失的配套评估指标、真实业务指标及 sklearn 评分器
 """
 
+from .brier_loss import BrierLoss
 from .base import BaseLoss, BaseMetric, LossMetric
 from .functional import CallableMetric, make_metric
 from .registry import get_loss, get_metric, list_losses, list_metrics
@@ -73,6 +74,7 @@ __all__ = [
     "ProfitMetric",
     "ClassificationCostMetric",
     # 不平衡数据处理
+    "BrierLoss",
     "FocalLoss",
     "AsymmetricFocalLoss",
     "BalancedFocalLoss",

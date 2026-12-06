@@ -24,6 +24,7 @@ recursive-include scripts *.py
 
 # 私有演示数据与本地审计材料不进入发布包。
 exclude examples/hscredit_yyp.xlsx
+exclude examples/test.ipynb
 prune docs/audits
 prune .audit_tmp
 

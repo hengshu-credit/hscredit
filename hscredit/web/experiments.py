@@ -81,8 +81,8 @@ def sample_explanation(workspace, config, directory, progress):
     model = joblib.load(job_model_path(workspace, config["source_job"], config["model_file"]))
     source = workspace.get("jobs", config["source_job"])["config"]
     background_path = workspace.path("jobs", config["source_job"]) / "explanation_background.parquet"
-    background = pd.read_parquet(background_path) if background_path.exists() else workspace.read_dataset(source["dataset_id"], source["dataset_revision"])[source["features"]]
-    data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"])[source["features"]]
+    background = pd.read_parquet(background_path, columns=source["features"]) if background_path.exists() else workspace.read_dataset(source["dataset_id"], source["dataset_revision"], columns=source["features"])
+    data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"], columns=source["features"])
     bundle = ReportBundle(directory)
     predictor, background = explanation_inputs(model, background)
     _, samples = explanation_inputs(model, data.iloc[config["sample_rows"]])

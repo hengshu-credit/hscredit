@@ -55,14 +55,13 @@ def run(root, identifier):
                 from .experiments import sample_explanation
 
                 result = {"strategy": strategy_workflow, "ruleset": ruleset_workflow, "explain": sample_explanation}[config["kind"]](workspace, config, directory, progress)
+            elif config.get("workflow") and config["kind"] == "model":
+                from .experiments import experiment
+
+                result = experiment(workspace, config, directory, progress)
             else:
                 data = workspace.read_dataset(config["dataset_id"], config.get("dataset_revision"))
-                if config.get("workflow") and config["kind"] == "model":
-                    from .experiments import experiment
-
-                    result = experiment(workspace, config, directory, progress)
-                else:
-                    result = {"strategy": strategy, "model": train, "third_party": third_party}[config["kind"]](data, config, directory, progress)
+                result = {"strategy": strategy, "model": train, "third_party": third_party}[config["kind"]](data, config, directory, progress)
         if not any(file.endswith(".xlsx") for file in result["artifacts"]):
             from .job_reports import write_result_workbook
 
@@ -99,4 +98,8 @@ if __name__ == "__main__":
 
     if "HSCREDIT_PLATFORM_PARENT_PID" in os.environ:
         threading.Thread(target=watch_parent, daemon=True).start()
+    if "HSCREDIT_PLATFORM_CPU_BUDGET" in os.environ:
+        from hscredit.utils.parallel import ParallelBudget, _ACTIVE_BUDGET
+
+        _ACTIVE_BUDGET.set(ParallelBudget(int(os.environ["HSCREDIT_PLATFORM_CPU_BUDGET"]), 0))
     run(*sys.argv[1:])

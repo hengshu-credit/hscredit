@@ -103,6 +103,7 @@ if _os.environ.get("HSCREDIT_LIGHT_IMPORT") == "1":
         "ApprovalRateMetric",
         "ProfitMetric",
         "ClassificationCostMetric",
+        "BrierLoss",
         "FocalLoss",
         "AsymmetricFocalLoss",
         "BalancedFocalLoss",
@@ -129,6 +130,36 @@ if _os.environ.get("HSCREDIT_LIGHT_IMPORT") == "1":
         "TorchLossAdapter",
         "NGBoostLossAdapter",
         "BaseRiskModel",
+        "GraphData",
+        "HeteroGraphData",
+        "BaseGraphModel",
+        "GraphModel",
+        "PyGGraphModel",
+        "GCN",
+        "GraphSAGE",
+        "GraphSage",
+        "GAT",
+        "GATv2",
+        "GraphTransformer",
+        "GPS",
+        "GraphGPS",
+        "GIN",
+        "GINE",
+        "PNA",
+        "GravNet",
+        "SGC",
+        "SGFormer",
+        "DUALFormer",
+        "KAAGAT",
+        "WLKS",
+        "Polynormer",
+        "RelGNN",
+        "HGT",
+        "HAN",
+        "from_pyg",
+        "to_pyg",
+        "plot_graph",
+        "plot_embeddings",
         "RandomForest",
         "ExtraTrees",
         "GradientBoosting",
@@ -197,6 +228,7 @@ if _os.environ.get("HSCREDIT_LIGHT_IMPORT") == "1":
     ]
     _LAZY_BOOSTING_MODELS = ("XGBoost", "LightGBM", "CatBoost", "NGBoost")
     _LAZY_NET_MODELS = ("ResNet", "FTTransformer", "TabM", "TabPFN", "TabNet")
+    _GRAPH_MODELS = ("GraphData", "HeteroGraphData", "BaseGraphModel", "GraphModel", "PyGGraphModel", "GCN", "GraphSAGE", "GraphSage", "GAT", "GATv2", "GraphTransformer", "GPS", "GraphGPS", "GIN", "GINE", "PNA", "GravNet", "SGC", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN", "from_pyg", "to_pyg", "plot_graph", "plot_embeddings")
     _LAZY_TUNING_MODELS = ("ModelTuner", "AutoTuner", "TuningObjective", "TuningSampler", "Metric")
 
     def __getattr__(name):
@@ -232,6 +264,7 @@ else:
         ProfitMetric,
         ClassificationCostMetric,
         # 不平衡数据处理
+        BrierLoss,
         FocalLoss,
         AsymmetricFocalLoss,
         BalancedFocalLoss,
@@ -265,10 +298,41 @@ else:
 
     # 导入模型基类
     from .base import BaseRiskModel
+    from .graph import (
+        GraphData,
+        HeteroGraphData,
+        BaseGraphModel,
+        GraphModel,
+        PyGGraphModel,
+        GCN,
+        GraphSAGE,
+        GraphSage,
+        GAT,
+        GATv2,
+        GraphTransformer,
+        GPS,
+        GraphGPS,
+        GIN,
+        GINE,
+        PNA,
+        GravNet,
+        SGC,
+        SGFormer,
+        DUALFormer,
+        KAAGAT,
+        WLKS,
+        Polynormer,
+        RelGNN,
+        HGT,
+        HAN,
+        from_pyg,
+        to_pyg,
+    )
 
     # 导入提升树模型 (boosting/, 可选重依赖 xgboost/lightgbm/catboost/ngboost，懒加载)
     _LAZY_BOOSTING_MODELS = ("XGBoost", "LightGBM", "CatBoost", "NGBoost")
     _LAZY_NET_MODELS = ("ResNet", "FTTransformer", "TabM", "TabPFN", "TabNet")
+    _GRAPH_MODELS = ("GraphData", "HeteroGraphData", "BaseGraphModel", "GraphModel", "PyGGraphModel", "GCN", "GraphSAGE", "GraphSage", "GAT", "GATv2", "GraphTransformer", "GPS", "GraphGPS", "GIN", "GINE", "PNA", "GravNet", "SGC", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN", "from_pyg", "to_pyg", "plot_graph", "plot_embeddings")
 
     # 导入经典模型 (classical/)
     from .classical import (
@@ -367,6 +431,8 @@ else:
             value = getattr(importlib.import_module(".net", __name__), name)
         elif name in _LAZY_TUNING_MODELS:
             value = getattr(importlib.import_module(".tuning", __name__), name)
+        elif name in _GRAPH_MODELS:
+            value = getattr(importlib.import_module(".graph", __name__), name)
         elif name == "ModelReport":
             value = getattr(importlib.import_module("hscredit.report.model_report"), "ModelReport")
         else:
@@ -393,6 +459,7 @@ else:
         "ProfitMetric",
         "ClassificationCostMetric",
         # 不平衡数据处理
+        "BrierLoss",
         "FocalLoss",
         "AsymmetricFocalLoss",
         "BalancedFocalLoss",
@@ -428,6 +495,37 @@ else:
         "NGBoostLossAdapter",
         # 模型基类
         "BaseRiskModel",
+        # PyG 图学习模型
+        "GraphData",
+        "HeteroGraphData",
+        "BaseGraphModel",
+        "GraphModel",
+        "PyGGraphModel",
+        "GCN",
+        "GraphSAGE",
+        "GraphSage",
+        "GAT",
+        "GATv2",
+        "GraphTransformer",
+        "GPS",
+        "GraphGPS",
+        "GIN",
+        "GINE",
+        "PNA",
+        "GravNet",
+        "SGC",
+        "SGFormer",
+        "DUALFormer",
+        "KAAGAT",
+        "WLKS",
+        "Polynormer",
+        "RelGNN",
+        "HGT",
+        "HAN",
+        "from_pyg",
+        "to_pyg",
+        "plot_graph",
+        "plot_embeddings",
         # 各模型类（boosting 系列为懒加载，不放入 __all__ 以避免 `import *` 触发重依赖加载，
         # 可通过 from hscredit.core.models import XGBoost 等方式显式访问）
         "RandomForest",

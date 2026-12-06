@@ -98,6 +98,8 @@ def build_model_explanation(model, config: Dict[str, Any]) -> Dict[str, Any]:
         }
     except Exception as exc:
         if config["on_explain_error"] in ("warn", "ignore"):
+            if config["on_explain_error"] == "warn":
+                warnings.warn(f"生成模型解释失败：{exc}", UserWarning, stacklevel=2)
             return {"失败原因": str(exc)}
         raise RuntimeError(f"生成模型解释失败: {exc}") from exc
 

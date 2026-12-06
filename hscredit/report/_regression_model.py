@@ -383,7 +383,16 @@ def export_excel(report, filepath, options):
         sheet = writer.get_sheet_by_name("3-入模变量分析")
         writer.insert_value2sheet(sheet, "B2", "3、入模变量分析", style="header")
         section_counts[sheet.title] = 1
-        positions[sheet.title] = write_importance(report, writer, sheet, 5, filepath, options["with_plots"], title="3.1、SHAP 特征重要性")
+        positions[sheet.title] = write_importance(
+            report,
+            writer,
+            sheet,
+            5,
+            filepath,
+            options["with_plots"],
+            title="3.1、SHAP 特征重要性",
+            label_max_features=options["feature_contribution_label_max_features"],
+        )
     train = report._datasets[report._train_key]
     described = train.X[report.feature_names].describe(include="all").T.reset_index()
     described = described.rename(
@@ -410,7 +419,25 @@ def export_excel(report, filepath, options):
     if options["show_importance"]:
         importance = report.get_feature_importance()
         if not importance.empty:
-            section("3-入模变量分析", "原生特征重要性", importance.rename_axis("变量名称").reset_index())
+            table = importance.rename_axis("变量名称").reset_index()
+            table.insert(0, "序号", np.arange(1, len(table) + 1))
+            has_contribution = table["特征重要性"].sum() > 0
+            table["累积特征重要性%"] = table["特征重要性"].cumsum() if has_contribution else np.nan
+            section("3-入模变量分析", "原生特征重要性", table, decimal=None, percent_cols=["特征重要性", "累积特征重要性%"])
+            if options["with_plots"] and has_contribution and not report.explain_config["enabled"]:
+                from ._shap_importance_report import write_contribution_chart
+
+                sheet = writer.get_sheet_by_name("3-入模变量分析")
+                end = write_contribution_chart(
+                    report,
+                    writer,
+                    sheet,
+                    positions[sheet.title],
+                    filepath,
+                    table.rename(columns={"特征重要性": "特征重要性%"}),
+                    options["feature_contribution_label_max_features"],
+                )
+                positions[sheet.title] = end + 3
     for feature in report.feature_names:
         section(
             "3-入模变量分析",

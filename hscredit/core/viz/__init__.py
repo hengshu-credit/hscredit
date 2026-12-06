@@ -13,6 +13,7 @@
 - 时间分布图 (distribution_plot)
 - 模型特征重要性图 (plot_model_feature_importance)
 - 逻辑回归系数误差图 (plot_weights)
+- 图拓扑与嵌入投影 (plot_graph、plot_embeddings)
 
 ``score_*``、``feature_importance_plot`` 等同类函数为兼容或特定报告场景入口；
 新代码优先使用以上推荐方法。全局图片样式由 :func:`hscredit.init_setting`
@@ -59,6 +60,7 @@ from .binning_plots import (
 )
 
 from .model_plots import plot_model_feature_importance, plot_model_sample_shap, plot_weights
+from .graph_plots import plot_embeddings, plot_graph
 
 # 金融风控专用图表
 from .risk_plots import (
@@ -178,6 +180,8 @@ __all__ = [
     "plot_weights",
     "plot_model_feature_importance",
     "plot_model_sample_shap",
+    "plot_graph",
+    "plot_embeddings",
     # 模型评估
     "roc_plot",
     "pr_plot",

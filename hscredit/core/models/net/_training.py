@@ -8,6 +8,13 @@ from ....exceptions import ValidationError
 from ..losses.base import BaseLoss
 
 
+def _multiclass_focal(logits, target, *, gamma=2.0, weight=None):
+    """按真实类别的 softmax 概率计算每个监督目标的 Focal 损失。"""
+    log_p = logits.log_softmax(dim=-1).gather(1, target[:, None]).squeeze(1)
+    values = -((-log_p.expm1()) ** gamma) * log_p
+    return values if weight is None else values * weight[target]
+
+
 def make_loss(model, device):
     """损失统一返回逐行张量，样本权重及 TabM 成员归约由训练层处理。"""
     import torch
@@ -20,26 +27,51 @@ def make_loss(model, device):
     if params.pop("reduction", "none") != "none":
         raise ValidationError("loss_params.reduction 必须为 none，训练层统一应用样本权重及均值")
     loss = model.loss
+    objective = model.objective_
     if loss is None:
-        loss = "bce" if model.objective_ == "binary" else "mse"
-    builtin = {
-        "bce": torch.nn.BCEWithLogitsLoss,
-        "mse": torch.nn.MSELoss,
-        "mae": torch.nn.L1Loss,
-        "huber": torch.nn.HuberLoss,
-    }
-    if isinstance(loss, str):
-        key = loss.lower()
-        if key in builtin:
-            if (key == "bce") != (model.objective_ == "binary"):
-                raise ValidationError("bce 用于二分类；mse、mae、huber 用于回归")
-            loss = builtin[key]
-        else:
-            loss = get_loss(key, **params)
-            params = {}
+        loss = {"binary": "bce", "multiclass": "ce"}.get(objective, "mse")
+    key = loss.lower() if isinstance(loss, str) else None
+    class_weight = getattr(model, "class_weight", None)
+    smoothing = getattr(model, "label_smoothing", 0.0)
+    if key in {"bce", "binary_cross_entropy"}:
+        if objective != "binary":
+            raise ValidationError("bce 用于二分类")
+        if class_weight is not None:
+            params.setdefault("pos_weight", torch.tensor(class_weight[1] / class_weight[0], device=device))
+        loss = torch.nn.BCEWithLogitsLoss
+    elif key in {"cross_entropy", "ce", "multiclass_focal"}:
+        if objective != "multiclass":
+            raise ValidationError("ce 和 multiclass_focal 用于多分类，请对二分类使用 bce 或 focal")
+        if class_weight is not None:
+            params.setdefault("weight", torch.as_tensor(class_weight, device=device, dtype=torch.float))
+        if key == "multiclass_focal":
+            from ..losses._loss_math import nonnegative
+
+            nonnegative(gamma=params.get("gamma", 2.0))
+            if smoothing or set(params) - {"gamma", "weight"}:
+                raise ValidationError("multiclass_focal 接受 gamma 和 weight，请关闭 label_smoothing")
+            if "weight" in params:
+                weight = torch.as_tensor(params["weight"], device=device, dtype=torch.float)
+                if weight.shape != (model.num_classes,) or not torch.isfinite(weight).all() or (weight <= 0).any():
+                    raise ValidationError("多分类 Focal 权重必须是与类别数等长的有限正数")
+                params["weight"] = weight
+            return partial(_multiclass_focal, **params)
+        params.setdefault("label_smoothing", smoothing)
+        loss = torch.nn.CrossEntropyLoss
+    elif key in {"mse", "mae", "huber"}:
+        if objective != "regression":
+            raise ValidationError("mse、mae、huber 用于回归")
+        loss = {"mse": torch.nn.MSELoss, "mae": torch.nn.L1Loss, "huber": torch.nn.HuberLoss}[key]
+    elif key is not None:
+        loss = get_loss(key, **params)
+        params = {}
+    if class_weight is not None and key not in {"bce", "binary_cross_entropy", "ce", "cross_entropy"}:
+        raise ValidationError("使用自定义损失时请在损失内部指定类别权重")
+    if smoothing and key not in {"ce", "cross_entropy"}:
+        raise ValidationError("label_smoothing 用于多分类交叉熵")
     if isinstance(loss, BaseLoss):
         if model.objective_ != "binary":
-            raise ValidationError("BaseLoss 是二分类概率损失，回归请使用 PyTorch 损失或自定义张量函数")
+            raise ValidationError("BaseLoss 是二分类概率损失，其他任务请使用 PyTorch 损失或自定义张量函数")
         if params:
             raise ValidationError("BaseLoss 实例请在实例化时配置参数；搜索损失参数可使用名称及 loss_params")
         return TorchLossAdapter(loss).loss_fn()

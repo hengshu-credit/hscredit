@@ -26,6 +26,26 @@
 classifier = flow.train_model(samples, model='logistic', params={'C': 0.5})
 ```
 
+## 图模型训练 `train_graph`
+
+拟合指定的 PyG 学习器。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+连接图划分和可选搜索配置。模型参数可设置 loss、residual 和 normalization。
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `learner` | `'GraphSAGE'` | 图学习器 可选 GCN、GraphSAGE、GAT、GATv2、GIN、GINE、PNA、SGC、GravNet、GraphTransformer、GPS、SGFormer、DUALFormer、KAAGAT、WLKS、Polynormer、HGT、HAN、RelGNN。 |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GraphSAGE', params={'max_epochs': 12}, tuning=search)
+```
+
 ## 自定义分类模型 `custom_classifier`
 
 接入训练与评估样本或特征流水线，模型可接概率校准、评分转换或分类评估。

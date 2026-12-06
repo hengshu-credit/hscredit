@@ -32,7 +32,7 @@ class FramePortRequest(ConfigModel):
     source_port: str
 
 
-TABLE_OPERATORS = set(DATA_SOURCES) | FRAME_METHODS | set(SPLITTERS) | {"split_dataset", "concat_frames", "merge_frames"}
+TABLE_OPERATORS = (set(DATA_SOURCES) - {"graph_dataset"}) | FRAME_METHODS | set(SPLITTERS) | {"split_dataset", "concat_frames", "merge_frames"}
 
 
 def port_columns(workspace, request):

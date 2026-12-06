@@ -1,13 +1,17 @@
+import json
+
 import matplotlib
 
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import pytest
 from matplotlib.colors import to_hex
 
 from hscredit.core.viz.binning_plots import bin_plot, hist_plot, psi_plot
+from hscredit.core.viz import plot_embeddings, plot_graph
 from hscredit.core.viz.style import EXTENDED_COLORS, PRIMARY_COLORS, SECONDARY_COLORS, SEMANTIC_COLORS, get_palette
 from hscredit.core.viz.utils import REFERENCE_COLOR
 
@@ -40,6 +44,60 @@ def test_extended_palette_keeps_primary_prefix_and_avoids_legacy_green_yellow_br
     assert EXTENDED_COLORS[: len(PRIMARY_COLORS)] == PRIMARY_COLORS
     assert len(EXTENDED_COLORS) > len(PRIMARY_COLORS)
     assert {"#4CAF50", "#FFC107", "#795548"}.isdisjoint({c.upper() for c in EXTENDED_COLORS})
+
+
+@pytest.mark.parametrize(
+    "labels, expected",
+    [
+        ([1.0, 0.0, np.nan, -1.0, 2.0, len(EXTENDED_COLORS) + 1.0], [PRIMARY_COLORS[1], PRIMARY_COLORS[0], SEMANTIC_COLORS["neutral"], SEMANTIC_COLORS["neutral"], PRIMARY_COLORS[2], PRIMARY_COLORS[1]]),
+        (["设备", "客户", "设备", None], [PRIMARY_COLORS[1], PRIMARY_COLORS[0], PRIMARY_COLORS[1], SEMANTIC_COLORS["neutral"]]),
+    ],
+)
+def test_graph_and_embedding_backends_share_category_colors(labels, expected):
+    from hscredit import GraphData
+
+    class FeatureModel:
+        def get_embeddings(self, graph):
+            return graph.x
+
+    graph = GraphData(np.eye(len(labels)), [[0, 1], [1, 2]])
+    labels = np.asarray(labels, dtype=object)
+    model = FeatureModel()
+    topology = json.loads(plot_graph(graph, labels=labels).dump_options())
+    projection = json.loads(plot_embeddings(model, graph, labels=labels).dump_options())
+    for options in (topology, projection):
+        assert options["color"] == EXTENDED_COLORS
+        assert [item["itemStyle"]["color"] for item in options["series"][0]["data"]] == expected
+    assert topology["series"][0]["lineStyle"]["color"] == SEMANTIC_COLORS["neutral"]
+
+    fig = plot_graph(graph, labels=labels, backend="matplotlib")
+    try:
+        assert [to_hex(c).upper() for c in fig.axes[0].collections[0].get_facecolors()] == expected
+        assert to_hex(fig.axes[0].lines[0].get_color()).upper() == SEMANTIC_COLORS["neutral"]
+    finally:
+        plt.close(fig)
+
+    mask = np.arange(len(labels)) != 1
+    masked = plot_embeddings(model, graph, labels=labels, target_mask=mask, backend="matplotlib")
+    try:
+        actual = {series.get_label(): to_hex(series.get_facecolor()[0]).upper() for series in masked.axes[0].collections}
+        assert actual == {"未标注" if pd.isna(label) else str(label): color for label, color in zip(labels[mask], np.asarray(expected)[mask])}
+    finally:
+        plt.close(masked)
+
+
+def test_heterogeneous_graph_colors_for_types_column_labels_and_uniform_nodes():
+    from hscredit import HeteroGraphData
+
+    graph = HeteroGraphData({"设备": np.eye(2), "客户": np.ones((1, 1))}, {("客户", "使用", "设备"): [[0], [1]]}, y_dict={"设备": np.array([[1], [0]])})
+    expected = {
+        "type": [PRIMARY_COLORS[1], PRIMARY_COLORS[1], PRIMARY_COLORS[0]],
+        "label": [PRIMARY_COLORS[1], PRIMARY_COLORS[0], SEMANTIC_COLORS["neutral"]],
+        "none": [PRIMARY_COLORS[0]] * 3,
+    }
+    for mode, colors in expected.items():
+        nodes = json.loads(plot_graph(graph, color_by=mode).dump_options())["series"][0]["data"]
+        assert [node["itemStyle"]["color"] for node in nodes] == colors
 
 
 def test_secondary_palette_preserves_brand_accents_and_shares_table_colors():

@@ -3,6 +3,7 @@ import {computed,ref} from 'vue'
 import DatasetImport from './DatasetImport.vue'
 import FilePickerButton from './FilePickerButton.vue'
 import FlowDownloadSource from './FlowDownloadSource.vue'
+import GraphDatasetImport from './GraphDatasetImport.vue'
 import {api} from '../api'
 const props=defineProps({op:String,datasets:Array,nodeId:String,boundId:String,boundRevision:Number,boundName:String,preset:Object})
 const emit=defineEmits(['loaded','created'])
@@ -43,11 +44,18 @@ async function read(){
     @imported="loaded"/>
   <el-button v-if="nested" link @click="nested=false;open=true">返回已注册数据集</el-button>
   <FlowDownloadSource v-if="op==='download_table'" :preset="preset" @loaded="loaded"/>
+  <div v-else-if="op==='graph_dataset'">
+    <el-form-item label="已注册图快照"><el-select :model-value="boundKey" filterable aria-label="已注册图快照" @change="selectDataset">
+      <el-option v-if="historicalBinding" :value="boundKey" :label="boundName+' · v'+boundRevision" disabled/>
+      <el-option v-for="d in datasets.filter(d=>d.kind==='graph')" :key="d.id" :value="snapshotKey(d)" :label="d.name+' · v'+d.revision"/>
+    </el-select></el-form-item>
+    <GraphDatasetImport @imported="d=>loaded(d,{})"/>
+  </div>
   <div v-else-if="op!=='query_database'&&!nested">
     <el-form label-position="top" :disabled="busy" @submit.prevent>
       <template v-if="op==='pandas_frame'"><el-form-item label="已注册 DataFrame"><el-select :model-value="boundKey" filterable aria-label="已注册 DataFrame" @change="selectDataset">
         <el-option v-if="historicalBinding" :value="boundKey" :label="(boundName||'已绑定快照')+' · v'+(boundRevision||1)" disabled/>
-        <el-option v-for="d in datasets" :key="d.id" :value="snapshotKey(d)" :label="d.name+' · v'+(d.revision||1)"/></el-select></el-form-item>
+        <el-option v-for="d in datasets.filter(d=>d.kind!=='graph')" :key="d.id" :value="snapshotKey(d)" :label="d.name+' · v'+(d.revision||1)"/></el-select></el-form-item>
         <p class="muted">Notebook 中可用 <code>server.add_dataset(df, name)</code> 注册内存数据，也可在此读取表格文件。</p>
         <el-button @click="nested=true">读取 CSV / Excel / Parquet</el-button></template>
       <el-form-item v-if="op==='load_datasets'" label="内置数据集"><el-select v-model="builtin" aria-label="内置数据集"><el-option v-for="(text,key) in choices" :key="key" :value="key" :label="text"/></el-select></el-form-item>

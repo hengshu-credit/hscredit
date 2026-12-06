@@ -40,7 +40,7 @@ async function copy(){
     <section>
       <h3>获取服务令牌</h3>
       <p><strong>POST</strong> <code>{{tokenPath}}</code></p>
-      <p>以 <code>application/json</code> 提交服务账号和密码。{{service.default_credentials?'当前使用默认账号 hscredit，密码 hscreditlab。':'当前使用「服务管理」中设置的独立账密。'}}</p>
+      <p>以 <code>application/json</code> 提交服务账号和密码。{{service.credentials_required?'请先在「服务管理」中设置独立账密并上线。':service.default_credentials?'当前使用本机默认账号 hscredit，密码 hscreditlab。':'当前使用「服务管理」中设置的独立账密。'}}</p>
       <pre><code>{{JSON.stringify({username:service.username,password:service.default_credentials?'hscreditlab':'填写服务密码'},null,2)}}</code></pre>
       <p>成功后将 <code>data.access_token</code> 填入预测请求头。签发满 30 分钟后重新获取，旧令牌在第 33 分钟失效。</p>
     </section>

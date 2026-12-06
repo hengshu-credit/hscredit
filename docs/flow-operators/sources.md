@@ -113,6 +113,27 @@ source_data = sources.read_snapshot(workspace, asset['id'], asset['revision'], s
                                     acquisition={'sql': 'SELECT age_year, loan_amt FROM loans'})
 ```
 
+## 图数据集 `graph_dataset`
+
+读取已登记的图快照。
+
+- 输入　无上游端口
+- 输出　带任务的图数据集
+
+选择图数据资产，也可以在数据管理导入图 JSON。
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `dataset_id` | `''` | 数据集标识 |
+| `revision` | `1` | 快照版本 |
+| `acquisition` | 见节点初始配置 | 用于重新取数的类型、文件名、SQL 或格式等信息。 |
+
+**调用示例**
+
+```python
+graph = sources.read_snapshot(workspace, asset['id'], asset['revision'], source='graph_dataset')
+```
+
 ## 自定义数据获取 `custom_source`
 
 在节点属性选定输入快照，run(frame) 对其副本取数或加工。

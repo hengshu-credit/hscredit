@@ -204,18 +204,45 @@ def positive_class_index(classes, positive_class=None):
     return int(matches[0])
 
 
-def positive_probability(proba, classes=None, positive_class=None):
-    """提取指定正类的有限概率；二维概率须与类别数和归一化约束一致。"""
-    values = np.asarray(proba, dtype=float)
-    if values.ndim not in (1, 2) or values.shape[0] == 0:
-        raise ValueError("概率必须是非空的一维数组或二维概率矩阵")
+def _probability_values(raw):
+    if np.iscomplexobj(raw):
+        raise ValueError("概率必须为实数")
+    try:
+        values = np.asarray(raw, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("概率必须为数值") from exc
     if not np.isfinite(values).all() or np.any((values < 0) | (values > 1)):
         raise ValueError("概率必须是[0, 1]范围内的有限数")
-    if values.ndim == 1:
-        return values
+    return values
+
+
+def validate_probability_matrix(proba, *, classes=None, n_samples=None):
+    """校验逐样本概率矩阵并保留所有类别列，按原始浮点精度检查归一化。"""
+    raw = np.asarray(proba)
+    if raw.ndim != 2 or not raw.shape[1] or (n_samples is not None and raw.shape[0] != n_samples):
+        raise ValueError("概率矩阵必须为每个输入样本提供一行类别概率")
+    if classes is not None:
+        if np.ndim(classes) != 1 or len(classes) != raw.shape[1]:
+            raise ValueError("概率列数与模型类别数不一致")
+        labels = pd.Index(classes)
+        if not labels.is_unique or labels.hasnans:
+            raise ValueError("概率列对应的类别不能重复或缺失")
+    values = _probability_values(raw)
+    precision = np.finfo(raw.dtype).eps if np.issubdtype(raw.dtype, np.floating) else 0.0
+    if not np.allclose(values.sum(axis=1), 1.0, rtol=max(1e-6, precision), atol=1e-8):
+        raise ValueError("每行概率之和必须为1")
+    return values
+
+
+def positive_probability(proba, classes=None, positive_class=None):
+    """提取指定正类的有限概率；二维概率须与类别数和归一化约束一致。"""
+    raw = np.asarray(proba)
+    if raw.ndim not in (1, 2) or raw.shape[0] == 0:
+        raise ValueError("概率必须是非空的一维数组或二维概率矩阵")
+    if raw.ndim == 1:
+        return _probability_values(raw)
     classes = np.asarray([0, 1] if classes is None else classes)
-    if values.shape[1] != len(classes) or not np.allclose(values.sum(axis=1), 1.0, atol=1e-6):
-        raise ValueError("概率列数必须与 classes_ 一致，且每行概率之和必须为1")
+    values = validate_probability_matrix(raw, classes=classes)
     return values[:, positive_class_index(classes, positive_class)]
 
 

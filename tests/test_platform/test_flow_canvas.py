@@ -41,7 +41,7 @@ def test_operator_categories_and_calibration_ports():
     assert catalog["TypeSelector"]["subgroup"] == catalog["RegexSelector"]["subgroup"] == "过滤法"
     assert "subgroup" not in catalog["apply_selection"]
     assert all(catalog[op]["legacy"] for op in ("null_filter", "iv_filter", "split_dataset", "split_samples"))
-    assert [v["label"] for v in catalog.values() if v["group"] == "样本划分" and not v.get("legacy")] == ["随机拆分", "分层抽样", "时间拆分", "分组拆分", "时间外拆分（OOT）", "条件拆分", "自定义样本划分"]
+    assert [v["label"] for v in catalog.values() if v["group"] == "样本划分" and not v.get("legacy")] == ["随机拆分", "分层抽样", "时间拆分", "分组拆分", "时间外拆分（OOT）", "条件拆分", "图目标划分", "自定义样本划分"]
     assert folders("分类模型") == ["经典模型", "提升模型", "神经网络", "规则模型", "评分卡", "半监督学习"]
     assert folders("回归模型") == ["经典模型", "提升模型", "神经网络", "半监督学习"]
     for net in ("ResNet", "FTTransformer", "TabM", "TabNet", "TabPFN"):
