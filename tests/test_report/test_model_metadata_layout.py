@@ -18,7 +18,7 @@ class NoImportanceClassifier(ClassifierMixin, BaseEstimator):
         return self
 
     def predict_proba(self, X):
-        p = 0.2 + 0.5 * (np.arange(len(X)) % 2)
+        p = 0.2 + 0.5 * (X["数值"].to_numpy() > 2)
         return np.column_stack([1 - p, p])
 
 
@@ -32,12 +32,27 @@ def test_missing_native_importance_preserves_numeric_and_categorical_statistics(
     assert table.loc["数值", "平均值"] == 2.5
     assert table.loc["类别", "众数"] == "甲"
     assert table.loc["类别", "枚举数"] == 2
-    assert table["特征重要性"].isna().all()
+    assert report.explain_config["scope"] == "importance"
+    np.testing.assert_allclose(table.loc[["数值", "类别"], "特征重要性"], [1, 0], atol=1e-12)
     correlation = report.get_features_corr()
     assert correlation.columns.tolist() == ["数值"]
     assert correlation.iloc[0, 0] == 1.0
-    result = report.to_excel(tmp_path / "无原生重要性.xlsx", with_plots=False, mode="strict", return_result=True)
+    path = tmp_path / "无原生重要性.xlsx"
+    result = report.to_excel(path, with_plots=False, mode="strict", return_result=True)
     assert result.complete
+    assert result.sections["SHAP 特征重要性"].output_rows == 2
+    book = load_workbook(path, read_only=True)
+    try:
+        assert "7-模型解释" not in book.sheetnames
+        assert any("1、SHAP 特征重要性" in row for row in book["3-入模变量分析"].values)
+        rows = book["5-模型参数"].values
+        columns = next(row for row in rows if "重要性来源" in row)
+        first = next(rows)
+        assert first[columns.index("入参字段")] == "数值"
+        assert first[columns.index("重要性来源")] == "平均绝对SHAP值"
+        assert first[columns.index("特征重要性%")] == pytest.approx(1)
+    finally:
+        book.close()
 
 
 def test_long_feature_names_and_parameters_do_not_clip_or_resize_unused_columns(tmp_path):

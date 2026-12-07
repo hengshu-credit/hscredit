@@ -105,6 +105,8 @@ class GraphModelReport(ModelReport):
     False
     """
 
+    _supports_tabular_shap = False
+
     def __init__(
         self,
         model,

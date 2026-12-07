@@ -6,6 +6,7 @@ from typing import Any, Dict
 import pandas as pd
 
 from ..core.models.explainability import ModelExplainer
+from ..exceptions import ValidationError
 
 DEFAULT_EXPLAIN_CONFIG = {
     "enabled": False,
@@ -32,6 +33,36 @@ DEFAULT_EXPLAIN_CONFIG = {
 }
 
 
+class _ReportModelExplainer(ModelExplainer):
+    """复用报告的原生重要性，自动回退时解释报告实际使用的标量输出。"""
+
+    def __init__(self, model, *, predict, native_importance, **kwargs):
+        super().__init__(model, **kwargs)
+        self._report_predict = predict
+        self._report_native_importance = native_importance
+
+    def _resolve_target_class(self):
+        if self._report_predict is None:
+            return super()._resolve_target_class()
+        if self.model_output != "probability":
+            return None, None
+        label = 1 if self.target_class is None else self.target_class
+        if label not in (0, 1):
+            raise ValidationError("二分类报告的 SHAP 目标类别须为 0 或 1")
+        return label, label
+
+    def _predict_selected(self, frame, class_index):
+        if self._report_predict is None:
+            return super()._predict_selected(frame, class_index)
+        values = self._report_predict(frame)
+        return 1 - values if class_index == 0 else values
+
+    def _native_importance(self, names):
+        if self._report_native_importance is None:
+            return super()._native_importance(names)
+        return self._report_native_importance.reindex(names)
+
+
 def normalize_explain_config(config=None):
     """合并并校验显式解释配置。"""
     merged = dict(DEFAULT_EXPLAIN_CONFIG)
@@ -43,17 +74,19 @@ def normalize_explain_config(config=None):
             raise ValueError(f"explain_config 包含未知配置: {sorted(unknown)}")
         merged.update(config)
     if merged["on_explain_error"] not in {"raise", "warn", "ignore"}:
-        raise ValueError("on_explain_error 必须是 raise 或 warn")
+        raise ValueError("on_explain_error 必须是 raise、warn 或 ignore")
     if merged["scope"] not in {"full", "importance"}:
         raise ValueError("scope 必须是 full 或 importance")
     return merged
 
 
-def build_model_explanation(model, config: Dict[str, Any]) -> Dict[str, Any]:
+def build_model_explanation(model, config: Dict[str, Any], *, report_predict=None, native_importance=None) -> Dict[str, Any]:
     """按已校验配置生成报告所需的全部解释表。"""
     try:
-        explainer = ModelExplainer(
+        explainer = _ReportModelExplainer(
             model,
+            predict=report_predict,
+            native_importance=native_importance,
             background_data=config["background_data"],
             target_class=config["target_class"],
             model_output=config["model_output"],

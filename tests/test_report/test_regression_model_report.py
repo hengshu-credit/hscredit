@@ -133,7 +133,12 @@ def test_regression_strict_excel_has_complete_continuous_sections(data, tmp_path
     values = [cell.value for row in workbook["2-模型性能"] for cell in row]
     assert "均方根误差" in values and "坏样本率" not in values
     assert len(workbook["2-模型性能"]._images) == 2
-    assert len(list((tmp_path / "回归_assets").glob("*.png"))) == 2
+    assert len(workbook["3-入模变量分析"]._images) == 1
+    feature_sheet = workbook["3-入模变量分析"]
+    cumulative = next(cell for row in feature_sheet for cell in row if cell.value == "累积特征重要性%")
+    assert feature_sheet.cell(cumulative.row + 1, cumulative.column).value == pytest.approx(1.0)
+    assert not any("原生特征重要性" in str(cell.value) for row in feature_sheet for cell in row)
+    assert {path.name for path in (tmp_path / "回归_assets").glob("*.png")} == {"regression_0.png", "regression_1.png", "shap_importance.png"}
     assert all(cell.data_type != "e" for sheet in workbook for row in sheet for cell in row)
     workbook.close()
 

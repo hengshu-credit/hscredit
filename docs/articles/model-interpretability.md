@@ -44,7 +44,9 @@ plans = counter.generate(X_test.iloc[[0]], target_probability=0.20, max_changes=
 
 ## Excel 报告
 
-高成本解释默认关闭。启用后，`ModelReport` 在原有页面之后追加 `7-模型解释`：
+`ModelReport` 优先使用模型提供的特征重要性或系数。表格模型缺少可对齐的原生重要性时，报告在首次需要重要性时计算各字段的平均绝对 SHAP 值，并按其占比排名。自动计算默认抽取最多 32 个解释样本和 16 个背景样本，可通过 `explain_config` 调整。设置 `explain_config={"enabled": False}` 可完全关闭 SHAP。
+
+自动回退在「入模变量分析」中展示全局 SHAP 重要性。二分类报告可用以下配置启用完整的 `7-模型解释` 工作表。
 
 ```python
 report = ModelReport(

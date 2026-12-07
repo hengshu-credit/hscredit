@@ -418,7 +418,7 @@ def export_excel(report, filepath, options):
         section("3-入模变量分析", "变量信息", options["feature_info"])
     if options["show_importance"]:
         importance = report.get_feature_importance()
-        if not importance.empty:
+        if not importance.empty and importance.attrs.get("重要性来源") != "平均绝对SHAP值":
             table = importance.rename_axis("变量名称").reset_index()
             table.insert(0, "序号", np.arange(1, len(table) + 1))
             has_contribution = table["特征重要性"].sum() > 0

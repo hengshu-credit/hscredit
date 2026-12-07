@@ -24,6 +24,104 @@ class NoNativeRegressor(RegressorMixin, BaseEstimator):
         return X.select_dtypes("number").sum(axis=1).to_numpy()
 
 
+def test_auto_shap_uses_full_model_input_and_reuses_explanation(tmp_path, monkeypatch):
+    from hscredit.core.models.explainability import ModelExplainer
+
+    X = pd.DataFrame(np.random.default_rng(42).normal(size=(40, 7)), columns=list("甲乙丙丁戊己庚"))
+    model = NoNativeRegressor().fit(X, X.sum(axis=1))
+    report = ModelReport(model, datasets={"训练": (X.assign(订单号=range(len(X))), model.predict(X))}, features=["庚", "甲"], n_jobs=1)
+    calls = []
+    explain = ModelExplainer.explain
+
+    def count(explainer, data, **kwargs):
+        calls.append(list(data.columns))
+        return explain(explainer, data, **kwargs)
+
+    monkeypatch.setattr(ModelExplainer, "explain", count)
+    report.get_features_corr()
+    report.to_excel(tmp_path / "隐藏重要性.xlsx", show_importance=False, with_plots=False, mode="strict")
+    assert not calls
+    importance = report.get_feature_importance()
+    assert importance.attrs["重要性来源"] == "平均绝对SHAP值"
+    result = report.get_model_explanation()["解释结果"]
+    assert result.model_output == "prediction" and result.metadata["模型类型"] == type(model).__name__
+    assert (len(result.data), result.background_summary["样本数"], result.metadata["最大解释次数"]) == (32, 16, 15)
+    np.testing.assert_allclose(result.base_values + result.values.sum(axis=1), model.predict(result.data), atol=1e-10)
+    means = pd.Series(np.abs(result.values).mean(axis=0), index=X.columns).loc[["庚", "甲"]]
+    np.testing.assert_allclose(importance.loc[means.index, "特征重要性"], means / means.sum())
+    shap_table = report.get_shap_importance().set_index("特征")
+    assert set(shap_table.index) == set(means.index)
+    np.testing.assert_allclose(shap_table.loc[means.index, "SHAP重要性占比"], means / means.sum())
+    assert report.to_dict()["特征重要性来源"] == "平均绝对SHAP值"
+    assert calls == [X.columns.tolist()]
+
+
+def test_auto_shap_honors_report_prediction_parameters_and_class_order():
+    class ProbabilityModel:
+        classes_ = np.array([1, 0])
+
+        def predict_proba(self, X, *, scale):
+            p = np.asarray(X["信号"]) * scale
+            return np.column_stack([p, 1 - p])
+
+    X = pd.DataFrame({"信号": np.linspace(0, 1, 16), "无关": np.arange(16) % 2})
+    report = ModelReport(ProbabilityModel(), X_train=X, y_train=X["信号"] > 0.5, prediction_kwargs={"scale": 0.7}, n_jobs=1)
+    result = report.get_model_explanation()["解释结果"]
+    assert result.model_output == "probability" and result.target_class == 1
+    np.testing.assert_allclose(result.base_values + result.values.sum(axis=1), 0.7 * result.data["信号"], atol=1e-12)
+    np.testing.assert_allclose(report.get_feature_importance().loc[["信号", "无关"], "特征重要性"], [1, 0], atol=1e-12)
+
+
+def test_native_and_explicit_opt_out_skip_shap(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("已有原生重要性或显式关闭时不应运行 SHAP")
+
+    monkeypatch.setattr("hscredit.report.model_report.build_model_explanation", unexpected)
+    X = pd.DataFrame({"甲": [0, 1, 0, 1], "乙": [1, 0, 0, 1]})
+    y = X["甲"] * 3 + X["乙"]
+    native = ModelReport(LinearRegression().fit(X, y), X_train=X, y_train=y, features=["乙", "甲"])
+    assert native.explain_config["enabled"] is False
+    np.testing.assert_allclose(native.get_feature_importance().loc[["甲", "乙"], "特征重要性"], [0.75, 0.25])
+    disabled = ModelReport(NoNativeRegressor().fit(X, y), X_train=X, y_train=y, explain_config={"enabled": False})
+    assert not disabled.explain_config["enabled"] and disabled.get_feature_importance().empty
+    assert "模型解释" not in disabled.to_dict()
+
+
+def test_native_importance_must_apply_to_the_original_fields():
+    from sklearn.decomposition import PCA
+    from sklearn.pipeline import make_pipeline
+
+    X = pd.DataFrame({"甲": [0, 0, 1, 1], "乙": [0, 1, 0, 1]})
+    y = 3 * X["甲"] + X["乙"]
+    model = make_pipeline(PCA(n_components=2), LinearRegression()).fit(X, y)
+    report = ModelReport(model, X_train=X, y_train=y, n_jobs=1)
+    assert report._get_raw_feature_importance().isna().all()
+    np.testing.assert_allclose(report.get_feature_importance().loc[X.columns, "特征重要性"], [0.75, 0.25])
+
+    class MissingGains(LinearRegression):
+        def get_feature_importances(self):
+            return [np.nan, np.inf]
+
+    report = ModelReport(MissingGains().fit(X, y), X_train=X, y_train=y, n_jobs=1)
+    assert not report.explain_config["enabled"]
+    np.testing.assert_allclose(report._get_raw_feature_importance().loc[X.columns], [3, 1])
+
+
+def test_auto_shap_failure_is_reported_without_assigning_weights(monkeypatch):
+    X = pd.DataFrame({"甲": np.arange(8), "乙": np.arange(8) % 2})
+    y = X.sum(axis=1)
+    report = ModelReport(NoNativeRegressor().fit(X, y), X_train=X, y_train=y, explain_config={"on_explain_error": "ignore"})
+
+    def fail(*args, **kwargs):
+        raise ValueError("解释输出不可用")
+
+    monkeypatch.setattr("hscredit.report.model_explanation.ModelExplainer.explain", fail)
+    result = report.to_dict()
+    assert result["metrics"] and not result["feature_importance"]
+    failures = {row["章节"]: row["说明"] for row in result["报告状态"]["章节"] if row["状态"] == "失败"}
+    assert failures["特征重要性"] == failures["模型解释"] == "解释输出不可用"
+
+
 @pytest.mark.parametrize("native", [False, True])
 def test_report_integrates_top32_without_reexplaining_or_truncating_table(tmp_path, monkeypatch, native):
     rng = np.random.default_rng(7)

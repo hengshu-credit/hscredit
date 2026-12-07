@@ -10,6 +10,10 @@ def importance_table(report):
     if "失败原因" in explanation:
         raise ValueError(explanation["失败原因"])
     table = explanation["全局解释"][["特征", "平均绝对SHAP值", "SHAP重要性占比", "平均SHAP值"]].copy()
+    if len(report.feature_names) < len(table):
+        table = table.loc[table["特征"].isin(report.feature_names)].copy()
+        total = table["平均绝对SHAP值"].sum()
+        table["SHAP重要性占比"] = table["平均绝对SHAP值"] / total if total else 0.0
     native = report._get_raw_feature_importance()
     if native.notna().any():
         table.insert(1, "原生特征重要性", table["特征"].map(native))
@@ -35,10 +39,10 @@ def write_importance(report, writer, sheet, row, filepath, with_plots, title="1�
     if not report.explain_config["enabled"]:
         return row
     explanation = report.get_model_explanation()
+    result_status = getattr(report, "_execution_result", None)
     if "失败原因" in explanation:
-        result = getattr(report, "_execution_result", None)
-        if result is not None:
-            result.failure("SHAP 特征重要性", explanation["失败原因"])
+        if result_status is not None:
+            result_status.failure("SHAP 特征重要性", explanation["失败原因"])
         native = report._get_model_input_table()
         if with_plots and native["特征重要性%"].notna().any():
             row, _ = dataframe2excel(
@@ -56,6 +60,11 @@ def write_importance(report, writer, sheet, row, filepath, with_plots, title="1�
             return write_contribution_chart(report, writer, sheet, row + 1, filepath, native, label_max_features) + 3
         return row
     table = importance_table(report)
+    percent_cols = ["SHAP重要性占比"]
+    if "原生特征重要性" not in table or table["原生特征重要性"].isna().any():
+        shares = table["SHAP重要性占比"]
+        table["累积特征重要性%"] = shares.cumsum() if shares.sum() > 0 else np.nan
+        percent_cols.append("累积特征重要性%")
     meta = explanation["元信息"]
     writer.insert_value2sheet(sheet, (row, 2), title, style="header", end_space=(row, len(table.columns) + 1))
     row, _ = dataframe2excel(
@@ -66,16 +75,16 @@ def write_importance(report, writer, sheet, row, filepath, with_plots, title="1�
         index=False,
         decimal=None,
         auto_width=True,
-        percent_cols=["SHAP重要性占比"],
+        percent_cols=percent_cols,
     )
     info = {
         "解释数据": meta.get("解释数据集"),
         "解释样本数": meta["样本数"],
         "背景样本数": meta["背景数据"]["样本数"],
-        "输出尺度": "坏样本概率" if meta["实际输出尺度"] == "probability" else "预测值",
+        "输出尺度": {"probability": "坏样本概率" if meta.get("目标类别", 1) == 1 else f"类别 {meta['目标类别']} 的概率", "score": "模型评分", "raw": "原始决策值", "prediction": "预测值"}[meta["实际输出尺度"]],
         "SHAP算法": "排列式 SHAP" if meta["解释算法"] == "permutation" else meta["解释算法"],
         "最大解释次数": meta.get("最大解释次数"),
-        "重要性定义": "各样本绝对 SHAP 值的均值；原生重要性保留模型自身口径",
+        "重要性定义": "取各字段在解释样本上的平均绝对 SHAP 值，再按展示字段的总和计算占比",
     }
     row, _ = dataframe2excel(
         pd.DataFrame(info.items(), columns=["项目", "内容"]),
@@ -87,7 +96,8 @@ def write_importance(report, writer, sheet, row, filepath, with_plots, title="1�
     )
     if with_plots:
         result = explanation["解释结果"]
-        data = result.data
+        data = result.data[report.feature_names]
+        positions_in_model = result.data.columns.get_indexer(data.columns)
         labels = None
         if report.explain_config["data"] is None:
             key = report._resolve_dataset_key(report.explain_config["dataset"]) if report.explain_config["dataset"] is not None else report._train_key
@@ -115,7 +125,7 @@ def write_importance(report, writer, sheet, row, filepath, with_plots, title="1�
             right_top_n=10,
             importance_source="raw" if has_native else "shap",
             shap_by_label=False,
-            shap_values=result.values,
+            shap_values=result.values[:, positions_in_model],
             feature_importance=native if has_native else None,
             random_state=report.explain_config["random_state"],
             title=f"模型特征重要性与 SHAP 综合分析（TOP{min(32, len(data.columns))}）",
@@ -133,4 +143,6 @@ def write_importance(report, writer, sheet, row, filepath, with_plots, title="1�
             row, _ = writer.insert_pic2sheet(sheet, str(path), (row + 2, 2), figsize=(width, height))
         finally:
             plt.close(figure)
+    if result_status is not None:
+        result_status.success("SHAP 特征重要性", table)
     return row + 3

@@ -206,13 +206,16 @@ def _summary_percent_cols(columns) -> List[Any]:
     return percent_cols
 
 
+def _fitted_feature_names(model):
+    names = getattr(model, "feature_names_", None)
+    if names is None:
+        names = getattr(model, "feature_names_in_", None)
+    return _normalize_feature_names(names)
+
+
 def _model_input_frame(model, X, features):
     """按拟合字段顺序选择输入，排除报告的标签、日期和金额列。"""
-    required_features: Optional[List[str]] = None
-    if hasattr(model, "feature_names_") and model.feature_names_ is not None:
-        required_features = _normalize_feature_names(model.feature_names_)
-    elif hasattr(model, "feature_names_in_") and model.feature_names_in_ is not None:
-        required_features = _normalize_feature_names(model.feature_names_in_)
+    required_features = _fitted_feature_names(model)
     features = _normalize_feature_names(features)
 
     if required_features:
@@ -554,7 +557,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
     :type prediction_method: Union[str, Callable]
     :param prediction_kwargs: 默认值为 ``None`` 。推理方法的参数字典；同时支持方法名和 callable
     :type prediction_kwargs: Optional[Dict[str, Any]]
-    :param explain_config: 默认值为 ``None`` 。可选模型解释配置；None 不生成可选解释章节，由 normalize_explain_config 校验
+    :param explain_config: 默认使用原生特征重要性，缺少时自动计算全局 SHAP 重要性。显式设置 enabled=False 可关闭回退。
     :type explain_config: Optional[Dict[str, Any]]
     :param n_jobs: 并行总预算，默认 ``-1`` 自动按物理核与工作量调度； ``1`` 或 ``None`` 为串行，
         正整数为 worker 上限， ``0 < n_jobs < 1`` 为物理核比例（向上取整）。
@@ -636,6 +639,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
     _CONDITION_COLS = ["样本占比", "坏样本率", "LIFT值", "累积LIFT值", "坏账改善", "累积坏账改善"]
 
     _performance_title = "模型性能验证指标"
+    _supports_tabular_shap = True
 
     def __init__(
         self,
@@ -739,7 +743,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             默认 False；显式标签中非 0/1 值按 0 计算，逾期标签按比较结果计算。
         :param prediction_method: 默认 None：分类模型 predict_proba，纯评分转换器 transform，回归模型 predict；也支持任意已实现的方法名或 callable。
         :param prediction_kwargs: 推理方法的参数字典；同时支持方法名和 callable
-        :param explain_config: 可选模型解释配置；None 不生成可选解释章节，由 normalize_explain_config 校验。
+        :param explain_config: 默认使用原生特征重要性，缺少时自动计算全局 SHAP 重要性。显式设置 enabled=False 可关闭回退。
         :param score_direction: higher_risk/higher_safe；默认按预测方法和评分刻度确定，不按标签反转概率。
         :param metrics: get_metric/ loss.metric() 等统一指标对象或名称，附加到性能表与Excel。
             这些指标需要 prediction_method='predict_proba' 的概率输入。
@@ -932,6 +936,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         self._init_from_normalized(normalized)
 
         self.feature_names = self._report_feature_names()
+        self._configure_importance_fallback(explain_config)
         for key in self._datasets:
             self._metric_weight(key, weighted=True)
         self._capture_model_context()
@@ -948,11 +953,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         """解析当前报告用于变量分析的字段。"""
         # 解析最终使用的特征名列表
         # 优先级：显式传入 features > 模型自带 feature_names_ / feature_names_in_ > 数据集列名
-        model_required: Optional[List[str]] = None
-        if hasattr(self.model, "feature_names_") and self.model.feature_names_ is not None:
-            model_required = _normalize_feature_names(self.model.feature_names_)
-        elif hasattr(self.model, "feature_names_in_") and self.model.feature_names_in_ is not None:
-            model_required = _normalize_feature_names(self.model.feature_names_in_)
+        model_required = _fitted_feature_names(self.model)
 
         if self._feature_names:
             # 显式传入：按模型实际入模特征过滤（排除 MOB1、放款金额 等非入模字段），保留传入顺序
@@ -1052,6 +1053,9 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         """把 callable method 转为 cloudpickle 载荷，避免执行源码字符串。"""
         self._assert_model_current()
         state = dict(self.__dict__)
+        # SHAP 后端保存了本次解释的预测回调，恢复报告时由配置重建。
+        if self._auto_shap:
+            state["_model_explanation_cache"] = None
         state.pop("_reference_locks", None)
         state.pop("_operation_lock", None)
         state["_active_operations"] = 0
@@ -1126,6 +1130,15 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         if metrics_payload is not None:
             self.metrics = cloudpickle.loads(metrics_payload)
             self.init_params_["metrics"] = self.metrics
+        if "_auto_shap" not in state:
+            self._auto_shap = False
+            if not getattr(self, "_data_released", False):
+                # 旧重要性表可能缓存为空，或使用了位置映射；只重算相关的字段统计。
+                self._raw_importance_cache = self._importance_cache = None
+                self._features_describe_cache = self._features_summary_cache = self._corr_cache = None
+                self._configure_importance_fallback(self.init_params_.get("explain_config"))
+                if self._auto_shap:
+                    self._model_explanation_cache = None
         if not hasattr(self, "model_context_") or "最终模型参数" not in self.model_context_:
             self._capture_model_context()
         if state.get("evaluation_protocol_", 0) < 2:
@@ -1792,82 +1805,133 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
     # ---------- 3. 特征重要性 ----------
 
+    def _report_shap_output(self):
+        from ._model_protocol import is_score_transformer
+
+        if self.task_type_ == "regression":
+            return "prediction"
+        if self.prediction_method in ("predict_proba", "predict_prob"):
+            return "probability"
+        if self.prediction_method == "predict_score" or (self.prediction_method in ("predict", "transform") and is_score_transformer(self.model)):
+            return "score"
+        if self.prediction_method == "decision_function":
+            return "raw"
+        return "prediction"
+
+    def _configure_importance_fallback(self, requested):
+        """只确定是否启用全局解释，首次读取重要性时才计算 SHAP。"""
+        requested = requested or {}
+        self._auto_shap = False
+        if "enabled" in requested or not self.feature_names or not self._supports_tabular_shap:
+            return
+        if self._get_raw_feature_importance().notna().all():
+            return
+        self._auto_shap = True
+        self.explain_config.update(
+            enabled=True,
+            scope="importance",
+            model_output=requested.get("model_output", self._report_shap_output()),
+            max_samples=requested.get("max_samples", 32),
+            max_background=requested.get("max_background", 16),
+        )
+        if self.task_type_ == "regression" and self.explain_config["model_output"] != "prediction":
+            raise ValidationError("回归 SHAP 使用 model_output='prediction'")
+
+    def _native_importance_vectors(self, candidate, fields):
+        """依次尝试模型的原生接口，只返回按报告字段对齐的绝对值。"""
+        for attribute in ("get_feature_importances", "feature_importances_", "coef_"):
+            try:
+                values = getattr(candidate, attribute, None)
+                if attribute == "get_feature_importances" and callable(values):
+                    values = values()
+                if values is None:
+                    continue
+                if isinstance(values, dict):
+                    values = pd.Series(values)
+                if attribute == "coef_":
+                    if hasattr(values, "toarray"):
+                        values = values.toarray()
+                    values = np.abs(np.asarray(values, dtype=float))
+                    if values.ndim > 1:
+                        values = values.mean(axis=0)
+                if isinstance(values, pd.Series) and not isinstance(values.index, pd.RangeIndex):
+                    series = pd.to_numeric(values, errors="coerce")
+                else:
+                    array = pd.to_numeric(np.asarray(values).reshape(-1), errors="coerce")
+                    if len(array) != len(fields):
+                        continue
+                    series = pd.Series(array, index=fields)
+                if series.index.is_unique:
+                    yield series.reindex(self.feature_names).astype(float).abs().replace([np.inf, -np.inf], np.nan)
+            except (AttributeError, NotImplementedError):
+                continue
+            except Exception as exc:
+                self._report_warning("读取模型重要性失败 [模型=%s, 接口=%s]: %s", type(candidate).__name__, attribute, exc, json_section="特征重要性")
+
     def _get_raw_feature_importance(self) -> pd.Series:
         """按模型能力提取原始绝对重要性，并与最终入模字段对齐。"""
         if self._raw_importance_cache is not None:
             return self._raw_importance_cache.copy()
 
-        candidates: List[Any] = []
-        pending = [self.model]
+        from ..core.models.classical.sklearn_models import SklearnRiskModel
+
+        pending = [(self.model, _fitted_feature_names(self.model) or self.feature_names)]
+        resolved = pd.Series(index=self.feature_names, dtype=float, name="原生特征重要性")
         seen = set()
         while pending:
-            candidate = pending.pop(0)
+            candidate, fields = pending.pop(0)
             if candidate is None or id(candidate) in seen:
                 continue
             seen.add(id(candidate))
-            candidates.append(candidate)
-            pending.extend(getattr(candidate, name, None) for name in ("model_", "_model", "model", "lr_model_", "lr_model", "base_model"))
+            fields = _fitted_feature_names(candidate) or fields
+            pending.extend((getattr(candidate, name, None), fields) for name in ("model_", "_model", "model", "lr_model_", "lr_model", "base_model"))
             steps = getattr(candidate, "steps", None)
             if isinstance(steps, (tuple, list)) and steps and isinstance(steps[-1], (tuple, list)) and len(steps[-1]) == 2:
-                pending.append(steps[-1][1])
-
-        resolved: Optional[pd.Series] = None
-        for candidate in candidates:
-            from ..core.models.classical.sklearn_models import SklearnRiskModel
-
+                output_fields = fields
+                if len(steps) > 1:
+                    try:
+                        output_fields = list(candidate[:-1].get_feature_names_out(fields))
+                    except (AttributeError, NotImplementedError, TypeError, ValueError):
+                        output_fields = []  # 未知预处理映射下，估计器系数不能按位置当作原始字段的重要性。
+                pending.append((steps[-1][1], output_fields))
             if getattr(candidate, "_supports_native_feature_importance", None) is False:
                 continue
             if isinstance(candidate, SklearnRiskModel) and not any(hasattr(candidate._model, attr) for attr in ("feature_importances_", "coef_")):
                 continue  # 如 RBF SVM，原生没有逐字段重要性。
-            values = None
-            if callable(getattr(candidate, "get_feature_importances", None)):
-                try:
-                    values = candidate.get_feature_importances()
-                except Exception as exc:
-                    self._report_warning("读取模型重要性失败 [模型=%s]: %s", type(candidate).__name__, exc, json_section="特征重要性")
-                    values = None
-            if values is None:
-                try:
-                    values = getattr(candidate, "feature_importances_", None)
-                except Exception as exc:
-                    self._report_warning("读取模型重要性属性失败 [模型=%s]: %s", type(candidate).__name__, exc, json_section="特征重要性")
-                    values = None
-            if values is None:
-                try:
-                    coefficient = getattr(candidate, "coef_", None)
-                    if coefficient is not None:
-                        coefficients = np.asarray(coefficient, dtype=float)
-                        values = np.mean(np.abs(coefficients), axis=0) if coefficients.ndim > 1 else np.abs(coefficients)
-                except Exception as exc:
-                    self._report_warning("读取模型系数失败 [模型=%s]: %s", type(candidate).__name__, exc, json_section="特征重要性")
-                    values = None
-            if values is None:
-                continue
-
-            if isinstance(values, pd.Series):
-                series = pd.to_numeric(values, errors="coerce")
-            else:
-                array = np.asarray(values, dtype=float).reshape(-1)
-                if len(array) != len(self.feature_names):
-                    continue
-                series = pd.Series(array, index=self.feature_names)
-
-            if not set(series.index).intersection(self.feature_names) and len(series) == len(self.feature_names):
-                series.index = self.feature_names
-            resolved = series.reindex(self.feature_names).abs()
-            break
-
-        if resolved is None:
-            resolved = pd.Series(index=self.feature_names, dtype=float, name="特征重要性")
-            self._report_not_applicable("原生特征重要性", "当前模型没有可用的原生逐字段重要性；保留变量统计，不编造重要性数值")
-        else:
-            resolved.name = "特征重要性"
+            for aligned in self._native_importance_vectors(candidate, fields):
+                if aligned.notna().all():
+                    resolved = aligned.rename("原生特征重要性")
+                    self._raw_importance_cache = resolved.copy()
+                    return resolved
+                if aligned.count() > resolved.count():
+                    resolved = aligned.rename("原生特征重要性")
+        if not resolved.notna().any():
+            self._report_not_applicable("原生特征重要性", "当前模型没有可对齐的原生逐字段重要性")
         self._raw_importance_cache = resolved.copy()
         return resolved
 
-    def _get_model_input_table(self, feature_map: Optional[Dict[str, str]] = None) -> pd.DataFrame:
+    def _feature_importance_values(self, *, compute_shap=True):
+        """返回可对齐的原生重要性，或同一输出尺度上的平均绝对 SHAP 值。"""
+        native = self._get_raw_feature_importance()
+        if native.notna().all() or not self.explain_config["enabled"]:
+            return native
+        explanation = self._model_explanation_cache
+        if not explanation and compute_shap:
+            explanation = self.get_model_explanation()
+        if explanation and "全局解释" in explanation:
+            return explanation["全局解释"].set_index("特征")["平均绝对SHAP值"].reindex(native.index)
+        return native
+
+    def _ranked_features(self):
+        """其他章节可复用已取得的重要性排序，独立统计无需触发 SHAP。"""
+        if self._importance_cache is not None and len(self._importance_cache) == len(self.feature_names):
+            return self._importance_cache.index.tolist()
+        values = self._feature_importance_values(compute_shap=False)
+        return values.sort_values(ascending=False, kind="stable").index.tolist()
+
+    def _get_model_input_table(self, feature_map: Optional[Dict[str, str]] = None, *, compute_shap=True) -> pd.DataFrame:
         """构造入参字段、重要性占比及累计贡献表。"""
-        importance = self._get_raw_feature_importance()
+        importance = self._feature_importance_values(compute_shap=compute_shap)
         table = pd.DataFrame(
             {
                 "入参字段": self.feature_names,
@@ -1890,6 +1954,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         table.insert(0, "序号", np.arange(1, len(table) + 1))
         if feature_map:
             table.insert(2, "字段名称", table["入参字段"].map(feature_map).fillna(""))
+        if importance.name == "平均绝对SHAP值":
+            table["重要性来源"] = importance.name
         return table
 
     @staticmethod
@@ -2042,15 +2108,17 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         """返回模型特征重要性及适用的统计指标。
 
         :param top_n: 保留重要性最高的前 N 个特征；None 返回全部。 默认 ``None``。
-        :return: 以特征名为索引的表；分类包括特征重要性、IV、KS、PSI，回归仅包含特征重要性。重要性按绝对值归一化。
+        :return: 以特征名为索引的表；分类包括特征重要性、IV、KS、PSI，回归仅包含特征重要性。缺少原生重要性时按平均绝对 SHAP 值归一化。
         """
         if self.task_type_ == "regression":
-            importances = self._get_raw_feature_importance().dropna()
+            importances = self._feature_importance_values().dropna()
             total = importances.abs().sum()
             values = importances.abs() / total if total else importances
-            return values.rename("特征重要性").sort_values(ascending=False).to_frame().head(top_n)
+            table = values.rename("特征重要性").sort_values(ascending=False, kind="stable").to_frame()
+            table.attrs["重要性来源"] = importances.name
+            return table if top_n is None else table.head(top_n)
         if self._importance_cache is None:
-            importances = self._get_raw_feature_importance().dropna()
+            importances = self._feature_importance_values().dropna()
             if importances.empty:
                 self._importance_cache = pd.DataFrame(columns=["特征重要性", "IV", "KS", "PSI"])
             else:
@@ -2095,7 +2163,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 importance_df["IV"] = [values[0] for values in metric_values]
                 importance_df["KS"] = [values[1] for values in metric_values]
                 importance_df["PSI"] = [values[2] for values in metric_values]
-                self._importance_cache = importance_df.sort_values("特征重要性", ascending=False)
+                importance_df.attrs["重要性来源"] = importances.name
+                self._importance_cache = importance_df.sort_values("特征重要性", ascending=False, kind="stable")
 
         df = self._importance_cache.copy()
         if top_n is not None:
@@ -2561,12 +2630,10 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
     @report_model_current
     def get_features_corr(self) -> pd.DataFrame:
+        features = self._ranked_features()
         if self._corr_cache is not None:
-            return self._corr_cache.copy()
-        importance = self.get_feature_importance()
-        features = importance.index.tolist()
-        if not features:
-            features = self.feature_names
+            columns = [name for name in features if name in self._corr_cache.columns]
+            return self._corr_cache.loc[columns, columns].copy()
         numeric = self._datasets[self._train_key].X[features].select_dtypes(include=[np.number, "bool"])
         result = numeric.corr()
         if result.empty:
@@ -3023,7 +3090,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             if model_figs:
                 paths[f"model_{ds_key}"] = model_figs
 
-        contribution_table = self._get_model_input_table()
+        contribution_table = self._get_model_input_table(compute_shap=False)
         if contribution_table["特征重要性%"].notna().any() and not self.explain_config["enabled"]:
             p = str(output_dir / "feature_contribution.png")
             try:
@@ -3033,8 +3100,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 self._report_warning("生成入模特征贡献图失败 [文件=%s]: %s", p, exc)
 
         # --- 特征相关性图 ---
-        importance = self.get_feature_importance()
-        top_features = importance.index.tolist()
+        top_features = self._ranked_features()
         correlation_features = self.get_features_corr().columns.tolist()
         if len(correlation_features) >= 2:
             p = str(output_dir / "feature_corr.png")
@@ -3285,7 +3351,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
             add_plot_group(f"模型图表:{ds.label}", render_model_group)
 
-        contribution_table = self._get_model_input_table()
+        contribution_table = self._get_model_input_table(compute_shap=False)
         if contribution_table["特征重要性%"].notna().any() and not self.explain_config["enabled"]:
 
             def render_contribution_group():
@@ -3300,8 +3366,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
             add_plot_group("入模特征贡献图", render_contribution_group)
 
-        importance = self.get_feature_importance()
-        top_features = importance.index.tolist()
+        top_features = self._ranked_features()
         correlation_features = self.get_features_corr().columns.tolist()
         if len(correlation_features) >= 2:
 
@@ -3554,10 +3619,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
     # ---------- 10. 控制台输出 ----------
 
-    def print_report(self, max_n_bins: int = 10, **kwargs) -> None:
+    def print_report(self, max_n_bins: int = 10, *, show_importance: bool = True, **kwargs) -> None:
         """在控制台打印模型快速评估报告。
 
         :param max_n_bins: 各数据集评分或预测分箱表的最大箱数。 默认 ``10``。
+        :param show_importance: 是否计算并打印前十项特征重要性。
         :param kwargs: 兼容保留参数，当前实现不使用。
         :return: None；向标准输出打印性能、前十项重要性及分箱表。
         """
@@ -3574,10 +3640,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         else:
             print(self.get_metrics().to_string(index=False))
 
-        importance = self.get_feature_importance(top_n=10)
-        if not importance.empty:
-            print("\n【Top 10 特征重要性】")
-            print(importance.to_string())
+        if show_importance:
+            importance = self.get_feature_importance(top_n=10)
+            if not importance.empty:
+                print("\n【Top 10 特征重要性】")
+                print(importance.to_string())
 
         for ds_key, ds in self._datasets.items():
             print(f"\n【{ds.label}{'预测' if self.task_type_ == 'regression' else '评分'}分箱效果】")
@@ -3602,10 +3669,9 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 self.get_metrics(label)
         else:
             self.get_metrics()
-        importance = self.get_feature_importance()
-        self.get_features_corr()
         if show_importance:
             self.get_features_describe()
+        self.get_features_corr()
 
         labels_arg = self._label_names if self._is_multi_label() else None
         for dataset, ds in self._datasets.items():
@@ -3638,8 +3704,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             self._get_monthly_metrics(date)
             self._get_monthly_psi_matrix(date)
 
-        feature_list = importance.index.tolist() if not importance.empty else self.feature_names
-        for feature in feature_list:
+        for feature in self._ranked_features():
             for dataset, ds in self._datasets.items():
                 try:
                     self.get_feature_bin_table(
@@ -3668,32 +3733,40 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
     @report_model_current
     def get_model_explanation(self) -> Dict[str, Any]:
-        """返回显式配置的结构化模型解释结果。"""
+        """返回按配置生成的解释，自动回退时仅计算全局特征重要性。"""
         if not self.explain_config["enabled"]:
             raise ValidationError("模型解释未启用，请设置 explain_config={'enabled': True}")
-        if self._model_explanation_cache is not None:
+        if self._model_explanation_cache:
             return self._model_explanation_cache
         config = dict(self.explain_config)
-        train = self._datasets[self._train_key].X
-        features = self.feature_names or list(train.columns)
+        train = _model_input_frame(self.model, self._datasets[self._train_key].X, self.feature_names)
+        features = list(train.columns)
         if config["dataset"] is not None:
             if config["data"] is not None:
                 raise ValidationError("解释数据请在 dataset 和 data 中选择一种")
             selected_key = self._resolve_dataset_key(config["dataset"])
             config["data"] = self._datasets[selected_key].X[features]
         elif config["data"] is None:
-            config["data"] = train[features]
+            config["data"] = train
         elif isinstance(config["data"], pd.DataFrame):
             config["data"] = config["data"][features]
         if config["background_data"] is None:
-            config["background_data"] = train[features]
+            config["background_data"] = train
         elif isinstance(config["background_data"], pd.DataFrame):
             config["background_data"] = config["background_data"][features]
         if config["stability_mode"] == "refit":
-            config["X_train"] = train[features] if config["X_train"] is None else config["X_train"]
+            config["X_train"] = train if config["X_train"] is None else config["X_train"]
             config["y_train"] = self._datasets[self._train_key].y if config["y_train"] is None else config["y_train"]
             config["X_validation"] = config["data"] if config["X_validation"] is None else config["X_validation"]
-        explanation = build_model_explanation(self.model, config)
+        report_predict = None
+        if self._auto_shap:
+            if config["max_evals"] is None:
+                config["max_evals"] = 2 * len(features) + 1
+            if config["model_output"] == self._report_shap_output() and config["algorithm"] in ("auto", "permutation", "kernel"):
+                if config["algorithm"] == "auto":
+                    config["algorithm"] = "permutation"
+                report_predict = self._calculate_prediction
+        explanation = build_model_explanation(self.model, config, report_predict=report_predict, native_importance=self._get_raw_feature_importance())
         if "元信息" in explanation:
             explanation["元信息"]["解释数据集"] = self.explain_config["dataset"] or ("显式 data" if self.explain_config["data"] is not None else self._datasets[self._train_key].label)
         self._model_explanation_cache = explanation
@@ -3703,7 +3776,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
     def get_shap_importance(self):
         """返回 SHAP 全局重要性及可用的原生重要性，两者分别保留尺度。
 
-        使用 explain_config={'enabled': True, 'scope': 'importance', 'dataset': '验证集'} 启用。
+        缺少原生重要性时自动启用，也可用 explain_config={'enabled': True, 'scope': 'importance', 'dataset': '验证集'} 显式启用。
         排名依据平均绝对 SHAP 值；平均 SHAP 值保留正负方向，不是性能置换重要性。
 
         :return: 包含特征、平均绝对SHAP值、占比及平均SHAP值的 DataFrame。
@@ -4687,8 +4760,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             align={"horizontal": "left"},
         )
 
-        importance = self.get_feature_importance()
-        feature_list = importance.index.tolist() if not importance.empty else self.feature_names
+        feature_list = self._ranked_features()
         ds_keys_list = list(self._datasets.keys())
 
         for i, feat in enumerate(feature_list):
@@ -4961,8 +5033,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 style="header_middle",
                 align={"horizontal": "left"},
             )
-            importance = self.get_feature_importance()
-            feat_list = importance.index.tolist() if not importance.empty else self.feature_names
+            feat_list = self._ranked_features()
             psi_rows: List[Dict[str, Any]] = []
             base_key = self._train_key
             base_ds = self._datasets[base_key]
@@ -5041,7 +5112,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             style="header_middle",
             align={"horizontal": "left"},
         )
-        features_df = self._get_model_input_table(feature_map)
+        features_df = self._get_model_input_table(feature_map, compute_shap=show_importance)
         features_start_row = end_row + 1
         left_columns = [column for column in ("入参字段", "字段名称") if column in features_df.columns]
         features_end_row, features_end_col = dataframe2excel(
@@ -5525,10 +5596,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
     def _to_dict_impl(self) -> Dict[str, Any]:
         labels_arg = self._label_names if self._is_multi_label() else None
+        importance = self.get_feature_importance()
         result: Dict[str, Any] = {
             "summary": self.summary().reset_index().to_dict(orient="records"),
             "metrics": self.get_metrics().to_dict(orient="records"),
-            "feature_importance": self.get_feature_importance().reset_index().to_dict(orient="records"),
+            "feature_importance": importance.reset_index().to_dict(orient="records"),
             "training_process": {key: table.to_dict(orient="records") for key, table in self.get_training_process().items()},
             "评估样本口径": self.get_evaluation_sample_counts().to_dict(orient="records"),
         }
@@ -5536,15 +5608,18 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             result[f"bin_table_{ds_key}"] = self.get_bin_table(ds_key, labels=labels_arg).to_dict(orient="records")
         status = ReportResult()
         status.success("核心数据计算")
+        explanation = self.get_model_explanation() if self.explain_config["enabled"] else None
         if result["feature_importance"]:
+            result["特征重要性来源"] = importance.attrs.get("重要性来源", "原生特征重要性")
             status.success("特征重要性")
+        elif explanation is not None and "失败原因" in explanation:
+            status.failure("特征重要性", explanation["失败原因"])
         else:
             status.skip("特征重要性", "模型未提供可对齐的特征重要性")
         for warning in getattr(self, "report_warnings_", ()):
             if warning.get("JSON章节"):
                 status.failure(warning["JSON章节"], warning["说明"])
-        if self.explain_config["enabled"]:
-            explanation = self.get_model_explanation()
+        if explanation is not None:
             result["模型解释"] = explanation_to_dict(explanation)
             if "失败原因" in explanation:
                 status.failure("模型解释", explanation["失败原因"])
@@ -5846,7 +5921,7 @@ def auto_model_report(
     )
 
     if verbose:
-        report.print_report(max_n_bins=max_n_bins)
+        report.print_report(max_n_bins=max_n_bins, show_importance=show_importance)
 
     if save is not None or isinstance(sheet, Worksheet):
         execution_result = report.to_excel(
