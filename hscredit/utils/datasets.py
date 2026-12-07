@@ -297,6 +297,8 @@ def hscredit_dataset(
             raise TypeError("columns 中的字段名必须为字符串")
         if len(columns) != len(set(columns)):
             raise ValueError("columns 不能包含重复字段")
+    from pyarrow.fs import LocalFileSystem
+
     with _hscredit_dataset_path() as path:
         if columns is not None:
             from pyarrow.parquet import ParquetFile
@@ -307,8 +309,11 @@ def hscredit_dataset(
             missing = [column for column in columns if column not in available]
             if missing:
                 raise ValueError(f"hscredit 数据集不存在字段：{missing}")
-        # pandas/pyarrow 对零列投影会丢失 RangeIndex，显式保留原始行数。
-        data = pd.DataFrame(index=pd.RangeIndex(row_count)) if columns == [] else pd.read_parquet(path, columns=columns, engine="pyarrow")
+        if columns == []:
+            data = pd.DataFrame(index=pd.RangeIndex(row_count))
+        else:
+            # 由 Arrow 原生文件系统持有本地文件，避免关闭解释器时后台预读仍引用 Python 文件对象。
+            data = pd.read_parquet(path, columns=columns, engine="pyarrow", filesystem=LocalFileSystem(), pre_buffer=False, use_threads=columns is None or len(columns) > 1)
     if not split:
         return data
     order_columns = [column for column in data if column in _HSCREDIT_ORDER_COLUMNS]

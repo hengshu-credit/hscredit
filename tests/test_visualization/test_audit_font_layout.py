@@ -35,6 +35,11 @@ def test_twelve_point_theme_preserves_metric_summary_bounds(case):
         plt.close("all")
 
 
+def test_trend_default_width_fits_large_single_line_metrics():
+    with plt.rc_context({"axes.labelsize": 14.0}):
+        embedded.test_bin_trend_plot_reserves_space_for_every_metric_summary("vertical")
+
+
 def test_full_width_summary_compacts_metric_gaps_after_resize_and_restores_them():
     """窄面板压缩到单空格后仍保留文字边界，放宽时恢复默认间距。"""
     text = "IV 0.8789    KS 0.4000    LIFT 0.50~1.50    趋势 倒U型"

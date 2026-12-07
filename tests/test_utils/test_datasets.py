@@ -3,6 +3,7 @@
 import os
 import hashlib
 import io
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 import subprocess
@@ -207,6 +208,14 @@ def test_full_split_is_exhaustive_and_excludes_order_and_outcome_from_features(s
     assert_frame_equal(overdue, pd.read_parquet(DATA_PATH, columns=OVERDUE_COLUMNS).iloc[:8])
     columns = ["age_year", "sex", "province", "MONTH6_OVER_NUM_COUNT", "DJK_X986"]
     assert_frame_equal(X[columns], pd.read_parquet(DATA_PATH, columns=columns).iloc[:8])
+
+
+def test_projection_preserves_pandas_string_dtype_configuration():
+    columns = ["用户编码", "放款银行", "etl_date", "MOB1"]
+    future = getattr(pd.options, "future", None)
+    options = pd.option_context("future.infer_string", False) if hasattr(future, "infer_string") else nullcontext()
+    with options:
+        assert_frame_equal(hscredit_dataset(columns=columns), pd.read_parquet(DATA_PATH, columns=columns))
 
 
 def test_projection_split_can_reconstruct_original_and_does_not_share_state():

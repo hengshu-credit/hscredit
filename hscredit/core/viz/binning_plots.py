@@ -434,8 +434,8 @@ class _FullWidthBinMetricSummary(AnchoredOffsetbox):
         self._update_child_width(renderer)
         return super().get_bbox(renderer)
 
-    def _update_child_width(self, renderer: Any) -> None:
-        """按当前坐标轴宽度同步摘要子容器，兼容新旧 Matplotlib。"""
+    def _update_child_width(self, renderer: Any) -> float:
+        """适配当前面板，并返回能容纳所选文字及留白的像素宽度。"""
         axes_width = self.axes.get_window_extent(renderer).width
         fontsize_pixels = renderer.points_to_pixels(self.prop.get_size_in_points())
         padding_pixels = self.pad * fontsize_pixels
@@ -447,9 +447,11 @@ class _FullWidthBinMetricSummary(AnchoredOffsetbox):
         variants.extend(["  ".join(compact_items), " ".join(compact_items)])
         for variant in variants:
             self.metric_text.set_text(variant)
-            if self.metric_text.get_window_extent(renderer).width <= available:
+            text_width = self.metric_text.get_window_extent(renderer).width
+            if text_width <= available:
                 break
         self._full_width_child.set_width(max(0.0, axes_width - 2.0 * padding_pixels))
+        return text_width + 2.0 * padding_pixels + 2.0
 
 
 def _embedded_bin_plot_decoration_top(ax1: Any, ax2: Any, renderer: Any) -> float:
@@ -2799,10 +2801,7 @@ def _render_bin_trend_panels(
         default_figsize = (10.5, max(4.8 * n_rows, 5.2))
     else:
         default_figsize = (max(5.2 * n_cols, 10.5), max(5.4 * n_rows, 5.2))
-    if figsize is None:
-        figsize = default_figsize
-
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=figsize, squeeze=False)
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=default_figsize if figsize is None else figsize, squeeze=False)
     axes_flat = axes.flatten()
     if title is None:
         title = f"{feature} - Risk Trend Analysis"
@@ -2855,6 +2854,17 @@ def _render_bin_trend_panels(
         _layout_bin_panel_rows(fig, panel_axes)
     elif n_cols > 1:
         _layout_bin_panel_columns(fig, panel_axes)
+    if figsize is None and show_stats:
+        # 列间距确定后，按实际字体补足默认画布宽度，保留单行、指标精度和轴标题字号。
+        renderer = fig.canvas.get_renderer()
+        width_scale = 1.0
+        for axis in panel_axes:
+            width = axis.get_window_extent(renderer).width
+            for summary in axis.artists:
+                if isinstance(summary, _FullWidthBinMetricSummary) and width > 0:
+                    width_scale = max(width_scale, summary._update_child_width(renderer) / width)
+        if width_scale > 1.0:
+            fig.set_figwidth(fig.get_figwidth() * width_scale)
     if anchor is None:
         _layout_top_center_legend(fig, legend, title=fig._suptitle, axes=panel_axes)
     if save:
@@ -2942,7 +2952,7 @@ def bin_trend_plot(
     :type sort_order: str
     :param max_groups: 默认值为 ``None`` 。最大展示分组数，None表示全部展示
     :type max_groups: Optional[int]
-    :param figsize: 默认值为 ``None`` 。图像尺寸，None时自动计算；多列面板会按实际轴装饰自适应到最小安全间距
+    :param figsize: 图像尺寸。默认根据面板数量、坐标轴装饰和单行指标摘要的实际宽度计算。
     :type figsize: Optional[tuple]
     :param colors: 默认值为 ``None`` 。配色方案
     :type colors: Optional[List[str]]
@@ -3090,8 +3100,7 @@ def batch_bin_trend_plot(
     :type sort_by: str
     :param max_features: 最大绘制特征数，默认 10
     :type max_features: int
-    :param figsize_per_feature: 每个特征的图尺寸，默认 None（由 bin_trend_plot 按面板数量和方向自动计算，
-        并按实际轴装饰自适应相邻列间距）
+    :param figsize_per_feature: 每个特征的图尺寸。默认由 bin_trend_plot 按面板方向、数量和实际文字宽度计算。
 
     :type figsize_per_feature: Optional[tuple]
     :param save_dir: 默认值为 ``None`` 。保存目录，提供时各特征图按特征名保存为图片
