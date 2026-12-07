@@ -70,14 +70,15 @@ def test_pyg_inspector_resolves_operator_forward_references():
     from typing import Annotated, Optional, Tuple
 
     pytest.importorskip("torch_geometric")
+    from torch import Tensor
     from torch_geometric import inspector
     from hscredit.core.models.graph._layers import _require_pyg
 
-    torch, _, _ = _require_pyg()
-    namespace = {"Tensor": torch.Tensor, "Optional": Optional}
-    assert inspector.eval_type("Optional[Tensor]", namespace) == Optional[torch.Tensor]
+    _require_pyg()
+    namespace = {"Tensor": Tensor, "Optional": Optional}
+    assert inspector.eval_type("Optional[Tensor]", namespace) == Optional[Tensor]
     hint = Annotated[Tuple["Tensor", int], "边"]
-    assert inspector.eval_type(hint, namespace) == Annotated[Tuple[torch.Tensor, int], "边"]
+    assert inspector.eval_type(hint, namespace) == Annotated[Tuple[Tensor, int], "边"]
 
 
 def test_pyg_data_shape_is_accepted_without_importing_pyg():
