@@ -66,6 +66,20 @@ assert not any(name in sys.modules for name in ['torch', 'torch_geometric'])
     subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True, env={**__import__("os").environ, "HSCREDIT_LIGHT_IMPORT": "1"})
 
 
+def test_pyg_inspector_resolves_operator_forward_references():
+    from typing import Annotated, Optional, Tuple
+
+    pytest.importorskip("torch_geometric")
+    from torch_geometric import inspector
+    from hscredit.core.models.graph._layers import _require_pyg
+
+    torch, _, _ = _require_pyg()
+    namespace = {"Tensor": torch.Tensor, "Optional": Optional}
+    assert inspector.eval_type("Optional[Tensor]", namespace) == Optional[torch.Tensor]
+    hint = Annotated[Tuple["Tensor", int], "边"]
+    assert inspector.eval_type(hint, namespace) == Annotated[Tuple[torch.Tensor, int], "边"]
+
+
 def test_pyg_data_shape_is_accepted_without_importing_pyg():
     class FakeData:
         x = np.ones((2, 1))

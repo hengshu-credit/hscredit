@@ -133,6 +133,13 @@ def test_reads_processed_file_format(download_api, extension, write):
     assert download_frame(request).to_dict("list") == {"评分": [61, 82], "坏": [0, 1]}
 
 
+@pytest.mark.parametrize("output", ["orders/NUL.csv", "AUX/data.csv", "total?.csv", "orders./data.csv"])
+def test_processing_output_rejects_reserved_windows_names_on_every_platform(output):
+    request = downloads.DownloadOptions(processor="python", script="pass", output_file=output)
+    with pytest.raises(ValueError, match="相对路径"):
+        downloads.processing_output(request)
+
+
 def test_processing_failure_keeps_workspace_unchanged(download_api, tmp_path, monkeypatch):
     url, state = download_api
     base = dict(url=url, processor="python", script="pass", output_file="result.csv")

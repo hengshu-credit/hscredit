@@ -2678,8 +2678,12 @@ def _prepare_bin_trend_panels(
         if feature_rules is not None:
             ref_options["user_splits"] = feature_rules
         fitted_binner = OptimalBinning(
-            method=method, max_n_bins=max_n_bins, min_bin_size=min_bin_size,
-            special_codes=special_codes, verbose=False, **ref_options,
+            method=method,
+            max_n_bins=max_n_bins,
+            min_bin_size=min_bin_size,
+            special_codes=special_codes,
+            verbose=False,
+            **ref_options,
         )
         try:
             fitted_binner.fit(valid_reference[[feature]], valid_reference[target])

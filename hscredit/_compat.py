@@ -263,9 +263,27 @@ def _install_pandas_inf_option_alias() -> None:
         )
 
 
+def _eval_pyg_type(value, _globals):
+    """保留 PyG 的前向引用解析方式，显式传入其原有的空类型参数作用域。"""
+    import typing
+
+    if isinstance(value, str):
+        value = typing.ForwardRef(value)
+    return typing._eval_type(value, _globals, None, type_params=())
+
+
 def prepare_dependency(name: str) -> None:
     """根据依赖名和已安装版本，安装命中的兼容适配。"""
     import_name = name.split(".", 1)[0]
+
+    if import_name == "torch_geometric":
+        if (3, 13) <= sys.version_info[:2] < (3, 16):
+            version = installed_version("torch_geometric", "torch-geometric")
+            if version is not None and Version("2.5") <= version < Version("2.8.2.dev0"):
+                from torch_geometric import inspector
+
+                inspector.eval_type = _eval_pyg_type
+        return
 
     if import_name == "joblib":
         joblib_version = installed_version("joblib")

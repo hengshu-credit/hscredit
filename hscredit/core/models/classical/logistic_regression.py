@@ -461,8 +461,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         if native.C == np.inf and self.C in (1.0, np.inf) and self.l1_ratio in (None, 0.0) and getattr(native, "penalty", None) == "deprecated":
             # sklearn 1.8.0 对其推荐的无正则配置 C=inf 也会报告 C 被忽略。
             with warnings.catch_warnings():
-                warnings.filterwarnings("ignore", message=r"^Setting penalty=None will ignore the C and l1_ratio parameters$",
-                                        category=UserWarning, module=r"^sklearn\.linear_model\._logistic$")
+                warnings.filterwarnings("ignore", message=r"^Setting penalty=None will ignore the C and l1_ratio parameters$", category=UserWarning, module=r"^sklearn\.linear_model\._logistic$")
                 native.fit(X, y, sample_weight=sample_weight, **kwargs)
         else:
             native.fit(X, y, sample_weight=sample_weight, **kwargs)

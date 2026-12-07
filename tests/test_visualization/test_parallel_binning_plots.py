@@ -91,7 +91,13 @@ def test_shared_bins_keep_groups_with_only_one_observed_class():
     data = _sample_data()
     data.loc[data["分组"] == "A", "目标"] = 0
     prepared = binning_plots._prepare_bin_trend_panels(
-        data, "弱特征", "目标", group="分组", shared_bins="first", max_n_bins=3, n_jobs=1,
+        data,
+        "弱特征",
+        "目标",
+        group="分组",
+        shared_bins="first",
+        max_n_bins=3,
+        n_jobs=1,
     )
     panels = dict(prepared["panel_stats"])
     assert set(panels) == {"Overall", "A", "B", "C"}

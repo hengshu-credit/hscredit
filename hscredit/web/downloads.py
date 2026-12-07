@@ -1,6 +1,7 @@
 """链接取数的 HTTP 请求配置、凭据分离及本机文件前处理。"""
 
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -155,13 +156,20 @@ def _bash():
     return bash
 
 
+def _invalid_windows_name(part):
+    """所有平台按 Windows 规则校验输出路径中的单个名称。"""
+    if sys.version_info >= (3, 13):
+        return ntpath.isreserved(part)
+    return PureWindowsPath(part).is_reserved() or part.endswith((".", " ")) or re.search(r'[<>:"|?*\x00-\x1f]', part) is not None
+
+
 def processing_output(request):
     """在发起下载前检查脚本及其相对输出路径。"""
     if not request.script.strip():
         raise ValueError("请填写下载后的前处理脚本")
     relative = PureWindowsPath(request.output_file)
     reserved = {"input.bin", "process.py", "process.sh", "stderr.log"}
-    if relative.drive or relative.root or not relative.parts or ".." in relative.parts or request.output_file.endswith(("/", "\\")) or any(re.search(r'[<>:"|?*\x00-\x1f]', p) or p.endswith((".", " ")) or PureWindowsPath(p).is_reserved() for p in relative.parts):
+    if relative.drive or relative.root or not relative.parts or ".." in relative.parts or request.output_file.endswith(("/", "\\")) or any(_invalid_windows_name(part) for part in relative.parts):
         raise ValueError("输出文件须为临时目录中的相对路径")
     if relative.parts[0].casefold() in reserved:
         raise ValueError("输出文件路径与前处理工作文件冲突")

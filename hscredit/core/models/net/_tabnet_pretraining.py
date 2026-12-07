@@ -158,11 +158,9 @@ def pretrain_tabnet(model, X, eval_set, sample_weight, ratio, options):
         # pytorch-tabnet 用 UserWarning 通知正常的权重选择。只处理与本次配置一致的状态通知。
         with warnings.catch_warnings():
             if patience is None or not arrays:
-                warnings.filterwarnings("ignore", message=r"^No early stopping will be performed, last training weights will be used\.$",
-                                        category=UserWarning, module=r"^pytorch_tabnet\.abstract_model$")
+                warnings.filterwarnings("ignore", message=r"^No early stopping will be performed, last training weights will be used\.$", category=UserWarning, module=r"^pytorch_tabnet\.abstract_model$")
             else:
-                warnings.filterwarnings("ignore", message=r"^Best weights from best epoch are automatically used!$",
-                                        category=UserWarning, module=r"^pytorch_tabnet\.callbacks$")
+                warnings.filterwarnings("ignore", message=r"^Best weights from best epoch are automatically used!$", category=UserWarning, module=r"^pytorch_tabnet\.callbacks$")
             backend.fit(
                 transform(train),
                 eval_set=arrays,

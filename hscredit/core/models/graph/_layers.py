@@ -1,5 +1,6 @@
 """基于 PyTorch Geometric 的同构与异构消息传递编码器。"""
 
+from ...._compat import prepare_dependency
 from ....exceptions import DependencyError, ValidationError
 
 
@@ -10,6 +11,7 @@ def _require_pyg():
         import torch_geometric.nn as pyg_nn
     except ImportError as exc:
         raise DependencyError('图模型需要 PyTorch Geometric，请安装 pip install "hscredit[graph]"') from exc
+    prepare_dependency("torch_geometric")
     return torch, nn, pyg_nn
 
 

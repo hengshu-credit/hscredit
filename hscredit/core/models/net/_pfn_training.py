@@ -145,8 +145,7 @@ def fine_tune(model, X, y, params, native_params, validation=None):
         fit_options["output_dir"] = Path(mkdtemp(prefix="fit-", dir=root))
         with warnings.catch_warnings():
             # 此目录为本次训练刚创建，从第 0 轮开始是预期行为。
-            warnings.filterwarnings("ignore", message=r"^Output dir present but no checkpoint file found for train_size=\d+\. Starting from default checkpoint and epoch 0$",
-                                    category=UserWarning, module=r"^tabpfn\.finetuning\.finetuned_base$")
+            warnings.filterwarnings("ignore", message=r"^Output dir present but no checkpoint file found for train_size=\d+\. Starting from default checkpoint and epoch 0$", category=UserWarning, module=r"^tabpfn\.finetuning\.finetuned_base$")
             trainer.fit(X, y, **fit_options)
     else:
         trainer.fit(X, y, **fit_options)
