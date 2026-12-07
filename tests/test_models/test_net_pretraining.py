@@ -14,6 +14,21 @@ from hscredit.core.models.net._pretraining import random_mask
 from .test_net_models import FakeClassifier, FakeRegressor
 
 
+def test_rare_category_does_not_form_a_nearly_constant_regression_task():
+    from hscredit.core.models.net._pfn_training import _field_tasks
+
+    train = pd.DataFrame({"客群": ["甲"] * 80 + ["乙"] * 16 + ["丙", "丁", "戊"]})
+    valid = pd.DataFrame({"客群": ["戊", "甲", "新客群", None]})
+    tasks = list(_field_tasks(train, valid, "regression"))
+    assert len(tasks) == 3
+    for _, _, target, _, valid_target, observed in tasks:
+        assert np.bincount(target.astype(int)).min() >= 16
+        np.testing.assert_array_equal(observed, [True, True, False, False])
+        np.testing.assert_array_equal(valid_target[:2], target[[-1, 0]])
+    bit_codes = np.column_stack([task[2] for task in tasks])
+    assert len(np.unique(bit_codes, axis=0)) == train["客群"].nunique()
+
+
 @pytest.fixture
 def runtime():
     torch = pytest.importorskip("torch")

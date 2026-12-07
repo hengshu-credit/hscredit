@@ -1,9 +1,26 @@
 """分类模型、评分卡和校准包装器共用的验证、过程查询与报告入口。"""
 
 import copy
+import inspect
 
 import numpy as np
 import pandas as pd
+
+
+def lightgbm_fit_params(estimator, params):
+    """将既有 eval_set 传入 LightGBM 对应版本的原生 fit，保留验证集顺序和权重。"""
+    pairs = params.get("eval_set")
+    if pairs is None or "eval_X" not in inspect.signature(estimator.fit).parameters:
+        return params
+    if params.get("eval_X") is not None or params.get("eval_y") is not None:
+        raise ValueError("eval_set 与 eval_X、eval_y 不能同时传入")
+    result = dict(params)
+    result.pop("eval_set")
+    if isinstance(pairs, tuple):
+        pairs = [pairs]
+    if pairs:
+        result["eval_X"], result["eval_y"] = zip(*pairs)
+    return result
 
 
 def prepare_eval_sets(model, eval_set, *, target=None):

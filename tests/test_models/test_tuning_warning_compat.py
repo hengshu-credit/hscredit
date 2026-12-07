@@ -14,6 +14,62 @@ from sklearn.datasets import make_classification
 from hscredit.core.models.tuning import ModelTuner
 
 
+@pytest.mark.parametrize(("penalty", "ratio"), [("l2", None), ("l1", None), ("elasticnet", 0.4), (None, None), ("none", None)])
+def test_logistic_penalty_preserves_native_probabilities_and_clone_params(penalty, ratio):
+    """同一组公开参数在新旧 sklearn 中应具有相同的正则化含义。"""
+    import sklearn
+    from sklearn.base import clone
+    from hscredit.core.models import LogisticRegression as RiskLogistic
+
+    X, y = make_classification(n_samples=150, n_features=4, n_redundant=0, random_state=11)
+    public_c = 1.0 if penalty in (None, "none") else 0.7
+    options = dict(solver="saga", C=public_c, max_iter=1000, random_state=11)
+    model = RiskLogistic(**options, calculate_stats=False).set_params(penalty=penalty, l1_ratio=ratio)
+    if Version(sklearn.__version__) >= Version("1.8"):
+        options["l1_ratio"] = {"l1": 1.0, "l2": 0.0, "elasticnet": ratio, None: 0.0, "none": 0.0}[penalty]
+        if penalty in (None, "none"):
+            options["C"] = np.inf
+    else:
+        native_penalty = penalty
+        if penalty in (None, "none"):
+            native_penalty = None if Version(sklearn.__version__) >= Version("1.2") else "none"
+        options.update(penalty=native_penalty, l1_ratio=ratio)
+    with warnings.catch_warnings(record=True) as native_warnings:
+        expected = LogisticRegression(**options).fit(X, y).predict_proba(X)
+    assert all(str(item.message) == "Setting penalty=None will ignore the C and l1_ratio parameters" for item in native_warnings)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fitted = model.fit(X, y)
+    assert fitted is model
+    assert clone(model).get_params() == model.get_params()
+    assert (model.penalty, model.l1_ratio, model.C) == (penalty, ratio, public_c)
+    np.testing.assert_allclose(model.predict_proba(X), expected)
+
+
+def test_native_lightgbm_validation_routing_preserves_pairs_and_weights():
+    from hscredit.core.models._workflow import lightgbm_fit_params
+
+    class OldAPI:
+        def fit(self, X, y, eval_set=None):
+            pass
+
+    class NewAPI:
+        def fit(self, X, y, eval_X=None, eval_y=None, eval_set=None):
+            pass
+
+    pairs = [(np.array([[1]]), np.array([0])), (np.array([[2]]), np.array([1]))]
+    weights = [np.array([0.5]), np.array([2.0])]
+    params = {"eval_set": pairs, "eval_sample_weight": weights}
+    assert lightgbm_fit_params(OldAPI(), params) is params
+    routed = lightgbm_fit_params(NewAPI(), params)
+    assert "eval_set" not in routed and params["eval_set"] is pairs
+    assert routed["eval_sample_weight"] is weights
+    for i, (features, labels) in enumerate(pairs):
+        assert routed["eval_X"][i] is features and routed["eval_y"][i] is labels
+    with pytest.raises(ValueError, match="不能同时传入"):
+        lightgbm_fit_params(NewAPI(), {**params, "eval_X": pairs[0][0]})
+
+
 def _tuner(**kwargs):
     return ModelTuner(
         # 这里验证 Optuna 和用户回调的警告；避免旧版 sklearn 的 L-BFGS

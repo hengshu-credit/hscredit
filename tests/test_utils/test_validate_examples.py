@@ -11,6 +11,21 @@ import pytest
 from scripts.validate_examples import discover_examples, execute_notebook, execute_python, main
 
 
+def test_long_notebook_can_run_without_a_cell_timeout(tmp_path):
+    from scripts.validate_examples import _parse_args
+
+    assert _parse_args([]).timeout == 300
+    options = _parse_args(["--no-timeout", "--kernel", "python3"])
+    assert options.timeout is None
+    path = tmp_path / "long.ipynb"
+    _write_notebook(path, "print('计算完成')")
+    book = nbformat.read(path, as_version=4)
+    book.metadata.kernelspec = {"name": "unavailable-on-this-machine", "display_name": "其他环境", "language": "python"}
+    nbformat.write(book, path)
+    result = execute_notebook(path, timeout=options.timeout, examples_dir=tmp_path, kernel_name=options.kernel)
+    assert result.success and "计算完成" in result.output
+
+
 @pytest.fixture(autouse=True)
 def _isolate_notebook_kernel_from_reusable_loky_pool(request):
     """启动 Jupyter kernel 前关闭当前 pytest 进程复用的 loky worker。

@@ -2193,6 +2193,7 @@ def _compute_feature_bin_stats(
     min_bin_size: float = 0.02,
     rules: Optional[Dict] = None,
     special_codes: Optional[List] = None,
+    fitted_binner=None,
     **kwargs,
 ) -> pd.DataFrame:
     """计算特征分箱统计.
@@ -2233,7 +2234,9 @@ def _compute_feature_bin_stats(
     # 使用 OptimalBinning 进行分箱
     from ..binning import OptimalBinning
 
-    if rules is not None and feature in rules:
+    if fitted_binner is not None:
+        binner = fitted_binner
+    elif rules is not None and feature in rules:
         binner = OptimalBinning(
             user_splits={feature: rules[feature]},
             max_n_bins=max_n_bins,
@@ -2252,7 +2255,8 @@ def _compute_feature_bin_stats(
             **kwargs,
         )
 
-    binner.fit(X_valid.to_frame(), y_valid)
+    if fitted_binner is None:
+        binner.fit(X_valid.to_frame(), y_valid)
     bin_indices = binner.transform(X_valid.to_frame(), metric="indices").values.flatten()
 
     # compute_bin_stats 按实际箱号排序，因此标签也必须先按箱号建立映射；
@@ -2261,7 +2265,7 @@ def _compute_feature_bin_stats(
     if feature in binner.bin_tables_:
         bin_table = binner.bin_tables_[feature]
         if "分箱" in bin_table.columns and "分箱标签" in bin_table.columns:
-            label_by_bin = {}
+            label_by_bin = {-1: "缺失值", -2: "特殊值", -3: "未知类别"}
             for _, bin_row in bin_table.iterrows():
                 bin_id = int(bin_row["分箱"])
                 if bin_id == -1:
@@ -2279,17 +2283,18 @@ def _compute_feature_bin_stats(
     metric_mask = ~pd.isna(X_valid)
     X_metric = X_valid[metric_mask]
     y_metric = y_valid[metric_mask]
+    has_both_classes = y_metric.nunique() > 1
     try:
         from ..metrics import iv as iv_metric
 
-        iv_val = iv_metric(y_metric, X_metric) if len(X_metric) > 0 else 0
+        iv_val = iv_metric(y_metric, X_metric) if has_both_classes else np.nan
     except Exception:
         iv_val = 0
 
     try:
         from ..metrics import ks as ks_metric
 
-        ks_val = ks_metric(y_metric, X_metric) if len(X_metric) > 0 else 0
+        ks_val = ks_metric(y_metric, X_metric) if has_both_classes else np.nan
     except Exception:
         ks_val = 0
 
@@ -2650,45 +2655,50 @@ def _prepare_bin_trend_panels(
         parallel_config=parallel_config,
     )
 
-    # 共享切分点依赖指定参考组，先完成这一步，再并行计算所有面板统计。
-    if shared_bins and partition_data is not None and effective_rules is None:
-        if str(shared_bins).lower() == "first":
-            ref_group = full_group_order[0] if full_group_order else None
-        elif str(shared_bins).lower() == "last":
-            ref_group = full_group_order[-1] if full_group_order else None
-        else:
-            group_sizes = working.groupby(partition_data).size()
-            ref_group = group_sizes.idxmax() if len(group_sizes) else None
+    # 同一套已拟合的切点用于所有共享面板，包括该期没有坏样本的客群。
+    fitted_binner = None
+    feature_rules = {feature: rules[feature]} if rules is not None and feature in rules else None
+    if full_group_order and (shared_bins or feature_rules):
+        from ..binning import OptimalBinning
 
-        if ref_group is not None:
-            from ..binning import OptimalBinning
+        reference = working
+        if feature_rules is None:
+            choice = str(shared_bins).lower()
+            if choice == "first":
+                reference_group = full_group_order[0]
+            elif choice == "last":
+                reference_group = full_group_order[-1]
+            else:
+                reference_group = working.groupby(partition_data).size().idxmax()
+            candidate = working.loc[working[partition_data] == reference_group]
+            if candidate[target].nunique() > 1:
+                reference = candidate
+        valid_reference = reference.loc[reference[target].notna()]
+        ref_options = dict(binner_options)
+        if feature_rules is not None:
+            ref_options["user_splits"] = feature_rules
+        fitted_binner = OptimalBinning(
+            method=method, max_n_bins=max_n_bins, min_bin_size=min_bin_size,
+            special_codes=special_codes, verbose=False, **ref_options,
+        )
+        try:
+            fitted_binner.fit(valid_reference[[feature]], valid_reference[target])
+        except ValueError:
+            if reference is working:
+                raise
+            # 指定参考组的有效样本不足以满足分箱约束时，仍为各组使用一套总体切点。
+            from sklearn.base import clone
 
-            ref_data = working[working[partition_data] == ref_group]
-            valid = ~pd.isna(ref_data[target])
-            X_ref = ref_data.loc[valid, feature]
-            y_ref = ref_data.loc[valid, target]
-            if len(X_ref) > 0:
-                ref_binner = OptimalBinning(
-                    method=method,
-                    max_n_bins=max_n_bins,
-                    min_bin_size=min_bin_size,
-                    special_codes=special_codes,
-                    verbose=False,
-                    **binner_options,
-                )
-                try:
-                    ref_binner.fit(X_ref.to_frame(), y_ref)
-                    splits = ref_binner.splits_.get(feature, [])
-                    if len(splits) > 0:
-                        effective_rules = {feature: list(splits)}
-                except Exception:
-                    pass
+            overall = working.loc[working[target].notna()]
+            fitted_binner = clone(fitted_binner).fit(overall[[feature]], overall[target])
+        effective_rules = {feature: fitted_binner.splits_[feature]}
 
     stats_options = dict(
         method=method,
         max_n_bins=max_n_bins,
         min_bin_size=min_bin_size,
         rules=effective_rules,
+        fitted_binner=fitted_binner,
         special_codes=special_codes,
         **binner_options,
     )
@@ -2911,7 +2921,7 @@ def bin_trend_plot(
     :type rules: Optional[Dict]
     :param special_codes: 默认值为 ``None`` 。特殊值列表
     :type special_codes: Optional[List]
-    :param shared_bins: 各分组是否共享同一切分点，默认 'max_samples'
+    :param shared_bins: 各分组是否共享同一切分点，默认 'max_samples'。参考组只有一类标签或无法满足分箱约束时，用总体样本拟合共享切点。
 
         - 'first': 使用第一个分组（最早时间/第一个维度值）的切分点
 

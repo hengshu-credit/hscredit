@@ -30,9 +30,13 @@ import pandas as pd
 import scipy.special
 import scipy.stats
 import inspect
+import warnings
+from numbers import Real
 from typing import Any, Dict, Union, Optional, List
 from sklearn.linear_model import LogisticRegression as SklearnLogisticRegression
 from sklearn.utils.validation import check_is_fitted
+from packaging.version import Version
+from ...._compat import installed_version
 from ....utils.overdue import validate_overdue_operator
 from ....utils.targets import TargetInput
 from ....utils.serialization import ArtifactSerializableMixin
@@ -45,7 +49,7 @@ from .._contracts import (
     validate_sample_weight,
 )
 
-_SKLEARN_LOGISTIC_PARAMS = set(inspect.signature(SklearnLogisticRegression.__init__).parameters)
+_SKLEARN_LOGISTIC_PARAMS = inspect.signature(SklearnLogisticRegression).parameters
 
 
 class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, ArtifactSerializableMixin, SklearnLogisticRegression):
@@ -74,7 +78,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
 
     **参数**
 
-    :param penalty: 正则化类型，可选 'l1', 'l2', 'elasticnet', 'none'，默认 'l2'
+    :param penalty: 正则化类型，可选 'l1'、'l2'、'elasticnet'，默认 'l2'。None 或 'none' 表示无正则化。
 
         - 'newton-cg', 'lbfgs', 'sag': 仅支持 'l2'
 
@@ -82,7 +86,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
 
         - 'saga': 支持 'elasticnet'
 
-    :type penalty: str
+    :type penalty: Optional[str]
     :param calculate_stats: 是否在训练时计算统计信息，默认 True
         设置为 False 可提高训练速度，但无法使用 summary() 方法
 
@@ -256,7 +260,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
 
     def __init__(
         self,
-        penalty: str = "l2",
+        penalty: Optional[str] = "l2",
         calculate_stats: bool = True,
         dual: bool = False,
         tol: float = 1e-4,
@@ -302,6 +306,8 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         init_kwargs = {k: v for k, v in init_kwargs.items() if k in _SKLEARN_LOGISTIC_PARAMS}
 
         super().__init__(**init_kwargs)
+        self.penalty = penalty
+        self.n_jobs = n_jobs
         self.calculate_stats = calculate_stats
         self.multi_class = multi_class
         self.positive_woe_coef = positive_woe_coef
@@ -313,6 +319,33 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         self.weight_type = weight_type
         self._initialize_scorecard_params(scorecard_params)
         self.tuner = None
+
+    def _native_estimator(self):
+        """按当前 sklearn 的原生签名转换正则化参数，保留 clone、调参使用的公开配置。"""
+        params = {key: getattr(self, key) for key in _SKLEARN_LOGISTIC_PARAMS}
+        if self.multi_class == "auto":
+            params.pop("multi_class", None)
+        penalty_param = _SKLEARN_LOGISTIC_PARAMS.get("penalty")
+        if penalty_param is None or penalty_param.default == "deprecated":
+            # sklearn 1.8 起用 l1_ratio 区分 L1/L2，用无限大的 C 表示无正则。
+            if self.l1_ratio is not None and (not isinstance(self.l1_ratio, Real) or not 0 <= self.l1_ratio <= 1):
+                raise ValueError("l1_ratio 必须在 [0, 1] 内")
+            params.pop("penalty", None)
+            if self.penalty in (None, "none"):
+                if not isinstance(self.C, Real) or not self.C > 0:
+                    raise ValueError("C 必须为正数")
+                params.update(C=np.inf, l1_ratio=0.0)
+            elif self.penalty in ("l1", "l2"):
+                params["l1_ratio"] = float(self.penalty == "l1")
+            elif self.penalty != "elasticnet" or self.l1_ratio is None:
+                raise ValueError("penalty 必须为 l1、l2、带 l1_ratio 的 elasticnet 或 None")
+            elif self.solver != "saga":
+                raise ValueError("penalty='elasticnet' 需要使用 saga 求解器")
+            # 该版本逻辑回归的 n_jobs 已无作用。
+            params.pop("n_jobs", None)
+        elif self.penalty in (None, "none"):
+            params["penalty"] = None if installed_version("sklearn", "scikit-learn") >= Version("1.2") else "none"
+        return SklearnLogisticRegression(**params)
 
     def __sklearn_is_fitted__(self) -> bool:
         """按真实训练产物判断拟合状态，避免构造期配置属性造成误判。"""
@@ -392,7 +425,6 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         X, y = extract_target(X, y, self.target)
         record_feature_schema(self, X)
         eval_set = prepare_eval_sets(self, eval_set)
-        self.native_params_ = {name: getattr(self, name) for name in SklearnLogisticRegression._get_param_names()}
         sample_weight = validate_sample_weight(sample_weight, len(y))
         self._validate_probability_scorecard_labels(y)
         level = self.statistics_level if self.statistics_level is not None else ("full" if self.calculate_stats else "none")
@@ -422,39 +454,30 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         ):
             self.__dict__.pop(name, None)
 
-        # 保存特征名
-        if isinstance(X, pd.DataFrame):
-            self.feature_names_in_ = X.columns.tolist()
-        else:
-            self.feature_names_in_ = None
-
-        # 如果不计算统计信息，直接调用父类方法
         apply_positive_woe_coef = self._should_apply_positive_woe_coef(X)
-
-        if level == "none":
-            fitted_model = super().fit(X, y, sample_weight=sample_weight, **kwargs)
-            self._is_fitted = True
-            if apply_positive_woe_coef:
-                self.ensure_positive_woe_coefficients()
-            self._fit_probability_scorecard(X, y, sample_weight=sample_weight)
-            self.transformation_summary_.update({"WOE系数符号调整": bool(apply_positive_woe_coef), "预测空间": "坏样本概率"})
-            record_eval_results(self, eval_set, metrics=eval_metric, eval_sample_weight=eval_sample_weight)
-            return fitted_model
-
-        # 准备特征名列表（用于summary输出）
-        if self.feature_names_in_ is not None:
-            self.names_ = (["const"] if self.fit_intercept else []) + self.feature_names_in_
+        native = self._native_estimator()
+        if self.warm_start and hasattr(self, "coef_"):
+            native.coef_, native.intercept_ = self.coef_, self.intercept_
+        if native.C == np.inf and self.C in (1.0, np.inf) and self.l1_ratio in (None, 0.0) and getattr(native, "penalty", None) == "deprecated":
+            # sklearn 1.8.0 对其推荐的无正则配置 C=inf 也会报告 C 被忽略。
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=r"^Setting penalty=None will ignore the C and l1_ratio parameters$",
+                                        category=UserWarning, module=r"^sklearn\.linear_model\._logistic$")
+                native.fit(X, y, sample_weight=sample_weight, **kwargs)
         else:
-            self.names_ = (["const"] if self.fit_intercept else []) + [f"x{i}" for i in range(X.shape[1])]
-
-        # 调用父类fit方法
-        super().fit(X, y, sample_weight=sample_weight, **kwargs)
+            native.fit(X, y, sample_weight=sample_weight, **kwargs)
+        self.native_params_ = native.get_params(deep=False)
+        self.__dict__.pop("feature_names_in_", None)
+        self.__dict__.update({name: value for name, value in vars(native).items() if name.endswith("_")})
         self._is_fitted = True
 
         if apply_positive_woe_coef:
             self.ensure_positive_woe_coefficients()
 
-        self._compute_fitted_statistics(X, sample_weight=sample_weight, level=level)
+        if level != "none":
+            names = list(X.columns) if isinstance(X, pd.DataFrame) else [f"x{i}" for i in range(X.shape[1])]
+            self.names_ = (["const"] if self.fit_intercept else []) + names
+            self._compute_fitted_statistics(X, sample_weight=sample_weight, level=level)
         self._fit_probability_scorecard(X, y, sample_weight=sample_weight)
         self.transformation_summary_.update({"WOE系数符号调整": bool(apply_positive_woe_coef), "预测空间": "坏样本概率"})
         record_eval_results(self, eval_set, metrics=eval_metric, eval_sample_weight=eval_sample_weight)
@@ -482,7 +505,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
             prepared = np.asarray(self._convert_sparse_matrix(prepared), dtype=float)
             design = np.hstack([np.ones((n, 1)), prepared]) if self.fit_intercept else prepared
             self._compute_statistics(design, probabilities, sample_weight=sample_weight, compute_vif=level == "full")
-            penalized = self.penalty not in (None, "none")
+            penalized = self.penalty not in (None, "none") and np.isfinite(self.C)
             self.statistics_status_.update(
                 状态="近似" if penalized else "完成",
                 原因=("正则化估计下的未惩罚信息矩阵近似，不作严格显著性推断" if penalized else "非正则二分类频数权重信息矩阵"),

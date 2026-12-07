@@ -584,7 +584,8 @@ def plot_model_feature_importance(
                 coefficients = np.polyfit(numeric_feature[finite], shap_values[finite, feature_index], 1)
                 line_x = np.linspace(numeric_feature[finite].min(), numeric_feature[finite].max(), 100)
                 ax.plot(line_x, np.polyval(coefficients, line_x), color="#333333", linestyle="--", linewidth=1.2)
-                correlation = float(np.corrcoef(numeric_feature[finite], shap_values[finite, feature_index])[0, 1])
+                contributions = shap_values[finite, feature_index]
+                correlation = np.corrcoef(numeric_feature[finite], contributions)[0, 1] if contributions.min() != contributions.max() else np.nan
                 if np.isfinite(correlation):
                     ax.text(
                         0.04,

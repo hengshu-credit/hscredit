@@ -591,6 +591,9 @@ class BaseMetric(ABC):
         metric = self
 
         class CatBoostMetric:
+            # 回调委托给 Python 损失/指标对象，使用 CatBoost 的自定义回调接口停用 Numba 编译。
+            no_jit = True
+
             def is_additive(self):
                 # 全量评价才能保持 AUC、KS、排序和绑定金额数组的正确语义。
                 return False

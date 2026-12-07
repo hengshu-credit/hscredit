@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+from contextlib import closing
 import os
 import subprocess
 import sys
@@ -88,7 +90,7 @@ def _derive_examples_dir(path: Path) -> Path:
     return path.parent
 
 
-def execute_notebook(path: Path, timeout: int, examples_dir: Optional[Path] = None) -> ExampleResult:
+def execute_notebook(path: Path, timeout: Optional[int], examples_dir: Optional[Path] = None, *, kernel_name: Optional[str] = None) -> ExampleResult:
     """在 examples 根目录隔离执行 notebook，且不写回源文件。"""
     started_at = time.monotonic()
     notebook: Optional[nbformat.NotebookNode] = None
@@ -99,8 +101,24 @@ def execute_notebook(path: Path, timeout: int, examples_dir: Optional[Path] = No
             notebook,
             timeout=timeout,
             resources={"metadata": {"path": str(working_dir)}},
+            kernel_name=kernel_name or "",
         )
-        client.execute()
+        if sys.platform == "win32":
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                # pyzmq 通过 add_reader 接收内核消息。只为本次同步执行创建 selector，
+                # 避免修改宿主事件循环策略，也兼容尚无 asyncio.Runner 的 Python 3.9。
+                with closing(asyncio.SelectorEventLoop()) as loop:
+                    try:
+                        loop.run_until_complete(client.async_execute())
+                    finally:
+                        loop.run_until_complete(loop.shutdown_asyncgens())
+                        loop.run_until_complete(loop.shutdown_default_executor())
+            else:
+                client.execute()
+        else:
+            client.execute()
     except CellTimeoutError as exception:
         return ExampleResult(
             path=path,
@@ -142,7 +160,7 @@ def _text_output(value: object) -> str:
     return str(value)
 
 
-def execute_python(path: Path, timeout: int) -> ExampleResult:
+def execute_python(path: Path, timeout: Optional[int]) -> ExampleResult:
     """在脚本所在目录隔离执行 Python 示例。"""
     started_at = time.monotonic()
     script_path = path.resolve()
@@ -201,11 +219,14 @@ def _filter_examples(paths: Iterable[Path], pattern: str) -> list[Path]:
 def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="执行 HSCredit 示例并汇总结果")
     parser.add_argument("--pattern", default="*", help="要执行的示例 glob 模式")
-    parser.add_argument("--timeout", type=int, default=300, help="单个示例的超时时间（秒）")
+    parser.add_argument("--kernel", help="指定已注册的 Jupyter 内核名，默认使用 Notebook 自身的内核配置")
+    limits = parser.add_mutually_exclusive_group()
+    limits.add_argument("--timeout", type=int, default=300, help="每个 Notebook 单元格或 Python 脚本的超时时间（秒）")
+    limits.add_argument("--no-timeout", dest="timeout", action="store_const", const=None, help="等待长时间运行的单元格或脚本完成")
     parser.add_argument("--fail-fast", action="store_true", help="首个失败后停止执行")
     parser.add_argument("--examples-dir", type=Path, default=DEFAULT_EXAMPLES_DIR, help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
-    if arguments.timeout <= 0:
+    if arguments.timeout is not None and arguments.timeout <= 0:
         parser.error("--timeout 必须为正整数")
     return arguments
 
@@ -227,7 +248,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for path in paths:
         print("执行: {}".format(path.relative_to(examples_dir)))
         if path.suffix.lower() == ".ipynb":
-            result = execute_notebook(path, arguments.timeout, examples_dir)
+            result = execute_notebook(path, arguments.timeout, examples_dir, kernel_name=arguments.kernel)
         else:
             result = execute_python(path, arguments.timeout)
         results.append(result)

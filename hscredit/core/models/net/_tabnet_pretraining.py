@@ -1,6 +1,7 @@
 """官方 TabNetPretrainer 的生命周期、字段及预训练权重适配。"""
 
 import copy
+import warnings
 from numbers import Integral, Real
 
 import numpy as np
@@ -154,19 +155,27 @@ def pretrain_tabnet(model, X, eval_set, sample_weight, ratio, options):
             verbose=int(model.verbose),
         )
         names = [f"validation_{i}" for i in range(len(arrays))]
-        backend.fit(
-            transform(train),
-            eval_set=arrays,
-            eval_name=names,
-            pretraining_ratio=ratio,
-            weights=0 if weight is None else weight[indices],
-            max_epochs=config["max_epochs"],
-            patience=0 if patience is None else patience,
-            batch_size=config["batch_size"],
-            virtual_batch_size=model.virtual_batch_size,
-            drop_last=False,
-            callbacks=[_FiniteHistory()],
-        )
+        # pytorch-tabnet 用 UserWarning 通知正常的权重选择。只处理与本次配置一致的状态通知。
+        with warnings.catch_warnings():
+            if patience is None or not arrays:
+                warnings.filterwarnings("ignore", message=r"^No early stopping will be performed, last training weights will be used\.$",
+                                        category=UserWarning, module=r"^pytorch_tabnet\.abstract_model$")
+            else:
+                warnings.filterwarnings("ignore", message=r"^Best weights from best epoch are automatically used!$",
+                                        category=UserWarning, module=r"^pytorch_tabnet\.callbacks$")
+            backend.fit(
+                transform(train),
+                eval_set=arrays,
+                eval_name=names,
+                pretraining_ratio=ratio,
+                weights=0 if weight is None else weight[indices],
+                max_epochs=config["max_epochs"],
+                patience=0 if patience is None else patience,
+                batch_size=config["batch_size"],
+                virtual_batch_size=model.virtual_batch_size,
+                drop_last=False,
+                callbacks=[_FiniteHistory()],
+            )
         # 官方 from_unsupervised 同样迁移 embedder 与 encoder；预测头保持独立初始化。
         for target, source in (
             (model._model.backbone.embedder, backend.network.embedder),
@@ -197,5 +206,5 @@ def pretrain_tabnet(model, X, eval_set, sample_weight, ratio, options):
     )
     model._pretrain_only_ = True
     model.pretraining_summary_ = model.training_summary_
-    model.pretraining_summary_.update(训练阶段="TabNet 半监督预训练", 遮盖比例=ratio, 后端="pytorch_tabnet.TabNetPretrainer")
+    model.pretraining_summary_.update(训练阶段="TabNet 半监督预训练", 遮盖比例=ratio, 后端="pytorch_tabnet.TabNetPretrainer", 权重选择="最佳验证轮" if patience and arrays else "最后一轮")
     return model

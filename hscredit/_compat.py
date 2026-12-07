@@ -139,6 +139,28 @@ def needs_logistic_regression_parallel_compat(sklearn_version: Optional[Version]
     return sklearn_version is not None and Version("1.8") <= sklearn_version < Version("1.10")
 
 
+def _validate_pmml_input(estimator, X, reset):
+    """保留 sklearn2pmml 输入及其类型，只按 sklearn 的公开入口校验字段与维度。"""
+    from sklearn.utils.validation import validate_data
+
+    validate_data(estimator, X, reset=reset, skip_check_array=True)
+    return X
+
+
+def install_sklearn2pmml_input_compat() -> None:
+    """sklearn2pmml 0.125–0.130 在 sklearn 1.6 上仍优先调用弃用的估计器方法。"""
+    import sklearn2pmml
+
+    pmml_version = getattr(sklearn2pmml, "__version__", None)
+    if pmml_version is None or not Version("0.125") <= Version(pmml_version) < Version("0.131"):
+        return
+    sklearn_version = installed_version("sklearn", "scikit-learn")
+    if sklearn_version is not None and Version("1.6") <= sklearn_version < Version("1.7"):
+        from sklearn2pmml import decoration
+
+        decoration._check_input = _validate_pmml_input
+
+
 def needs_seaborn_pandas_compat(seaborn_version: Optional[Version], pandas_version: Optional[Version]) -> bool:
     """判断是否需要为旧 Seaborn 恢复已移除的 Pandas 配置项。"""
     return seaborn_version is not None and Version("0.11.0") <= seaborn_version < Version("0.12.2") and pandas_version is not None and pandas_version >= Version("2.0.0")

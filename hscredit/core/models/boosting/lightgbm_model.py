@@ -22,6 +22,7 @@ import inspect
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .._lifecycle import record_training
+from .._workflow import lightgbm_fit_params
 
 import numpy as np
 import pandas as pd
@@ -482,6 +483,8 @@ class LightGBM(BaseRiskModel):
                 params["objective"] = legacy_objective
 
         # 创建模型
+        if "verbosity" in params:
+            params.pop("verbose", None)  # 原生主参数优先，避免同时传入别名。
         self.native_params_ = dict(params)
         self._model = lgb.LGBMClassifier(**params)
         self._native_margin_output_ = False
@@ -492,12 +495,8 @@ class LightGBM(BaseRiskModel):
             if sw_val is not None:
                 fit_kwargs.setdefault("eval_sample_weight", [sw_val])
         if eval_set:
-            if "eval_X" in inspect.signature(self._model.fit).parameters:
-                if fit_kwargs.get("eval_X") is not None or fit_kwargs.get("eval_y") is not None:
-                    raise ValueError("eval_set 与 eval_X、eval_y 不能同时传入")
-                fit_kwargs["eval_X"], fit_kwargs["eval_y"] = zip(*eval_set)
-            else:
-                fit_kwargs["eval_set"] = eval_set
+            fit_kwargs["eval_set"] = eval_set
+            fit_kwargs = lightgbm_fit_params(self._model, fit_kwargs)
         if sample_weight is not None:
             fit_kwargs["sample_weight"] = sample_weight
 

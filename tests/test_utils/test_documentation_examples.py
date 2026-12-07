@@ -21,6 +21,35 @@ def test_examples_only_publish_notebook_demonstrations():
     assert not python_demos, f"examples 不允许 Python 演示或并行副本，请迁移为 .ipynb: {python_demos}"
 
 
+def test_published_notebooks_load_projected_cash_loan_data():
+    """每本发布教程均按列读取公开数据，防止示例重新依赖本地业务工作簿。"""
+    import ast
+    from IPython.core.inputtransformer2 import TransformerManager
+    from scripts.validate_examples import discover_examples
+
+    transformer = TransformerManager()
+    for path in discover_examples(PROJECT_ROOT / "examples"):
+        notebook = json.loads(path.read_text(encoding="utf-8"))
+        code = "\n".join(transformer.transform_cell("".join(cell["source"])) for cell in notebook["cells"] if cell["cell_type"] == "code")
+        calls = [node for node in ast.walk(ast.parse(code)) if isinstance(node, ast.Call)]
+        loads = [call for call in calls if getattr(call.func, "id", None) == "hscredit_dataset" or getattr(call.func, "attr", None) == "hscredit_dataset"]
+        assert loads and all(any(kw.arg == "columns" for kw in call.keywords) for call in loads), path.name
+        assert "hscredit_yyp.xlsx" not in code and not any(getattr(call.func, "id", None) == "germancredit" for call in calls), path.name
+
+
+def test_published_notebooks_do_not_store_warning_streams():
+    """仓库中直接预览的输出也应与修复后的运行结果一致。"""
+    from scripts.validate_examples import discover_examples
+
+    for path in discover_examples(PROJECT_ROOT / "examples"):
+        notebook = json.loads(path.read_text(encoding="utf-8"))
+        for index, cell in enumerate(notebook["cells"], start=1):
+            for output in cell.get("outputs", []):
+                if output["output_type"] == "stream":
+                    text = "".join(output["text"])
+                    assert not re.search(r"\b\w+Warning:\s|^Warning:|\[LightGBM\] \[Warning\]", text, re.MULTILINE), (path.name, index)
+
+
 def test_model_notebooks_are_self_contained_and_valid():
     import nbformat
 

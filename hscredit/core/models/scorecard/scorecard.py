@@ -2657,6 +2657,9 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
 
         sample_df = pd.DataFrame(samples)
         sample_y = pd.Series(np.random.randint(0, 2, 20), name="score")
+        from ...._compat import install_sklearn2pmml_input_compat
+
+        install_sklearn2pmml_input_compat()
         pipeline.fit(sample_df, sample_y)
 
         pipeline.named_steps["scorecard"].coef_ = np.full(len(mapper), score_sign, dtype=float)
@@ -2677,7 +2680,15 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
 
         try:
             try:
-                sklearn2pmml(pipeline, temporary_file, with_repr=True, debug=debug)
+                java_kwargs = {}
+                if os.name == "nt" and "java_opts" in inspect.signature(sklearn2pmml).parameters:
+                    # sklearn2pmml 以 Python 的默认文本编码读取 Java 子进程的 stdout/stderr。
+                    import codecs
+                    import locale
+
+                    encoding = codecs.lookup(locale.getpreferredencoding(False)).name
+                    java_kwargs["java_opts"] = [f"-D{key}={encoding}" for key in ("file.encoding", "stdout.encoding", "stderr.encoding", "sun.stdout.encoding", "sun.stderr.encoding")]
+                sklearn2pmml(pipeline, temporary_file, with_repr=True, debug=debug, **java_kwargs)
             except TypeError as exc:
                 # sklearn2pmml 在部分 notebook 环境会在 Java 已成功写出文件后，因解码
                 # 子进程输出抛出 NoneType/len TypeError。只接受本次调用生成的临时文件，

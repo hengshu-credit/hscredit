@@ -626,7 +626,8 @@ def _build_swap_pipeline(
             if out_in_amount_col not in data.columns:
                 raise ValueError(f"数据集中缺少 OUT-IN 金额字段 '{out_in_amount_col}'")
             candidate = pd.to_numeric(data[out_in_amount_col], errors="coerce")
-            effective_amount.loc[stages.out_in] = candidate.loc[stages.out_in].combine_first(effective_amount.loc[stages.out_in])
+            replace_amount = stages.out_in & candidate.notna()
+            effective_amount = effective_amount.mask(replace_amount, candidate)
         if out_in_amount_fill is not None:
             try:
                 amount_fill = float(out_in_amount_fill)

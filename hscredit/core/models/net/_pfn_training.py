@@ -1,8 +1,11 @@
 """TabPFN 官方微调适配及仅用 X 构造的掩码字段预测任务。"""
 
 import copy
+import warnings
 from importlib.metadata import version
 from numbers import Real
+from pathlib import Path
+from tempfile import mkdtemp
 
 import numpy as np
 import pandas as pd
@@ -67,6 +70,7 @@ def fine_tune(model, X, y, params, native_params, validation=None):
     if params is not None and not isinstance(params, dict):
         raise ValidationError("finetune_params 必须为字典或 None")
     options = copy.deepcopy(params or {})
+    checkpoint_root = options.pop("checkpoint_root", None)
     mixed_precision = options.pop("mixed_precision", False)
     if not isinstance(mixed_precision, (bool, np.bool_)):
         raise ValidationError("mixed_precision 必须为布尔值")
@@ -134,7 +138,18 @@ def fine_tune(model, X, y, params, native_params, validation=None):
     except (TypeError, ValueError) as exc:
         raise ValidationError(f"TabPFN 微调参数无效: {exc}") from exc
     fit_options = {} if validation is None else {"X_val": validation[0], "y_val": validation[1]}
-    trainer.fit(X, y, **fit_options)
+    if checkpoint_root is not None:
+        # 官方后端会从已有检查点续训；字段预训练、调参折和最终模型各自使用独立目录。
+        root = Path(checkpoint_root)
+        root.mkdir(parents=True, exist_ok=True)
+        fit_options["output_dir"] = Path(mkdtemp(prefix="fit-", dir=root))
+        with warnings.catch_warnings():
+            # 此目录为本次训练刚创建，从第 0 轮开始是预期行为。
+            warnings.filterwarnings("ignore", message=r"^Output dir present but no checkpoint file found for train_size=\d+\. Starting from default checkpoint and epoch 0$",
+                                    category=UserWarning, module=r"^tabpfn\.finetuning\.finetuned_base$")
+            trainer.fit(X, y, **fit_options)
+    else:
+        trainer.fit(X, y, **fit_options)
     losses = [entry["train/mean_loss"] for entry in logger.epochs if "train/mean_loss" in entry]
     if not losses:
         raise ValidationError("TabPFN 微调未产生有效训练批次，请检查样本量、类别分布和 batch_size")
@@ -173,8 +188,25 @@ def _field_tasks(train, valid, objective):
             valid_observed = None if valid is None else valid[column].notna().to_numpy()
         else:
             categories = pd.Index(raw[observed].unique())
-            codes = pd.Categorical(raw, categories=categories).codes.astype(int)
-            valid_codes = None if valid is None else pd.Categorical(valid[column], categories=categories).codes.astype(int)
+            encoding = np.arange(len(categories))
+            if objective == "regression":
+                counts = raw[observed].value_counts()
+                categories = counts[counts > 0].index
+                # 回归后端按批次标准化目标。高频两类使用互补位码，
+                # 让它们在每一位都提供正反样本，避免稀有类别独占高位。
+                bit_mask = (1 << (len(categories) - 1).bit_length()) - 1
+                encoding = np.arange(len(categories)) // 2
+                encoding[1::2] ^= bit_mask
+
+            def encode_categories(values):
+                indices = pd.Categorical(values, categories=categories).codes
+                result = np.full(len(indices), -1, dtype=int)
+                known = indices >= 0
+                result[known] = encoding[indices[known]]
+                return result
+
+            codes = encode_categories(raw)
+            valid_codes = None if valid is None else encode_categories(valid[column])
             valid_observed = None if valid is None else valid_codes >= 0
         for bit in range(max(1, int(np.ceil(np.log2(int(codes[observed].max()) + 1))))):
             values = ((codes >> bit) & 1).astype(float)

@@ -80,6 +80,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, TYPE_CHECKING,
 import numpy as np
 import pandas as pd
 from ...._compat import installed_version, needs_logistic_regression_parallel_compat
+from .._workflow import lightgbm_fit_params
 from ....utils.parallel import resolve_n_jobs
 from ....utils.serialization import ArtifactSerializableMixin
 from sklearn.base import clone
@@ -1157,7 +1158,7 @@ class ModelTuner(ArtifactSerializableMixin):
         eval_set, eval_names, validation_weight = self._prepare_eval_set(X, eval_set, validation_weight)
         validation_data = None if eval_set is None else eval_set[-1]
         runtime_fit_params = {**self.fit_params, **dict(fit_params or {})}
-        if eval_set is not None and any(key in runtime_fit_params for key in ("eval_set", "X_val")):
+        if eval_set is not None and any(key in runtime_fit_params for key in ("eval_set", "eval_X", "eval_y", "X_val")):
             raise ValueError("eval_set 请只通过公开参数提供，不要同时在 fit_params 中重复配置评估集")
         if self.trial_objective is None:
             self._validate_custom_loss_parameters()
@@ -1612,9 +1613,9 @@ class ModelTuner(ArtifactSerializableMixin):
         module = type(model).__module__
         name = type(model).__name__.lower()
         runtime = dict(params)
-        if eval_set is not None and any(key in runtime for key in ("eval_set", "X_val")):
+        if eval_set is not None and any(key in runtime for key in ("eval_set", "eval_X", "eval_y", "X_val")):
             raise ValueError("eval_set 请只通过公开参数提供，不要同时在 fit_params 中重复配置评估集")
-        if not any(key in runtime for key in ("eval_set", "X_val")):
+        if not any(key in runtime for key in ("eval_set", "eval_X", "eval_y", "X_val")):
             if (module.startswith("hscredit.core.models") and "eval_set" in inspect.signature(model.fit).parameters) or module.split(".")[0] in {
                 "xgboost",
                 "lightgbm",
@@ -1704,9 +1705,9 @@ class ModelTuner(ArtifactSerializableMixin):
             return model.fit(X, y, **params)
         configured = model.get_params(deep=False)
         rounds = params.get("early_stopping_rounds", configured.get("early_stopping_rounds"))
-        if module not in {"xgboost", "lightgbm", "catboost", "ngboost"} or rounds is None:
-            return model.fit(X, y, **params)
-        if "eval_set" in params or "X_val" in params:
+        if module == "lightgbm":
+            params = lightgbm_fit_params(model, params)
+        if rounds is None or any(key in params for key in ("eval_set", "eval_X", "X_val")):
             return model.fit(X, y, **params)
         from sklearn.model_selection import train_test_split
 
@@ -1748,6 +1749,8 @@ class ModelTuner(ArtifactSerializableMixin):
             runtime["base_margin_eval_set"] = [validation_params["base_margin"]]
         if "init_score" in validation_params and module == "lightgbm":
             runtime["eval_init_score"] = [validation_params["init_score"]]
+        if module == "lightgbm":
+            runtime = lightgbm_fit_params(model, runtime)
         return model.fit(_safe_index(X, train_idx), _safe_index(y, train_idx), **runtime)
 
     def _validate_fold_weights(self, evaluation_weight, splits):
@@ -3168,7 +3171,7 @@ class ModelTuner(ArtifactSerializableMixin):
             runtime.pop("early_stopping_rounds", None)
         self.refit_model_ = model
         self.refit_params_ = dict(params)
-        if not full_data and self.cv is None and getattr(self, "_validation_data", None) is not None and not any(key in runtime for key in ("eval_set", "X_val")):
+        if not full_data and self.cv is None and getattr(self, "_validation_data", None) is not None and not any(key in runtime for key in ("eval_set", "eval_X", "eval_y", "X_val")):
             self._fit_holdout(
                 model,
                 self._X,

@@ -395,6 +395,9 @@ class ModelExplainer:
         for i, name in enumerate(result.feature_names):
             x = pd.to_numeric(data.iloc[:, i], errors="coerce")
             s = pd.Series(values[:, i], index=data.index)
+            valid = np.isfinite(x) & np.isfinite(s)
+            x, s = x[valid], s[valid]
+            has_variation = x.nunique() > 1 and s.nunique() > 1
             rows.append(
                 {
                     "特征": name,
@@ -408,8 +411,8 @@ class ModelExplainer:
                     "P50": np.quantile(values[:, i], 0.50),
                     "P75": np.quantile(values[:, i], 0.75),
                     "原生特征重要性": native[name],
-                    "Pearson相关系数": x.corr(s, method="pearson"),
-                    "Spearman相关系数": x.corr(s, method="spearman"),
+                    "Pearson相关系数": x.corr(s, method="pearson") if has_variation else np.nan,
+                    "Spearman相关系数": x.corr(s, method="spearman") if has_variation else np.nan,
                 }
             )
         table = pd.DataFrame(rows).sort_values(["平均绝对SHAP值", "特征"], ascending=[False, True], kind="mergesort")

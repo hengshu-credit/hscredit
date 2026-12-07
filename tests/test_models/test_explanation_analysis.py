@@ -43,6 +43,20 @@ def test_correlation_clusters_interactions_and_stability_are_structured(explaine
     assert stability["Top-K入选率"].between(0, 1).all()
 
 
+def test_global_report_marks_constant_shap_correlation_undefined():
+    import warnings
+
+    X = pd.DataFrame({"常量": [1] * 20, "次数": range(20)})
+    model = RandomForestClassifier(n_estimators=3, max_depth=2, random_state=11).fit(X, X["次数"] >= 10)
+    explainer = ModelExplainer(model, background_data=X, random_state=11)
+    result = explainer.explain(X)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        row = explainer.get_global_report(result).set_index("特征").loc["常量"]
+    assert row["平均绝对SHAP值"] == 0
+    assert pd.isna(row["Pearson相关系数"]) and pd.isna(row["Spearman相关系数"])
+
+
 def test_refit_stability_retrains_cloned_model_on_fixed_validation_data():
     values, y = make_classification(n_samples=50, n_features=4, random_state=31)
     X = pd.DataFrame(values, columns=list("abcd"))

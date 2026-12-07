@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+import warnings
 from matplotlib.colors import to_hex
 from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier
@@ -15,6 +16,18 @@ from sklearn.linear_model import LogisticRegression
 
 from hscredit.core.viz import plot_model_feature_importance
 from hscredit.core.viz.style import PRIMARY_COLORS
+
+
+def test_constant_contribution_keeps_dependence_panel_without_correlation(fitted_forest):
+    model, X, y = fitted_forest
+    values = np.zeros(X.shape)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        figure = plot_model_feature_importance(model, X, y, shap_values=values, right_top_n=2, show=False)
+    axes = [ax for ax in figure.axes if ax.get_label() == "SHAP依赖"]
+    assert len(axes) == 2
+    assert all(not text.get_text().startswith("r =") for ax in axes for text in ax.texts)
+    plt.close(figure)
 
 
 @pytest.fixture

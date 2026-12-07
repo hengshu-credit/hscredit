@@ -37,7 +37,7 @@ class TabPFN(BaseNetModel):
     :param max_history: 训练历史上限，默认 20。
     :param weight_type: cost 或 frequency。
     :param finetune: 是否在 fit 时微调预训练网络权重，默认 False 使用上下文推理。
-    :param finetune_params: 微调配置，支持 max_epochs、batch_size、validation_fraction、early_stopping_rounds 等别名及官方参数。
+    :param finetune_params: 微调配置，支持 max_epochs、batch_size、validation_fraction、early_stopping_rounds 等别名及官方参数。可指定 checkpoint_root，在其下为每次拟合创建独立的检查点目录。
     :param kwargs: 透传原生构造器参数，如 categorical_features_indices、fit_mode、inference_config。
 
     **属性**

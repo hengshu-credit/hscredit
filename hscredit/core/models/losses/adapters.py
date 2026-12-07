@@ -162,6 +162,9 @@ class CatBoostLossAdapter:
         loss = self.loss
 
         class CatBoostLoss:
+            # 回调委托给 Python 损失/指标对象，使用 CatBoost 的自定义回调接口停用 Numba 编译。
+            no_jit = True
+
             def calc_ders_range(self, approxes, targets, weights):
                 grad, hess = _objective_derivatives(loss, targets, approxes, weights)
                 return list(zip((-grad).tolist(), (-hess).tolist()))

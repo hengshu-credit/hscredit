@@ -2885,6 +2885,7 @@ def feature_efficiency_analysis(
     *,
     overdue_operator: str = ">",
     handle_missing_target="drop",
+    score_direction: str = "auto",
 ) -> Dict[str, Any]:
     """特征效率分析：对比手工分箱与自动分箱效果，并输出趋势图。
 
@@ -2917,6 +2918,7 @@ def feature_efficiency_analysis(
 
     :type n_jobs: Union[int, float]
 
+    :param score_direction: KS/ROC 图的指标方向，支持 auto、higher_risk、higher_safe。
     :param data: 输入数据集
     :type data: pd.DataFrame
     :param feature: 需要分析的特征名，建议为数值型指标/评分
@@ -3159,7 +3161,7 @@ def feature_efficiency_analysis(
         orientation=comparison_orientation,
         metric_summary_layout="full_width_center",
     )
-    ks_plot(plot_data[feature], plot_data[actual_target], axes=[comparison_axes[2], comparison_axes[3]])
+    ks_plot(plot_data[feature], plot_data[actual_target], score_direction=score_direction, axes=[comparison_axes[2], comparison_axes[3]])
     comparison_axes[2].set_title("KS 曲线")
     comparison_axes[3].set_title("ROC 曲线")
     comparison_fig.suptitle(f"{feature_desc} 分箱效率分析", fontsize=14, fontweight="bold")
@@ -3301,6 +3303,7 @@ def auto_feature_analysis(
     overdue_operator: Optional[str] = None,
     mode: Optional[str] = None,
     return_result: bool = False,
+    score_direction: Union[str, Dict[str, str]] = "auto",
     handle_missing_target="drop",
 ):
     """自动特征分析.
@@ -3308,6 +3311,7 @@ def auto_feature_analysis(
     用于三方数据评估或自有评分效果评估。生成包含数据集概况、特征分箱统计、
     KS 曲线、分布图等内容的 Excel 分析结果。
 
+    :param score_direction: KS/ROC 图的指标方向，支持 auto、higher_risk、higher_safe，也可按字段名传入方向字典。未指定的字段沿用 auto。
     :param parallel_config: 默认值为 ``None`` 。并行配置字典或 ``None`` 。支持 ``adaptive`` 、 ``prefer`` 、 ``require`` 、
         ``batch_size`` 、 ``pre_dispatch`` 、 ``max_nbytes`` 、 ``mmap_mode`` 、
         ``temp_folder`` 、 ``timeout`` 、 ``verbose`` 、 ``inner_max_num_threads`` 、
@@ -3458,6 +3462,7 @@ def _auto_feature_analysis_impl(
     long_format: Optional[bool] = None,
     overdue_operator: Optional[str] = None,
     _report_result=None,
+    score_direction: Union[str, Dict[str, str]] = "auto",
     handle_missing_target="drop",
 ):
     """自动特征分析.
@@ -4011,6 +4016,7 @@ def _auto_feature_analysis_impl(
                             ks_figure = ks_plot(
                                 plot_source[col],
                                 plot_source[actual_target],
+                                score_direction=score_direction.get(col, "auto") if isinstance(score_direction, dict) else score_direction,
                                 figsize=(10, 5),
                                 title=f"{feature_map.get(col, col)}",
                                 save=os.path.join(output_dir, f"feature_ks_plot_{col}{suffix}.png"),

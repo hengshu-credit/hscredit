@@ -527,7 +527,7 @@ python scripts/validate_examples.py --pattern 28_model_workflow.ipynb
 ```
 
 在 Jupyter 中打开 [模型工作流 Notebook](../../examples/28_model_workflow.ipynb)，按单元格顺序执行即可。
-它优先使用 `examples/hscredit_yyp.xlsx` 的指定三项特征和 `FPD`；没有工作簿时使用固定种子的模拟数据。
+它从 `hscredit_dataset` 读取最近12个月多头查询次数、现行贷款账户数和个人消费贷款账户数，以首期逾期超过 3 天构造 `FPD`。
 覆盖双 API 防泄漏、字段顺序、概率校准、五档结果保留的数值等价、按需读取、
 完整与推理制品保存恢复、续跑和显式资源释放。缺失值只使用训练集统计量处理。
 输出默认位于独立临时目录，可在配置单元格修改路径。示例不再依赖独立 `.py` 演示脚本。

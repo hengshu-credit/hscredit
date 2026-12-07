@@ -86,6 +86,22 @@ def test_bin_trend_submits_overall_and_groups_once_and_keeps_panel_order(monkeyp
     plt.close(fig)
 
 
+def test_shared_bins_keep_groups_with_only_one_observed_class():
+    """没有坏样本的月份仍应展示实际样本量和零坏率，切点与其他月份一致。"""
+    data = _sample_data()
+    data.loc[data["分组"] == "A", "目标"] = 0
+    prepared = binning_plots._prepare_bin_trend_panels(
+        data, "弱特征", "目标", group="分组", shared_bins="first", max_n_bins=3, n_jobs=1,
+    )
+    panels = dict(prepared["panel_stats"])
+    assert set(panels) == {"Overall", "A", "B", "C"}
+    assert panels["A"]["样本总数"].sum() == 20
+    assert panels["A"]["坏样本率"].eq(0).all()
+    assert panels["A"]["ks_bin"].isna().all()
+    by_bin = pd.concat([panels[key] for key in ("A", "B", "C")]).groupby("分箱")["样本总数"].sum()
+    pd.testing.assert_series_equal(by_bin.sort_index(), panels["Overall"].set_index("分箱")["样本总数"].sort_index())
+
+
 def test_bin_trend_max_cols_controls_layout():
     """继续硬编码三列或忽略 max_cols 时必须失败。"""
     fig = bin_trend_plot(
