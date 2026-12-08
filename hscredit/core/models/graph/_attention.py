@@ -10,7 +10,10 @@ from torch_geometric.nn import APPNP, GCNConv, SimpleConv
 from torch_geometric.nn.conv.gcn_conv import gcn_norm
 from torch_geometric.utils import add_self_loops, remove_self_loops, scatter, softmax
 
+from ...._compat import prepare_dependency
 from ....exceptions import ValidationError
+
+prepare_dependency("torch_geometric")
 
 
 def _positive_int(value, name):

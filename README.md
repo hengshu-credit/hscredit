@@ -11,6 +11,8 @@
 
 <p align="center"><strong>面向信贷全生命周期的量化风控工具箱</strong></p>
 
+用示例数据动手做：[训练信用评分卡并核对 KS](https://hscredit.hengshucredit.com/articles/scorecard-quickstart.html) · [计算跨月 PSI 并定位额度变化](https://hscredit.hengshucredit.com/articles/psi-monitoring.html)
+
 <p align="center">🔍 鉴真伪 · 📊 斟信用 · ⚖️ 衡风险 · 🎯 枢定策</p>
 
 > **写在前面**

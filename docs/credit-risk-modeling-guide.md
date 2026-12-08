@@ -47,11 +47,11 @@ WOE 适合把变量区间映射为相对风险信息，IV 用于观察变量的�
 | 你正在查找 | 推荐入口 |
 | --- | --- |
 | Python 信贷风控工具 | [安装指南](installation.md) 与 [功能总览](overview.md) |
-| 信用评分卡怎么开发 | [评分卡示例](showcase.md) 与 [模型 API](api/modeling.rst) |
+| 信用评分卡怎么开发 | [从逾期标签到评分卡分值表](articles/scorecard-quickstart.md) 与 [评分卡 API](api/scorecard.rst) |
 | WOE、IV、KS 怎么使用 | [特征分箱](showcase.md)、[编码器 API](api/encoders.rst) 与 [指标 API](api/metrics.rst) |
 | 逾期标签如何构造 | [标签与灰样本](overdue_labels.md) 与 [现金贷数据集](datasets.md) |
 | 信贷策略如何回测 | [规则置换评估](rule_swap_approval.md) 与 [手工树挖掘](articles/manual_tree_rule_mining.md) |
-| PSI 和模型稳定性 | [功能总览](overview.md) 与 [数据挖掘 API](api/eda.rst) |
+| PSI 和模型稳定性 | [计算跨月 PSI 并定位变化最大的额度档](articles/psi-monitoring.md) 与 [指标 API](api/metrics.rst) |
 | 风控模型如何上线 | [报告与部署](articles/report-resources-deployment.md) 与 [风控平台](platform.md) |
 
 ## 常见问题

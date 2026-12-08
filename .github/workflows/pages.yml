@@ -42,6 +42,9 @@ jobs:
         uses: actions/configure-pages@v6
 
       - name: 构建 Sphinx 文档
+        env:
+          # 可选的 Cloudflare Web Analytics 公开站点令牌，用于比较文档发布前后的 PV。
+          HSCREDIT_WEB_ANALYTICS_TOKEN: ${{ vars.HSCREDIT_WEB_ANALYTICS_TOKEN }}
         run: make docs
 
       - name: 校验 Pages 发布文件
@@ -49,6 +52,8 @@ jobs:
           test -f docs/_build/html/index.html
           test "$(cat docs/_build/html/CNAME)" = "hscredit.hengshucredit.com"
           test -f docs/_build/html/.nojekyll
+          test -s docs/_build/html/sitemap.xml
+          test -s docs/_build/html/robots.txt
           python scripts/validate_docs_build.py docs/_build/html
 
       - name: 安装目录交互测试浏览器

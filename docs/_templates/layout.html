@@ -3,8 +3,11 @@
 {% block extrahead %}
   {{ super() }}
   {% set seo_page_title = title|striptags|trim %}
-  {% set seo_description = seo_descriptions.get(pagename, seo_default_description) %}
-  {% set seo_url = seo_site_url ~ ('/' if pagename == 'index' else '/' ~ pagename ~ '.html') %}
+  {% if web_analytics_token %}
+  <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js"
+          data-cf-beacon='{{ {"token": web_analytics_token, "spa": false}|tojson }}'></script>
+  {% endif %}
+  {% if seo_indexable %}
   {% set seo_image = seo_site_url ~ '/_static/hscredit-architecture.png' %}
   <meta name="description" content="{{ seo_description|e }}">
   <meta name="keywords" content="{{ seo_default_keywords|e }}">
@@ -74,6 +77,9 @@
     ]
   }|tojson }}
   </script>
+  {% else %}
+  <meta name="robots" content="noindex,follow">
+  {% endif %}
 {% endblock %}
 
 {% block sidebartitle %}

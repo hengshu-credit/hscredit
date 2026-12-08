@@ -127,6 +127,9 @@ def to_pyg(graph):
         from torch_geometric.data import Data, HeteroData
     except ImportError as exc:
         raise ImportError('PyG 数据对象需要安装 "hscredit[graph]"') from exc
+    from ...._compat import prepare_dependency
+
+    prepare_dependency("torch_geometric")
     if isinstance(graph, GraphData):
         kwargs = {"x": graph.x, "edge_index": graph.edge_index}
         for name in ("edge_attr", "y", "batch", "subgraph_batch", "subgraph_index", "edge_label_index", "edge_y", "edge_label", "train_mask", "val_mask", "test_mask"):

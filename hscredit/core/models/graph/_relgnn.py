@@ -7,8 +7,11 @@ import torch
 from torch import nn
 from torch_geometric.nn import SAGEConv, TransformerConv
 
+from ...._compat import prepare_dependency
 from ....exceptions import ValidationError
 from .data import HeteroGraphData
+
+prepare_dependency("torch_geometric")
 
 
 def _atomic_routes(edge_types, foreign_keys):

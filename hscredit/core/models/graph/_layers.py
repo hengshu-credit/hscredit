@@ -81,142 +81,36 @@ def build_homogeneous_encoder(
     supported = {"gcn", "graphsage", "gat", "gatv2", "gin", "gine", "transformer", "gps", "pna", "gravnet", "sgc", "sgformer", "polynormer", "dualformer", "kaa_gat"}
     if architecture not in supported:
         raise ValidationError(f"同构图 architecture 必须为 {sorted(supported)}")
-    if architecture in {"gat", "gatv2", "transformer", "gps", "sgformer", "polynormer"} and hidden_dim < heads:
+    if architecture in {"gat", "gatv2", "transformer"} and hidden_dim < heads:
         raise ValidationError("注意力模型的 hidden_dim 必须不小于 heads")
+    if architecture in {"gps", "sgformer", "polynormer"} and hidden_dim % heads != 0:
+        raise ValidationError(f"{architecture} 的 hidden_dim 必须能被 heads 整除")
     options = dict(operator_kwargs or {})
     if architecture == "dualformer":
         from ._attention import DualEncoder
 
         return DualEncoder(input_dim, hidden_dim, num_layers, heads, dropout, input_dropout, normalization, residual, **options)
+    if architecture == "gravnet" and int(options.get("k", 8)) < 1:
+        raise ValidationError("operator_kwargs['k'] 必须为正整数")
     edge_dim = int(options.pop("edge_dim", 1))
     if edge_dim < 1:
         raise ValidationError("operator_kwargs['edge_dim'] 必须为正整数")
+    from ._encoders import _HomogeneousEncoder
 
-    class Encoder(nn.Module):
-        def __init__(self):
-            super().__init__()
-            dimensions = [input_dim] + [hidden_dim] * num_layers
-            layers = []
-            for index in range(num_layers):
-                in_dim, out_dim = dimensions[index], dimensions[index + 1]
-                if architecture == "gcn":
-                    layer = _operator(pyg_nn, "GCNConv")(in_dim, out_dim, **options)
-                elif architecture == "graphsage":
-                    layer = _operator(pyg_nn, "SAGEConv")(in_dim, out_dim, **options)
-                elif architecture == "gat":
-                    layer = _operator(pyg_nn, "GATConv")(in_dim, out_dim, heads=heads, concat=False, dropout=dropout, **options)
-                elif architecture == "kaa_gat":
-                    from ._attention import KAAConv
-
-                    layer = KAAConv(in_dim, out_dim, heads, dropout, **options)
-                elif architecture == "gatv2":
-                    layer = _operator(pyg_nn, "GATv2Conv")(in_dim, out_dim, heads=heads, concat=False, dropout=dropout, **options)
-                elif architecture == "gin":
-                    layer = _operator(pyg_nn, "GINConv")(nn.Sequential(nn.Linear(in_dim, out_dim), nn.ReLU(), nn.Linear(out_dim, out_dim)), **options)
-                elif architecture == "gine":
-                    layer = _operator(pyg_nn, "GINEConv")(
-                        nn.Sequential(nn.Linear(in_dim, out_dim), nn.ReLU(), nn.Linear(out_dim, out_dim)),
-                        edge_dim=edge_dim,
-                        **options,
-                    )
-                elif architecture == "transformer":
-                    layer = _operator(pyg_nn, "TransformerConv")(in_dim, out_dim, heads=heads, concat=False, dropout=dropout, **options)
-                elif architecture == "gps":
-                    local = _operator(pyg_nn, "SAGEConv")(out_dim, out_dim)
-                    layer = _operator(pyg_nn, "GPSConv")(out_dim, local, heads=heads, dropout=dropout, **options)
-                elif architecture == "pna":
-                    layer_options = dict(options)
-                    aggregators = layer_options.pop("aggregators", ["mean", "min", "max", "std"])
-                    scalers = layer_options.pop("scalers", ["identity", "amplification", "attenuation"])
-                    if degree_histogram is None:
-                        raise ValidationError("PNA 需要 degree_histogram，模型会在 fit 时自动计算")
-                    layer = _operator(pyg_nn, "PNAConv")(
-                        in_dim,
-                        out_dim,
-                        aggregators=aggregators,
-                        scalers=scalers,
-                        deg=degree_histogram,
-                        **layer_options,
-                    )
-                elif architecture == "gravnet":
-                    layer = _operator(pyg_nn, "GravNetConv")(
-                        in_dim,
-                        out_dim,
-                        space_dimensions=int(options.get("space_dimensions", min(8, out_dim))),
-                        propagate_dimensions=int(options.get("propagate_dimensions", out_dim)),
-                        k=int(options.get("k", 8)),
-                    )
-                elif architecture == "sgc":
-                    layer = _operator(pyg_nn, "SGConv")(in_dim, out_dim, K=int(options.get("K", 2)), cached=False)
-                elif architecture == "sgformer":
-                    layer = _operator(pyg_nn, "SGFormer")(
-                        in_dim,
-                        out_dim,
-                        out_dim,
-                        trans_num_layers=int(options.get("trans_num_layers", 2)),
-                        trans_num_heads=heads,
-                        trans_dropout=dropout,
-                        gnn_num_layers=int(options.get("gnn_num_layers", 3)),
-                        gnn_dropout=dropout,
-                        graph_weight=float(options.get("graph_weight", 0.5)),
-                    )
-                else:
-                    layer = _operator(pyg_nn, "Polynormer")(
-                        in_dim,
-                        out_dim,
-                        out_dim,
-                        local_layers=int(options.get("local_layers", 3)),
-                        global_layers=int(options.get("global_layers", 1)),
-                        in_dropout=dropout,
-                        dropout=dropout,
-                        global_dropout=dropout,
-                        heads=heads,
-                        beta=float(options.get("beta", 0.9)),
-                    )
-                    # PyG 2.7 默认仅启用局部分支，作者的全局阶段由此开关控制。
-                    if options.get("global_attention", False):
-                        if not hasattr(layer, "_global"):
-                            raise DependencyError("当前 Polynormer 实现缺少全局阶段开关")
-                        layer._global = True
-                layers.append(layer)
-            self.layers = nn.ModuleList(layers)
-            self.input_projection = nn.Linear(input_dim, hidden_dim) if architecture == "gps" and input_dim != hidden_dim else nn.Identity()
-            if normalization == "batch":
-                self.norms = nn.ModuleList(nn.BatchNorm1d(hidden_dim) for _ in range(num_layers))
-            elif normalization == "layer":
-                self.norms = nn.ModuleList(nn.LayerNorm(hidden_dim) for _ in range(num_layers))
-            else:
-                self.norms = nn.ModuleList(nn.Identity() for _ in range(num_layers))
-            self.dropout = nn.Dropout(dropout)
-            self.input_dropout = nn.Dropout(input_dropout)
-
-        def forward(self, x, edge_index, edge_attr=None, batch=None):
-            x = self.input_dropout(self.input_projection(x))
-            for index, layer in enumerate(self.layers):
-                previous = x
-                if architecture == "gine":
-                    if edge_attr is None:
-                        edge_attr = torch.zeros((edge_index.shape[1], edge_dim), dtype=x.dtype, device=x.device)
-                    x = layer(x, edge_index, edge_attr)
-                elif architecture == "gravnet":
-                    x = layer(x, batch=batch)
-                elif architecture == "gps":
-                    x = layer(x, edge_index, batch=batch)
-                elif architecture in {"sgformer", "polynormer"}:
-                    if batch is None:
-                        batch = torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
-                    x = layer(x, edge_index, batch)
-                else:
-                    x = layer(x, edge_index)
-                x = self.norms[index](x)
-                if residual and x.shape == previous.shape:
-                    x = x + previous
-                if index + 1 < len(self.layers):
-                    x = torch.relu(x)
-                    x = self.dropout(x)
-            return x
-
-    return Encoder()
+    return _HomogeneousEncoder(
+        architecture=architecture,
+        input_dim=input_dim,
+        hidden_dim=hidden_dim,
+        num_layers=num_layers,
+        dropout=dropout,
+        heads=heads,
+        options=options,
+        edge_dim=edge_dim,
+        degree_histogram=degree_histogram,
+        residual=residual,
+        normalization=normalization,
+        input_dropout=input_dropout,
+    )
 
 
 def build_heterogeneous_encoder(node_dims, node_types, edge_types, hidden_dim, num_layers, dropout, heads=1, architecture="hgt", operator_kwargs=None, residual=False, normalization="none", input_dropout=0.0):
@@ -265,43 +159,26 @@ def build_heterogeneous_encoder(node_dims, node_types, edge_types, hidden_dim, n
     architecture = architecture.lower()
     if architecture not in {"hgt", "han", "relgnn"}:
         raise ValidationError("异构图 architecture 可选 hgt、han 或 relgnn")
+    if architecture in {"hgt", "han"} and hidden_dim % heads != 0:
+        raise ValidationError(f"{architecture.upper()} 的 hidden_dim 必须能被 heads 整除")
     node_types = tuple(node_types)
-    metadata = (list(node_types), list(edge_types))
     options = dict(operator_kwargs or {})
+    from ._encoders import _HeterogeneousEncoder
 
-    class Encoder(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.input_projection = nn.ModuleDict({name: nn.Linear(node_dims[name], hidden_dim) for name in node_types})
-            if architecture == "relgnn":
-                from ._relgnn import RelationalLayer
-
-                self.layers = nn.ModuleList(RelationalLayer(edge_types, hidden_dim, heads, **options) for _ in range(num_layers))
-            else:
-                conv = _operator(pyg_nn, "HGTConv" if architecture == "hgt" else "HANConv")
-                self.layers = nn.ModuleList(conv(hidden_dim, hidden_dim, metadata, heads=heads, **options) for _ in range(num_layers))
-            self.dropout = nn.Dropout(dropout)
-            self.input_dropout = nn.Dropout(input_dropout)
-            if normalization == "batch":
-                self.norms = nn.ModuleDict({name: nn.BatchNorm1d(hidden_dim) for name in node_types})
-            elif normalization == "layer":
-                self.norms = nn.ModuleDict({name: nn.LayerNorm(hidden_dim) for name in node_types})
-            else:
-                self.norms = nn.ModuleDict({name: nn.Identity() for name in node_types})
-
-        def forward(self, x_dict, edge_index_dict, edge_attr_dict=None):
-            x_dict = {name: self.input_dropout(self.input_projection[name](x_dict[name])) for name in node_types}
-            for index, layer in enumerate(self.layers):
-                previous = x_dict
-                updated = layer(x_dict, edge_index_dict)
-                x_dict = {name: self.norms[name](updated[name]) if updated.get(name) is not None else previous[name] for name in node_types}
-                if residual:
-                    x_dict = {name: value + previous[name] for name, value in x_dict.items()}
-                if architecture == "relgnn" or index + 1 < len(self.layers):
-                    x_dict = {name: self.dropout(torch.relu(value)) for name, value in x_dict.items()}
-            return x_dict
-
-    return Encoder()
+    return _HeterogeneousEncoder(
+        node_dims=node_dims,
+        node_types=node_types,
+        edge_types=edge_types,
+        hidden_dim=hidden_dim,
+        num_layers=num_layers,
+        dropout=dropout,
+        heads=heads,
+        architecture=architecture,
+        options=options,
+        residual=residual,
+        normalization=normalization,
+        input_dropout=input_dropout,
+    )
 
 
 __all__ = ["build_homogeneous_encoder", "build_heterogeneous_encoder"]

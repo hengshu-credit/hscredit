@@ -26,10 +26,10 @@
     --hs-grad-soft: linear-gradient(120deg, rgba(0, 245, 255, 0.12) 0%, rgba(123, 47, 255, 0.12) 52%, rgba(255, 0, 200, 0.12) 100%);
 }
 
-/* —— 衡枢官方字体：唯一源为 hscredit/resources/fonts/font.ttf —— */
+/* —— 衡枢官方 Web 字体，与工作台共用 WOFF2 —— */
 @font-face {
     font-family: "HSCredit Alimama";
-    src: url("fonts/font.ttf") format("truetype");
+    src: url("fonts/font.woff2") format("woff2");
     font-style: normal;
     font-weight: 100 900;
     font-display: swap;

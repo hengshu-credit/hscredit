@@ -8,7 +8,10 @@ import torch
 from torch import nn
 from torch_geometric.utils import remove_self_loops, to_undirected
 
+from ...._compat import prepare_dependency
 from ....exceptions import ValidationError
+
+prepare_dependency("torch_geometric")
 
 
 def _color_histograms(graph, task, vocabularies):

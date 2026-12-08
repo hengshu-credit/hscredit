@@ -1683,7 +1683,7 @@ def psi_plot(
         exp_values = exp_series.rename("value").reset_index(drop=True)
         act_values = act_series.rename("value").reset_index(drop=True)
         combined = pd.concat([exp_values, act_values], ignore_index=True)
-        dummy_y = np.random.randint(0, 2, size=len(combined))
+        dummy_y = np.arange(len(combined), dtype=int) % 2
         binning_kwargs = dict(kwargs)
         method = binning_kwargs.pop("method", "quantile")
         max_n_bins = binning_kwargs.pop("max_n_bins", 10)

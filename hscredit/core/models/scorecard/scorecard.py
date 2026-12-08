@@ -2656,7 +2656,7 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         )
 
         sample_df = pd.DataFrame(samples)
-        sample_y = pd.Series(np.random.randint(0, 2, 20), name="score")
+        sample_y = pd.Series(np.arange(len(sample_df), dtype=int) % 2, name="score")
         from ...._compat import install_sklearn2pmml_input_compat
 
         install_sklearn2pmml_input_compat()

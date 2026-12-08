@@ -126,7 +126,8 @@ html_extra_path = ["CNAME", ".nojekyll"]
 html_title = f"hscredit {release} 文档"
 html_short_title = "hscredit"
 html_context = {
-    "seo_site_url": "https://hscredit.hengshucredit.com",
+    "seo_site_url": "https://" + Path(__file__).with_name("CNAME").read_text(encoding="utf-8").strip(),
+    "web_analytics_token": os.environ.get("HSCREDIT_WEB_ANALYTICS_TOKEN", "").strip(),
     "seo_site_name": "hscredit（衡枢真信）",
     "seo_default_description": (
         "hscredit（衡枢真信）是面向金融信贷风控的开源 Python 工具箱，覆盖数据探索、"
@@ -149,10 +150,10 @@ html_context = {
             "按任务查找 hscredit 风控建模入口，覆盖数据、变量工程、模型训练、评分、解释、"
             "部署、策略和监控。"
         ),
-        "credit-risk-modeling-guide": (
-            "金融信贷风控建模实践指南，解释逾期标签、特征分箱、WOE/IV、评分卡、KS/PSI、"
-            "规则挖掘和策略回测，并提供 hscredit Python 示例入口。"
-        ),
+        "datasets": "查看 111,929 笔现金贷订单的数据字典，区分授信时点特征与贷后逾期字段，按列加载真实订单。",
+        "examples": "下载分箱、WOE 编码、评分卡、规则挖掘和 Excel 报告的 Jupyter Notebook，在自己的 Python 环境运行完整示例。",
+        "overdue_labels": "按 MOB 和 DPD 阈值构造逾期标签，查看灰样本、缺失值以及多标签在特征分析与模型报告中的处理方式。",
+        "rule_swap_approval": "回测新旧信贷审批策略，比较换入、换出、共同通过与共同拒绝客群的规模和风险。",
         "installation": "安装 hscredit 金融信贷风控 Python 工具箱，配置基础能力、可选模型、数据库和 Web 工作台。",
         "platform": "使用 hscredit 风控平台完成数据集划分、变量分析、规则挖掘、模型比较和预测服务发布。",
     },
@@ -163,8 +164,8 @@ html_favicon = "_static/hengshucredit_logo.svg"
 html_css_files = ["custom.css"]
 html_js_files = ["sidebar-nav.js", "copy-code.js", "next-page.js"]
 
-# 文档只引用包内的官方字体源，构建时同步到 Sphinx 静态目录，避免维护两份字体。
-_BRAND_FONT_SOURCE = Path(__file__).resolve().parents[1] / "hscredit" / "resources" / "fonts" / "font.ttf"
+# 与 Web 工作台共用同一份品牌可变字体的 WOFF2 资源。
+_BRAND_FONT_SOURCE = Path(__file__).resolve().parents[1] / "hscredit" / "resources" / "platform" / "fonts" / "font.woff2"
 
 
 def _sync_brand_font(app, exception):
@@ -173,7 +174,7 @@ def _sync_brand_font(app, exception):
         return
     if not _BRAND_FONT_SOURCE.is_file():
         raise FileNotFoundError(f"衡枢品牌字体不存在: {_BRAND_FONT_SOURCE}")
-    target = Path(app.outdir) / "_static" / "fonts" / "font.ttf"
+    target = Path(app.outdir) / "_static" / "fonts" / _BRAND_FONT_SOURCE.name
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(_BRAND_FONT_SOURCE, target)
 

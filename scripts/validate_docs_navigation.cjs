@@ -321,6 +321,11 @@ async function main() {
 
         const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
         mobile.on("pageerror", error => errors.push(error.message));
+        await mobile.goto(base + "/index.html");
+        await mobile.getByRole("link", { name: "运行评分卡示例", exact: true }).click();
+        await mobile.waitForURL(base + "/articles/scorecard-quickstart.html");
+        await mobile.getByRole("link", { name: "用 PSI 定位分布变化", exact: true }).click();
+        await mobile.waitForURL(base + "/articles/psi-monitoring.html");
         await mobile.goto(base + "/showcase.html");
         const mobileNext = await mobile.locator("footer a[rel='next']").evaluate(a => a.href);
         const input = await mobile.context().newCDPSession(mobile);

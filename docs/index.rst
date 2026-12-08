@@ -11,18 +11,18 @@ hscredit（衡枢真信）金融信贷风控 Python 工具箱
        </span>
        <div>
          <p class="hs-home-hero__motto">鉴真伪·斟信用·衡风险·枢定策</p>
-         <p class="hs-home-hero__title">让信用风险建模有据可循</p>
-         <p class="hs-home-hero__lead">从真实信贷数据出发，把分箱、评分卡、规则与报告交付收进同一套中文工具链。</p>
+         <p class="hs-home-hero__title">用 Python 开发信用评分卡</p>
+         <p class="hs-home-hero__lead">从现金贷订单构造逾期标签，训练一张评分卡，再用留出的客户检查分值与 KS。</p>
        </div>
      </div>
-     <div class="hs-home-hero__actions" aria-label="衡枢项目入口">
+     <div class="hs-home-hero__actions" aria-label="入门教程">
        <a class="hs-home-hero__action hs-home-hero__action--primary"
-          href="https://hengshucredit.com" target="_blank" rel="noopener noreferrer">
-         访问衡枢官网 <span aria-hidden="true">↗</span>
+          href="articles/scorecard-quickstart.html">
+         运行评分卡示例
        </a>
        <a class="hs-home-hero__action"
-          href="https://github.com/hengshu-credit/hscredit" target="_blank" rel="noopener noreferrer">
-         查看 GitHub 仓库 <span aria-hidden="true">↗</span>
+          href="installation.html">
+         安装 hscredit
        </a>
      </div>
      <div class="hs-home-hero__track" aria-label="hscredit 核心能力">
@@ -43,13 +43,13 @@ hscredit（衡枢真信）金融信贷风控 Python 工具箱
    在缺少 OR-Tools 时使用候选搜索后端。Boosting、深度学习、调参、PMML 与数据库驱动
    按需安装，详见 :doc:`installation`。
 
-能力一览
---------
+按风控任务查找示例
+------------------
 
-* **数据准备**：读取内置现金贷数据或接入业务数据库，定义多期逾期标签，按客户或时间切分样本。
-* **变量分析**：检查质量与稳定性，完成分箱、编码、特征衍生和组合筛选。
-* **模型研发**：训练经典模型、Boosting、表格神经网络和评分卡，完成调参、概率校准、解释与部署。
-* **策略与交付**：挖掘规则树、回测策略置换，生成特征、模型、规则和策略报告，可通过 Agent Skills 调用。
+* :doc:`逾期多少天算坏样本？ <overdue_labels>` 学习如何指定 MOB 和 DPD 阈值，以及如何处理灰样本。
+* :ref:`如何查看分箱坏率和 IV？ <showcase-binning>` 比较单变量分箱、不同客群及二维交叉表。
+* :doc:`模型上线后如何监控 PSI？ <articles/psi-monitoring>` 用两个月的订单找出额度占比变化最大的区间。
+* :doc:`新策略会换进哪些客户？ <rule_swap_approval>` 比较新旧规则下的通过率、换入换出客群与风险差异。
 
 按任务查找 Python 入口和指南，见 :doc:`overview`。
 
@@ -90,6 +90,8 @@ hscredit（衡枢真信）金融信贷风控 Python 工具箱
    :maxdepth: 1
    :caption: 建模实践
 
+   信用评分卡入门 <articles/scorecard-quickstart>
+   跨月 PSI 监控 <articles/psi-monitoring>
    模型训练与保存 <articles/model-workflow>
    预训练与续训 <api/training_lifecycle>
    损失与评估 <articles/losses-guide>
