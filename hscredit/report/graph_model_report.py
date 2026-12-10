@@ -4,10 +4,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, f1_score, log_loss, precision_score, recall_score, roc_auc_score
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
 
 from ..core.metrics import confusion_matrix, ks
 from ..core.models._contracts import validate_sample_weight
+from ..core.models.graph._metrics import graph_metric_direction, graph_metric_value
 from ..core.models.losses._sample_params import has_bound_sample_params, slice_sample_loss
 from ..core.models.graph.data import HeteroGraphData, _numpy_metadata, as_graph_data
 from ..exceptions import ValidationError
@@ -16,7 +17,7 @@ from ._graph_targets import GraphTargets, normalize_graph_prediction, selected_t
 from ._model_context import report_model_current
 from .model_report import ModelReport, ReportDataset
 
-_METRIC_NAMES = {"accuracy": "准确率", "precision": "精确率", "recall": "召回率", "f1": "F1", "logloss": "LogLoss", "auc": "AUC", "brier": "Brier"}
+_METRIC_NAMES = {"accuracy": "准确率", "precision": "精确率", "recall": "召回率", "f1": "F1", "macro_f1": "宏平均F1（出现类别）", "logloss": "LogLoss", "auc": "AUC", "brier": "Brier"}
 _TARGET_NAMES = {"node": "节点", "edge": "候选边", "subgraph": "子图", "graph": "整图"}
 _HARD_SAMPLE_LIMIT = 5
 
@@ -28,16 +29,18 @@ def _classification_metrics(truth, decisions, probability, n_classes, weights=No
         average = "binary" if n_classes == 2 else "macro"
         params = dict(average=average, labels=np.arange(n_classes), sample_weight=weights, zero_division=0)
         values.update(accuracy=accuracy_score(truth, decisions, sample_weight=weights), precision=precision_score(truth, decisions, **params), recall=recall_score(truth, decisions, **params), f1=f1_score(truth, decisions, **params))
+        values["macro_f1"] = f1_score(truth, decisions, average="macro", sample_weight=weights, zero_division=0)
     if probability is not None:
         p = probability.astype(float)
         p = p / p.sum(axis=1, keepdims=True)
-        values["logloss"] = log_loss(truth, p, labels=np.arange(n_classes), sample_weight=weights)
-        squared_error = (p[:, 1] - truth) ** 2 if n_classes == 2 else np.maximum(0, (p * p).sum(axis=1) - 2 * p[np.arange(len(truth)), truth] + 1)
-        values["brier"] = np.average(squared_error, weights=weights)
+        values["logloss"] = graph_metric_value("log_loss", truth, p, weights)
+        values["brier"] = graph_metric_value("brier", truth, p, weights)
+        if n_classes == 2:
+            values["ks"] = ks(truth, probability[:, 1], sample_weight=weights)
         observed = np.unique(truth if weights is None else truth[weights > 0])
         values["auc"] = np.nan
         if len(observed) == n_classes:
-            values["auc"] = roc_auc_score(truth, p[:, 1] if n_classes == 2 else p, multi_class="ovr", sample_weight=weights)
+            values["auc"] = roc_auc_score(truth, probability[:, 1] if n_classes == 2 else p, multi_class="ovr", sample_weight=weights)
     return values
 
 
@@ -195,7 +198,7 @@ class GraphModelReport(ModelReport):
         self._overall_metrics = []
         standard, decision_metrics = [], []
         for metric in requested:
-            if self.num_classes > 2 and isinstance(metric, str) and metric in _METRIC_NAMES:
+            if metric == "macro_f1" or (self.num_classes > 2 and isinstance(metric, str) and metric in _METRIC_NAMES):
                 self._overall_metrics.append(metric)
             elif self.prediction_method == "predict" and metric in ("accuracy", "precision", "recall", "f1"):
                 decision_metrics.append(metric)
@@ -207,6 +210,8 @@ class GraphModelReport(ModelReport):
                 self._overall_metrics.append("logloss")
         if self.prediction_method not in ("predict_proba", "predict_prob") and set(self._overall_metrics).intersection({"auc", "brier", "logloss"}):
             raise ValidationError("图模型概率指标需要 predict_proba")
+        if "macro_f1" in self._overall_metrics and self.prediction_method not in ("predict", "predict_proba", "predict_prob"):
+            raise ValidationError("宏平均F1 需要类别预测或类别概率")
         if score_direction is None and self.prediction_method == "predict_score" and self.report_class_ == 0:
             score_direction = "higher_risk"
         super()._init_model_context(score_direction, standard, sample_weight)
@@ -411,19 +416,43 @@ class GraphModelReport(ModelReport):
         trials = getattr(self.model, "search_results_", None)
         if isinstance(trials, pd.DataFrame) and not trials.empty:
             metric = trials.iloc[0]["指标"]
+            minimize = graph_metric_direction(metric) == "minimize"
+            direction = "最小化" if minimize else "最大化"
+            best_index = getattr(self.model, "best_trial_index_", None)
+            if best_index is None:
+                best_index = trials["验证得分"].argmin() if minimize else trials["验证得分"].argmax()
             revision = getattr(self.model, "search_fit_revision_", None)
             relation = "固定验证搜索记录未保存原拟合修订"
             if revision is not None:
                 relation = "当前报告模型是固定验证搜索选中的已拟合候选" if revision == self.model.fit_revision_ else "保留原固定验证搜索结果，当前模型已再次拟合"
             raw["模型口径"] = pd.concat([raw["模型口径"], pd.DataFrame([{"配置项": "与调参关系", "配置值": relation}])], ignore_index=True)
-            raw["搜索指标"] = pd.DataFrame([{"指标": metric, "方向": "最小化" if metric == "log_loss" else "最大化"}])
-            raw["搜索设置"] = pd.DataFrame([("验证方式", "固定验证集"), ("最优验证得分", self.model.search_score_)], columns=["配置项", "配置值"])
+            raw["搜索指标"] = pd.DataFrame([{"指标": metric, "方向": direction}])
+            method = getattr(self.model, "search_method_", "grid")
+            raw["搜索设置"] = pd.DataFrame(
+                [
+                    ("搜索方式", {"grid": "网格搜索", "optuna": "Optuna"}[method]),
+                    ("验证方式", "固定验证集"),
+                    ("搜索指标", metric),
+                    ("优化方向", direction),
+                    ("候选数", len(trials)),
+                    ("搜索选中试验", int(best_index) + 1),
+                    ("最优验证得分", self.model.search_score_),
+                ],
+                columns=["配置项", "配置值"],
+            )
             records = []
-            best_index = trials["验证得分"].argmin() if metric == "log_loss" else trials["验证得分"].argmax()
-            for i, point in enumerate(trials.to_dict("records")):
-                score = point.pop("验证得分")
-                point.pop("指标")
-                records.append({"试验编号": i + 1, "状态": "完成", "搜索选中": i == best_index, "各目标得分": [score], "采样参数": point})
+            metadata = {"验证得分", "指标", "最佳轮次", "训练轮数"}
+            for i, trial in enumerate(trials.to_dict("records")):
+                records.append(
+                    {
+                        "试验编号": i + 1,
+                        "状态": "完成",
+                        "搜索选中": i == best_index,
+                        "各目标得分": [trial["验证得分"]],
+                        "采样参数": {k: v for k, v in trial.items() if k not in metadata},
+                        **{k: trial[k] for k in ("最佳轮次", "训练轮数") if k in trial},
+                    }
+                )
             raw["调参记录"] = pd.DataFrame(records)
         return raw
 
@@ -473,7 +502,7 @@ class GraphModelReport(ModelReport):
         if self._overall_metrics:
             scores = {ds.label: self._task_values(key, weighted) for key, ds in self._datasets.items()}
             for metric in self._overall_metrics:
-                prefix = "多分类" if self.num_classes > 2 else ""
+                prefix = "多分类" if self.num_classes > 2 and metric != "macro_f1" else ""
                 name = ("宏平均" if self.num_classes > 2 and metric in {"auc", "precision", "recall", "f1"} else prefix) + _METRIC_NAMES[metric]
                 rows.append({"统计项": name, **{key: values.get(metric, np.nan) for key, values in scores.items()}})
         return rows
@@ -489,6 +518,8 @@ class GraphModelReport(ModelReport):
         **输出结果**
 
         :return: 每个数据集一行的 DataFrame。节点数与消息边数统计完整拓扑，目标数只统计选中的行。
+            多分类的“宏平均F1”对模型全部类别取平均；“宏平均F1（出现类别）”对真实或预测出现的
+            类别取平均，与原生评估和搜索的 macro_f1 一致。
 
         **参考引用**
 
@@ -509,7 +540,7 @@ class GraphModelReport(ModelReport):
             row = {"数据集": self._datasets[key].label, "图类型": self.graph_type, "任务": self.graph_task, "节点数": int(schema.loc[schema["对象"] == "节点", "数量"].sum()), "边数": int(schema.loc[schema["对象"] == "消息边", "数量"].sum()), "目标数": len(item.labels), "有效标签数": int(np.isfinite(item.labels).sum()), "类别数": self.num_classes}
             for weighted in ([False, True] if self.show_weighted_metrics else [False]):
                 for metric, value in self._task_values(key, weighted).items():
-                    name = _METRIC_NAMES[metric]
+                    name = "KS" if metric == "ks" else _METRIC_NAMES[metric]
                     if self.num_classes > 2 and metric in ("f1", "precision", "recall", "auc"):
                         name = "宏平均" + name
                     row[name + ("（加权）" if weighted else "")] = value
@@ -875,7 +906,7 @@ class GraphModelReport(ModelReport):
             if artifacts:
                 sections.insert(2, ("交互图", pd.DataFrame(artifacts).assign(文件="打开 HTML")))
         row = 5
-        ratio_names = {"准确率", "精确率", "召回率", "F1", "AUC", "KS", "占该实际类别比例", "最低正类概率", "最高正类概率"}
+        ratio_names = {"准确率", "精确率", "召回率", "F1", "F1（出现类别）", "AUC", "KS", "占该实际类别比例", "最低正类概率", "最高正类概率"}
         for number, (title, table) in enumerate(sections, 1):
             percent_cols = [c for c in table if c.removesuffix("（加权）").removeprefix("宏平均") in ratio_names]
             loss_cols = [c for c in table if c.removesuffix("（加权）") in {"Brier", "LogLoss"}]

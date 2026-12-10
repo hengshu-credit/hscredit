@@ -326,13 +326,17 @@ def split_graph(asset, *, validation_ratio=0.2, test_ratio=0.2, seed=42, mode="a
     return GraphSplit(asset, graphs, positions, masks, seed, mode)
 
 
-def graph_search(*, candidates=None, metric="log_loss"):
-    """定义有界参数网格与固定验证指标。
+def graph_search(*, candidates=None, metric="log_loss", search_method="grid", n_trials=None):
+    """定义在固定验证集上运行的网格搜索或 Optuna 搜索。
 
     **参数**
 
-    :param candidates: 参数名称与非空候选列表，最多 64 组组合。
-    :param metric: log_loss 取最小值，accuracy 和 macro_f1 取最大值。
+    :param candidates: 各参数的候选列表。Optuna 也接受含 type、low、high 的 int 或 float 区间，
+        可选 log 或 step。
+    :param metric: log_loss、brier 取最小值，accuracy、f1、macro_f1、auc、ks 取最大值。
+        auc 和 ks 仅用于二分类。
+    :param search_method: grid 穷举最多 64 组组合，optuna 在给定空间采样。
+    :param n_trials: Optuna 试验次数，默认 20，最多 64。
 
     **输出结果**
 
@@ -348,14 +352,21 @@ def graph_search(*, candidates=None, metric="log_loss"):
 
         search = graph_search(candidates={'learning_rate': [0.003, 0.01]})
     """
-    candidates = {"learning_rate": [0.003, 0.01]} if candidates is None else candidates
-    if metric not in {"log_loss", "accuracy", "macro_f1"}:
-        raise ValueError("选模指标须为 log_loss、accuracy 或 macro_f1")
-    if not candidates or any(not isinstance(v, list) or not v for v in candidates.values()):
-        raise ValueError("每个搜索参数需要一个非空候选列表")
-    if prod(len(v) for v in candidates.values()) > 64:
+    from hscredit.core.models.graph._metrics import normalize_graph_metric
+    from hscredit.core.models.graph._search import default_graph_search_space, validate_graph_search
+
+    candidates = default_graph_search_space(search_method) if candidates is None else candidates
+    if not candidates:
+        raise ValueError("图搜索需要至少一个搜索参数")
+    metric = normalize_graph_metric(metric)
+    validate_graph_search(candidates, search_method, n_trials)
+    if search_method == "grid" and prod(len(v) for v in candidates.values()) > 64:
         raise ValueError("一次图搜索最多支持 64 组候选")
-    return {"candidates": candidates, "metric": metric}
+    if search_method == "optuna":
+        n_trials = 20 if n_trials is None else n_trials
+        if n_trials > 64:
+            raise ValueError("一次图搜索最多支持 64 次 Optuna 试验")
+    return {"candidates": candidates, "metric": metric, "search_method": search_method, "n_trials": n_trials}
 
 
 @dataclass
@@ -424,8 +435,8 @@ def train_graph(samples, *, learner="GraphSAGE", params=None, tuning=None):
         raise ValueError("请选择与图类型和分类任务匹配的学习器")
     settings = dict(asset.settings, mode=samples.mode, validation_fraction=0, random_state=samples.seed)
     options = {"max_epochs": 12, "early_stopping_rounds": None, "hidden_dim": 32, "device": "cpu", **(params or {})}
-    search = graph_search(**tuning) if tuning is not None else {"candidates": {}, "metric": "log_loss"}
-    choices, metric = search["candidates"], search["metric"]
+    search = graph_search(**tuning) if tuning is not None else {"candidates": {}}
+    choices = search.pop("candidates")
     controlled = set(settings) | {"architecture", "graph_type"}
     if controlled.intersection(options) or controlled.intersection(choices):
         raise ValueError("数据集与划分节点决定图任务、划分及随机种子")
@@ -433,7 +444,7 @@ def train_graph(samples, *, learner="GraphSAGE", params=None, tuning=None):
     training = samples.graphs["训练"]
     validation = samples.graphs["验证"]
     split_args = {"val_mask": samples.masks["验证"]} if validation is training else {"eval_set": validation, "eval_mask": samples.masks["验证"]}
-    best = model.tune(training, train_mask=samples.masks["训练"], search_space=choices, metric=metric, **split_args)
+    best = model.tune(training, train_mask=samples.masks["训练"], search_space=choices, **search, **split_args)
     return TrainedGraph(best, samples, best.search_results_.to_dict("records"), best.best_params_)
 
 

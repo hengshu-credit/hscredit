@@ -6,13 +6,14 @@ from numbers import Integral, Real
 import numpy as np
 import pandas as pd
 from scipy.special import expit, softmax
-from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 
 from ....exceptions import DependencyError, ValidationError
+from .._contracts import validate_sample_weight
 from .._lifecycle import record_training
 from ..base import BaseRiskModel
 from .data import GraphData, HeteroGraphData, _numpy_metadata, as_graph_data
 from ._layers import build_heterogeneous_encoder, build_homogeneous_encoder
+from ._metrics import GRAPH_METRIC_NAMES, graph_metric_value, normalize_graph_metric
 
 
 class BaseGraphModel(BaseRiskModel):
@@ -38,10 +39,11 @@ class BaseGraphModel(BaseRiskModel):
     :param weight_decay: 优化器权重衰减，默认 0.00001。
     :param max_epochs: 最多训练轮数，默认 100。
     :param early_stopping_rounds: 验证损失连续未改善多少轮后早停，默认 20，None 关闭。
+    :param early_stopping_min_delta: 重置早停计数所需的验证损失降幅，默认 0。最终恢复实际验证损失最低的轮次。
     :param validation_fraction: 缺少显式划分时，从至少五个目标中随机留出验证目标的比例，默认 0.2。0 表示全部用于训练。
     :param device: auto 优先使用 CUDA，也可指定 cpu 或 cuda:0。
     :param target: 兼容基础模型的目标名称配置。图训练读取图标签字段或 fit 的 y。
-    :param eval_metric: 外部评估集的最终指标，可选 accuracy、f1，二分类另支持 auc。默认记录准确率，早停依据验证损失。
+    :param eval_metric: 外部评估集的最终指标，支持 accuracy、f1、macro_f1、log_loss、brier，二分类另支持 auc 和 ks。默认记录准确率，早停依据验证损失。
     :param random_state: 固定留出、网络初始化和训练 dropout 的随机种子。
     :param verbose: 是否逐轮输出中文损失，默认 False。
     :param history_policy: 训练历史保留策略，取 summary（默认）、diagnostics 或 full。
@@ -87,7 +89,9 @@ class BaseGraphModel(BaseRiskModel):
 
     artifact_kind = "图风险模型"
     _supports_native_feature_importance = False
+    _parameter_dicts = ("operator_kwargs", "optimizer_params", "loss_params")
     is_graph_model = True
+    early_stopping_min_delta = 0.0  # 兼容缺少此实例属性的旧模型。
 
     def __init__(
         self,
@@ -126,6 +130,7 @@ class BaseGraphModel(BaseRiskModel):
         operator_kwargs=None,
         gradient_clip_norm=None,
         pooling="mean",
+        early_stopping_min_delta=0.0,
     ):
         super().__init__(
             objective="binary" if int(num_classes) == 2 else "multiclass",
@@ -166,6 +171,7 @@ class BaseGraphModel(BaseRiskModel):
         self.operator_kwargs = operator_kwargs
         self.gradient_clip_norm = gradient_clip_norm
         self.pooling = pooling
+        self.early_stopping_min_delta = early_stopping_min_delta
 
     @property
     def _estimator_type(self):
@@ -195,6 +201,7 @@ class BaseGraphModel(BaseRiskModel):
         "weight_decay",
         "max_epochs",
         "early_stopping_rounds",
+        "early_stopping_min_delta",
         "validation_fraction",
         "device",
         "target",
@@ -219,7 +226,7 @@ class BaseGraphModel(BaseRiskModel):
 
         **参数**
 
-        :param deep: 默认 True，展开提供 get_params 的损失或优化器对象的嵌套参数。
+        :param deep: 默认 True，展开算子、损失与优化器参数，供嵌套参数搜索使用。
 
         **输出结果**
 
@@ -237,6 +244,10 @@ class BaseGraphModel(BaseRiskModel):
         """
         params = {name: getattr(self, name, None) for name in self._graph_parameters}
         if deep:
+            for name in self._parameter_dicts:
+                values = params[name]
+                if isinstance(values, dict):
+                    params.update({f"{name}__{key}": item for key, item in values.items()})
             for name in ("loss", "optimizer"):
                 value = params.get(name)
                 if hasattr(value, "get_params"):
@@ -248,7 +259,7 @@ class BaseGraphModel(BaseRiskModel):
 
         **参数**
 
-        :param params: 构造参数关键字；带 set_params 的损失或优化器可用双下划线设置子参数。
+        :param params: 构造参数关键字。使用 operator_kwargs__K、loss_params__gamma 等名称时只替换该配置项。
 
         **输出结果**
 
@@ -263,14 +274,24 @@ class BaseGraphModel(BaseRiskModel):
         >>> from hscredit import GCN
         >>> model = GCN().set_params(hidden_dim=16, optimizer="sgd")
         """
+        nested = {}
         for name, value in params.items():
-            root = name.split("__", 1)[0]
-            if name in self._graph_parameters:
-                setattr(self, name, value)
-            elif root in {"loss", "optimizer"} and hasattr(getattr(self, root, None), "set_params"):
-                getattr(self, root).set_params(**{name.split("__", 1)[1]: value})
-            else:
+            root, separator, key = name.partition("__")
+            if root not in self._graph_parameters or (separator and not key):
                 raise ValidationError(f"未知图模型参数: {name}")
+            if separator:
+                nested.setdefault(root, {})[key] = value
+            else:
+                setattr(self, root, value)
+        # 与 sklearn 的顺序一致，先替换整组配置，再覆盖其中的子参数。
+        for root, updates in nested.items():
+            current = getattr(self, root)
+            if root in self._parameter_dicts and (current is None or isinstance(current, dict)):
+                setattr(self, root, {**(current or {}), **updates})
+            elif root in {"loss", "optimizer"} and hasattr(current, "set_params"):
+                current.set_params(**updates)
+            else:
+                raise ValidationError(f"图模型参数 {root!r} 不支持子参数")
         return self
 
     def _validate_options(self):
@@ -310,6 +331,9 @@ class BaseGraphModel(BaseRiskModel):
             raise ValidationError("max_epochs 必须为正整数")
         if self.early_stopping_rounds is not None and (isinstance(self.early_stopping_rounds, bool) or not isinstance(self.early_stopping_rounds, Integral) or self.early_stopping_rounds < 1):
             raise ValidationError("early_stopping_rounds 必须为正整数或 None")
+        delta = self.early_stopping_min_delta
+        if isinstance(delta, bool) or not isinstance(delta, Real) or not np.isfinite(delta) or delta < 0:
+            raise ValidationError("early_stopping_min_delta 必须为非负有限数")
         if not isinstance(self.validation_fraction, Real) or not 0 <= self.validation_fraction < 1:
             raise ValidationError("validation_fraction 必须在 [0, 1) 范围内")
         if self.loss_params is not None and not isinstance(self.loss_params, dict):
@@ -339,8 +363,9 @@ class BaseGraphModel(BaseRiskModel):
             result = value.to(device=device)
             return result if dtype is None else result.to(dtype=dtype)
         array = np.asarray(value)
-        if dtype is None:
-            return torch.as_tensor(array, device=device)
+        # pandas 的只读视图和逆序切片不能安全地与 PyTorch 共享底层内存。
+        if not array.flags.writeable or any(stride < 0 for stride in array.strides):
+            array = array.copy()
         return torch.as_tensor(array, dtype=dtype, device=device)
 
     def _prepare_graph(self, graph):
@@ -801,7 +826,7 @@ class BaseGraphModel(BaseRiskModel):
             validation.append((key, data, self._move_tensor(values), selected, actual))
             self._evals_result[key] = {"损失": []}
         self.eval_names_ = [name for name, _ in external]
-        best_state, best_loss, stale = None, np.inf, 0
+        best_state, best_loss, patience_loss, stale = None, np.inf, np.inf, 0
         self.loss_fn_ = criterion
         for epoch in range(self.max_epochs):
             self._model.train()
@@ -839,9 +864,12 @@ class BaseGraphModel(BaseRiskModel):
                 print(message)
             if monitored is not None and self.early_stopping_rounds is not None:
                 if monitored < best_loss:
-                    best_loss, stale = monitored, 0
+                    best_loss = monitored
                     best_state = self._snapshot_state()
                     self._best_iteration, self._best_score = epoch + 1, best_loss
+                # 小幅改善仍保存权重，累计降幅超过阈值才重新计算耐心轮数。
+                if patience_loss - monitored > self.early_stopping_min_delta:
+                    patience_loss, stale = monitored, 0
                 else:
                     stale += 1
                     if stale >= self.early_stopping_rounds:
@@ -873,15 +901,17 @@ class BaseGraphModel(BaseRiskModel):
             raise ValidationError("外部验证集须有可用目标，并与 test_mask 互斥")
         return mask
 
-    def tune(self, graph, y=None, *, search_space=None, metric="log_loss", train_mask=None, val_mask=None, eval_set=None, eval_mask=None, sample_weight=None, validation_weight=None):
+    def tune(self, graph, y=None, *, search_space=None, search_method="grid", n_trials=None, metric="log_loss", train_mask=None, val_mask=None, eval_set=None, eval_mask=None, sample_weight=None, validation_weight=None):
         """在同一份验证目标上比较参数组合，返回已拟合的最佳模型。
 
         **参数**
 
         :param graph: 包含训练目标的同构图或异构图，支持原生 PyG 对象。
         :param y: 可选的显式训练标签。
-        :param search_space: 参数名到非空候选序列的映射。空字典只训练当前配置。
-        :param metric: log_loss 取最小值，accuracy 或 macro_f1 取最大值。
+        :param search_space: 网格使用候选序列，Optuna 复用 ModelTuner 的搜索空间格式。空字典只训练当前配置一次。
+        :param search_method: grid（默认）遍历网格，optuna 通过 TPE 采样；两者共享同一验证分区。
+        :param n_trials: Optuna 试验预算，默认 20。网格搜索由参数组合数决定。
+        :param metric: log_loss、brier 取最小值。accuracy、f1、macro_f1 以及二分类的 auc、ks 取最大值。
         :param train_mask: 只用这些位置计算梯度。数据自带的 test_mask 始终留给测试。
         :param val_mask: 同图验证目标。如果已有训练掩码，请同时指定验证目标或传入独立图。
         :param eval_set: 单份独立验证图或 (图, 标签)。与同图验证二选一。
@@ -892,7 +922,7 @@ class BaseGraphModel(BaseRiskModel):
         **输出结果**
 
         :return: 已拟合的最佳候选，best_params_ 和 search_score_ 对应固定验证指标，
-            search_results_ 逐行保存每个组合的验证得分。各候选共用一次划分。
+            search_results_ 逐行保存实际参数、验证得分和训练轮次。Optuna 的原生 Study 见 study_。
 
         **参考引用**
 
@@ -908,68 +938,23 @@ class BaseGraphModel(BaseRiskModel):
         >>> len(best.search_results_)
         2
         """
-        from sklearn.base import clone
-        from sklearn.metrics import log_loss
-        from sklearn.model_selection import ParameterGrid
+        from ._search import tune_graph
 
-        metric = str(metric).lower()
-        if metric not in {"log_loss", "accuracy", "macro_f1"}:
-            raise ValidationError("选模指标须为 log_loss、accuracy 或 macro_f1")
-        space = {"learning_rate": [0.003, 0.01]} if search_space is None else search_space
-        if not isinstance(space, dict) or set(space) & {"task", "num_classes", "target_type", "target_edge_type", "mode", "graph_type", "random_state", "validation_fraction"}:
-            raise ValidationError("search_space 须为参数字典，各候选须使用相同的任务与划分")
-        grid = ParameterGrid(space)
-        template = clone(self)
-        train_graph = as_graph_data(graph)
-        template._validate_options()
-        train, valid = template._partition(train_graph, train_mask, val_mask, eval_set is not None, self.random_state)
-        valid_graph, valid_y = train_graph, y
-        if eval_set is not None:
-            if val_mask is not None or (valid is not None and valid.any()):
-                raise ValidationError("搜索请选择同图 val_mask 或单份独立验证集")
-            entries = template._normalise_eval_set(eval_set)
-            if len(entries) != 1:
-                raise ValidationError("图模型搜索需要一份固定的外部验证集")
-            valid_graph, valid_y = entries[0][1]
-            valid_graph = as_graph_data(valid_graph)
-            if isinstance(train_graph, HeteroGraphData):
-                template.target_type_ = template._target_type_for(train_graph)
-                if self.task == "edge":
-                    template.target_edge_type_ = template._target_edge_type_for(train_graph)
-            selected = template._validation_targets(valid_graph, eval_mask)
-        else:
-            if eval_mask is not None or valid is None or not valid.any():
-                raise ValidationError("搜索需要验证目标，请指定 val_mask、独立 eval_set 或启用自动留出")
-            selected = valid
-        truth = template._labels(valid_graph, valid_y, selected)[selected]
-        weights = validation_weight if validation_weight is not None or eval_set is not None else sample_weight
-        if weights is not None:
-            weights = np.asarray(weights, dtype=float)
-            if weights.shape != selected.shape or not np.isfinite(weights).all() or (weights < 0).any() or weights[selected].sum() <= 0:
-                raise ValidationError("选模权重须与验证目标等长、有限、非负且选中权重之和大于零")
-            weights = weights[selected]
-        rows, best, best_value = [], None, None
-        for point in grid:
-            model = clone(self).set_params(**point)
-            model.fit(train_graph, y, sample_weight=sample_weight, train_mask=train, val_mask=valid, eval_set=eval_set, eval_mask=eval_mask)
-            p = model.predict_proba(valid_graph)[selected].astype(float)
-            if metric == "log_loss":
-                score = log_loss(truth, p / p.sum(axis=1, keepdims=True), labels=model.classes_, sample_weight=weights)
-            elif metric == "accuracy":
-                score = accuracy_score(truth, p.argmax(axis=1), sample_weight=weights)
-            else:
-                score = f1_score(truth, p.argmax(axis=1), average="macro", sample_weight=weights, zero_division=0)
-            score = float(score)
-            if not np.isfinite(score):
-                raise ValidationError("图模型验证指标必须为有限数")
-            rows.append({**point, "指标": metric, "验证得分": score})
-            if best is None or (score < best_value if metric == "log_loss" else score > best_value):
-                best, best_value = model, score
-                best.best_params_ = dict(point)
-        best.search_results_ = pd.DataFrame(rows)
-        best.search_score_ = best_value
-        best.search_fit_revision_ = best.fit_revision_
-        return best
+        return tune_graph(
+            self,
+            graph,
+            y,
+            search_space=search_space,
+            search_method=search_method,
+            n_trials=n_trials,
+            metric=metric,
+            train_mask=train_mask,
+            val_mask=val_mask,
+            eval_set=eval_set,
+            eval_mask=eval_mask,
+            sample_weight=sample_weight,
+            validation_weight=validation_weight,
+        )
 
     def _normalise_eval_set(self, eval_set):
         if eval_set is None:
@@ -1149,7 +1134,10 @@ class BaseGraphModel(BaseRiskModel):
         :param graph: :class:`~hscredit.core.models.graph.GraphData` 或 :class:`~hscredit.core.models.graph.HeteroGraphData`，也可传入 PyG 图。
         :param y: 显式评估标签，省略时从图的对应任务标签字段读取。
         :param sample_weight: 可选，与目标数等长的评估权重。
-        :param metrics: accuracy、f1、auc 的名称或列表。二分类默认 accuracy 和 auc，多分类默认 accuracy 和宏平均 f1。
+        :param metrics: 指标名称或列表。支持 accuracy、f1、macro_f1、log_loss（别名 logloss）和 brier。
+            二分类另支持 auc 和 ks，默认计算 accuracy 和 auc。AUC 固定按类别 1 的概率排序，需两个类别均有正权重；
+            单类 KS 为 0。多分类默认计算 accuracy 和 f1。f1 在二分类取正类 F1，多分类取宏平均。
+            macro_f1 始终取宏平均。二分类 Brier 为正类概率均方误差，多分类按行累加各类别平方误差后求均值。
         :param target_mask: 可选，只评估掩码选中的监督目标。
 
         **输出结果**
@@ -1178,24 +1166,16 @@ class BaseGraphModel(BaseRiskModel):
             raise ValidationError("评估至少需要一个目标")
         labels = self._labels(data, y, mask)[mask]
         probabilities = self.predict_proba(data)[mask]
-        predictions = np.argmax(probabilities, axis=1)
-        weights = None if sample_weight is None else np.asarray(sample_weight)[mask]
+        weights = validate_sample_weight(sample_weight, len(mask))
+        if weights is not None:
+            weights = weights[mask]
         if metrics is None:
             metrics = ["accuracy", "auc" if self.num_classes == 2 else "f1"]
         requested = [metrics] if isinstance(metrics, str) else list(metrics)
         result = {}
         for metric in requested:
-            name = str(metric).lower()
-            if name == "accuracy":
-                result["准确率"] = float(accuracy_score(labels, predictions, sample_weight=weights))
-            elif name == "f1":
-                result["F1"] = float(f1_score(labels, predictions, average="binary" if self.num_classes == 2 else "macro", sample_weight=weights, zero_division=0))
-            elif name == "auc":
-                if self.num_classes != 2:
-                    raise ValidationError("多分类图任务请使用 accuracy 或 f1，AUC 目前仅支持二分类")
-                result["AUC"] = float(roc_auc_score(labels, probabilities[:, 1], sample_weight=weights))
-            else:
-                raise ValidationError(f"不支持的图模型评估指标: {metric!r}")
+            name = normalize_graph_metric(metric)
+            result[GRAPH_METRIC_NAMES[name]] = graph_metric_value(name, labels, probabilities, weights)
         return result
 
     def score(self, graph, y=None, sample_weight=None):

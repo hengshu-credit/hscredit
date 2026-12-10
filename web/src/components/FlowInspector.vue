@@ -20,7 +20,7 @@ provide('fieldPickerDataset',computed(()=>props.dataset?.id?props.dataset:null))
 const emit=defineEmits(['update','inputs','rule-inputs','save-custom'])
 const pythonTypes={frame:'pandas.DataFrame',samples:'Samples',pipeline:'Samples',rules:'Rules',artifact:'Artifact（分类）',regression_artifact:'Artifact（回归）',report:'dict[str, list[dict]]',tuning:'dict'}
 const spec=computed(()=>props.catalog[props.node.op])
-const params=computed(()=>props.node.op==='configure_search'?{...spec.value.defaults,...props.node.params}:props.node.params)
+const params=computed(()=>['configure_search','graph_search'].includes(props.node.op)?{...spec.value.defaults,...props.node.params}:props.node.params)
 const schema=computed(()=>spec.value.params)
 const outputCaption=computed(()=>{
   if(!frameMethod(props.node.op)&&props.node.op!=='define_labels')return graphLabels[spec.value.output]
@@ -133,6 +133,7 @@ function applyModel(values,extra){
 }
 function change(key,value){
   const next={...params.value,[key]:value}
+  if(props.node.op==='graph_search'&&key==='search_method'&&value==='grid')next.n_trials=null
   if(props.node.op==='field_set'&&['date','group','amount','report_fields'].includes(key)){
     const roles=[next.date,...[next.group||[]].flat(),next.amount]
     next.train_roles=(next.train_roles||[]).filter(c=>roles.includes(c)&&!next.report_fields?.includes(c))
@@ -152,6 +153,7 @@ function show(key){
   if(['target','positive_label'].includes(key))return false
   if(props.node.op==='label_definition')return false
   if(props.node.op==='define_labels')return false
+  if(props.node.op==='graph_search'&&key==='n_trials')return params.value.search_method==='optuna'
   if(props.node.op==='configure_search'){
     if(key==='validation_fraction')return params.value.cv===null
     if(key==='metric_code'||key==='metric_direction')return params.value.metric==='custom'
@@ -281,7 +283,13 @@ function applyCondition(){
       <el-select v-else-if="key==='pictures'" multiple :model-value="params[key]" :aria-label="field.title" @update:model-value="v=>change(key,v)">
         <el-option v-for="(title,id) in {bin:'分箱图',ks:'KS 曲线',hist:'分布图'}" :key="id" :label="title" :value="id"/>
       </el-select>
-      <FlowObjectEditor v-else-if="node.op==='graph_search'&&key==='candidates'" :model-value="params[key]" :label="field.title" @update:model-value="v=>change(key,v)"/>
+      <template v-else-if="node.op==='graph_search'&&key==='candidates'">
+        <small class="muted" v-if="params.search_method==='optuna'">每个参数填写候选列表，或填写含 type（int 或 float）、low、high 的区间，可选 log 或 step。</small>
+        <small class="muted" v-else>每个参数填写一个非空候选列表，所有列表的组合数最多为 64。</small>
+        <FlowObjectEditor :model-value="params[key]??spec.default_spaces[params.search_method]" :label="field.title" @update:model-value="v=>change(key,v)"/>
+      </template>
+      <el-input-number v-else-if="node.op==='graph_search'&&key==='n_trials'" :model-value="params[key]??20" :min="1" :max="64"
+        step-strictly controls-position="right" :aria-label="field.title" @update:model-value="v=>change(key,v??null)"/>
       <FlowSearchSpace v-else-if="key==='search_space'" :model-value="params[key]" :targets="searchTargets" @update:model-value="v=>change(key,v)"/>
       <el-select v-else-if="spec.search_choices&&['metric','sampler'].includes(key)" filterable :model-value="params[key]" :aria-label="field.title" @change="v=>change(key,v)">
         <el-option-group v-for="(items,group) in spec.search_choices[key==='metric'?'metrics':'samplers']" :key="group" :label="group">

@@ -33,6 +33,7 @@ Object.assign(graphLabels,{graph_data:'图数据集',graph_split:'图目标划�
 graphLabels.tuning='超参数搜索配置'
 Object.assign(graphLabels,{label_config:'标签定义',regression_samples:'回归建模样本',split_pair:'训练 / 评估分区'})
 Object.assign(optionLabels,{auto:'自动（分类 AUC / 回归 RMSE）',tpe:'TPE 贝叶斯搜索',grid:'网格搜索',auc:'AUC',ks:'KS',rmse:'RMSE',mae:'MAE',mse:'MSE',r2:'R²'})
+Object.assign(optionLabels,{optuna:'Optuna 搜索',accuracy:'准确率',macro_f1:'宏平均 F1',f1:'F1',log_loss:'对数损失',brier:'Brier 分数'})
 
 export function mergedFields(left,right,params){
   const shared=params.on?.length?params.on:(params.left_on||[]).filter((name,i)=>name===params.right_on?.[i])
@@ -317,6 +318,7 @@ export function nodeSummary({op,params:p={}},spec,sourceCaption,models){
   if(op==='exploration_report')return p.features?.join('、')||'沿用上游字段'
   if(op==='field_set')return optionLabels[p.mode]+' · '+(p.fields||[]).length+' 个字段'
   if(op==='configure_search')return Object.keys(typeof p.search_space==='object'&&p.search_space||{}).length+' 个参数 · '+(p.cv===null?'单次留出':(p.cv??3)+' 折')+' · '+p.n_trials+' 次试验'
+  if(op==='graph_search')return (p.search_method==='optuna'?'Optuna · '+(p.n_trials??20)+' 次试验':'网格搜索')+' · '+optionLabels[p.metric||'log_loss']
   if(spec.family==='split_dataset')return (p.parts?.length||0)+' 份数据集'
   if(op==='merge_frames')return (p.how||'inner')+' · '+(p.on?.join('、')||p.left_on?.join('、')||'待选关联键')
   if(spec.custom)return 'Python · '+spec.signature.replace(/^def |:$/g,'')

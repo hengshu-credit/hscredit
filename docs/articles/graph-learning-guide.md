@@ -118,6 +118,44 @@ embedding_chart.render("embedding.html")
 
 ## 固定留出与模型报告
 
+### 从 0.1.7 的网格搜索迁移
+
+0.1.7 提供了同构与异构图容器、19 个图学习器，以及节点、边、子图与整图分类的训练和报告入口。该版本的 `tune` 已支持固定验证集上的网格搜索。当前版本继续支持原调用，也可以在相同的数据划分上选择 Optuna。[0.1.6 至 0.1.7 的提交](https://github.com/hengshu-credit/hscredit/compare/v0.1.6...v0.1.7)
+
+安装 `pip install "hscredit[graph,tune]"` 后，下例对独立验证图比较学习率、层数与输入丢弃率。训练图和验证图的特征顺序须一致，二分类 AUC 选模要求验证图中两类均有正权重样本。
+
+```python
+from hscredit import GraphSAGE
+
+best = GraphSAGE(
+    random_state=42, max_epochs=80, early_stopping_rounds=8,
+    early_stopping_min_delta=0.0001, gradient_clip_norm=1.0,
+).tune(
+    train, eval_set=valid, search_method="optuna", n_trials=20, metric="auc",
+    search_space={
+        "learning_rate": {"type": "float", "low": 0.001, "high": 0.02, "log": True},
+        "num_layers": {"type": "int", "low": 1, "high": 3},
+        "input_dropout": [0.0, 0.1, 0.2],
+    },
+)
+print(best.best_params_, best.search_score_)
+print(best.search_results_)
+```
+
+模型直接返回获选候选在早停后恢复的权重。每行搜索记录包含实际参数、验证得分、最佳轮次和训练轮数。并列时取最早完成的候选。Optuna 原生试验可从 `best.study_` 查看，采样器使用模型的 `random_state`。列表表示离散候选；Optuna 数值范围、步长与对数空间沿用 HSCredit 的搜索空间适配器。[Optuna TPE 采样器](https://optuna.readthedocs.io/en/stable/reference/samplers/generated/optuna.samplers.TPESampler.html)
+
+| 实验要比较什么 | 对应配置及解读 |
+| --- | --- |
+| 坏样本排序 | 二分类可按 `auc` 或 `ks` 最大化选模。AUC 固定使用类别 1 的概率，反向排序会得到低于 0.5 的值。 |
+| 概率误差 | `log_loss` 和 `brier` 均取最小值。二分类 Brier 为正类概率与 0/1 标签的均方误差。验证权重使用 `validation_weight`。 |
+| 少数类与整体分类 | 二分类 `f1` 只评估类别 1，`macro_f1` 对实际或预测出现的类别等权平均。各类样本数相差大时，可对照准确率和逐类混淆结果。 |
+| 深度与正则化 | 在同一划分上比较层数、`residual`、`normalization` 和 `input_dropout`。用 `operator_kwargs__K` 只搜索 SGC 的传播步数，其他算子配置沿用模型初值。 |
+| 早停与选模 | 早停监控验证损失。相对上次重置计数时的损失，累计下降超过 `early_stopping_min_delta` 才重置计数，最终恢复实际损失最低轮次；再用所选指标比较各候选。 |
+
+有时间字段时，先按业务观察时点划分，再构造各分区中当时可见的消息边。选定参数后，在留出的测试图上只做一次最终评估。同图直推可改传互斥的 `train_mask` 和 `val_mask`；测试节点可以参与可见拓扑中的消息传递，测试标签不参与搜索。
+
+### 导出固定留出报告
+
 Python 与 Web 使用同一个固定留出搜索入口。下面的脚本演示一次独立图搜索，测试图始终留到生成报告时使用。
 
 ```python

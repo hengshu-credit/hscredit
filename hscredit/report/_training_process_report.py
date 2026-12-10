@@ -96,7 +96,7 @@ def process_tables(report):
         metric_names = raw.get("搜索指标", pd.DataFrame()).get("指标", pd.Series(dtype=str)).tolist()
         rows = []
         for item in trials.to_dict("records"):
-            row = {key: item[key] for key in ("试验编号", "状态", "搜索选中", "耗时秒") if key in item}
+            row = {key: item[key] for key in ("试验编号", "状态", "搜索选中", "最佳轮次", "训练轮数", "耗时秒") if key in item}
             for index, value in enumerate(item.get("各目标得分") or []):
                 row[metric_names[index] if index < len(metric_names) else f"目标{index+1}"] = value
             actual = item.get("实际搜索参数") or {}

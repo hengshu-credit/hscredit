@@ -39,22 +39,25 @@ classifier = flow.train_model(samples, model='logistic', tuning=search)
 
 ## 图超参数搜索 `graph_search`
 
-在同一验证集比较参数组合。
+在同一验证集比较图模型超参数。
 
 - 输入　无上游端口
 - 输出　固定验证集搜索配置
 
-将搜索配置接到图模型训练的 tuning 端口，每个参数填写候选列表。
+接到图模型训练的 tuning 端口。网格搜索穷举候选列表，最多 64 组组合。Optuna 可从列表或 int、float 区间采样，默认 20 次，最多 64 次。log_loss、brier 越小越好，其余指标越大越好。auc、ks 适用于二分类。
 
 | 配置项 | 初始值 | 作用 |
 | --- | --- | --- |
-| `candidates` | 见节点初始配置 | 参数候选列表 |
-| `metric` | `'log_loss'` | 验证指标 可选 accuracy、macro_f1、log_loss。 |
+| `search_method` | `'grid'` | 搜索方法 可选 grid、optuna。 |
+| `candidates` | `None` | 未填写时按搜索方法选择默认学习率空间。 |
+| `n_trials` | `None` | 最多尝试的参数组合数。 |
+| `metric` | `'log_loss'` | 验证指标 可选 accuracy、macro_f1、f1、log_loss、brier、auc、ks。 |
 
 **调用示例**
 
 ```python
-search = flow.graph_search(candidates={'learning_rate': [0.003, 0.01]}, metric='log_loss')
+search = flow.graph_search(search_method='optuna', n_trials=12, metric='brier',
+    candidates={'hidden_dim': [16, 32], 'learning_rate': {'type': 'float', 'low': 0.001, 'high': 0.02, 'log': True}})
 ```
 
 ## 自定义模型调参 `custom_tuning`

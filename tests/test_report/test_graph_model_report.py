@@ -43,6 +43,66 @@ class TableScores:
         return self.probability[x["业务编号"].astype(int)]
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["optuna", "0.1.7-grid"])
+def test_graph_search_process_preserves_winner_epochs_and_parameter_columns(tmp_path, legacy):
+    ids = np.arange(6)
+    graph = GraphData(ids[:, None], [[0], [1]], y=ids % 2)
+    p = (ids + 1) / 8
+    model = GraphScores(np.column_stack((1 - p, p)), [0, 1])
+    # 同分时新版保存的获选位置优先，旧版网格按候选顺序选第一个最优解。
+    model.search_results_ = pd.DataFrame(
+        {
+            "hidden_dim": [16, 4, 8],
+            "指标": "macro_f1" if legacy else "brier",
+            "验证得分": [0.2, 0.7, 0.7] if legacy else [0.5, 0.1, 0.1],
+        },
+        index=[10, 20, 30],
+    )
+    winner = 1 if legacy else 2
+    model.best_params_ = {"hidden_dim": [16, 4, 8][winner]}
+    model.search_score_ = model.search_results_["验证得分"].iloc[winner]
+    model.search_fit_revision_ = model.fit_revision_ = 1
+    if not legacy:
+        model.search_method_ = "optuna"
+        model.best_trial_index_ = winner
+        model.search_results_["最佳轮次"] = [2, 5, 3]
+        model.search_results_["训练轮数"] = [4, 7, 5]
+    report = ModelReport(model, datasets={"测试": graph}, n_jobs=1)
+    tables = report.get_training_process()
+    direction = "最大化" if legacy else "最小化"
+    assert tables["搜索指标"].iloc[0]["方向"] == direction
+    settings = tables["搜索设置"].set_index("配置项")["配置值"].to_dict()
+    assert settings["搜索方式"] == ("网格搜索" if legacy else "Optuna")
+    assert settings["优化方向"] == direction
+    assert settings["候选数"] == 3 and settings["搜索选中试验"] == winner + 1
+    assert settings["最优验证得分"] == pytest.approx(0.7 if legacy else 0.1)
+    records = tables["调参记录"]
+    assert records.loc[records["搜索选中"], "试验编号"].tolist() == [winner + 1]
+    assert records["采样参数"].tolist() == [{"hidden_dim": n} for n in [16, 4, 8]]
+    if legacy:
+        assert "训练轮数" not in records and "最佳轮次" not in records
+    else:
+        assert records["最佳轮次"].tolist() == [2, 5, 3]
+        assert records["训练轮数"].tolist() == [4, 7, 5]
+    path = tmp_path / "搜索.xlsx"
+    report.to_excel(path, with_plots=False, mode="strict")
+    with path.open("rb") as stream:
+        book = load_workbook(stream, read_only=True)
+        rows = list(book["7-训练与调参过程"].values)
+        overview = {row[1]: row[2] for row in rows if row[1] in settings}
+        assert overview == settings
+        header = next(i for i, row in enumerate(rows) if "试验编号" in row)
+        fields = rows[header]
+        assert [v for v in fields if isinstance(v, str) and v.startswith("参数：")] == ["参数：hidden_dim"]
+        for i, row in enumerate(rows[header + 1 : header + 4]):
+            assert row[fields.index("参数：hidden_dim")] == [16, 4, 8][i]
+            assert row[fields.index("搜索选中")] == (i == winner)
+            if not legacy:
+                assert row[fields.index("最佳轮次")] == [2, 5, 3][i]
+                assert row[fields.index("训练轮数")] == [4, 7, 5][i]
+        book.close()
+
+
 def test_binary_report_matches_standard_scores_bins_and_resources(tmp_path):
     ids = np.arange(24)
     x = pd.DataFrame({"业务编号": ids, "活跃度": (ids * 7) % 13})
@@ -85,6 +145,45 @@ def test_binary_report_matches_standard_scores_bins_and_resources(tmp_path):
     actual.release_data()
     pd.testing.assert_frame_equal(actual.get_metrics(), expected)
     assert not actual._graph_targets and actual.resource_usage()["保留行数"] == 0
+
+
+def test_native_graph_metrics_against_masked_weighted_counts():
+    ids = np.arange(7)
+    graph = GraphData(ids[:, None], [[0], [1]], y=[0, 1, 1, 0, 0, 1, -1])
+    p = np.array([0.2, 0.4, 0.8, 0.8, 0.1, 0.2, 0.6])
+    report = ModelReport(
+        GraphScores(np.column_stack((1 - p, p)), [0, 1]),
+        datasets={"验证": graph},
+        target_masks={"验证": ids != 4},
+        metrics=["macro_f1"],
+        sample_weight=[1, 2, 3, 4, 7, 0, 5],
+        show_weighted_metrics=True,
+        n_jobs=1,
+    )
+    # 有效加权 TP、FP、TN、FN 分别为 3、4、1、2；同为 0.8 的正负样本两两计半胜。
+    expected = {
+        "准确率": 4 / 10,
+        "F1": 6 / 12,
+        "宏平均F1（出现类别）": (6 / 12 + 2 / 8) / 2,
+        "AUC": (2 + 3 + 3 * 4 * 0.5) / 25,
+        "KS": 1 / 5,
+        "Brier": (0.2**2 + 2 * 0.6**2 + 3 * 0.2**2 + 4 * 0.8**2) / 10,
+        "LogLoss": -(4 * np.log(0.8) + 2 * np.log(0.4) + 4 * np.log(0.2)) / 10,
+    }
+    row = report.get_graph_metrics().iloc[0]
+    for metric, value in expected.items():
+        assert row[f"{metric}（加权）"] == pytest.approx(value)
+    assert report.get_metrics().set_index("统计项").loc["宏平均F1（出现类别）", "验证（加权）"] == pytest.approx(0.375)
+
+
+def test_multiclass_report_distinguishes_configured_and_observed_macro_f1():
+    graph = GraphData(np.arange(4)[:, None], [[0], [1]], y=[0, 1, 0, 1])
+    p = np.array([[0.8, 0.15, 0.05], [0.2, 0.7, 0.1]] * 2)
+    report = ModelReport(GraphScores(p, [0, 1, 2]), datasets={"验证": graph}, metrics=["f1", "macro_f1"], n_jobs=1)
+    metrics = report.get_metrics().set_index("统计项")
+    assert metrics.loc["宏平均F1", "验证"] == pytest.approx(2 / 3)
+    assert metrics.loc["宏平均F1（出现类别）", "验证"] == 1
+    assert pd.isna(report.get_graph_metrics().iloc[0]["宏平均AUC"])
 
 
 def test_multiclass_keeps_native_decisions_and_uses_named_class_probability():

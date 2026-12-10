@@ -95,6 +95,16 @@ def test_pyg_data_shape_is_accepted_without_importing_pyg():
     assert graph.edge_y.tolist() == [1]
 
 
+def test_graph_accepts_reversed_readonly_node_features():
+    pytest.importorskip("torch_geometric")
+    x = np.arange(12, dtype=np.float32).reshape(6, 2)[::-1]
+    x.flags.writeable = False
+    edges = np.array([[0, 1], [1, 2]])
+    graph = GraphData(x, edges, y=[0, 1] * 3)
+    model = GraphSAGE(hidden_dim=4, max_epochs=1, random_state=3, device="cpu").fit(graph)
+    np.testing.assert_array_equal(model.predict_proba(graph), model.predict_proba(GraphData(x.copy(), edges)))
+
+
 def test_native_hetero_roundtrip_preserves_tensors_query_order_and_masks():
     torch = pytest.importorskip("torch")
     data = pytest.importorskip("torch_geometric.data").HeteroData()
@@ -202,7 +212,8 @@ def test_target_embeddings_are_the_exact_input_to_the_edge_classifier():
     z = model.get_target_embeddings(novel)
     np.testing.assert_array_equal(z[:, -1], 0)
     with torch.no_grad():
-        manual = model.get_task_head()(torch.from_numpy(z)).sigmoid().flatten().numpy()
+        logits = model.get_task_head()(torch.as_tensor(z, device=model.device_))
+        manual = logits.sigmoid().flatten().cpu().numpy()
     np.testing.assert_allclose(manual, model.predict_proba(novel)[:, 1], atol=1e-6)
 
 

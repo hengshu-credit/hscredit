@@ -264,11 +264,13 @@ class GraphSplitParams(ConfigModel):
 
 
 class GraphSearchParams(ConfigModel):
-    """配置固定验证集上的参数网格。
+    """配置固定验证集上的网格搜索或 Optuna 搜索。
 
     **参数**
 
-    :param candidates: 参数名称到候选列表的字典。
+    :param search_method: grid 穷举候选组合，optuna 按指定空间采样。
+    :param candidates: 参数名称到候选列表或 Optuna 数值区间的字典。
+    :param n_trials: Optuna 试验次数，默认 20，最多 64。
     :param metric: 验证指标，默认 log_loss。
 
     **输出结果**
@@ -286,8 +288,10 @@ class GraphSearchParams(ConfigModel):
         config = GraphSearchParams(candidates={'hidden_dim': [16, 32]})
     """
 
-    candidates: Dict[str, List[Any]] = Field(default_factory=lambda: {"learning_rate": [0.003, 0.01]}, title="参数候选列表")
-    metric: Literal["accuracy", "macro_f1", "log_loss"] = Field("log_loss", title="验证指标")
+    search_method: Literal["grid", "optuna"] = Field("grid", title="搜索方法")
+    candidates: Optional[Dict[str, Any]] = Field(None, title="参数搜索空间", description="未填写时按搜索方法选择默认学习率空间。")
+    n_trials: Optional[conint(strict=True, ge=1, le=64)] = Field(None, title="Optuna 试验次数")
+    metric: Literal["accuracy", "macro_f1", "f1", "log_loss", "brier", "auc", "ks"] = Field("log_loss", title="验证指标")
 
 
 class GraphTrainParams(ConfigModel):
@@ -1855,6 +1859,10 @@ def operator_catalog():
         if key == "train_graph":
             entry["params"]["learner"]["enum"] = list(GRAPH_LEARNERS)
             entry["params"]["learner"]["compatible"] = {kind: {task: graph_learners_for(kind, task) for task in ("node", "edge", "subgraph", "graph")} for kind in ("homogeneous", "heterogeneous")}
+        if key == "graph_search":
+            from hscredit.core.models.graph._search import default_graph_search_space
+
+            entry["default_spaces"] = {method: default_graph_search_space(method) for method in ("grid", "optuna")}
         if key in LEGACY_OPERATORS:
             entry["legacy"] = True
         if key in SPLITTERS:
