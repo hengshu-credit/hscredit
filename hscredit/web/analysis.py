@@ -23,9 +23,6 @@ from .profiles import histogram_interval
 from .parameters import binning_params, library_options, model_excel_options, model_report_options
 from .models import make_model, model_catalog, model_setting
 
-MODEL_CATALOG = model_catalog()
-
-
 def labeled_data(data, config, labels=None):
     features = config.get("features", [])
     validate_columns(data, features)
@@ -274,6 +271,7 @@ def train(data, config, directory, progress, extra_frames=None):
     from matplotlib import pyplot as plt
 
     init_setting()
+    catalog = model_catalog()
 
     labels = label_map(data, config, evaluation=True)
     primary_name = next(iter(labels))
@@ -326,7 +324,7 @@ def train(data, config, directory, progress, extra_frames=None):
         report_test = test_source.loc[X_test.index, report_fields]
     del labels
     for index, key in enumerate(config["models"]):
-        name = MODEL_CATALOG[key]["name"]
+        name = catalog[key]["name"]
         progress(5 + int(index / len(config["models"]) * 80), f"正在训练与评估{name}")
         selector = None
         if config.get("selector", "none") != "none":
@@ -345,7 +343,7 @@ def train(data, config, directory, progress, extra_frames=None):
             options = dict(library_options(config, "tuner"))
             if config.get("sample_key"):
                 options["groups"] = data.loc[X_train.index, config["sample_key"]].to_numpy()
-            tuning = dict(search_space=(config["search_spaces"].get(key) or MODEL_CATALOG[key]["search"]) if config["search"] else {}, metric="auto", cv=cv, n_trials=config["n_iter"] if config["search"] else 1, sampler=options.pop("sampler", "random"), sampler_kwargs=library_options(config, "sampler"), tuner_options=options)
+            tuning = dict(search_space=(config["search_spaces"].get(key) or catalog[key]["search"]) if config["search"] else {}, metric="auto", cv=cv, n_trials=config["n_iter"] if config["search"] else 1, sampler=options.pop("sampler", "random"), sampler_kwargs=library_options(config, "sampler"), tuner_options=options)
         estimator, summary = flow_training.train(X_train, y_train, recipe=recipe, fit_params=fit_options, tuning=tuning)
         if summary:
             scores[key] = float(summary["最佳得分"])
@@ -412,7 +410,7 @@ def train(data, config, directory, progress, extra_frames=None):
     best_key = max(scores, key=scores.get) if scores else config["models"][0]
     comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
     if comparison_mode:
-        comparison = compare_models({MODEL_CATALOG[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, X_test, y_test, save=str(directory / "comparison.xlsx"), n_jobs=1, **library_options(config, "comparison"))
+        comparison = compare_models({catalog[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, X_test, y_test, save=str(directory / "comparison.xlsx"), n_jobs=1, **library_options(config, "comparison"))
         tables = {"模型对比": display_table(comparison), **tables}
         artifacts.append("comparison.xlsx")
     if validate_candidates:

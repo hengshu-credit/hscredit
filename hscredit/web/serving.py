@@ -21,6 +21,7 @@ from hscredit.core.models._contracts import validate_probability_matrix
 from hscredit.exceptions import SerializationError
 from hscredit.utils.json import json_safe
 from hscredit.utils.serialization import ARTIFACT_FORMAT, artifact_sha256, unpack_artifact
+from .cache import ReadCache
 from .prediction_input import input_schema, prediction_frame
 from .prediction_schema import OUTPUT_FIELDS, prediction_document
 from .prediction_response import PREDICTION_ERROR_HANDLERS, PlatformCode, PredictionError, platform_response, response_code_table
@@ -112,6 +113,53 @@ def _load_service_model(source, *, publishing=False):
     return unpack_artifact(payload, metadata_policy="strict" if publishing and envelope else "ignore")
 
 
+def _read_only_model(model):
+    """只允许已知的只读推理路径跨请求共享。自定义对象、规则及未知变换仍按请求加载。"""
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import ExtraTreesClassifier, GradientBoostingClassifier, RandomForestClassifier
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
+    from sklearn.tree import DecisionTreeClassifier
+    from .analysis import normalize_model_input
+
+    if type(model) is Pipeline:
+        return all(_read_only_model(step) for _, step in model.steps)
+    if type(model) is ColumnTransformer:
+        return all(_read_only_model(step) for _, step, _ in model.transformers_)
+    if type(model) is FunctionTransformer:
+        return model.func is normalize_model_input
+    cls = type(model)
+    if cls.__module__.startswith("hscredit.core.models.classical."):
+        return cls.__name__ in {"LogisticRegression", "RandomForest", "ExtraTrees", "GradientBoosting", "DecisionTreeClassifier"}
+    return cls in {LogisticRegression, RandomForestClassifier, ExtraTreesClassifier, GradientBoostingClassifier, DecisionTreeClassifier, SimpleImputer, StandardScaler, OneHotEncoder}
+
+
+class ModelCache:
+    """按服务和制品文件身份缓存，容量按文件字节估算。"""
+
+    def __init__(self):
+        self.cache = ReadCache(16, 256 * 1024**2)
+
+    def load(self, path, digest):
+        stat = path.stat()
+        key = (path, digest, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        private = []
+
+        def load_once():
+            model = _load_service_model(path)
+            if _read_only_model(model):
+                return model
+            # 只缓存“必须隔离”的判断。并发等待者拿不到首次加载的可变对象。
+            private.append(model)
+            return None
+
+        model = self.cache.get(key, load_once, lambda obj: stat.st_size if obj is not None else 1)
+        if model is not None:
+            return model
+        return private[0] if private else _load_service_model(path)
+
+
 def model_methods(model):
     estimator = model.steps[-1][1] if isinstance(model, Pipeline) else model
     if getattr(estimator, "objective_", None) == "regression":
@@ -148,6 +196,13 @@ def prediction_column(values, frame):
     return column
 
 
+def _probability_classifiers():
+    from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+    from sklearn.tree import DecisionTreeClassifier
+
+    return (RandomForestClassifier, ExtraTreesClassifier, DecisionTreeClassifier)
+
+
 def predict_records(model, frame, method, threshold):
     methods = model_methods(model)
     if method != "all" and method not in methods:
@@ -155,7 +210,7 @@ def predict_records(model, frame, method, threshold):
     outputs = methods if method == "all" else [method]
     classes = model_classes(model)
     use_threshold = "predict" in outputs and threshold is not None and "predict_proba" in methods
-    result = pd.DataFrame(index=frame.index)
+    result = {}
     if "predict_proba" in outputs or use_threshold:
         probabilities = validate_probability_matrix(model.predict_proba(frame), classes=classes, n_samples=len(frame))
         if classes is None and threshold is not None and probabilities.shape[1] == 2:
@@ -163,7 +218,14 @@ def predict_records(model, frame, method, threshold):
         if use_threshold and (classes is None or set(classes) != {0, 1}):
             raise ValueError("服务的分类阈值要求模型类别为 0 和 1")
     if "predict" in outputs:
-        result[OUTPUT_FIELDS["predict"]] = (probabilities[:, list(classes).index(1)] >= threshold).astype(int) if use_threshold else prediction_column(model.predict(frame), frame)
+        if use_threshold:
+            predictions = (probabilities[:, list(classes).index(1)] >= threshold).astype(int)
+        elif "predict_proba" in outputs and type(model) in _probability_classifiers():
+            # sklearn 树分类器的 predict 使用同一次概率计算的最大值位置，平局取首项。
+            predictions = np.asarray(classes).take(probabilities.argmax(axis=1))
+        else:
+            predictions = prediction_column(model.predict(frame), frame)
+        result[OUTPUT_FIELDS["predict"]] = predictions.tolist()
     if "predict_proba" in outputs:
         result[OUTPUT_FIELDS["predict_proba"]] = probabilities.tolist()
     if "predict_score" in outputs:
@@ -172,12 +234,14 @@ def predict_records(model, frame, method, threshold):
         else:
             inputs = model[:-1].transform(frame) if len(model.steps) > 1 else frame
             scores = model.steps[-1][1].predict_score(inputs)
-        result[OUTPUT_FIELDS["predict_score"]] = prediction_column(scores, frame)
-    return {"classes": np.asarray(classes).tolist() if classes is not None else None, "predictions": result.to_dict(orient="records")}
+        result[OUTPUT_FIELDS["predict_score"]] = prediction_column(scores, frame).tolist()
+    return {"classes": np.asarray(classes).tolist() if classes is not None else None, "predictions": [dict(zip(result, row)) for row in zip(*result.values())]}
 
 
 def install_serving(app, workspace, *, local_only, record_bodies):
     calls = ServiceCalls(workspace)
+    models = ModelCache()
+    metadata_cache = ReadCache(256, 8 * 1024**2)
 
     def needs_credentials(metadata):
         return not local_only and uses_default_password(metadata.get("service_auth", {}))
@@ -277,7 +341,11 @@ def install_serving(app, workspace, *, local_only, record_bodies):
 
     def service_metadata(identifier):
         try:
-            return workspace.get("services", identifier)
+            # 保留每次签名、有效期和上下线检查。轮换凭据或替换文件立即切换缓存键。
+            path = workspace.path("services", identifier) / "metadata.json"
+            stat = path.stat()
+            key = (identifier, workspace.service_epoch, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            return metadata_cache.get(key, lambda: workspace.get("services", identifier), lambda _: stat.st_size)
         except FileNotFoundError as exc:
             raise PredictionError(PlatformCode.RESOURCE_NOT_FOUND, "服务不存在") from exc
         except ValueError as exc:
@@ -445,12 +513,17 @@ def install_serving(app, workspace, *, local_only, record_bodies):
         return service_schema(identifier, request)
 
     @inference.post("/{identifier}/predict")
-    def predict(identifier: str, request: Request, payload: PredictRequest, method: PredictionMethod = "all", authorization: Optional[str] = Header(None)):
+    async def predict(identifier: str, request: Request, payload: PredictRequest, method: PredictionMethod = "all", authorization: Optional[str] = Header(None)):
+        from anyio.to_thread import run_sync
+
+        return await run_sync(run_prediction, identifier, request, payload, method, authorization, limiter=getattr(app.state, "prediction_slots", None))
+
+    def run_prediction(identifier, request, payload, method, authorization):
         metadata, _ = authenticate(identifier, authorization)
-        if any(set(metadata["features"]) - set(row) for row in payload.records):
+        required = set(metadata["features"])
+        if any(not required.issubset(row) for row in payload.records):
             raise PredictionError(PlatformCode.REQUIRED_FIELD_MISSING, "样本缺少模型所需字段，请查看接口文档")
-        # 每次加载独立对象，避免 Rule 等有预测状态的模型被并发请求改写。
-        model = _load_service_model(workspace.path("services", identifier) / "model.joblib")
+        model = models.load(workspace.path("services", identifier) / "model.joblib", metadata.get("artifact_sha256"))
         try:
             frame = prediction_frame(model, payload.records, metadata["features"])
         except ValueError as exc:

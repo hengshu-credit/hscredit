@@ -47,7 +47,13 @@ def response_code_table(statuses=PlatformCode):
 
 def platform_response(request, status, data=None, detail=None, headers=None):
     trace_id = getattr(request.state, "prediction_call_id", None) or uuid4().hex
-    return JSONResponse(jsonable_encoder(status.envelope(trace_id, data, detail)), status_code=status.http_status, headers={**(headers or {}), "X-Trace-Id": trace_id})
+    payload = status.envelope(trace_id, data, detail)
+    response_headers = {**(headers or {}), "X-Trace-Id": trace_id}
+    try:
+        return JSONResponse(payload, status_code=status.http_status, headers=response_headers)
+    except TypeError:
+        # 令牌有效期等响应仍需处理日期等特殊类型。
+        return JSONResponse(jsonable_encoder(payload), status_code=status.http_status, headers=response_headers)
 
 
 class PredictionError(Exception):

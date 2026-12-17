@@ -18,11 +18,12 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel, Field, conint, root_validator
 
 from .form_catalog import form_catalog
 from .parameters import OptimalBinning, parameter_catalog, validate_library_params
-from .analysis import MODEL_CATALOG
+from .models import model_catalog
 from .targets import LabelDictionary, LabelField, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
 from .exploration import bind_psi_dataset, explore_dataset, explore_target_view, preview_exploration, selected_field_summary
 from .explore_time import exploration_offset
@@ -40,6 +41,9 @@ from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager
 from .flow_field_preview import FramePortRequest, port_columns
 from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow_code, operator_catalog, plan_graph
 from .downloads import DOWNLOAD_HEADER
+
+
+MODEL_CATALOG = model_catalog()
 
 
 class LabelCodeRequest(BaseModel):
@@ -417,16 +421,27 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             lock_file.close()
             raise RuntimeError("该数据目录已有运行中的平台，请使用其他 data_dir") from exc
         try:
-            for job in workspace.list("jobs"):
+            history = workspace.list("jobs")
+            for i, job in enumerate(history):
                 if job["status"] in ACTIVE_STATUSES:
-                    workspace.update("jobs", job["id"], status="失败", message="上次服务退出，任务中断，请重新提交", finished_at=now())
+                    history[i] = workspace.update("jobs", job["id"], status="失败", message="上次服务退出，任务中断，请重新提交", finished_at=now())
+            manager.index.publish(history)
+            workspace.job_index = manager.index
+            del history
             await asyncio.to_thread(calls.initialize)
             manager.start()
+            await calls.start_writer()
+            from anyio import CapacityLimiter
+
+            # 预测及预览不争抢 FastAPI 默认线程池，限制同时展开的数据量。
+            app.state.prediction_slots = CapacityLimiter(8)
+            app.state.preview_slots = CapacityLimiter(4)
             app.state.strategy_preview_slots = asyncio.Semaphore(2)
             cleanup = asyncio.create_task(calls.maintain())
             try:
                 yield
             finally:
+                await calls.close_writer()
                 cleanup.cancel()
                 with suppress(asyncio.CancelledError):
                     await cleanup
@@ -440,8 +455,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     app.state.workspace = workspace
     app.state.jobs = manager
 
-    @app.middleware("http")
-    async def protect(request, call_next):
+    def reject_request(request):
         host = request.headers.get("host", "")
         hostname = urlsplit("http://" + host).hostname
         if local_only and hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
@@ -460,12 +474,35 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 return JSONResponse({"detail": "不允许跨站请求"}, status_code=403)
             if request.headers.get("sec-fetch-site") == "cross-site":
                 return JSONResponse({"detail": "不允许跨站请求"}, status_code=403)
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
+        return None
+
+    class Protect:
+        """原生 ASGI 中间件，避免为每个请求额外复制流和调度转发任务。"""
+
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http":
+                return await self.app(scope, receive, send)
+            request = Request(scope)
+            rejected = reject_request(request)
+            if rejected is not None:
+                return await rejected(scope, receive, send)
+            management = request.url.path.startswith("/api/")
+
+            async def secured(message):
+                if message["type"] == "http.response.start":
+                    headers = MutableHeaders(scope=message)
+                    headers["X-Content-Type-Options"] = "nosniff"
+                    headers["Referrer-Policy"] = "no-referrer"
+                    if management:
+                        headers["Cache-Control"] = "no-store"
+                await send(message)
+
+            return await self.app(scope, receive, secured)
+
+    app.add_middleware(Protect)
 
     @app.exception_handler(ValueError)
     async def value_error(request, exc):
@@ -565,13 +602,21 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         workspace.delete_dataset(identifier)
         return {"message": "数据集已删除，历史报告仍保留"}
 
+    async def load_preview(identifier, revision, page, page_size, query, filters, columns=None):
+        from functools import partial
+        from anyio.to_thread import run_sync
+
+        read = partial(preview_page, workspace, identifier, revision, page, page_size, query, filters, columns, encoded=True)
+        body = await run_sync(read, limiter=getattr(app.state, "preview_slots", None))
+        return Response(body, media_type="application/json")
+
     @app.get("/api/datasets/{identifier}/preview")
-    def preview(identifier: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), query: str = ""):
-        return preview_page(workspace, identifier, None, page, page_size, query, {})
+    async def preview(identifier: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), query: str = ""):
+        return await load_preview(identifier, None, page, page_size, query, {})
 
     @app.post("/api/datasets/{identifier}/preview")
-    def filtered_preview(identifier: str, request: PreviewFilter, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), revision: Optional[int] = Query(None, ge=1)):
-        return preview_page(workspace, identifier, revision, page, page_size, request.query, request.filters)
+    async def filtered_preview(identifier: str, request: PreviewFilter, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), revision: Optional[int] = Query(None, ge=1)):
+        return await load_preview(identifier, revision, page, page_size, request.query, request.filters, request.columns)
 
     @app.get("/api/datasets/{identifier}/preview-values")
     def dataset_preview_values(identifier: str, field: str, query: str = "", revision: Optional[int] = Query(None, ge=1)):
@@ -940,9 +985,23 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         with workspace.lock:
             if manager.closed:
                 raise HTTPException(503, "任务执行器正在关闭，请重启服务后重试")
-            pending = sum(job["status"] in ACTIVE_STATUSES for job in workspace.list("jobs"))
+            pending = len(manager.index.active) + manager.reserved
             if pending + len(bindings) > MAX_ACTIVE_JOBS:
                 raise HTTPException(429, f"队列当前可接收 {max(0, MAX_ACTIVE_JOBS - pending)} 个任务，本次需要 {len(bindings)} 个，请稍后提交或减少所选数据集")
+            manager.reserved += len(bindings)
+        try:
+            jobs = prepare_submission(request, bindings, batch)
+        except BaseException:
+            with workspace.lock:
+                manager.reserved -= len(bindings)
+            raise
+        with workspace.lock:
+            manager.reserved -= len(bindings)
+            return publish_jobs(jobs, saved_flow)
+
+    def prepare_submission(request, bindings, batch):
+        # 副本、标签、权重等校验可能需要读大列。校验期间不持有全局元数据锁。
+        with manager.validation_slots:
             jobs = []
             batch_id = uuid4().hex if batch else None
             for index, (identifier, revision) in enumerate(bindings):
@@ -959,7 +1018,23 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 if batch:
                     metadata.update(batch_id=batch_id, batch_position=index)
                 jobs.append(metadata)
+            return jobs
 
+    def publish_jobs(jobs, saved_flow):
+        with workspace.lock:
+            if manager.closed:
+                raise HTTPException(503, "任务执行器正在关闭，请重启服务后重试")
+            # 检查校验期间没有删除依赖的快照。已固定的历史版本仍可重放。
+            for job in jobs:
+                cfg = job["config"]
+                references = [(job["dataset_id"], job["dataset_revision"])]
+                references.extend((b["id"], b.get("revision")) for b in [cfg.get("test_dataset"), cfg.get("psi_dataset"), *cfg.get("evaluation_datasets", [])] if b)
+                if job["kind"] == "flow":
+                    references.extend((n["params"]["dataset_id"], n["params"].get("revision", 1)) for n in cfg["flow_graph"]["nodes"] if n["params"].get("dataset_id"))
+                for identifier, revision in set(references):
+                    workspace.dataset_version(identifier, revision, include_examples=False)
+            if saved_flow is not None and workspace.get("flows", saved_flow["id"])["revision"] != saved_flow["revision"]:
+                raise HTTPException(409, "画布已更新，请核对最新版本后重新运行")
             # 全部样本通过校验并写完任务清单后，再唤醒工作进程。
             directories = []
             try:
@@ -974,6 +1049,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 for directory in directories:
                     shutil.rmtree(directory)
                 raise
+            manager.index.publish(jobs)
             for job in jobs:
                 manager.enqueue(job["id"])
             return jobs
@@ -988,8 +1064,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             if not source:
                 raise ValueError("请先编辑画布并绑定数据来源，再运行流程")
             request = JobRequest(kind="flow", dataset_id=source["id"], dataset_revision=source["revision"], flow_graph=flow["graph"])
-            (job,) = create_jobs(request, [(source["id"], source["revision"])], connection, saved_flow=flow)
-            return {"job": job, "flow": flow_summary(workspace.get("flows", identifier))}
+        (job,) = create_jobs(request, [(source["id"], source["revision"])], connection, saved_flow=flow)
+        return {"job": job, "flow": flow_summary(workspace.get("flows", identifier))}
 
     @app.post("/api/jobs/batch", status_code=202)
     def submit_batch(request: BatchJobRequest, connection: Request):
@@ -1005,8 +1081,9 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         return create_jobs(request, [(request.dataset_id, request.dataset_revision)], connection)[0]
 
     @app.get("/api/jobs")
-    def jobs():
-        return workspace.list("jobs")
+    def jobs(request: Request):
+        etag, body = manager.index.snapshot(request.headers.get("if-none-match"))
+        return Response(content=body, status_code=304 if body is None else 200, media_type="application/json", headers={"ETag": etag})
 
     @app.post("/api/jobs/{identifier}/stop", status_code=202)
     def stop_job(identifier: str):

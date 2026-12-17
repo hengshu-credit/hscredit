@@ -10,6 +10,8 @@ import {profileTypes} from '../column-profile'
 import ColumnProfileBody from './ColumnProfileBody.vue'
 const props=defineProps({datasetId:{type:String,required:true},revision:{type:Number,required:true},column:{type:String,required:true},themeKey:String,entry:Object})
 const visible=ref(false),pinned=ref(false),popover=ref(),dismissed=ref(false)
+const emit=defineEmits(['pin'])
+watch(pinned,value=>emit('pin',value))
 const panel = ref(null)
 const {position, dragging, floatingStyle, startDrag, moveDrag, stopDrag, resetPosition, keepInViewport} =
   useProfileDrag(pinned,'.column-profile-popper')

@@ -7,6 +7,7 @@ async function request(path, options={}, fallback){
   const headers={...(token?{Authorization:`Bearer ${token}`} : {}),...options.headers}
   if(options.body && !(options.body instanceof FormData))headers['Content-Type']='application/json'
   const response=await fetch('/api'+path,{...options,headers})
+  if(response.status===304&&options.headers?.['If-None-Match'])return response
   if(!response.ok){
     const error=await response.json().catch(()=>null)
     if(response.status===405&&error?.detail==='Method Not Allowed'){
@@ -17,7 +18,19 @@ async function request(path, options={}, fallback){
   }
   return response
 }
+let jobsVersion='',jobsSnapshot=null,refreshNumber=0
 export async function api(path, options={}){
+  if(path==='/jobs'&&!options.method){
+    const seq=++refreshNumber
+    const response=await request(path,{...options,headers:{...options.headers,...(jobsVersion?{'If-None-Match':jobsVersion}:{})}})
+    if(response.status===304)return jobsSnapshot
+    const rows=await response.json()
+    if(seq===refreshNumber){
+      jobsVersion=response.headers.get('etag')||''
+      jobsSnapshot=rows
+    }
+    return seq!==refreshNumber&&jobsSnapshot?jobsSnapshot:rows
+  }
   return (await request(path,options)).json()
 }
 export async function download(job,file){

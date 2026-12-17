@@ -10,6 +10,8 @@ from uuid import uuid4
 
 import pandas as pd
 
+from .cache import ReadCache
+
 MAX_DATASET_ROWS = 2_000_000
 MAX_DATASET_COLUMNS = 2000
 
@@ -79,6 +81,12 @@ class Workspace:
         for name in ("datasets", "jobs", "services", "flows"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.service_lock = threading.RLock()
+        self.service_epoch = 0
+        self.job_index = None
+        self.preview_schemas = ReadCache(64, 8 * 1024**2)
+        self.preview_pages = ReadCache(128, 32 * 1024**2)
+        self.preview_matches = ReadCache(32, 32 * 1024**2)
         from .subsets import SubsetStore
 
         self.subsets = SubsetStore(self)
@@ -96,7 +104,7 @@ class Workspace:
             return sorted(items, key=lambda x: x["created_at"], reverse=True)
 
     def get(self, kind, identifier):
-        with self.lock:
+        with self.service_lock if kind == "services" else self.lock:
             path = self.path(kind, identifier) / "metadata.json"
             if kind == "datasets":
                 subset = self.subsets.metadata(self.subsets.load(), identifier)
@@ -107,7 +115,7 @@ class Workspace:
             return json.loads(path.read_text(encoding="utf-8"))
 
     def update(self, kind, identifier, **changes):
-        with self.lock:
+        with self.service_lock if kind == "services" else self.lock:
             value = self.get(kind, identifier)
             if kind == "datasets" and value.get("storage") == "indices":
                 if "group_path" in value:
@@ -124,6 +132,10 @@ class Workspace:
                 return self.get(kind, identifier)
             value.update(changes)
             write_json(self.path(kind, identifier) / "metadata.json", value)
+            if kind == "services":
+                self.service_epoch += 1
+            if kind == "jobs" and self.job_index is not None:
+                self.job_index.publish([value])
             return value
 
     @staticmethod
@@ -401,13 +413,30 @@ class Workspace:
             frame.attrs["_hs_rows"]["positions"] = positions.astype("int32").tobytes().hex()
         return frame
 
+    def preview_schema(self, identifier, revision):
+        """宽表预览只需行数、列名和物理位置，不重复解析全部示例值。"""
+        with self.lock:
+            path = self.path("datasets", identifier) / "metadata.json"
+            # 子集可能复用旧版物理标识，始终由子集目录判定可见性和版本。
+            if self.subsets.catalog.exists() or not path.exists():
+                return self.dataset_version(identifier, revision, include_examples=False)
+            stat = path.stat()
+            key = (identifier, revision, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+            def load():
+                meta = self.dataset_version(identifier, revision, include_examples=False)
+                return {**{k: meta[k] for k in ("id", "rows", "revision", "data_file", "kind") if k in meta}, "columns": [{"name": c["name"]} for c in meta["columns"]]}
+
+            return self.preview_schemas.get(key, load, lambda _: stat.st_size)
+
     def read_rows(self, metadata, positions, columns=None):
         """只投影预览命中行，包含多级索引子集。"""
         return self.subsets.read(metadata, columns, positions=positions)
 
     def dataset_in_use(self, identifier):
         """同时保护训练、测试与其他评估集。"""
-        for job in self.list("jobs"):
+        jobs = self.list("jobs") if self.job_index is None else self.job_index.active.values()
+        for job in jobs:
             if job["status"] in {"排队中", "运行中", "停止中"}:
                 config = job["config"]
                 if job["kind"] == "flow" and any(n["params"].get("dataset_id") == identifier for n in config["flow_graph"]["nodes"]):

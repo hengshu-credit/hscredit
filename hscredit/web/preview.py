@@ -1,5 +1,7 @@
 """数据预览的字段取值查询、组合筛选与分页。"""
 
+import hashlib
+import json
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -11,6 +13,7 @@ from .storage import records
 
 class PreviewFilter(BaseModel):
     query: str = ""
+    columns: Optional[List[StrictStr]] = Field(default=None, min_items=1, max_items=2000)
     filters: Dict[str, List[Optional[StrictStr]]] = Field(default_factory=dict)
 
 
@@ -57,30 +60,51 @@ def preview_rows(data, page, page_size, query, filters):
     return {"rows": records(data.iloc[start : start + page_size]), "total": len(data)}
 
 
-def preview_page(workspace, identifier, revision, page, page_size, query, filters):
-    """优先按行位置取一页。全文检索按列块扫描，筛选只读条件列。"""
-    meta = workspace.dataset_version(identifier, revision, include_examples=False)
+def preview_page(workspace, identifier, revision, page, page_size, query, filters, columns=None, *, encoded=False):
+    """同一版本共享筛选位置。只投影显示列，全文检索仍覆盖整张表。"""
+    meta = workspace.preview_schema(identifier, revision)
     fields = [c["name"] for c in meta["columns"]]
-    if set(filters) - set(fields):
-        raise ValueError("请选择数据集中存在的字段")
-    start = (page - 1) * page_size
-    total = meta["rows"]
-    if not query and not filters:
-        positions = np.arange(start, min(total, start + page_size), dtype=np.int64) if start < total else np.array([], dtype=np.int64)
-    else:
+    if set(filters) - set(fields) or (columns is not None and (not columns or len(set(columns)) != len(columns) or set(columns) - set(fields))):
+        raise ValueError("请选择数据集中存在且不重复的字段")
+    version = meta.get("revision", 1)
+    signature = hashlib.sha256(json.dumps([query, filters], ensure_ascii=False, sort_keys=True).encode()).digest()
+    key = (identifier, version, meta.get("generation"), signature)
+
+    def scan():
+        total = meta["rows"]
         matched = np.ones(total, dtype=bool)
         if filters:
-            frame = workspace.read_dataset(identifier, meta["revision"], columns=list(filters))
+            frame = workspace.read_dataset(identifier, version, columns=list(filters))
             matched.fill(False)
             matched[matching_positions(frame, "", filters)] = True
         if query and matched.any():
             found = np.zeros(total, dtype=bool)
             for i in range(0, len(fields), 16):
-                frame = workspace.read_dataset(identifier, meta["revision"], columns=fields[i:i + 16])
+                frame = workspace.read_dataset(identifier, version, columns=fields[i : i + 16])
                 found[matching_positions(frame, query, {})] = True
                 if found[matched].all():
                     break
             matched &= found
-        total = int(matched.sum())
-        positions = np.flatnonzero(matched)[start:start + page_size]
-    return {"rows": records(workspace.read_rows(meta, positions)) if len(positions) else [], "total": total}
+        return np.flatnonzero(matched).astype(np.int32)
+
+    def render():
+        start = (page - 1) * page_size
+        total = meta["rows"]
+        if query or filters:
+            matches = workspace.preview_matches.get(key, scan, lambda index: index.nbytes)
+            total = len(matches)
+            positions = matches[start : start + page_size]
+        else:
+            positions = np.arange(min(start, total), min(total, start + page_size), dtype=np.int64)
+        rows = []
+        if len(positions):
+            frame = workspace.read_rows(meta, positions, columns)
+            if all(dtype.kind in "fb" or (dtype.kind in "iu" and dtype.itemsize <= 4) for dtype in frame.dtypes):
+                # 这些类型无需大整数保护，直接复用 pandas 编码，避免构造两遍逐行字典。
+                body = frame.to_json(orient="records", date_format="iso", force_ascii=False)
+                return ('{"rows":' + body + ',"total":' + str(total) + "}").encode()
+            rows = records(frame)
+        return json.dumps({"rows": rows, "total": total}, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+    content = workspace.preview_pages.get((key, page, page_size, tuple(columns or ())), render)
+    return content if encoded else json.loads(content)

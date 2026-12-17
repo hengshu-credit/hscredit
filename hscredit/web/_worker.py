@@ -43,19 +43,24 @@ def run(root, identifier):
             pass
 
     try:
-        import matplotlib as mpl
+        from contextlib import ExitStack
         from .execution import selected_columns
-        from .analysis import strategy, third_party, train
-        from .exploration import explore_dataset
-        from hscredit.core.viz.utils import _threaded_agg_rendering
 
-        # HSCREDIT_LIGHT_IMPORT 跳过了顶层 init_setting，须在创建标题、图例和画布之前选定字体。
-        with mpl.rc_context(_plot_font_settings()), _threaded_agg_rendering():
+        with ExitStack() as stack:
+            if config["kind"] != "interaction":
+                import matplotlib as mpl
+                from hscredit.core.viz.utils import _threaded_agg_rendering
+
+                # 纯交互统计只生成表格，不初始化绘图库和字体。
+                stack.enter_context(mpl.rc_context(_plot_font_settings()))
+                stack.enter_context(_threaded_agg_rendering())
             if config["kind"] == "flow":
                 from .flow import run_flow
 
                 result = run_flow(workspace, config, directory, progress, execution=execution)
             elif config["kind"] == "explore":
+                from .exploration import explore_dataset
+
                 progress(10, "正在计算数据探索结果")
                 keys = ("feature", "other", "axis_options", "bins", "targets", "positive_labels", "freq", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
                 axes = config.get("features") if config.get("workflow") else None
@@ -80,6 +85,8 @@ def run(root, identifier):
 
                 result = experiment(workspace, config, directory, progress)
             else:
+                from .analysis import strategy, third_party, train
+
                 data = workspace.read_dataset(config["dataset_id"], config.get("dataset_revision"), columns=selected_columns(config) or None)
                 result = {"strategy": strategy, "model": train, "third_party": third_party}[config["kind"]](data, config, directory, progress)
         if not any(file.endswith(".xlsx") for file in result["artifacts"]):

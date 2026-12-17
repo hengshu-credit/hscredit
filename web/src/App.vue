@@ -27,6 +27,7 @@ import DatasetSplit from './components/DatasetSplit.vue'
 import DatasetImport from './components/DatasetImport.vue'
 import {useFieldLabels} from './use-field-labels'
 import DatasetDictionary from './components/DatasetDictionary.vue'
+import DeferredPanel from './components/DeferredPanel.vue'
 import DatasetSummary from './components/DatasetSummary.vue'
 import {assetHierarchy,datasetHierarchy} from './split-editor'
 import DatasetPreview from './components/DatasetPreview.vue'
@@ -308,8 +309,28 @@ window.addEventListener('hscredit-api-ready',refreshCatalog)
 watch(page, value => {
   if (value==='tasks') guard(async()=>{jobs.value=await api('/jobs')})
 })
-onMounted(async()=>{busy.value=true;await refreshCatalog();busy.value=false;timer=setInterval(async()=>{if(polling)return;polling=true;try{jobs.value=await api('/jobs');if(error.value.startsWith('状态刷新失败：'))error.value='';await settleExplore()}catch(e){error.value=`状态刷新失败：${e.message}`}finally{polling=false}},2500)})
-onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('change',onCompact);systemTheme.removeEventListener('change',onSystemTheme);window.removeEventListener('hashchange',onHash);window.removeEventListener('hscredit-api-ready',refreshCatalog)})
+async function pollTasks(){
+  clearTimeout(timer)
+  if(polling||document.hidden)return
+  polling=true
+  try{
+    jobs.value=await api('/jobs')
+    if(error.value.startsWith('状态刷新失败：'))error.value=''
+    await settleExplore()
+  }catch(e){error.value='状态刷新失败：'+e.message}
+  finally{polling=false;schedulePoll()}
+}
+function schedulePoll(){
+  clearTimeout(timer)
+  if(!document.hidden)timer=setTimeout(pollTasks,activeCount.value||page.value==='tasks'?2500:10000)
+}
+watch(activeCount,schedulePoll)
+onMounted(async()=>{
+  busy.value=true;await refreshCatalog();busy.value=false
+  document.addEventListener('visibilitychange',pollTasks)
+  schedulePoll()
+})
+onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);clearTimeout(timer);compactQuery.removeEventListener('change',onCompact);systemTheme.removeEventListener('change',onSystemTheme);window.removeEventListener('hashchange',onHash);window.removeEventListener('hscredit-api-ready',refreshCatalog)})
 </script>
 
 <template>
@@ -383,8 +404,14 @@ onBeforeUnmount(()=>{clearInterval(timer);compactQuery.removeEventListener('chan
             <el-button v-else @click="openSplit(selected)">划分</el-button>
             <el-button :icon="Operation" title="加工字段" @click="openProcessing(selected)">加工</el-button>
           </DatasetPreview>
-          <DatasetSummary v-if="selected&&selected.kind!=='graph'" :dataset="selected"/>
-          <DatasetCorrelation v-if="selected&&selected.kind!=='graph'" :key="`correlation:${selected.id}:${selected.revision||1}`" :dataset="selected" :theme-key="themeKey"/>
+          <template v-if="selected&&selected.kind!=='graph'">
+            <DeferredPanel :key="`summary:${selected.id}:${selected.revision||1}`" label="字段概况">
+              <DatasetSummary :dataset="selected"/>
+            </DeferredPanel>
+            <DeferredPanel :key="`correlation:${selected.id}:${selected.revision||1}`" label="字段相关性">
+              <DatasetCorrelation :dataset="selected" :theme-key="themeKey"/>
+            </DeferredPanel>
+          </template>
         </template>
         <FlowLibrary v-model:submitted-id="libraryRunId" v-else-if="page==='flow'&&flowSection==='library'" :jobs="jobs" :datasets="datasets" :compact="compact" :stopping="stoppingJobs" @created="registerJob" @stop="stopJob" @open="openFlowReport"/>
         <template v-else-if="page==='flow'&&flowSection==='report'">

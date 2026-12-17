@@ -8,9 +8,11 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+from uuid import uuid4
 
 import psutil
 
+from .cache import ReadCache
 from .storage import now, write_json
 
 ACTIVE_STATUSES = {"排队中", "运行中", "停止中"}
@@ -52,6 +54,50 @@ def read_progress(directory):
         return {}
 
 
+class JobIndex:
+    """仅由独占工作区的主进程更新，持久化成功后才切换列表版本。"""
+
+    def __init__(self, workspace):
+        self.workspace = workspace
+        self.active = {}
+        self.version = uuid4().hex
+        self.rows = {}
+        self.size = 0
+        self.snapshots = ReadCache(1, 16 * 1024**2)
+
+    def publish(self, jobs):
+        # 持有 workspace.lock 时调用；终态只保留紧凑的序列化结果。
+        for job in jobs:
+            identifier = job["id"]
+            if job["status"] in ACTIVE_STATUSES:
+                self.active[identifier] = job
+            else:
+                self.active.pop(identifier, None)
+            old = self.rows.get(identifier)
+            if old and old[1]:
+                self.size -= len(old[1])
+            body = json.dumps(job, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+            if self.size + len(body) > 32 * 1024**2 and identifier not in self.active:
+                body = None
+            self.rows[identifier] = (job["created_at"], body)
+            self.size += len(body or b"")
+        self.version = uuid4().hex
+
+    def snapshot(self, previous):
+        with self.workspace.lock:
+            version = self.version
+            etag = '"' + version + '"'
+            if previous == etag:
+                return etag, None
+            rows = tuple(self.rows.items())
+
+        def encode():
+            ordered = sorted(rows, key=lambda item: item[1][0], reverse=True)
+            return b"[" + b",".join(body or (self.workspace.path("jobs", key) / "metadata.json").read_bytes() for key, (_, body) in ordered) + b"]"
+
+        return etag, self.snapshots.get(version, encode)
+
+
 class JobManager:
     """按并发上限调度独立任务进程，支持取消排队任务及中止运行任务。
 
@@ -72,8 +118,11 @@ class JobManager:
         if type(self.max_concurrent_jobs) is not int or not 1 <= self.max_concurrent_jobs <= MAX_ACTIVE_JOBS:
             raise ValueError(f"并发任务数必须是 1 到 {MAX_ACTIVE_JOBS} 之间的整数")
         self.workspace = workspace
+        self.index = JobIndex(workspace)
         self.condition = threading.Condition(workspace.lock)
         self.queue = deque()
+        self.reserved = 0
+        self.validation_slots = threading.BoundedSemaphore(self.max_concurrent_jobs)
         self.stop_requested = set()
         self.closed = False
         self.processes = {}
@@ -89,8 +138,10 @@ class JobManager:
         with self.condition:
             if self.closed:
                 raise RuntimeError("服务正在关闭，不能提交新任务")
+            wake = not self.queue
             self.queue.append(identifier)
-            self.condition.notify_all()
+            if wake:
+                self.condition.notify_all()
 
     def stop(self, identifier):
         with self.condition:
@@ -176,6 +227,8 @@ class JobManager:
                     pass
                 self.workspace.update("jobs", identifier, status="运行中", started_at=now(), worker_pid=process.pid, cpu_budget=cpu_budget, message="正在启动计算")
             last_progress = None
+            last_stamp = None
+            progress_path = directory / "progress.json"
             while process.poll() is None:
                 with self.condition:
                     stopping = identifier in self.stop_requested or self.closed
@@ -188,7 +241,13 @@ class JobManager:
                             self.condition.wait(timeout=0.5)
                         continue
                     break
-                progress = read_progress(directory)
+                try:
+                    stamp = progress_path.stat().st_mtime_ns
+                except FileNotFoundError:
+                    stamp = None
+                progress = read_progress(directory) if stamp is not None and stamp != last_stamp else None
+                if progress:
+                    last_stamp = stamp
                 if progress and progress != last_progress:
                     with self.condition:
                         if identifier not in self.stop_requested:
@@ -197,6 +256,13 @@ class JobManager:
                     last_progress = progress
                 with self.condition:
                     self.condition.wait(timeout=0.1)
+            # 大结果解析及写入在锁外完成，终态前下载接口不可见。取消仍由同一把锁裁决。
+            outcome_path = directory / "outcome.json"
+            outcome = None
+            if process.returncode == 0 and outcome_path.is_file():
+                outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+                if outcome.get("result") is not None:
+                    write_json(directory / "result.json", outcome["result"])
             with self.condition:
                 if identifier in self.stop_requested or self.closed:
                     # 结果发布与停止共享同一锁；停止后永远不再发布成功状态。
@@ -206,17 +272,12 @@ class JobManager:
                     node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
                     self.workspace.update("jobs", identifier, status="已停止", message="计算已停止，可按原配置重新执行", artifacts=[], finished_at=now(), **node_state)
                     return
-                outcome_path = directory / "outcome.json"
-                if process.returncode != 0 or not outcome_path.exists():
+                if outcome is None:
                     raise RuntimeError(f"计算进程异常退出（退出码 {process.returncode}），请检查任务日志")
-                outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
                 # 即使短节点在两次轮询之间结束，也随任务终态发布完整节点快照。
                 node_state = {"flow_execution": outcome["flow_execution"]} if "flow_execution" in outcome else {}
                 if outcome["ok"]:
                     result = outcome["result"]
-                    write_json(directory / "result.json", result)
                     self.workspace.update("jobs", identifier, status="成功", progress=100, message="任务完成", finished_at=now(), artifacts=result["artifacts"], **node_state)
                 else:
-                    if outcome.get("result") is not None:
-                        write_json(directory / "result.json", outcome["result"])
                     self.workspace.update("jobs", identifier, status="失败", message=outcome["message"], artifacts=[], finished_at=now(), **node_state)

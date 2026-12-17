@@ -278,7 +278,7 @@ class SubsetStore:
         ordered = positions[order]
         pieces = []
         with pq.ParquetFile(self.workspace.data_path(metadata)) as source:
-            if columns is not None and any(col not in source.schema_arrow.names for col in columns):
+            if columns is not None and set(columns).difference(source.schema_arrow.names):
                 raise ValueError("所选字段不在绑定的源数据版本中")
             offset = start = 0
             for group in range(source.num_row_groups):
@@ -289,10 +289,16 @@ class SubsetStore:
                     # 旧文件可能只有一个大行组。稀疏预览限制批大小，读取到最后一个需要的位置即停止。
                     if len(wanted) <= 1024:
                         seen = first = 0
-                        for block in source.iter_batches(row_groups=[group], columns=columns, batch_size=2048):
+                        for block in source.iter_batches(row_groups=[group], columns=columns, batch_size=min(4096, int(wanted[-1]) + 1), use_threads=False):
                             last = wanted.searchsorted(seen + len(block))
                             if last > first:
-                                pieces.append(pa.Table.from_batches([block.take(wanted[first:last] - seen)]))
+                                selected = wanted[first:last] - seen
+                                # 连续页无需为每列构建一次 Arrow take。
+                                if selected[-1] - selected[0] == len(selected) - 1 and np.all(np.diff(selected) == 1):
+                                    chunk = block.slice(int(selected[0]), len(selected))
+                                else:
+                                    chunk = block.take(selected)
+                                pieces.append(pa.Table.from_batches([chunk]))
                             if last == len(wanted):
                                 break
                             first, seen = last, seen + len(block)
@@ -301,4 +307,7 @@ class SubsetStore:
                 offset, start = end, stop
             if start != len(positions):
                 raise ValueError("源文件行数与绑定的数据版本不一致")
-        return pa.concat_tables(pieces).take(np.argsort(order)).to_pandas().reset_index(drop=True)
+        table = pa.concat_tables(pieces)
+        if not np.all(order[:-1] < order[1:]):
+            table = table.take(np.argsort(order))
+        return table.to_pandas(use_threads=len(positions) > 1024).reset_index(drop=True)

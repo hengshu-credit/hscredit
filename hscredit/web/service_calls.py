@@ -57,6 +57,65 @@ class ServiceCalls:
 
     def __init__(self, workspace):
         self.path = workspace.root / "services" / "calls.sqlite3"
+        self._queue = None
+
+    async def start_writer(self):
+        """单写者按已到达的请求合并提交，队列满时反压，响应前仍等待事务完成。"""
+        self._queue = asyncio.Queue(maxsize=128)
+        self._writer = asyncio.create_task(self._write_batches(self._queue))
+
+    async def close_writer(self):
+        if self._queue is not None:
+            queue, self._queue = self._queue, None
+            await queue.put(None)
+            await self._writer
+
+    async def record(self, *args):
+        queue = self._queue
+        if queue is None:
+            return await run_in_threadpool(self.append, *args)
+        done = asyncio.get_running_loop().create_future()
+        await queue.put((args, done))
+        await done
+
+    async def _write_batches(self, queue):
+        connection = None
+
+        def save(batch):
+            nonlocal connection
+            if connection is None:
+                connection = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+            with connection:
+                connection.executemany(self.INSERT, [self._values(*args) for args, _ in batch])
+
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    return
+                batch = [item]
+                stopping = False
+                while len(batch) < 64 and not queue.empty():
+                    item = queue.get_nowait()
+                    if item is None:
+                        stopping = True
+                        break
+                    batch.append(item)
+                try:
+                    await asyncio.to_thread(save, batch)
+                except Exception as exc:
+                    for _, done in batch:
+                        if not done.done():
+                            done.set_exception(exc)
+                else:
+                    for _, done in batch:
+                        if not done.done():
+                            done.set_result(None)
+                if stopping:
+                    return
+        finally:
+            if connection is not None:
+                await asyncio.to_thread(connection.close)
 
     @contextmanager
     def connection(self):
@@ -122,25 +181,15 @@ class ServiceCalls:
             except sqlite3.Error:
                 logger.exception("清理过期推理调用记录失败")
 
-    def append(self, identifier, service, started, duration, status, target, request_headers, response_headers, request_body, response_body, request_size, response_size):
+    INSERT = "INSERT INTO calls (id,service,started_at,duration_ms,status,target,request_headers,response_headers,request_body,response_body,request_size,response_size) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+
+    @staticmethod
+    def _values(identifier, service, started, duration, status, target, request_headers, response_headers, request_body, response_body, request_size, response_size):
+        return (identifier, service, started, duration, status, target, json.dumps(request_headers, ensure_ascii=False), json.dumps(response_headers, ensure_ascii=False), request_body, response_body, request_size, response_size)
+
+    def append(self, *args):
         with self.connection() as db:
-            db.execute(
-                "INSERT INTO calls (id,service,started_at,duration_ms,status,target,request_headers,response_headers,request_body,response_body,request_size,response_size) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    identifier,
-                    service,
-                    started,
-                    duration,
-                    status,
-                    target,
-                    json.dumps(request_headers, ensure_ascii=False),
-                    json.dumps(response_headers, ensure_ascii=False),
-                    request_body,
-                    response_body,
-                    request_size,
-                    response_size,
-                ),
-            )
+            db.execute(self.INSERT, self._values(*args))
 
     def page(self, service, page, page_size, failed_only, call_id):
         with self.connection() as db:
@@ -271,7 +320,7 @@ class RecordPrediction:
                 if not message.get("more_body", False):
                     try:
                         request_size = scope["state"].get("declared_body_size", request_body.size)
-                        await run_in_threadpool(self.calls.append, identifier, match[1], started, (time.perf_counter() - clock) * 1000, status, target, _safe_headers(scope["headers"]), response_headers, request_body.data, response_body.data, request_size, response_body.size)
+                        await self.calls.record(identifier, match[1], started, (time.perf_counter() - clock) * 1000, status, target, _safe_headers(scope["headers"]), response_headers, request_body.data, response_body.data, request_size, response_body.size)
                     except sqlite3.Error:
                         logger.exception("保存推理调用 %s 失败", identifier)
             await send(message)
