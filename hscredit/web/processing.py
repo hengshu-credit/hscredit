@@ -300,7 +300,38 @@ def parse_expression_text(expression, fields):
     return {"expression": result, "text": compiled, "type": output_type}
 
 
-def process_frame(data, rules):
+def freeze_steps(data, rules, derivings, transformed):
+    """把整列聚合固定为加工快照当时的值，避免同一记录随在线批量大小变化。"""
+    from hscredit.core.feature_engineering.expression import _evaluate_expression, _parse_expression
+
+    aliases = {}
+    fields = {name: field_type(data[name]) for name in data}
+    context = {name: transformed[name] for name in transformed}
+
+    def freeze(node):
+        if isinstance(node, list):
+            return [freeze(child) for child in node]
+        if not isinstance(node, dict):
+            return node
+        if node.get("kind") == "FUNCTION" and node["name"] in {"mean", "sum", "std", "var", "median"}:
+            expr, _ = compile_expression(node, fields, aliases)
+            value = _evaluate_expression(_parse_expression(expr), context)
+            if pd.isna(value):
+                return {"kind": "LITERAL", "value_type": "MISSING"}
+            if not math.isfinite(value) or abs(value) > 1e15:
+                raise ValueError("整列统计值超出可发布范围，请先处理无穷值或调整单位")
+            return {"kind": "LITERAL", "value_type": "NUMBER", "value": value.item() if isinstance(value, np.generic) else value}
+        return {key: freeze(child) for key, child in node.items()}
+
+    frozen = []
+    for rule, (name, _) in zip(rules, derivings):
+        frozen.append({**rule, "expression": freeze(rule["expression"])})
+        aliases[rule["target"]] = name
+        fields[rule["target"]] = field_type(transformed[name])
+    return frozen
+
+
+def process_frame(data, rules, *, freeze=False):
     """使用一次 NumExprDerive 顺序求值，临时字段最终映射回目标列。"""
     if not isinstance(rules, list) or not 1 <= len(rules) <= 30:
         raise ValueError("一次加工需要配置 1 到 30 个字段")
@@ -311,6 +342,8 @@ def process_frame(data, rules):
         raise ValueError(f"表达式计算失败：{exc}") from exc
     result = transformed[[aliases.get(name, name) for name in fields]].copy()
     result.columns = list(fields)
+    if freeze:
+        result.attrs["_hs_frozen"] = freeze_steps(data, rules, derivings, transformed)
     changed = list(dict.fromkeys(rule["target"] for rule in rules))
     stats = []
     for name in changed:

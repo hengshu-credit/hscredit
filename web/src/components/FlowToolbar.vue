@@ -51,8 +51,10 @@ const arrangement=[
 </template>
 <style scoped>
 .canvas-controls{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;flex:0 0 auto;max-width:100%;width:max-content;gap:5px 6px;padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 3px 14px var(--shadow)}
-.canvas-controls .el-button{height:27px;font-size:12px;padding:0 8px}.canvas-controls .el-button[aria-pressed=true]{color:var(--accent-text);background:var(--accent-soft);box-shadow:inset 0 -2px var(--accent-text)}
-.canvas-controls>.el-select{width:88px}.canvas-controls :deep(.el-select__wrapper){min-height:27px;font-size:12px}.canvas-settings{display:grid;gap:8px;font-size:13px}.canvas-settings>label,.settings-row{display:flex;align-items:center;justify-content:space-between}.canvas-settings .el-select,.canvas-settings .el-input-number{width:112px}
+.canvas-controls .el-button,.canvas-controls :deep(.el-select__wrapper){height:var(--control-height-small);min-height:var(--control-height-small);font-size:12px;padding:0 8px}
+.canvas-controls .el-button[aria-pressed=true]{color:var(--accent-text);background:var(--accent-soft);box-shadow:inset 0 -2px var(--accent-text)}
+.canvas-controls>.el-select{width:88px}
+.canvas-settings{display:grid;gap:8px;font-size:13px}.canvas-settings>label,.settings-row{display:flex;align-items:center;justify-content:space-between}.canvas-settings .el-select,.canvas-settings .el-input-number{width:112px}
 .arrangement-icon{width:16px;height:16px;margin-right:9px;display:inline-flex;flex-direction:column;justify-content:center;gap:2px;align-items:flex-start}
 .arrangement-icon::before,.arrangement-icon::after{content:'';display:block;height:4px;width:13px;background:currentColor}
 .arrangement-icon::after{width:8px}

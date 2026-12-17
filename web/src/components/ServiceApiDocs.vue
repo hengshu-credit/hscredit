@@ -1,10 +1,13 @@
 <script setup>
-import {computed,ref} from 'vue'
+import {computed,inject,ref} from 'vue'
+import {useReportDataset} from '../use-field-labels'
 import {ElMessage} from 'element-plus'
 import ServicePayloadDoc from './ServicePayloadDoc.vue'
 import ServiceResponseCodes from './ServiceResponseCodes.vue'
 
 const props=defineProps({service:Object,schema:Object,endpoint:String,method:String,methods:Array,labels:Object})
+const jobs=inject('platformJobs',ref([]))
+useReportDataset(()=>jobs.value.find(job=>job.id===props.service.source))
 const shell=ref(/win/i.test(navigator.platform)?'PowerShell':'Bash')
 const emit=defineEmits(['method'])
 const operation=computed(()=>props.schema.paths[props.service.endpoint].post)

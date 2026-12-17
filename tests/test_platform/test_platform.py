@@ -105,6 +105,16 @@ def test_explore_preview_uses_selected_version_without_creating_job(client, fram
     assert not (ws.path("datasets", identifier) / "summary-cache").exists()
 
 
+def test_target_preview_accepts_tag_operator_dpd_alias(client, frame):
+    identifier = client.app.state.workspace.add_dataset(frame, "标签别名验证")["id"]
+    response = client.post(
+        f"/api/datasets/{identifier}/target-preview",
+        json={"tag": "逾期天数", "operator": ">", "dpd": 7},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()[0]["坏样本"] == int((frame["逾期天数"] > 7).sum())
+
+
 def test_explore_axis_settings_and_target_bins(client):
     frame = pd.DataFrame({"金额": [1, 2, 3, 4, 5, 6], "期限": [1, 4, 4, 5, 5, 8], "渠道": list("AABABC"), "逾期": [0, 8, 0, 9, 0, 10]})
     identifier = client.app.state.workspace.add_dataset(frame, "分轴目标验证")["id"]

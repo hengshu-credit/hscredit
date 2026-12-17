@@ -11,6 +11,7 @@ import {windowMessageBox} from '../window-message-box'
 import {nodeParams,clone,normalizeCanvas,graphLearningCanvas} from '../flow-graph'
 import {dictionaryCode} from '../flow-target-code'
 import {flowDatasetForNode,inputFieldRequests} from '../flow-schema'
+import {annotatedColumns} from '../field-labels'
 import {categoryName,categoryStyle} from '../flow-categories'
 import FlowSourceImport from './FlowSourceImport.vue'
 import FlowImplementation from './FlowImplementation.vue'
@@ -38,7 +39,22 @@ const scriptText=computed({
 })
 watch(mode,value=>{if(value==='code')scriptOpened.value=true})
 const scriptPlaceholder=computed(()=>validation.value||(rulesOnly.value?'将标签定义连接到业务节点后可预览代码':!graph.value?.nodes.length?'请添加流程节点':executionSource.value?'正在生成代码…':'接入上游数据后可预览执行代码'))
-const pythonContext=computed(()=>({fields:dataset.value?.columns||snapshots.value.get(executionSource.value?.id+'/'+executionSource.value?.revision)?.columns||[],frames:frameFields.value}))
+const frameNodes=shallowRef({})
+const pythonContext=computed(()=>{
+  const source=snapshots.value.get(executionSource.value?.id+'/'+executionSource.value?.revision)||dataset.value
+  if(!source?.dictionary?.length&&![...snapshots.value.values()].some(d=>d.dictionary?.length)){
+    return {fields:source?.columns||[],frames:frameFields.value}
+  }
+  const frames={}
+  for(const [variable,names] of Object.entries(frameFields.value)){
+    const id=frameNodes.value[variable.split('.')[0]]
+    const sourceNode=graph.value?.nodes.find(n=>n.id===id)
+    const columns=sourceNode?annotatedColumns(datasetForNode(sourceNode,true)):[]
+    const byName=new Map(columns.map(c=>[c.name,c]))
+    frames[variable]=names.map(name=>byName.get(name)||name)
+  }
+  return {fields:annotatedColumns(source),frames}
+})
 provide('fieldPickerDataset',dataset)
 const node=computed(()=>preview.value||graph.value?.nodes.find(n=>n.id===selected.value))
 // 字典校验跟随画布节点，关闭属性窗后仍可更新下游的标签和字段提示。
@@ -114,7 +130,7 @@ function bindSource(id,d,acquisition={}){
 }
 const lastJob=computed(()=>props.jobs.find(j=>j.id===jobId.value))
 const runDetail=shallowRef(null), reading=ref('')
-const outputFiles=computed(()=>!preview.value&&runDetail.value?.id===jobId.value&&runDetail.value?.status==='成功'
+const outputFiles=computed(()=>!preview.value&&!draftChanged.value&&runDetail.value?.id===jobId.value&&runDetail.value?.status==='成功'
   ?runDetail.value.result?.node_outputs?.[selected.value]?.files||[]:[])
 watch([selected,jobId],()=>{reading.value=''})
 function publishFile(file){location.hash='services/'+jobId.value+'/'+encodeURIComponent(file)}
@@ -385,7 +401,7 @@ watch([specKey,retry],(_,__,cleanup)=>{
   const timer=setTimeout(async()=>{
     try{
       const out=await api('/flow/preview',{method:'POST',body:JSON.stringify(body()),signal:ctl.signal})
-      if(!ctl.signal.aborted){code.value=out.code;frameFields.value=out.frame_fields||{};validation.value=out.error||''}
+      if(!ctl.signal.aborted){code.value=out.code;frameNodes.value=out.frame_nodes||{};frameFields.value=out.frame_fields||{};validation.value=out.error||''}
     }catch(e){if(!ctl.signal.aborted){validation.value=e.message;code.value=''}}
     finally{if(!ctl.signal.aborted)checking.value=false}
   },180)
@@ -477,7 +493,7 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
                     <div :key="node.id" class="flow-property-body">
                       <section v-if="outputFiles.length" class="flow-node-results">
                         <strong>上次运行结果</strong>
-                        <p v-if="draftChanged" class="muted">当前草稿已修改，以下为提交时的制品。</p>
+
                         <div v-for="f in outputFiles" :key="f">
                           <el-button v-if="f.endsWith('.xlsx')" link type="primary" @click="reading=f">预览报告 · {{f}}</el-button>
                           <el-button v-else-if="f.startsWith('model_')&&f.endsWith('.joblib')" link type="primary" @click="publishFile(f)">发布服务 · {{f}}</el-button>
@@ -522,12 +538,12 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
       <HeightResizeHandle v-model="workspaceHeight" :target="workspaceArea" label="调整画布高度" @commit="value=>writeDraft(heightKey,value)"/>
     </template>
   </section>
-  <div v-if="lastJob?.status==='成功'" class="panel flow-downloads"><h2>上次运行制品</h2>
+  <div v-if="!draftChanged&&lastJob?.status==='成功'" class="panel flow-downloads"><h2>上次运行制品</h2>
     <el-button v-for="file in lastJob.artifacts.filter(f=>!f.endsWith('.xlsx'))" :key="file" link type="primary" @click="download(jobId,file).catch(e=>ElMessage.error(e.message))">{{file}}</el-button>
   </div>
-  <p v-if="draftChanged" class="muted" role="status">当前画布已修改，下方报告对应上次提交的流程。</p>
-  <el-dialog :model-value="!!reading" title="节点报告" width="min(1200px,95vw)" append-to-body @close="reading=''"><WorkbookReport v-if="reading&&runDetail" :job="{...runDetail,artifacts:[reading]}" :preferred-file="reading"/></el-dialog>
-  <TaskDetail :operators="catalog" @loaded="runDetail=$event" v-if="jobId" :key="jobId" :id="jobId" :jobs="jobs" :stopping="stopping" embedded @stop="j=>emit('stop',j)" @open="j=>emit('open',j)"/>
+  <p v-if="draftChanged" class="muted" role="status">当前画布已修改，原报告可在任务管理查看。请重新运行。</p>
+  <el-dialog :model-value="!!reading&&!draftChanged" title="节点报告" width="min(1200px,95vw)" append-to-body @close="reading=''"><WorkbookReport v-if="reading&&runDetail" :job="{...runDetail,artifacts:[reading]}" :preferred-file="reading"/></el-dialog>
+  <TaskDetail :operators="catalog" @loaded="runDetail=$event" v-if="jobId&&!draftChanged" :key="jobId" :id="jobId" :jobs="jobs" :stopping="stopping" embedded @stop="j=>emit('stop',j)" @open="j=>emit('open',j)"/>
 </template>
 <style scoped>
 .flow-empty{padding:16px}.flow-source-info p{overflow-wrap:anywhere}

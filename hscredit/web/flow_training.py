@@ -1,4 +1,4 @@
-"""画布模型的参数绑定、逐折特征处理和 hscredit 超参数搜索。"""
+"""业务页与画布共用模型的参数绑定、逐折特征处理和 hscredit 超参数搜索。"""
 
 import numpy as np
 import pandas as pd
@@ -84,7 +84,7 @@ def training_arguments(params, frame, original=None):
     return split_sample_params(result, None, len(frame))
 
 
-def fit_estimator(X, y, *, model, settings, seed, regression, pending, fitted, unlabeled, pretraining, fit_params):
+def fit_estimator(X, y, *, model, settings, seed, regression, pending, fitted, unlabeled, pretraining, fit_params, selector=None):
     """构造当前折的变换与估计器，可先用独立无标签分区预训练。
 
     **参数**
@@ -100,6 +100,7 @@ def fit_estimator(X, y, *, model, settings, seed, regression, pending, fitted, u
     :param unlabeled: 独立无标签训练表，仅供预训练使用。
     :param pretraining: 网络预训练的参数字典。
     :param fit_params: 传给估计器 fit 的参数，可包含逐样本数组。
+    :param selector: 可选的编码后折内筛选器。
 
     **输出结果**
 
@@ -130,6 +131,9 @@ def fit_estimator(X, y, *, model, settings, seed, regression, pending, fitted, u
         return estimator
     numeric = transformed.select_dtypes(include="number").columns.tolist()
     pipeline = estimator_pipeline(estimator, native, numeric, [c for c in transformed if c not in numeric])
+    if selector is not None:
+        # 页面筛选作用于编码后的输入，画布上游筛选则在 pending 中逐折重建。
+        pipeline.steps.insert(-1, ("selection", clone(selector)))
     pipeline.fit(transformed, y, **{"model__" + key: value for key, value in runtime.items()})
     if model == "NGBRegressor" and not hasattr(estimator, "n_features_in_"):
         estimator.n_features_in_ = estimator.n_features
@@ -376,16 +380,17 @@ def train(X, y, *, recipe, fit_params, tuning):
         return fit_estimator(X, y, **recipe, fit_params=fit_params), None
     from hscredit.core.models.tuning.space_adapter import SearchSpaceAdapter
 
-    dims = search_dimensions(tuning)
+    dims = search_dimensions(tuning) if tuning["search_space"] else {}
     from .flow_search import resolve_metric, resolve_sampler
 
     metric = resolve_metric(tuning, recipe["regression"], execute=True)
     sampler = resolve_sampler(tuning, dims, recipe["seed"])
     estimator = FoldRegressor(recipe) if recipe["regression"] else FoldClassifier(recipe)
     estimator.target = y.name
-    best = estimator.tune(X, y, search_space=tuning["search_space"], fit_params=fit_params, metric=metric, sampler=sampler, cv=tuning["cv"], validation_fraction=tuning.get("validation_fraction", 0.2), n_trials=tuning["n_trials"], direction=tuning.get("metric_direction", "minimize") if tuning["metric"] == "custom" else None, random_state=recipe["seed"], n_jobs=1, retention="summary", verbose=False, show_progress_bar=False, catch=())
+    options = {"n_jobs": 1, "validation_fraction": tuning.get("validation_fraction", 0.2), **tuning.get("tuner_options", {})}
+    best = estimator.tune(X, y, search_space=tuning["search_space"], fit_params=fit_params, metric=metric, sampler=sampler, cv=tuning["cv"], n_trials=tuning["n_trials"], direction=tuning.get("metric_direction", "minimize") if tuning["metric"] == "custom" else None, random_state=recipe["seed"], retention="summary", verbose=False, show_progress_bar=False, catch=(), **options)
     tuner = best.tuner
-    adapter = SearchSpaceAdapter(tuning["search_space"])
+    adapter = SearchSpaceAdapter(tuning["search_space"]) if dims else None
     summary = {
         "指标": metric if isinstance(metric, str) else tuning["metric"],
         "优化方向": tuner.study_.direction.name.lower(),
@@ -394,7 +399,7 @@ def train(X, y, *, recipe, fit_params, tuning):
         "采样方法": tuning.get("hub_package") if tuning["sampler"] == "hub" else tuning["sampler"],
         "最佳参数": {k: tuner.best_params_[k] for k in dims},
         "最佳得分": tuner.best_score_,
-        "试验": [{"编号": t.number, "得分": t.value, "参数": adapter.public_params(t)} for t in tuner.study_.trials if t.value is not None],
+        "试验": [{"编号": t.number, "得分": t.value, "参数": adapter.public_params(t) if adapter else {}} for t in tuner.study_.trials if t.value is not None],
     }
     tuner.release_training_data()
     return best.model_, summary

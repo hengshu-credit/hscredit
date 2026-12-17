@@ -5,12 +5,15 @@ from functools import reduce
 from itertools import islice
 
 import joblib
+import numpy as np
 import pandas as pd
 
+from .deployment import export_model, rules_document
+from .execution import selected_columns, reject_shared_vectors, rule_fields
 from .analysis import display_table, labeled_data
 from .parameters import binning_params, library_options
 from .targets import label_map
-from .storage import write_json
+from .storage import records, write_json
 
 
 def bound_frames(workspace, config):
@@ -20,7 +23,13 @@ def bound_frames(workspace, config):
     if config.get("test_dataset"):
         bindings.append(("测试集", config["test_dataset"]))
     bindings.extend((f"评估集{i + 1}", item) for i, item in enumerate(config.get("evaluation_datasets", [])))
-    return {f"{role} · {workspace.dataset_version(item['id'], item['revision'])['name']}": workspace.read_dataset(item["id"], item["revision"]) for role, item in bindings}
+    reject_shared_vectors(config, len(bindings) > 1)
+    frames = {}
+    for i, (role, item) in enumerate(bindings):
+        meta = workspace.dataset_version(item["id"], item["revision"], include_examples=False)
+        fields = selected_columns(config, training=i == 0)
+        frames[f"{role} · {meta['name']}"] = workspace.read_dataset(item["id"], item["revision"], columns=fields or None)
+    return frames
 
 
 class ReportBundle:
@@ -133,13 +142,95 @@ def apply_tree_edits(tree, training, mode, edits):
             raise ValueError(f"第 {index} 行手工调整失败：{exc}") from exc
 
 
+def _fit_pair(training, features, target, config):
+    from hscredit.core.binning import OptimalBinning2D
+
+    # Web 参数统一按 float 读取。二维分箱用整数表示样本数、小数表示比例。
+    size = config["min_bin_size"]
+    if size >= 1 and int(size) == size:
+        size = int(size)
+    pair = OptimalBinning2D(method=config["method"], max_n_bins=config["max_n_bins"], min_bin_size=size, **{"n_jobs": 1, **library_options(config, "pair_binning")})
+    return pair.fit(training[features], training[target])
+
+
+def _pair_candidates(pair, frame):
+    """候选规则只来自已拟合区域，并与二维分箱器逐行核对。"""
+    from hscredit.core.rules import Rule
+    from hscredit.core.binning._contracts import SPECIAL_BIN
+
+    assigned = pair.transform(frame, metric="indices").iloc[:, 0].to_numpy()
+    candidates = []
+    for region, expression in pair.region_expressions().items():
+        name = "二维分箱 特殊值" if region == SPECIAL_BIN else f"二维分箱 {region}"
+        rule = Rule(expression, name=name)
+        if not np.array_equal(rule.predict(frame).to_numpy(), assigned == region):
+            raise ValueError(f"{name} 的规则命中与分箱结果不一致，请检查字段类型和切分点")
+        candidates.append(rule_payload(rule))
+    return candidates
+
+
+_PAIR_GRID_KEYS = ["分箱", "分箱标签", "二维分箱", "二维分箱标签", "特征1分箱", "特征1标签", "特征2分箱", "特征2标签"]
+_PREVIEW_METRICS = ["样本总数", "样本占比", "好样本数", "坏样本数", "坏样本率", "LIFT值", "分档WOE值", "分档IV值", "分档KS值"]
+
+
+def _pair_grid(pair):
+    """保留完整笛卡尔积，空格的坏率没有定义。"""
+    grid = pair.get_cross_table()[_PAIR_GRID_KEYS + _PREVIEW_METRICS + ["坏账改善", "风险拒绝比"]]
+    grid.loc[grid["样本总数"] == 0, ["坏样本率", "LIFT值", "分档WOE值", "分档IV值", "分档KS值"]] = np.nan
+    return grid
+
+
+def fit_tree(training, features, target, *, mode, depth, minimum, seed, edits, options=None):
+    """预览、正式挖掘及画布使用同一拟合和手工编辑顺序。"""
+    from hscredit.report.mining import ManualTreeExtractor, MultiwayTreeExtractor
+
+    settings = dict(target=target, features=features, max_depth=depth, min_samples_leaf=minimum, n_jobs=1, **(options or {}))
+    tree = ManualTreeExtractor(**settings, random_state=seed) if mode == "binary" else MultiwayTreeExtractor(**settings)
+    tree.fit(training)
+    apply_tree_edits(tree, training, mode, edits)
+    return tree
+
+
+def _fit_tree(training, features, target, config):
+    mode = config["strategy_mode"]
+    options = library_options(config, "binary_tree") if mode == "binary" else {"max_n_bins": config["max_n_bins"], **library_options(config, "multiway_tree")}
+    return fit_tree(training, features, target, mode=mode, depth=config["tree_depth"], minimum=config["tree_min_samples"], seed=config["random_state"], edits=config.get("tree_edits", []), options=options)
+
+
+def strategy_preview(data, config):
+    """仅计算拟合样本主标签的分箱或叶节点统计，不写任务、模型和报告文件。"""
+    from hscredit.core.binning import OptimalBinning
+
+    training, features, target, excluded = labeled_data(data, config)
+    mode = config["strategy_mode"]
+    extra = {}
+    if mode == "single":
+        binner = OptimalBinning(**{"n_jobs": 1, **binning_params(config)}).fit(training[features], training[target])
+        table = binner.get_bin_table(features[0])
+    elif mode == "pair":
+        pair = _fit_pair(training, features, target, config)
+        table = pair.get_bin_table()
+        extra["grid"] = records(_pair_grid(pair))
+    else:
+        tree = _fit_tree(training, features, target, config)
+        table = tree.get_rule_table(training, target=target, leaf_only=True, apply_rule_filter=False, round_digits=False)
+    columns = ["节点编号", "指标含义"] if mode in {"binary", "multiway"} else ["分箱", "分箱标签"]
+    columns += _PREVIEW_METRICS
+    return {
+        **extra,
+        "total": len(training),
+        "excluded": excluded,
+        "bad": int(training[target].sum()),
+        "rows": records(table[[key for key in columns if key in table]]),
+    }
+
+
 def strategy_workflow(workspace, config, directory, progress):
-    from hscredit.core.binning import OptimalBinning, OptimalBinning2D
+    from hscredit.core.binning import OptimalBinning
     from hscredit.core.binning.spec import BinSpec
     from hscredit.core.rules import Rule
     from hscredit.report import feature_bin_stats_2d, feature_bin_stats
     from hscredit.core.viz import bin_plot, bin_2d_plot
-    from hscredit.report.mining import ManualTreeExtractor, MultiwayTreeExtractor
 
     frames = bound_frames(workspace, config)
     labels_by_dataset = {name: label_map(frame, config, evaluation=True) for name, frame in frames.items()}
@@ -155,24 +246,22 @@ def strategy_workflow(workspace, config, directory, progress):
         for spec in BinSpec.from_binner(binner, features[0]).values():
             candidates.append(rule_payload(Rule(spec.to_expression(), name=f"{features[0]} · {spec.label()}")))
     elif mode == "pair":
-        pair = OptimalBinning2D(method=config["method"], max_n_bins=config["max_n_bins"], min_bin_size=config["min_bin_size"], **{"n_jobs": 1, **library_options(config, "pair_binning")}).fit(training[features], training[target])
-        specs = [BinSpec.from_binner(b, f) for b, f in zip([pair.binner_x_, pair.binner_y_], features)]
-        # 二维区域可能包含多个网格，按实际二维分箱编号合并，绝不解析展示标签。
-        for region, cells in pair.get_cross_table().groupby("二维分箱", sort=False):
-            rules = [Rule(f"({specs[0][row['特征1分箱']].to_expression()}) & ({specs[1][row['特征2分箱']].to_expression()})") for _, row in cells.iterrows()]
-            rule = reduce(lambda a, b: a | b, rules)
-            rule.name = f"二维分箱 {region}"
-            candidates.append(rule_payload(rule))
-        for name, frame in frames.items():
+        pair = _fit_pair(training, features, target, config)
+        candidates = _pair_candidates(pair, training[features])
+        for index, (name, frame) in enumerate(frames.items()):
             table = feature_bin_stats_2d(frame, features=features, target=labels_by_dataset[name], binner=pair, n_jobs=1, **library_options(config, "bin_table"))
             bundle.table(f"{name} / 2D分箱表", table)
-            bundle.plot(f"{name} / 2D分箱图", lambda: bin_2d_plot(frame, features=features, target=next(iter(labels_by_dataset[name].values())), binner=pair, **library_options(config, "pair_plot")))
+            primary = labels_by_dataset[name][primary_name].dropna()
+            if primary.empty:
+                continue
+            view = pair if index == 0 else pair.evaluate_grid(frame.loc[primary.index, features], primary)
+            # display_table 会截取前 2000 行，二维网格必须保留全部组合。
+            bundle.tables[f"{name} / 2D分箱明细表"] = records(_pair_grid(view))
+            bundle.plot(f"{name} / 2D分箱图", lambda: bin_2d_plot(view, **library_options(config, "pair_plot")))
         joblib.dump(pair, directory / "binner.joblib")
         bundle.artifacts.append("binner.joblib")
     else:
-        options = {"target": target, "features": features, "max_depth": config["tree_depth"], "min_samples_leaf": config["tree_min_samples"], "n_jobs": 1}
-        tree = (ManualTreeExtractor(**options, random_state=config["random_state"], **library_options(config, "binary_tree")) if mode == "binary" else MultiwayTreeExtractor(**options, max_n_bins=config["max_n_bins"], **library_options(config, "multiway_tree"))).fit(training)
-        apply_tree_edits(tree, training, mode, config.get("tree_edits", []))
+        tree = _fit_tree(training, features, target, config)
         candidates = [rule_payload(r) for r in tree.get_rules()]
         leaves = {r["name"] for r in candidates}
         branches = [rule_payload(r) for r in tree.get_rules(leaf_only=False) if r.name not in leaves and r.expr != "True"]
@@ -214,9 +303,11 @@ def strategy_workflow(workspace, config, directory, progress):
         progress(35 + int(55 * index / len(features)), f"评估 {feature} 的分箱、标签与稳定性")
         single_sections(bundle, frames, labels_by_dataset, config, binner, feature)
     # 候选规则在全部绑定数据上评估，页面选择时同时显示其命中报告。
+    rule_fields = {}
     for index, item in enumerate([*candidates, *branches]):
         item["id"] = str(index)
         rule = Rule(item["expression"], name=item["name"])
+        rule_fields[item["id"]] = list(rule.feature_names_in_)
         item["metrics"] = {}
         for name, frame in frames.items():
             effect = rule.report(frame, target=labels_by_dataset[name], long_format=True)
@@ -226,12 +317,12 @@ def strategy_workflow(workspace, config, directory, progress):
                 item["metrics"][name] = display_table(primary.reset_index(drop=True))[0]
     write_json(directory / "rules.json", candidates)
     bundle.artifacts.append("rules.json")
-    return bundle.result(candidates=candidates, branches=branches, datasets=list(frames), features=features, strategy_mode=mode, note="所有分箱与树仅在训练集拟合；评估样本使用同一规则。未配置日期、分组或多标签时不生成相应图表。")
+    return bundle.result(candidates=candidates, branches=branches, rule_fields=rule_fields, datasets=list(frames), features=features, strategy_mode=mode, note="所有分箱与树仅在训练集拟合；评估样本使用同一规则。未配置日期、分组或多标签时不生成相应图表。")
 
 
 def ruleset_workflow(workspace, config, directory, progress):
     from hscredit.core.rules import Rule
-    from hscredit.core.models import RuleSet, RulesClassifier
+    from .execution import rules_predictor
     from hscredit.report import ruleset_analysis, swap_out_report
 
     frames, bundle = bound_frames(workspace, config), ReportBundle(directory)
@@ -251,8 +342,9 @@ def ruleset_workflow(workspace, config, directory, progress):
         workbooks[name] = filename
         swap_out_report(frame, rules if config["rule_logic"] == "or" else combined, target=target, save=str(directory / filename), date=config.get("date"), group=config.get("group"), amount=config.get("amount"), freq=config["freq"], methods=config["method"], bin_params={key: value for key, value in binning_params(config).items() if key != "method"}, n_jobs=1, **library_options(config, "swap_report"))
         bundle.workbook(filename)
-    model = RulesClassifier(RuleSet(name=config.get("rule_name", "规则集"), rules=rules, logic=config["rule_logic"], n_jobs=1), n_jobs=1)
-    joblib.dump(model, directory / "model.joblib")
-    write_json(directory / "rules.json", config["selected_rules"])
+    model = rules_predictor(rules, config["rule_logic"], config.get("rule_name") or "规则集")
+    features = rule_fields(config["selected_rules"])
+    export_model(model, directory / "model.joblib", next(iter(frames.values())), features=features)
+    write_json(directory / "rules.json", rules_document(config["selected_rules"], config["rule_logic"], config.get("rule_name") or "规则集", frame=next(iter(frames.values()))))
     bundle.artifacts += ["model.joblib", "rules.json"]
     return bundle.result(datasets=list(frames), workbooks=workbooks, note="规则顺序影响 ruleset_analysis 的累积和增量结果；组合逻辑独立控制最终命中。")

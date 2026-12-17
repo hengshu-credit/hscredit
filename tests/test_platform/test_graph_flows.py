@@ -9,24 +9,51 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hscredit.web import create_app
-from hscredit.web.flow import FlowGraph, plan_graph
-from hscredit.web.flow_graph_learning import graph_search, split_graph
+from hscredit.web.flow import FlowGraph, operator_catalog, plan_graph
+from hscredit.web.flow_graph_learning import GRAPH_LEARNERS, graph_search, split_graph
 from hscredit.web.graph_datasets import karate_dataset, parse_graph_dataset
 
 
-def canvas(asset):
+def canvas(asset, learner="GraphSAGE", *, legacy=False):
+    train = {"params": {"max_epochs": 2, "loss": "focal"}}
+    if legacy:
+        train["learner"] = learner
     steps = [
         ("source", "graph_dataset", {"dataset_id": asset["id"], "revision": asset["revision"]}),
         ("split", "split_graph", {"seed": 5}),
         ("search", "graph_search", {"candidates": {"learning_rate": [0.005, 0.02]}}),
-        ("train", "train_graph", {"learner": "GraphSAGE", "params": {"max_epochs": 2, "loss": "focal"}}),
+        ("train", "train_graph" if legacy else learner, train),
         ("report", "graph_report", {}),
     ]
     return {"version": 2, "nodes": [dict(id=key, op=op, params=params, x=i * 220, y=50) for i, (key, op, params) in enumerate(steps)], "edges": [dict(source=a, target=b, target_port=p) for a, b, p in [("source", "split", "in"), ("split", "train", "in"), ("search", "train", "tuning"), ("train", "report", "in")]]}
 
 
-@pytest.mark.parametrize("search_method", ["grid", "optuna"])
-def test_graph_asset_preview_and_replay(tmp_path, monkeypatch, search_method):
+def test_graph_classifiers_are_individual_operators():
+    catalog = operator_catalog()
+    legacy = catalog["train_graph"]
+    assert legacy["legacy"]
+    operators = {key: entry for key, entry in catalog.items() if entry["output"] == "graph_model" and not entry.get("legacy")}
+    assert tuple(operators) == GRAPH_LEARNERS
+    for learner, entry in operators.items():
+        assert (entry["group"], entry["subgroup"]) == ("分类模型", "图分类模型")
+        assert entry["label"] == entry["class_name"] == learner
+        assert entry["family"] == "train_graph" and entry["fixed"] == {"learner": learner}
+        assert set(entry["params"]) == {"params"}
+        assert entry["defaults"] == {"params": legacy["defaults"]["params"]}
+        assert entry["input_ports"] == legacy["input_ports"]
+        assert entry["input_parameters"] == {"in": "samples", "tuning": "tuning"}
+        assert f"learner={learner!r}" in entry["guide"]["example"]
+
+
+def test_graph_classifier_cannot_override_learner():
+    cfg = canvas({"id": "graph", "revision": 1}, "GCN")
+    next(node for node in cfg["nodes"] if node["op"] == "GCN")["params"]["learner"] = "GAT"
+    with pytest.raises(ValueError, match="参数 learner"):
+        plan_graph(FlowGraph(**cfg), set())
+
+
+@pytest.mark.parametrize("search_method,legacy", [("grid", False), ("optuna", False), ("grid", True)])
+def test_graph_asset_preview_and_replay(tmp_path, monkeypatch, search_method, legacy):
     pytest.importorskip("torch_geometric")
     from hscredit.web.flow import run_flow
     from hscredit import GraphSAGE
@@ -43,7 +70,7 @@ def test_graph_asset_preview_and_replay(tmp_path, monkeypatch, search_method):
         assert asset["kind"] == "graph" and asset["graph"]["nodes"] == asset["rows"] == 34
         assert set(asset["graph"]["target_fields"]) == {"敞口", "月份", "片区"}
         assert any(d["id"] == asset["id"] for d in client.get("/api/datasets").json())
-        config = dict(dataset_id=asset["id"], dataset_revision=1, flow_graph=canvas(asset))
+        config = dict(dataset_id=asset["id"], dataset_revision=1, flow_graph=canvas(asset, legacy=legacy))
         if search_method == "optuna":
             search = next(node for node in config["flow_graph"]["nodes"] if node["op"] == "graph_search")
             search["params"] = {
@@ -55,6 +82,8 @@ def test_graph_asset_preview_and_replay(tmp_path, monkeypatch, search_method):
         config["flow_graph"]["nodes"][-1]["params"] = {"amount": "敞口", "date": "月份", "group": "片区", "weight_col": "敞口", "bins": 5, "features": ["节点特征_0", "节点特征_1"]}
         preview = client.post("/api/flow/preview", json=config).json()
         assert preview["error"] is None
+        if not legacy:
+            assert "learner='GraphSAGE'" in preview["code"]
         ws = client.app.state.workspace
         result = run_flow(ws, config, tmp_path, lambda *_: None)
         partitions = split_graph(ws.read_graph_dataset(asset["id"], 1), seed=5)
@@ -197,11 +226,12 @@ def test_canvas_plan_and_runtime_share_graph_learner_compatibility(tmp_path, tas
         payload = {"task": "node", "target_type": "实体", "graph": {"x_dict": {"实体": np.eye(10).tolist()}, "edge_index_dict": {"实体__连接__实体": [[0, 1], [1, 2]]}, "y_dict": {"实体": [0, 1] * 5}}}
     with TestClient(create_app(tmp_path)) as client:
         asset = client.post("/api/datasets/graph", files={"file": ("关系.json", json.dumps(payload).encode())}).json()
-        cfg = canvas(asset)
-        next(node for node in cfg["nodes"] if node["op"] == "train_graph")["params"]["learner"] = learner
-        cfg["edges"].reverse()
-        result = client.post("/api/flow/preview", json={"dataset_id": asset["id"], "dataset_revision": 1, "flow_graph": cfg}).json()
-        assert (result["error"] is None) == accepted, result.get("error")
+        for legacy in (False, True):
+            cfg = canvas(asset, learner, legacy=legacy)
+            cfg["edges"].reverse()
+            result = client.post("/api/flow/preview", json={"dataset_id": asset["id"], "dataset_revision": 1, "flow_graph": cfg}).json()
+            assert (result["error"] is None) == accepted, result.get("error")
+            assert f"learner={learner!r}" in result["code"]
 
 
 def test_uploaded_official_masks_are_preserved():

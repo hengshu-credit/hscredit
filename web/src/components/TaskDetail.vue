@@ -8,6 +8,7 @@ import BatchResultPicker from './BatchResultPicker.vue'
 import WorkbookReport from './WorkbookReport.vue'
 import ReportImage from './ReportImage.vue'
 import DataTable from './DataTable.vue'
+import {useReportDataset,useTargetLabels} from '../use-field-labels'
 
 const FlowRunCanvas = defineAsyncComponent(()=>import('./FlowRunCanvas.vue'))
 const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean, operators:Object})
@@ -50,6 +51,8 @@ watch([() => props.id, () => summary.value?.kind==='flow'?'flow':summary.value?.
 }, {immediate:true})
 const job = computed(() => detail.value?.kind==='flow'||detail.value?.result ? detail.value : summary.value || detail.value)
 const files = computed(() => job.value?.artifacts || [])
+const fieldSource=useReportDataset(()=>job.value)
+const {reportLabel}=useTargetLabels(()=>job.value?.config,()=>fieldSource.value)
 const tuningTables=computed(()=>job.value?.kind==='flow'?Object.entries(job.value.result?.tables||{}).filter(([name])=>name.endsWith(' / 最佳参数')||name.endsWith(' / 搜索试验')):[])
 const images = computed(() => [...(job.value?.result?.images || []), ...Object.values(job.value?.result?.visuals || {}).flatMap(v => v.images || [])])
 async function save(file) {
@@ -71,16 +74,16 @@ async function save(file) {
       <p v-if="job.status!=='成功'||job.message!=='任务完成'" role="status">{{job.message}}</p>
       <FlowRunCanvas v-if="job.kind==='flow'&&detail?.config?.flow_graph" :key="id" :graph="detail.config.flow_graph"
         :operators="operators" :status="job.status" :execution="job.flow_execution"/>
-      <template v-if="job.status==='失败'"><div v-for="(rows,name) in job.result?.tables" :key="name"><h3>{{name}}</h3><DataTable :rows="rows"/></div></template>
+      <template v-if="job.status==='失败'"><div v-for="(rows,name) in job.result?.tables" :key="name"><h3>{{reportLabel(name)}}</h3><DataTable :rows="rows"/></div></template>
     </section>
     <section v-if="job.status==='成功'&&tuningTables.length" class="panel"><h2>超参数搜索结果</h2>
-      <details v-for="[name,rows] in tuningTables" :key="name" :open="name.endsWith(' / 最佳参数')"><summary>{{name}}</summary><DataTable :rows="rows"/></details>
+      <details v-for="[name,rows] in tuningTables" :key="name" :open="name.endsWith(' / 最佳参数')"><summary>{{reportLabel(name)}}</summary><DataTable :rows="rows"/></details>
     </section>
-    <WorkbookReport v-if="job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job"/>
+    <WorkbookReport v-if="job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job" :field-source="fieldSource||null"/>
     <section v-if="!embedded" class="panel"><el-collapse>
       <el-collapse-item v-if="images.length" title="报告图表" name="images">
-        <el-select v-model="imageIndex" aria-label="选择报告图表"><el-option v-for="(img,i) in images" :key="img.file" :value="i" :label="img.title"/></el-select>
-        <ReportImage v-if="images[imageIndex]" :job="id" :file="images[imageIndex].file" :title="images[imageIndex].title"/>
+        <el-select v-model="imageIndex" aria-label="选择报告图表"><el-option v-for="(img,i) in images" :key="img.file" :value="i" :label="reportLabel(img.title)"/></el-select>
+        <ReportImage v-if="images[imageIndex]" :job="id" :file="images[imageIndex].file" :title="reportLabel(images[imageIndex].title)"/>
       </el-collapse-item>
       <el-collapse-item v-if="files.some(f=>!f.endsWith('.xlsx')&&!f.endsWith('.png'))" title="其他产物"><div class="download-bar">
         <el-button v-for="file in files.filter(f=>!f.endsWith('.xlsx')&&!f.endsWith('.png'))" :key="file" @click="save(file)">{{file}}</el-button></div></el-collapse-item>

@@ -15,8 +15,10 @@ const defaults=computed(()=>{
   return {widths,heights}
 })
 const tracks=computed(()=>preview.value||saved.value?.[count.value]||defaults.value)
+const rowHeight=i=>tracks.value.heights[i]||defaults.value.heights[i]
+// 记住图表区高度，展开的明细表另占空间，避免挤压图表。
 const style=computed(()=>({gridTemplateColumns:tracks.value.widths.map(v=>'minmax(0,'+v+'fr)').join(' '),
-  gridTemplateRows:defaults.value.heights.map((h,i)=>(tracks.value.heights[i]||h)+'px').join(' ')}))
+  gridTemplateRows:defaults.value.heights.map((_,i)=>`minmax(${rowHeight(i)}px,auto)`).join(' ')}))
 let observer,drag=null
 onMounted(()=>{
   const measure=()=>{width.value=root.value.clientWidth}
@@ -65,7 +67,8 @@ function key(e,axis,i){
 </script>
 <template>
   <div ref="root" class="chart-grid-tracks" :style="style">
-    <div v-for="(item,i) in items" :key="item.key" class="chart-cell" :style="{gridColumn:1+i%count,gridRow:1+Math.floor(i/count)}">
+    <div v-for="(item,i) in items" :key="item.key" class="chart-cell"
+      :style="{gridColumn:1+i%count,gridRow:1+Math.floor(i/count),'--plot-height':rowHeight(Math.floor(i/count))+'px'}">
       <slot :item="item"/>
     </div>
     <div v-for="i in count-1" :key="'col'+i" class="split-handle col" role="separator" tabindex="0"

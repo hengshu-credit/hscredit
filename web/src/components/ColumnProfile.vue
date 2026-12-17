@@ -8,7 +8,7 @@ import {nextTick,ref,watch} from 'vue'
 import {useProfileDrag} from '../profile-drag'
 import {profileTypes} from '../column-profile'
 import ColumnProfileBody from './ColumnProfileBody.vue'
-const props=defineProps({datasetId:{type:String,required:true},revision:{type:Number,required:true},column:{type:String,required:true},themeKey:String})
+const props=defineProps({datasetId:{type:String,required:true},revision:{type:Number,required:true},column:{type:String,required:true},themeKey:String,entry:Object})
 const visible=ref(false),pinned=ref(false),popover=ref(),dismissed=ref(false)
 const panel = ref(null)
 const {position, dragging, floatingStyle, startDrag, moveDrag, stopDrag, resetPosition, keepInViewport} =
@@ -56,11 +56,12 @@ watch(visible,updatePosition,{flush:'post'})
 
 <template>
   <el-popover ref="popover" :visible="visible" trigger="hover" :trigger-keys="[]" role="dialog" placement="bottom-start" :show-after="300" :hide-after="180" width="min(560px, calc(100vw - 24px))" :popper-options="popperOptions" :popper-class="['column-profile-popper',{'profile-moved':position,'profile-dragging':dragging}]" :popper-style="floatingStyle" @update:visible="updateVisible" @after-leave="resetPosition">
-    <template #reference><button type="button" class="column-profile-trigger" :aria-label="`查看${column}的字段概况与分布`" @mouseenter="enterReference" @mouseleave="coveredHeaders.delete($event.currentTarget)" @pointermove="rememberPointer" @focus="focusReference" @keydown.esc.stop="close" @click.stop="openFromReference"><span class="column-profile-name">{{column}}</span><span aria-hidden="true">⌁</span></button></template>
+    <template #reference><button type="button" class="column-profile-trigger" :aria-label="`查看${column}${entry?'（'+entry.name+'）':''}的字段概况与分布`" @mouseenter="enterReference" @mouseleave="coveredHeaders.delete($event.currentTarget)" @pointermove="rememberPointer" @focus="focusReference" @keydown.esc.stop="close" @click.stop="openFromReference"><span class="column-profile-name">{{column}}<small v-if="entry?.name&&entry.name!==column" class="muted">{{entry.name}}</small></span><span aria-hidden="true">⌁</span></button></template>
     <section ref="panel" class="column-profile" :aria-label="`${column}的字段详情`" @pointermove="rememberPointer" @keydown.esc.stop="close">
-      <ColumnProfileBody v-bind="props" :visible="visible" @resize="updatePosition">
+      <ColumnProfileBody :dataset-id="datasetId" :revision="revision" :column="column" :theme-key="themeKey" :visible="visible" @resize="updatePosition">
         <template #header="{kind}">
           <header title="拖拽标题栏移动面板" @pointerdown="startDrag" @pointermove="moveDrag" @pointerup="stopDrag" @pointercancel="stopDrag" @lostpointercapture="stopDrag"><span class="profile-grip" aria-hidden="true">⠿</span><strong>{{column}}</strong><el-tag v-if="kind" size="small" effect="plain">{{profileTypes[kind]}}</el-tag><div class="profile-actions" title=""><el-checkbox v-model="pinned" size="small">固定面板</el-checkbox><el-button text size="small" aria-label="关闭字段详情" @click="close">关闭</el-button></div></header>
+          <div v-if="entry" class="column-dictionary"><strong>{{entry.name}}</strong><span v-if="entry.unit"> · {{entry.unit}}</span><div v-if="entry.description" class="muted">{{entry.description}}</div></div>
         </template>
       </ColumnProfileBody>
     </section>
@@ -71,6 +72,8 @@ watch(visible,updatePosition,{flush:'post'})
 <style>
 .column-profile-trigger{border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;padding:0;width:100%;text-align:left;display:flex;align-items:center;gap:6px;min-height:24px}
 .column-profile-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.column-profile-name small{display:block;overflow:hidden;text-overflow:ellipsis;font-weight:400}
+.column-dictionary{padding:6px 0;overflow-wrap:anywhere;white-space:pre-wrap}
 .column-profile-trigger>[aria-hidden]{flex:none;color:var(--muted);font-size:16px}
 .column-profile-popper.el-popover{max-height:82vh;overflow:auto;padding:12px 16px;color:var(--text);background:var(--surface);border-color:var(--border)}
 .column-profile-popper.profile-moved{position:fixed!important;left:var(--profile-left)!important;top:var(--profile-top)!important;right:auto!important;bottom:auto!important;transform:none!important}.profile-moved>.el-popper__arrow{display:none}

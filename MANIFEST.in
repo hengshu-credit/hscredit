@@ -12,6 +12,7 @@ recursive-include hscredit/resources/platform *.html *.js *.css *.json *.txt *.s
 include hscredit/resources/platform/favicon.ico
 include hscredit/resources/platform/assets/flow_canvas_operators-*.ipynb
 include docs/_static/hengshucredit_logo.svg
+include docs/assets/brand/hscredit-color-card.svg
 include docs/assets/readme/wechat.svg
 include docs/assets/readme/wechat-official-account.svg
 recursive-include web *.json *.js *.vue *.css *.html *.txt *.woff2

@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError, conint, validator
 from . import flow_operators as ops
 from .downloads import DownloadOptions
 from .flow_algorithms import TRANSFORM_FAMILIES, algorithm_catalog, mining_options, native_transform, pretrain_options
+from .flow_graph_learning import GRAPH_LEARNERS, GRAPH_LEARNER_INPUTS, GRAPH_TASKS, graph_learners_for
 from .flow_regressors import regressor_catalog
 from . import flow_selectors as selection
 from . import custom_operators as custom
@@ -294,8 +295,29 @@ class GraphSearchParams(ConfigModel):
     metric: Literal["accuracy", "macro_f1", "f1", "log_loss", "brier", "auc", "ks"] = Field("log_loss", title="验证指标")
 
 
-class GraphTrainParams(ConfigModel):
-    """指定 PyG 学习器和训练参数。
+class GraphModelParams(ConfigModel):
+    """配置由算子名称确定的图分类模型。
+
+    **参数**
+
+    :param params: 传给图模型的构造参数。
+
+    **输出结果**
+
+    图分类算子的可编辑参数，学习器由算子固定。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        GraphModelParams(params={"max_epochs": 12, "hidden_dim": 32})
+    """
+
+    params: Dict[str, Any] = Field(default_factory=lambda: {"max_epochs": 12, "hidden_dim": 32}, title="模型参数")
+
+
+class GraphTrainParams(GraphModelParams):
+    """兼容旧画布中通过参数指定学习器的图模型训练节点。
 
     **参数**
 
@@ -318,7 +340,6 @@ class GraphTrainParams(ConfigModel):
     """
 
     learner: str = Field("GraphSAGE", title="图学习器")
-    params: Dict[str, Any] = Field(default_factory=lambda: {"max_epochs": 12, "hidden_dim": 32}, title="模型参数")
 
 
 class GraphReportParams(ConfigModel):
@@ -1452,8 +1473,8 @@ OPERATORS.update(
     }
 )
 ALGORITHMS = algorithm_catalog()
-ALGORITHM_SCHEMAS = {"train_model": EstimatorParams, "train_regression": RegressionFields, "encode_features": EncoderFields, "bin_features": BinningFields, "calibrate_model": CalibrationFields, "score_model": AlgorithmOptions}
-LEGACY_OPERATORS = {"train_model", "train_regression", "bin_features", "calibrate_model", "score_model", "woe_encode", "split_dataset", "split_samples", "null_filter", "iv_filter", "read_source", "pair_samples", "define_labels"}
+ALGORITHM_SCHEMAS = {"train_model": EstimatorParams, "train_regression": RegressionFields, "train_graph": GraphModelParams, "encode_features": EncoderFields, "bin_features": BinningFields, "calibrate_model": CalibrationFields, "score_model": AlgorithmOptions}
+LEGACY_OPERATORS = {"train_model", "train_regression", "train_graph", "bin_features", "calibrate_model", "score_model", "woe_encode", "split_dataset", "split_samples", "null_filter", "iv_filter", "read_source", "pair_samples", "define_labels"}
 SEMI_INPUTS = {}
 for key, algorithm in ALGORITHMS.items():
     template = "woe_encode" if algorithm.family == "encode_features" else algorithm.family
@@ -1497,6 +1518,12 @@ def operator_family(key):
 MODEL_PORTS = {}
 for key, (label, group, inputs, output, schema) in list(OPERATORS.items()):
     family = operator_family(key)
+    if family == "train_graph":
+        MODEL_PORTS[key] = {
+            "in": dict(id="in", label="固定图划分", binding="samples", types=["graph_split"]),
+            "tuning": dict(id="tuning", label="验证搜索（可选）", binding="tuning", types=["graph_search"]),
+        }
+        continue
     if family not in {"train_model", "train_regression"}:
         continue
     if key in SEMI_INPUTS:
@@ -1516,11 +1543,6 @@ for key, (label, group, inputs, output, schema) in list(OPERATORS.items()):
     ports["labels"] = dict(id="labels", label="标签定义（可选）", binding="labels", types=["label_config"])
     MODEL_PORTS[key] = ports
     OPERATORS[key] = (label, group, (*inputs, "tuning", "label_config", "split_pair"), output, schema)
-
-MODEL_PORTS["train_graph"] = {
-    "in": dict(id="in", label="固定图划分", binding="samples", types=["graph_split"]),
-    "tuning": dict(id="tuning", label="验证搜索（可选）", binding="tuning", types=["graph_search"]),
-}
 
 for key in [*SPLITTERS, "field_set"]:
     label, group, inputs, output, schema = OPERATORS[key]
@@ -1844,7 +1866,6 @@ def operator_catalog():
     readers = {"pandas_frame": read_table, "query_database": query_dataframe, "load_datasets": load_datasets, "download_table": download_frame, "load_pickle": pickle_dataframe}
     from .flow_operator_guides import operator_guide
     from .storage import Workspace
-    from .flow_graph_learning import GRAPH_LEARNERS, graph_learners_for
 
     readers["graph_dataset"] = Workspace.read_graph_dataset
 
@@ -1858,7 +1879,7 @@ def operator_catalog():
                 entry["defaults"].pop(field, None)
         if key == "train_graph":
             entry["params"]["learner"]["enum"] = list(GRAPH_LEARNERS)
-            entry["params"]["learner"]["compatible"] = {kind: {task: graph_learners_for(kind, task) for task in ("node", "edge", "subgraph", "graph")} for kind in ("homogeneous", "heterogeneous")}
+            entry["params"]["learner"]["compatible"] = {kind: {task: graph_learners_for(kind, task) for task in GRAPH_TASKS} for kind in ("homogeneous", "heterogeneous")}
         if key == "graph_search":
             from hscredit.core.models.graph._search import default_graph_search_space
 
@@ -1872,6 +1893,8 @@ def operator_catalog():
             entry.update(family=alg.family, fixed=alg.fixed, class_name=alg.class_name, class_options=alg.options, unavailable=alg.unavailable)
             if alg.subgroup:
                 entry["subgroup"] = alg.subgroup
+            if alg.family == "train_graph":
+                entry["graph_input"] = GRAPH_LEARNER_INPUTS[alg.fixed["learner"]]
             if key in regressor_catalog():
                 entry["model_info"] = regressor_catalog()[key]
         if key in MODEL_PORTS:
@@ -1905,6 +1928,8 @@ def operator_catalog():
         if key in DATA_SOURCES:
             entry["data_source"] = True
         entry["input_parameters"] = input_parameters(key)
+        if "input_ports" not in entry and key not in custom.CONTRACTS:
+            entry["input_ports"] = fixed_input_ports(key, entry)
         if key in custom.CONTRACTS:
             contract = custom.CONTRACTS[key]
             entry.update(custom=True, category=contract.category, signature=contract.signature, wiring=contract.wiring, implementation=contract.body, input_ports=[dict(id=p.key, label=p.label, types=p.types, binding=p.key) for p in contract.inputs], output_ports=[dict(id=p.key, label=p.label, type=p.types[0], binding=f'["{p.key}"]' if len(contract.outputs) > 1 else "返回值") for p in contract.outputs])
@@ -1920,12 +1945,39 @@ def operator_catalog():
         entry["guide"] = operator_guide(key, entry)
         catalog[key] = entry
     groups = list(dict.fromkeys(entry["group"] for entry in catalog.values()))
-    order = {name: i for i, name in enumerate(("过滤法", "包装法", "嵌入法", "其他", "组合筛选", "经典模型", "提升模型", "神经网络", "规则模型", "评分卡", "半监督学习"))}
+    order = {name: i for i, name in enumerate(("过滤法", "包装法", "嵌入法", "其他", "组合筛选", "经典模型", "提升模型", "神经网络", "规则模型", "评分卡", "半监督学习", "图分类模型"))}
     return dict(sorted(catalog.items(), key=lambda item: (groups.index(item[1]["group"]), order.get(item[1].get("subgroup"), -1))))
 
 
 REFERENCE_INPUTS = selection.REFERENCE | {"CompositeFeatureSelector"}
 SLOTS = {"exploration_report": ("in", "reference"), "define_labels": ("in", "test"), "concat_frames": ("left", "right"), "merge_frames": ("left", "right"), "pair_samples": ("train", "test"), "apply_selection": ("fitted", "data"), "train_regression": ("train", "test"), "calibrate_model": ("artifact", "calibration"), **{op: tuple(p.key for p in c.inputs) for op, c in custom.CONTRACTS.items()}, **{op: ("in", "reference") for op in REFERENCE_INPUTS}}
+
+
+PORT_TYPES = {"reference": ("frame",), "fitted": ("fitted",), "data": ("frame",), "calibration": ("frame",), "artifact": ("artifact",)}
+
+
+def fixed_input_ports(key, entry):
+    """从执行端口生成静态接线定义，界面只展开动态端口。
+
+    **参数**
+
+    :param key: 注册算子名。
+    :param entry: 含形参映射和支持类型的目录项。
+
+    **输出结果**
+
+    带名称、类型和绑定信息的端口列表。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        ports = fixed_input_ports("merge_frames", {"inputs": ["frame"], "input_parameters": {"left": "left", "right": "right"}})
+    """
+    labels = {"in": "拟合数据" if key in REFERENCE_INPUTS else "上游节点", "reference": "对照集（可选）", "left": "左数据集", "right": "右数据集", "train": "训练集", "test": "评估集", "artifact": "分类模型", "calibration": "独立校准集", "fitted": "已拟合筛选器", "data": "待筛数据集"}
+    if key == "define_labels":
+        labels.update({"in": "数据表 / 训练集", "test": "独立评估集（可选）"})
+    return [dict(id=port, label=labels.get(port, port), binding=binding, types=PORT_TYPES.get(port, entry["inputs"])) for port, binding in entry["input_parameters"].items() if entry["inputs"]]
 
 
 @lru_cache(maxsize=None)
@@ -2310,7 +2362,7 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             kind = output_type(nodes[e.source], e.source_port, selected_types)
             if kind == "split_pair" and node.op in MODEL_PORTS and "labels" not in connected:
                 raise ValueError("使用未绑定标签的建模样本时，请在模型或拆分节点连接标签定义")
-            allowed = {"reference": ("frame",), "fitted": ("fitted",), "data": ("frame",), "calibration": ("frame",), "artifact": ("artifact",)}.get(e.target_port, inputs)
+            allowed = PORT_TYPES.get(e.target_port, inputs)
             if contract:
                 allowed = next(p.types for p in contract.inputs if p.key == e.target_port)
             if node.op in MODEL_PORTS:
@@ -2356,9 +2408,7 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             ops.graph_search(**params)
         if node.op == "split_graph" and params["validation_ratio"] + params["test_ratio"] >= 1:
             raise ValueError("图训练目标比例须大于 0")
-        if node.op == "train_graph":
-            from .flow_graph_learning import GRAPH_LEARNERS, graph_learners_for
-
+        if family == "train_graph":
             if params["learner"] not in GRAPH_LEARNERS:
                 raise ValueError("请选择已登记的图学习器")
             sample_context = next((contexts[e.source] for e in edges if e.target_port == "in"), {})
@@ -2429,6 +2479,7 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             selected_types[key] = ("regression_samples" if params["task_type"] == "regression" else "samples") if len(edges) == 2 else "frame"
         if node.op == "field_set":
             meta = flow_fields.field_context(meta, columns, **{k: params[k] for k in ("date", "group", "amount", "report_fields", "train_roles")})
+            meta = flow_fields.selected_context(meta, params["fields"], params["mode"])
             protected = flow_fields.protected_fields(meta)
             selected = flow_fields.filter_columns(columns, params["fields"], params["mode"], protected)
             columns = set(selected) | (set(flow_fields.retained_columns(meta)) & columns)
@@ -2593,6 +2644,9 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             elif (output == "frame" or node.op == "label_definition") and output_type(node, "out", selected_types) == "frame":
                 frame_fields[variable] = sorted(columns)
         steps.append((node, params, edges, variable))
+    from .execution import plan_inputs
+
+    plan_inputs(steps, workspace, DATA_SOURCES)
     return steps
 
 
@@ -3034,7 +3088,7 @@ def execute_step(node, params, args, wired, workspace, dataset=None, revision=No
     if node.op == "graph_dataset":
         return workspace.read_graph_dataset(params["dataset_id"], params["revision"])
     if node.op in DATA_SOURCES:
-        return workspace.read_dataset(params["dataset_id"], params["revision"])
+        return workspace.read_flow_frame(params["dataset_id"], params["revision"], columns=params.get("projection") or None)
     fn, _, fixed = operator_call(node.op, bool(args or wired))
     params = {**fixed, **params}
     if node.op == "custom_source":
@@ -3155,6 +3209,8 @@ def flow_code(steps, root, dataset_id, revision, error=None):
             config = params.get("acquisition") or {}
             config = {k: v for k, v in config.items() if v != Acquisition().dict().get(k)} if isinstance(config, dict) else {}
             args = ["workspace", repr(params["dataset_id"]), repr(params["revision"])]
+            if params.get("projection"):
+                args.append(code_argument("columns", params["projection"]))
             if op != "pandas_frame":
                 args.append(f"source={op!r}")
             if config:
@@ -3210,7 +3266,7 @@ def flow_code(steps, root, dataset_id, revision, error=None):
                 del params[key]
             args.extend(_visible_params(op, fn, params))
             lines.append(_call_line(variable, function, args))
-        if op == "train_graph":
+        if OPERATORS[op][3] == "graph_model":
             lines.append(f"{variable}.model.save(output / 'graph_{step_id}.pkl')")
         if OPERATORS[op][3] in {"artifact", "regression_artifact"}:
             lines.append(f"flow.save_artifact({variable}, output, {step_id!r})")
@@ -3316,7 +3372,7 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
                     tables[f"{variable} / 搜索试验"] = value.tuning["试验"]
                 if value.rules:
                     artifacts.append(f"rules_{variable}.json")
-            elif node.op == "train_graph":
+            elif OPERATORS[node.op][3] == "graph_model":
                 filename = f"graph_{variable}.pkl"
                 value.model.save(directory / filename)
                 artifacts.append(filename)

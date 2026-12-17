@@ -10,6 +10,7 @@ import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js
 import 'monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetController2.js'
 import 'monaco-editor/esm/vs/language/json/monaco.contribution.js'
 import 'monaco-editor/esm/vs/basic-languages/python/python.contribution.js'
+import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution.js'
 import 'monaco-editor/esm/vs/basic-languages/shell/shell.contribution.js'
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker'
 import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker.js?worker'
@@ -79,16 +80,30 @@ export function setExpressionContext(editor, context) {
 }
 
 const pythonContexts=new WeakMap()
-const pythonFormatters=new WeakMap()
-export function setPythonFormatter(editor,formatter){
+const codeFormatters=new WeakMap()
+export function setCodeFormatter(editor,formatter){
   const model=editor.getModel()
-  if(formatter)pythonFormatters.set(model,formatter)
-  else pythonFormatters.delete(model)
+  if(formatter)codeFormatters.set(model,formatter)
+  else codeFormatters.delete(model)
 }
-monaco.languages.registerDocumentFormattingEditProvider('python',{
-  displayName:'Python 格式化',
-  provideDocumentFormattingEdits(model,options,token){
-    return pythonFormatters.get(model)?.(model,token)||[]
+for(const language of ['python','sql']){
+  monaco.languages.registerDocumentFormattingEditProvider(language,{
+    displayName:language==='sql'?'SQL 格式化':'Python 格式化',
+    provideDocumentFormattingEdits(model,options,token){
+      return codeFormatters.get(model)?.(model,token)||[]
+    },
+  })
+}
+
+const queryKeywords=['SELECT','FROM','WHERE','WITH','AS','DISTINCT','GROUP BY','ORDER BY','HAVING','LIMIT','OFFSET','JOIN','LEFT JOIN','RIGHT JOIN','INNER JOIN','ON','AND','OR','NOT','IN','IS NULL','IS NOT NULL','LIKE','BETWEEN','UNION ALL','CASE','WHEN','THEN','ELSE','END','ASC','DESC','OVER','PARTITION BY']
+monaco.languages.registerCompletionItemProvider('sql',{
+  provideCompletionItems(model,position){
+    const word=model.getWordUntilPosition(position)
+    const range=new monaco.Range(position.lineNumber,word.startColumn,position.lineNumber,word.endColumn)
+    const prefix=word.word.toUpperCase()
+    return {suggestions:queryKeywords.filter(label=>label.startsWith(prefix)).map(label=>({
+      label,insertText:label,range,kind:monaco.languages.CompletionItemKind.Keyword,detail:'SQL 关键字',
+    }))}
   },
 })
 let pythonApi
@@ -112,7 +127,7 @@ monaco.languages.registerCompletionItemProvider('python',{
     const range=monaco.Range.fromPositions(model.getPositionAt(result.start),model.getPositionAt(result.end))
     return {suggestions:result.items.map((i,index)=>{
       const call=i.kind==='Method'&&text[result.end]!=='('
-      return {label:i.label,kind:monaco.languages.CompletionItemKind[i.kind],range,detail:i.detail,
+      return {label:i.label,filterText:i.filterText,kind:monaco.languages.CompletionItemKind[i.kind],range,detail:i.detail,
         documentation:i.doc,sortText:String(index).padStart(5,'0'),
         insertText:call?i.insert+'($0)':i.insert,
         insertTextRules:call?monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet:undefined,
@@ -182,7 +197,7 @@ export function createCodeEditor(element, options) {
     scrollbar: {alwaysConsumeMouseWheel: false, verticalScrollbarSize: 8, horizontalScrollbarSize: 8},
     overviewRulerBorder: false, overviewRulerLanes: 0, stickyScroll: {enabled: false},
     contextmenu: false, tabFocusMode: true,
-    quickSuggestions: {other: true, strings: true, comments: false}, wordBasedSuggestions: 'off',
+    quickSuggestions: {other: true, strings: options.language!=='sql', comments: false}, wordBasedSuggestions: 'off',
     // 画布视图使用滑动变换。Python 候选框使用编辑器坐标，避免叠加画布的页面偏移。
     fixedOverflowWidgets: options.language !== 'python',
     ...options,

@@ -7,19 +7,20 @@ import SelectedFieldNames from './SelectedFieldNames.vue'
 const props = defineProps({field:Object, values:{type:Array, required:true}, rows:Array, loadValues:Function})
 const emit = defineEmits(['change'])
 const open = ref(false), query = ref(''), remoteValues = ref([]), loading = ref(false), error = ref(''), retry = ref(0)
-const selectedLabels = computed(() => props.values.map(valueLabel))
+const display = value=>props.field?.valueLabel?.(value)??valueLabel(value)
+const selectedLabels = computed(() => props.values.map(display))
 const encodedValues = computed(() => props.values.map(value => JSON.stringify(value)))
 const localValues = computed(() => !props.loadValues && props.field && open.value
   ? [...new Set(props.rows.map(row => fieldValue(row, props.field)))] : [])
 const options = computed(() => {
   if (props.loadValues) return remoteValues.value
   const needle = query.value.toLowerCase()
-  const matches = localValues.value.filter(value => valueLabel(value).toLowerCase().includes(needle))
-  const exact = matches.find(value => valueLabel(value) === query.value)
+  const matches = localValues.value.filter(value => display(value).toLowerCase().includes(needle))
+  const exact = matches.find(value => valueLabel(value) === query.value || display(value)===query.value)
   return [...new Set([...(exact === undefined ? [] : [exact]), ...matches.slice(0, 80)])]
 })
 const choices = computed(() => [...new Set([...options.value, ...props.values])])
-const canCreate = computed(() => query.value !== '' && !loading.value &&
+const canCreate = computed(() => !props.field?.valueLabel && query.value !== '' && !loading.value &&
   !choices.value.some(value => value === query.value || valueLabel(value) === query.value))
 watch([open, query, retry], async ([visible, keyword], _, onCleanup) => {
   remoteValues.value = []
@@ -52,7 +53,7 @@ function setOpen(visible) {
       @update:model-value="encoded => emit('change', encoded.map(value => JSON.parse(value)))" @visible-change="setOpen">
       <template #prefix><span class="value-action"><el-icon><Plus/></el-icon>添加筛选值</span></template>
       <el-option v-if="canCreate" :value="JSON.stringify(query)" :label="`添加「${query}」`"/>
-      <el-option v-for="value in choices" :key="JSON.stringify(value)" :label="valueLabel(value)" :value="JSON.stringify(value)"/>
+      <el-option v-for="value in choices" :key="JSON.stringify(value)" :label="display(value)" :value="JSON.stringify(value)"/>
       <template v-if="values.length>20" #tag><SelectedFieldNames :names="selectedLabels"/></template>
       <template #empty><p class="el-select-dropdown__empty">{{loading ? '正在读取筛选值…' : '没有匹配的值'}}</p></template>
       <template v-if="options.length >= 80" #footer><small class="muted">可输入更完整的值缩小范围</small></template>

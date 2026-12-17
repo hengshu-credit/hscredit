@@ -3,7 +3,9 @@ import {computed,ref,watch} from 'vue'
 import {Setting} from '@element-plus/icons-vue'
 import TargetFields from './TargetFields.vue'
 import {copyTargetDraft,useTargetConfig} from '../target-config'
+import {useFieldLabels} from '../use-field-labels'
 const props=defineProps({config:{type:Object,required:true},dataset:{type:Object,required:true},training:{type:Boolean,default:true}})
+const {conditionLabel}=useFieldLabels(undefined,()=>props.dataset)
 const emit=defineEmits(['applied'])
 const opened=ref(false)
 const editor=useTargetConfig(()=>props.dataset,()=>props.config.purpose)
@@ -11,7 +13,9 @@ const modes={none:'无标签',target:'现有标签',overdue:'逾期天数',dict:
 const summary=computed(()=>{
   if(props.config.error)return props.config.error
   if(props.config.draft.mode==='none')return '无标签'
-  const name=props.training&&props.config.purpose==='training'?'主标签 · '+props.config.primary:props.config.conditions[0]
+  const primary=props.training&&props.config.purpose==='training'
+  const target=primary?props.config.primary:props.config.conditions[0]
+  const name=(primary?'主标签 · ':'')+(props.config.draft.mode==='dict'?target:conditionLabel(target))
   return modes[props.config.draft.mode]+' · '+name+(props.config.conditions.length>1?'（共 '+props.config.conditions.length+' 个口径）':'')
 })
 watch([()=>props.dataset.id,()=>props.dataset.revision],()=>{opened.value=false})

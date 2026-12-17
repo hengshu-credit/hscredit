@@ -5,11 +5,43 @@ import {chosenFormat,crossCounts,distributionRows,fieldChart,fieldChoices,pairCh
 test('切换目标后分布图与表格使用各区间的好坏样本数',()=>{
   const dist={feature:'金额',kind:'numeric',distribution:[{区间:'低',样本数:4,坏样本:1},{区间:'高',样本数:2,坏样本:2}],
     target_boxes:{好样本:[1,1,2,2,3],坏样本:[1,3,4,5,6]}}
-  assert.deepEqual(fieldChart(dist,'bar').series.map(({name,data})=>[name,data]),[['好样本',[3,0]],['坏样本',[1,2]]])
+  const chart=fieldChart(dist,'bar')
+  assert.deepEqual(chart.series.map(({name,data})=>[name,data]),[['好样本',[3,0]],['坏样本',[1,2]],['坏样本率',[25,100]]])
+  assert.deepEqual(chart.series.slice(0,2).map(s=>[s.type,s.stack]),[['bar','样本数'],['bar','样本数']])
+  assert.deepEqual(chart.yAxis.map(axis=>axis.name),['样本数','坏样本率'])
+  assert.equal(chart.yAxis[1].position,'right')
+  assert.equal(chart.yAxis[1].axisLabel.formatter,'{value}%')
+  assert.equal(chart.grid.right,chart.dataZoom[1].right)
+  assert.equal(chart.series[2].type,'line')
+  assert.equal(chart.series[2].yAxisIndex,1)
+  assert.equal(chart.series[2].stack,undefined)
   assert.deepEqual(distributionRows(dist).map(r=>r['坏样本率（%）']),[25,100])
   const box=fieldChart(dist,'box',{horizontal:true})
   assert.deepEqual(box.yAxis.data,['好样本','坏样本'])
   assert.deepEqual(box.series[0].data,Object.values(dist.target_boxes))
+})
+
+test('直方图坏样本率按当前区间计算，空区间断线，零坏样本保留 0%',()=>{
+  const distribution=[{区间:'低',样本数:7285,坏样本:273},{区间:'中',样本数:0,坏样本:0},{区间:'高',样本数:5,坏样本:0}]
+  for(const kind of ['numeric','text']){
+    const dist={kind,distribution}
+    const rate=fieldChart(dist,'bar').series[2]
+    assert.deepEqual(rate.data,[100*273/7285,null,0])
+    assert.deepEqual(rate.data,distributionRows(dist).map(r=>r['坏样本率（%）']))
+    assert.equal(rate.connectNulls,false)
+    assert.deepEqual(rate.data.map(rate.tooltip.valueFormatter),['3.75%','—','0.00%'])
+  }
+})
+
+test('未选标签或改用其他图形时，不叠加坏样本率',()=>{
+  const plain=fieldChart({kind:'numeric',distribution:[{区间:'低',样本数:3}]},'bar')
+  assert.equal(plain.yAxis.name,'样本数')
+  assert.deepEqual(plain.series.map(s=>s.name),['样本数'])
+  for(const [kind,format] of [['numeric','cumulative'],['date','bar'],['date','line'],['category','rank']]){
+    const chart=fieldChart({kind,distribution:[{区间:'低',样本数:3,坏样本:1}]},format)
+    assert.deepEqual(chart.series.map(s=>s.name),['好样本','坏样本'])
+    assert.equal(Array.isArray(chart.yAxis),false)
+  }
 })
 
 test('字段图形独立按类型选择，分布表和累计曲线采用相同全量频数',()=>{

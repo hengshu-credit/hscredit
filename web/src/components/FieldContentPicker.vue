@@ -3,6 +3,8 @@
 const recentByDataset = new Map()
 </script>
 <script setup>
+import {useFieldLabels} from '../use-field-labels'
+import {matchesField} from '../field-labels'
 import {computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {ArrowDown, Check, Search} from '@element-plus/icons-vue'
 import {fieldKind} from '../processing'
@@ -18,6 +20,7 @@ const props = defineProps({
   multiple: Boolean, limit: Number, clearable: Boolean, confirmLabel: {type: String, default: '确定'}, initialText:{type:String,default:''}
 })
 const emit = defineEmits(['update:modelValue', 'select'])
+const {fieldLabel,aliases}=useFieldLabels(()=>props.fields)
 const dataset = inject('fieldPickerDataset',ref(null))
 const search = ref(''), category = ref('all'), draft = ref([]), recent = ref([])
 const exactName=ref(null), selectedTypes=ref([]), typeQuery=ref('')
@@ -63,7 +66,7 @@ const typedFields=computed(()=>{
   if(activeTypeFragment.value)return categoryFields.value.filter(field=>typeText(field).includes(activeTypeFragment.value))
   return categoryFields.value
 })
-const nameIndex=computed(()=>fieldNameIndex(typedFields.value.map(field=>field.name)))
+const nameIndex=computed(()=>fieldNameIndex(typedFields.value.map(field=>field.name),aliases.value))
 function suggestNames(text,done){
   const query=text.trim()
   const names=query?suggestedFieldNames(query,nameIndex.value):[...nameIndex.value.exact]
@@ -72,7 +75,7 @@ function suggestNames(text,done){
 const filtered=computed(()=>{
   if(exactName.value!==null)return typedFields.value.filter(field=>field.name===exactName.value)
   const query=search.value.trim().toLowerCase()
-  return query?typedFields.value.filter(field=>field.name.toLowerCase().includes(query)):typedFields.value
+  return query?typedFields.value.filter(field=>matchesField(field.name,query,aliases.value)):typedFields.value
 })
 const hasFilters=computed(()=>!!search.value || !!typeQuery.value || selectedTypes.value.length>0)
 function clearFilters(){search.value='';exactName.value=null;selectedTypes.value=[];typeQuery.value=''}
@@ -92,7 +95,7 @@ const bulkScopes=computed(()=>{
   return scopes
 })
 const manual=ref(false), input=ref(''), writer=ref(), notice=ref('')
-const index=computed(()=>fieldNameIndex(byName.value.keys()))
+const index=computed(()=>fieldNameIndex(byName.value.keys(),aliases.value))
 const terms=computed(()=>fieldTerms(input.value,index.value))
 const cursor=ref(null), choices=ref(new Map())
 const activeTerm=computed(()=>{
@@ -302,13 +305,13 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
       </nav>
       <section v-if="manual" class="picker-manual" aria-label="手工匹配字段">
         <label>输入或粘贴字段名</label>
-        <el-input ref="writer" v-model="input" type="textarea" :rows="4" aria-label="输入或粘贴字段名" placeholder="输入部分名称查找字段，或粘贴以换行、逗号分隔的字段名。" @input="trackCursor" @click="trackCursor" @keyup="trackCursor" @select="trackCursor" @keydown.ctrl.enter.prevent="applyMatches"/>
-        <p class="muted">完整字段名自动匹配。输入部分名称后可在下方选择；粘贴多项时，点击输入框中的某一项可查看它的候选字段。</p>
-        <ManualFieldSuggestions :term="activeTerm" :names="suggestions" :selected="activeChoices" :multiple="bulk" @choose="chooseSuggestion"/>
+        <el-input ref="writer" v-model="input" type="textarea" :rows="4" aria-label="输入或粘贴字段名" placeholder="输入原始字段名或中文名称，支持换行、逗号分隔。" @input="trackCursor" @click="trackCursor" @keyup="trackCursor" @select="trackCursor" @keydown.ctrl.enter.prevent="applyMatches"/>
+        <p class="muted">优先匹配原始字段名。中文名称对应多个字段时，请从候选中选择。</p>
+        <ManualFieldSuggestions :field-label="fieldLabel" :term="activeTerm" :names="suggestions" :selected="activeChoices" :multiple="bulk" @choose="chooseSuggestion"/>
         <div v-if="input.trim()" class="match-results" aria-live="polite">
-          <div><strong>已匹配 {{matches.matched.length}}</strong><SelectedFieldNames :names="matches.matched" :placeholder="suggestions.length?'请选择候选字段':'没有匹配的字段'"/></div>
+          <div><strong>已匹配 {{matches.matched.length}}</strong><SelectedFieldNames :names="matches.matched.map(fieldLabel)" :placeholder="suggestions.length?'请选择候选字段':'没有匹配的字段'"/></div>
           <div v-if="unknown.length"><strong>未匹配 {{unknown.length}}</strong><SelectedFieldNames :names="unknown"/></div>
-          <div v-if="matches.ambiguous.length"><strong>大小写有歧义 {{matches.ambiguous.length}}</strong><SelectedFieldNames :names="matches.ambiguous"/></div>
+          <div v-if="matches.ambiguous.length"><strong>名称有歧义 {{matches.ambiguous.length}}</strong><SelectedFieldNames :names="matches.ambiguous"/></div>
           <p v-if="!bulk&&matches.matched.length>1" class="picker-warning">此处只允许选择一个字段，请缩小输入范围。</p>
           <p v-if="overflow" class="picker-warning">达到 {{limit}} 个上限后，余下 {{overflow}} 个字段不会加入。</p>
         </div>
@@ -316,8 +319,10 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
       <div v-else class="picker-main">
         <div class="picker-filters" role="group" aria-label="字段筛选">
           <el-autocomplete ref="finder" v-model="search" :fetch-suggestions="suggestNames" :debounce="0" :trigger-on-focus="false"
-            :prefix-icon="Search" placeholder="字段名称或片段" aria-label="筛选字段名称" clearable
-            @input="exactName=null" @select="item=>exactName=item.value" @clear="exactName=null" @paste="pasteSearch"/>
+            :prefix-icon="Search" placeholder="原始字段名或中文名称" aria-label="筛选字段名称" clearable
+            @input="exactName=null" @select="item=>exactName=item.value" @clear="exactName=null" @paste="pasteSearch">
+            <template #default="{item}"><span :title="fieldLabel(item.value)">{{fieldLabel(item.value)}}</span></template>
+          </el-autocomplete>
           <el-select v-model="selectedTypes" multiple collapse-tags collapse-tags-tooltip clearable aria-label="筛选数据类型"
             :placeholder="activeTypeFragment?'类型含「'+typeQuery.trim()+'」':'全部数据类型'" @change="typeQuery=''">
             <template #header><el-input v-model="typeQuery" clearable placeholder="输入类型片段" aria-label="搜索数据类型"/></template>
@@ -353,10 +358,10 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
                 @pointerdown="beginDrag(field,$event)" @pointerenter="enterRow(field,$event)"
                 @pointermove="hover(field,$event)" @click="select(field,$event)" @dblclick="quickSelect(field)">
                 <td><button type="button" class="picker-option" :aria-disabled="atLimit(field.name)" :aria-pressed="selectedNames.has(field.name)"
-                  :title="atLimit(field.name) ? '已达选择上限，取消一个已选字段后可更换' : field.name"
+                  :title="atLimit(field.name) ? '已达选择上限，取消一个已选字段后可更换' : fieldLabel(field.name)"
                   @focus="previewAt(field,$event)" @click.stop="select(field,$event)">
                   <span class="picker-mark" :class="{multi:bulk}" aria-hidden="true"><el-icon v-if="selectedNames.has(field.name)"><Check/></el-icon></span>
-                  <span class="picker-name-label">{{field.name}}</span>
+                  <span class="picker-name-label">{{fieldLabel(field.name)}}</span>
                 </button></td>
                 <td class="picker-dtype" :title="dtypeOf(field)">{{dtypeOf(field)}}</td>
                 <td class="picker-example" :title="examples(field)">{{examples(field)}}</td>
@@ -377,7 +382,7 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
         </div>
       </div>
     </div>
-    <FieldProfileFloat v-if="modelValue && preview" v-model:pinned="pinned" :field="preview" :dataset="dataset"
+    <FieldProfileFloat v-if="modelValue && preview" v-model:pinned="pinned" :field="preview" :field-label="fieldLabel(preview.name)" :dataset="dataset?.id?dataset:null"
       :left="floatLeft" :above="floatAbove" @close="dismissProfile" @enter="stopTimer" @leave="leaveList"/>
     <template #footer>
       <span class="picker-status" aria-live="polite">{{multiple ? '已选 '+validDraft.length+(limit?' / '+limit:'')+' 个字段' : '单选'}}<span v-if="notice&&!manual" class="picker-warning"> · {{notice}}</span></span>

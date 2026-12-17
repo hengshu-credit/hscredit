@@ -1,6 +1,35 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {arrangeNodes,canvasFragment,connectionError,groupingSelection,groupSelection,inputPorts,labelFields,mergedFields,projectedFields,nodeSize,nodeSummary,normalizeCanvas,outputPorts,portPosition,removeCanvasNodes,selectionPositions,exampleSource,templateGraph} from '../src/flow-graph.js'
+import {arrangeNodes,canvasFragment,connectionError,graphLearningCanvas,groupingSelection,groupSelection,inputPorts,labelFields,mergedFields,projectedFields,nodeSize,nodeSummary,normalizeCanvas,outputPorts,portPosition,removeCanvasNodes,selectionPositions,exampleSource,templateGraph} from '../src/flow-graph.js'
+
+test('图建模模板按图类型创建独立算子，保留划分、搜索与报告连线',()=>{
+  for(const [graph_type,op,kind] of [['homogeneous','GraphSAGE','同构图'],['heterogeneous','HGT','异构图']]){
+    const graph=graphLearningCanvas({id:'asset',revision:2,graph:{graph_type}})
+    const train=graph.nodes.find(n=>n.id==='train')
+    assert.equal(train.op,op)
+    assert.ok(!Object.hasOwn(train.params,'learner'))
+    const spec={family:'train_graph',fixed:{learner:op},graph_input:{graph_type},defaults:{params:{max_epochs:12}}}
+    const node=normalizeCanvas(graph,{[op]:spec}).nodes.find(n=>n.id==='train')
+    assert.equal(nodeSummary(node,spec),kind+' · 最多 12 轮')
+    assert.deepEqual(graph.edges.filter(e=>e.source==='train'||e.target==='train').map(e=>[e.source,e.target,e.target_port]),
+      [['split','train','in'],['search','train','tuning'],['train','report','in']])
+  }
+})
+
+test('旧图训练节点按学习器升级，保留自定义参数、标题和接线',()=>{
+  const defaults={params:{max_epochs:12,hidden_dim:32}}
+  const catalog={train_graph:{legacy:true,defaults:{learner:'GraphSAGE',...defaults}},
+    ...Object.fromEntries(['GraphSAGE','GATv2'].map(learner=>[learner,{family:'train_graph',fixed:{learner},defaults}]))}
+  const original=graphLearningCanvas({id:'asset',revision:1,graph:{graph_type:'homogeneous'}})
+  const train=original.nodes.find(n=>n.id==='train')
+  Object.assign(train,{op:'train_graph',title:'候选模型',params:{learner:'GATv2',params:{heads:4}}})
+  const upgraded=normalizeCanvas(original,catalog)
+  assert.deepEqual(upgraded.nodes.find(n=>n.id==='train'),{...train,op:'GATv2',params:{params:{heads:4}}})
+  assert.deepEqual(upgraded.edges,original.edges)
+  assert.equal(train.op,'train_graph')
+  train.params={}
+  assert.equal(normalizeCanvas(original,catalog).nodes.find(n=>n.id==='train').op,'GraphSAGE')
+})
 
 test('集合锚点允许多路，拒绝重复输出、错型和环路，历史编号保留',()=>{
   const nodes=[{id:'r',op:'report'},{id:'s',op:'source'},{id:'t',op:'source'},{id:'m',op:'model'}]
@@ -115,7 +144,7 @@ test('已有组框可与同层节点组合，组内再次分组不会重复收�
 
 test('多层组框优先按同级外框居中，重复美化及切换方向不产生漂移',()=>{
   const catalog={source:{output:'frame'},split_dataset:{inputs:['frame'],output:'partitions'},
-    pair_samples:{inputs:['frame'],output:'samples'},model:{inputs:['samples'],output:'artifact'},report:{inputs:['artifact']}}
+    pair_samples:{inputs:['frame'],output:'samples',input_parameters:{train:'train',test:'test'}},model:{inputs:['samples'],output:'artifact'},report:{inputs:['artifact']}}
   for(const nested of [false,true])for(const direction of ['LR','TB']){
     const graph={nodes:['source','split_dataset','pair_samples','model','report'].map((op,i)=>({id:String(i),op,x:0,y:i*90,params:{parts:[{id:'train'},{id:'test'}]}})),
       edges:[{source:'0',target:'1'},{source:'1',target:'2',source_port:'train',target_port:'train'},
@@ -223,7 +252,7 @@ test('自定义节点按目录中的具名端口与内置节点互连',()=>{
   const catalog={
     custom_split:{inputs:['frame'],output:'partitions',output_ports:[{id:'train',type:'frame'},{id:'test',type:'frame'}]},
     custom_calibration:{inputs:['artifact','frame'],output:'artifact',input_ports:[{id:'artifact',types:['artifact']},{id:'calibration',types:['frame']}]},
-    pair_samples:{inputs:['frame'],output:'samples'},train_model:{inputs:['samples'],output:'artifact'}
+    pair_samples:{inputs:['frame'],output:'samples',input_parameters:{train:'train',test:'test'}},train_model:{inputs:['samples'],output:'artifact'}
   }
   const graph={nodes:Object.keys(catalog).map(op=>({id:op,op})),edges:[]}
   for(const port of ['train','test'])assert.equal(connectionError(graph,catalog,'custom_split','pair_samples',port,port),'')
@@ -245,7 +274,8 @@ test('节点摘要显示绑定数据或当前参数，分类信息由目录单�
 test('校准模型和校准集分别连接对应端口，回归制品只进入回归评估',()=>{
   const catalog={
     pandas_frame:{inputs:[],output:'frame'},train_model:{inputs:['samples'],output:'artifact'},
-    calibrate_model:{inputs:['artifact','frame'],output:'artifact'},train_regression:{inputs:['frame'],output:'regression_artifact'},
+    calibrate_model:{inputs:['artifact','frame'],output:'artifact',input_ports:[{id:'artifact',types:['artifact']},{id:'calibration',types:['frame']}]},
+    train_regression:{inputs:['frame'],output:'regression_artifact',input_ports:[{id:'train'},{id:'test'}]},
     regression_report:{inputs:['regression_artifact'],output:'report'}
   }
   const graph={nodes:Object.keys(catalog).map(op=>({id:op,op})),edges:[]}
@@ -371,7 +401,7 @@ test('旧规则组合保留原顺序，每个输入独占一个锚点',()=>{
 
 test('筛选链沿用分区或样本类型，已拟合端口只可接到应用节点的筛选器输入',()=>{
   const catalog={source:{inputs:[],output:'samples'},pick:{inputs:['frame','samples','pipeline'],output:'selected'},
-    frame:{inputs:[],output:'frame'},apply_selection:{inputs:['frame','fitted'],output:'frame'}}
+    frame:{inputs:[],output:'frame'},apply_selection:{inputs:['frame','fitted'],output:'frame',input_ports:[{id:'data',types:['frame']},{id:'fitted',types:['fitted']}]}}
   const graph={nodes:['source','pick','pick','frame','apply_selection'].map((op,i)=>({op,id:String(i)})),
     edges:[{source:'0',target:'1'},{source:'1',target:'2'}]}
   assert.deepEqual(outputPorts(graph.nodes[2],catalog,graph).map(p=>p.type),['samples','fitted'])
@@ -383,7 +413,7 @@ test('筛选链沿用分区或样本类型，已拟合端口只可接到应用�
 })
 
 test('拆分的两份输出可以独立连到同一个合并节点的左右端口',()=>{
-  const catalog={split_dataset:{output:'partitions',inputs:['frame']},concat_frames:{output:'frame',inputs:['frame']}}
+  const catalog={split_dataset:{output:'partitions',inputs:['frame']},concat_frames:{output:'frame',inputs:['frame'],input_parameters:{left:'left',right:'right'}}}
   const g={nodes:[{id:'s',op:'split_dataset',params:{parts:[{id:'p1',name:'测试'},{id:'p2',name:'训练'}]}},{id:'c',op:'concat_frames'}],
     edges:[{source:'s',source_port:'p1',target:'c',target_port:'right'}]}
   assert.equal(connectionError(g,catalog,'s','c','p2','left'),'')
@@ -400,7 +430,7 @@ test('画布允许兼容分支，拦截类型不符、重复输入和循环',()=
   assert.match(connectionError(graph,catalog,'a','d'),/不能接收/)
 })
 test('分层抽样的分区可接横向拼接，复合键只合并配对同名字段',()=>{
-  const catalog={split_stratified:{family:'split_dataset',output:'partitions',inputs:['frame']},merge_frames:{inputs:['frame','frame'],output:'frame'}}
+  const catalog={split_stratified:{family:'split_dataset',output:'partitions',inputs:['frame']},merge_frames:{inputs:['frame','frame'],output:'frame',input_parameters:{left:'left',right:'right'}}}
   const g={nodes:[{id:'s',op:'split_stratified',params:{parts:[{id:'hold',name:'留出集'}]}},{id:'m',op:'merge_frames'}],edges:[]}
   assert.equal(connectionError(g,catalog,'s','m','hold','right'),'')
   assert.equal(outputPorts(g.nodes[0],catalog)[0].binding,'["hold"]')
@@ -414,13 +444,13 @@ function exampleCatalog(){
   const split={...op('partitions',['frame'],{parts:[{id:'build',ratio:.65},{id:'hold',ratio:.35}],seed:9}),family:'split_dataset'}
   return {pandas_frame:{...op('frame',[],{dataset_id:'',revision:1,acquisition:{}}),data_source:true},
     load_pickle:{...op('frame'),data_source:true},label_definition:op('label_config',['frame']),field_set:{...op('frame',['frame','label_config'],{fields:[]}),input_ports:[{id:'labels',types:['label_config']}]},
-    split_random:split,split_stratified:split,concat_frames:op('frame',['frame']),derive_feature:op('frame',['frame']),
+    split_random:split,split_stratified:split,concat_frames:{...op('frame',['frame']),input_ports:[{id:'left'},{id:'right'}]},derive_feature:op('frame',['frame']),
     LogisticRegression:{...op('artifact',['samples','frame']),family:'train_model'},
     LinearRegression:{...op('regression_artifact',['regression_samples','frame']),family:'train_regression',
       input_ports:[{id:'train',types:['frame','regression_samples']},{id:'test',types:['frame']}]},
     NullSelector:{...op('selected',['samples','frame','pipeline']),selector_options:{}},
     VarianceSelector:{...op('selected',['samples','frame','pipeline']),selector_options:{}},
-    apply_selection:op('frame',['frame','fitted']),regression_report:op('report',['regression_artifact']),
+    apply_selection:{...op('frame',['frame','fitted']),input_ports:[{id:'data',types:['frame']},{id:'fitted',types:['fitted']}]},regression_report:op('report',['regression_artifact']),
     evaluate_report:op('report',['artifact']),mine_rules:op('rules',['samples']),combine_rules:op('artifact',['rules'])}
 }
 test('四个示例只使用公开节点、当前参数及具名端口，提示数据集不自动绑定',()=>{
@@ -448,8 +478,11 @@ test('四个示例只使用公开节点、当前参数及具名端口，提示�
 test('字段集保留标签和报告维度，建模样本可直接接入分类训练',()=>{
   const cols=['MOB6','金额','评分','其他'].map(name=>({name}))
   const labeled=labelFields({label_mode:'overdue',overdue:['MOB6'],dpds:[7,30],overdue_operator:'>'},cols)
+  assert.equal(labeled.find(c=>c.primaryLabel).overdueTitle,'MOB6 > 7')
+  assert.equal(nodeSummary({op:'label_definition',params:{label_mode:'overdue',overdue:['MOB6'],dpds:[7,30],overdue_operator:'>=',primary_index:1}}),'分类 · MOB6 >= 30（共 2 个口径）')
   const filtered=projectedFields({mode:'keep',fields:['评分','MOB6','金额'],amount:'金额'},labeled)
-  assert.deepEqual(filtered.map(c=>c.name),['评分','金额','MOB6_7+','MOB6_30+'])
+  assert.deepEqual(filtered.map(c=>c.name),['评分','MOB6','金额','MOB6_7+','MOB6_30+'])
+  assert.ok(!projectedFields({mode:'exclude',fields:[]},labeled).some(c=>c.name==='MOB6'))
   assert.equal(filtered.find(c=>c.name==='金额').reportOnly,true)
   const catalog={split_random:{family:'split_dataset'},define_labels:{output:'frame'},field_set:{output:'frame'},model:{inputs:['samples','split_pair']}}
   const nodes=[{id:'s',op:'split_random',params:{parts:[{id:'train',name:'训练'},{id:'test',name:'测试'}]}},{id:'m',op:'model'},

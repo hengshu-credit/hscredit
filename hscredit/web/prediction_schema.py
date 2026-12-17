@@ -173,5 +173,6 @@ def prediction_document(metadata, request_model, base_url):
         "x-model-type": metadata["model_type"],
         **({"x-artifact-sha256": metadata["artifact_sha256"]} if metadata.get("artifact_sha256") else {}),
         "x-required-features": list(inputs),
+        "x-classification-threshold": metadata.get("threshold"),
         "x-classes": classes,
     }

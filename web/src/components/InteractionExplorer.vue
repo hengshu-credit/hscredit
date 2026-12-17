@@ -1,21 +1,26 @@
 <script setup>
+import {useFieldLabels,useTargetLabels} from '../use-field-labels'
 import ExploreChartGrid from './ExploreChartGrid.vue'
 import {Setting} from '@element-plus/icons-vue'
 import {computed,defineAsyncComponent,reactive,ref,shallowRef,watch} from 'vue'
 import {api} from '../api'
+import {groupNames} from '../chart-palette'
 import {rememberForm} from '../form-drafts'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
 import DataTable from './DataTable.vue'
 import ExplorePivot from './ExplorePivot.vue'
 import {chosenFormat,crossCounts,distributionRows,fieldChart,fieldChoices,kindNames,pairChart,pairChoices} from '../explore-formats'
+const {fieldLabel}=useFieldLabels()
 
 const Chart3D=defineAsyncComponent(()=>import('./Chart3D.vue'))
 const props=defineProps({result:{type:Object,required:true},job:Object,fieldPreview:Object,updating:Boolean,axisSettings:Map,formats:{type:Map,required:true},pairFormats:{type:Map,required:true},themeKey:String})
 const emit=defineEmits(['format','pair-format'])
+const {targetLabel}=useTargetLabels(()=>props.fieldPreview?.body.labels||props.job?.config)
 const filters=reactive(new Map()),show3D=ref(true),labelled=ref(true),jointView=ref('chart')
 const targetName=ref(props.result.target_counts?.[0]?.['标签']||''),population=ref('valid'),targetCounts=shallowRef(props.result.target_counts||[])
 const result=shallowRef(props.result),targetError=ref(''),loadingSample=ref(false),retry=ref(0)
+const groups=computed(()=>groupNames(props.result))
 const appliedTarget=ref(''),appliedPopulation=ref('valid')
 let targetSelectionRestored=false
 const defaults={width:64,top:425,bottom:305,columns:3,chartHeight:280}
@@ -92,7 +97,8 @@ const pairs=computed(()=>(result.value?.pairs||[]).map(pair=>{
   const format=chosenFormat(choices,props.pairFormats.get(key))
   const labels=[...new Set(pair.density.map(r=>r['标签']))]
   const group=result.value.target&&labels.includes(filters.get(key))?filters.get(key):null
-  return {pair,key,names,choices,format,labels,group,option:format==='table'?null:pairChart(pair,result.value.axes,format,group)}
+  const categories=format==='stack'?pair.order[1]:['scatter','means'].includes(format)?groups.value:[]
+  return {pair,key,names,choices,format,labels,group,categories,option:format==='table'?null:pairChart(pair,result.value.axes,format,group)}
 }))
 const pivotBrief=ref(null)
 function resetLayout(){ sizes.value={}; Object.assign(layout,defaults) }
@@ -120,7 +126,7 @@ const pairBrief=computed(()=>{
   const largest=cells.reduce((best,c)=>!best||c.count>best.count?c:best,null)
   return {total,largest,occupied:cells.length}
 })
-const sampleScope=computed(()=>appliedTarget.value?appliedTarget.value+' · '+({valid:'有效样本',good:'好样本',bad:'坏样本'}[appliedPopulation.value]):'')
+const sampleScope=computed(()=>appliedTarget.value?targetLabel(appliedTarget.value)+' · '+({valid:'有效样本',good:'好样本',bad:'坏样本'}[appliedPopulation.value]):'')
 const count=n=>n?.toLocaleString()??'—'
 </script>
 
@@ -137,8 +143,8 @@ const count=n=>n?.toLocaleString()??'—'
       </el-popover></div></header>
     <section v-if="targetCounts.length" class="target-results" aria-label="目标标签概况">
       <h3>目标标签概况</h3>
-      <DataTable :rows="targetCounts" :column-groups="labelColumns" :format-value="formatLabel" :show-tools="false" :height="230"/>
-      <div class="target-controls"><label>图表目标标签 <el-select class="compact-choice" v-model="targetName" size="small" :empty-values="[null, undefined]"><el-option value="" label="全部样本"/><el-option v-for="row in targetCounts" :key="row['标签']" :value="row['标签']" :label="row['标签']"/></el-select></label>
+      <DataTable :rows="targetCounts" :column-groups="labelColumns" :format-value="formatLabel" :show-tools="targetCounts.length>1" :height="230"/>
+      <div class="target-controls"><label>图表目标标签 <el-select class="compact-choice" filterable v-model="targetName" size="small" :empty-values="[null, undefined]"><el-option value="" label="全部样本"/><el-option v-for="row in targetCounts" :key="row['标签']" :value="row['标签']" :label="targetLabel(row['标签'])"/></el-select></label>
         <label v-if="targetName">样本范围 <el-select class="compact-choice" v-model="population" size="small" :empty-values="[null, undefined]"><el-option value="valid" label="有效样本"/><el-option value="good" label="好样本"/><el-option value="bad" label="坏样本"/></el-select></label>
         <span v-if="targetName&&!loadingSample&&!targetError" class="muted">当前样本 {{count(result.total)}} 行</span>
       </div>
@@ -147,9 +153,9 @@ const count=n=>n?.toLocaleString()??'—'
     <p v-if="loadingSample" role="status">正在按目标标签更新图表…</p>
     <details v-if="result.axes.length===3" class="three-d" :open="show3D" @toggle="show3D=$event.target.open"><summary><strong>三变量联合分析</strong><small class="muted">{{sampleScope?sampleScope+' · ':''}}{{count(result.valid)}} 行共同有效</small></summary>
       <template v-if="show3D"><div class="joint-toolbar"><el-radio-group v-model="jointView" size="small" aria-label="联合视图"><el-radio-button value="chart">三维分布</el-radio-button><el-radio-button value="pivot">多级透视表</el-radio-button></el-radio-group>
-        <el-checkbox v-if="jointView==='chart'&&(result.target||appliedTarget)" v-model="labelled">按 {{result.target||appliedTarget}} 着色</el-checkbox></div>
+        <el-checkbox v-if="jointView==='chart'&&(result.target||appliedTarget)" v-model="labelled">按 {{result.target?fieldLabel(result.target):targetLabel(appliedTarget)}} 着色</el-checkbox></div>
         <template v-if="jointView==='chart'">
-          <ChartFrame v-model="sizes.joint" label="三维分布" style="--chart-height:520px"><Chart3D :data="result" :labelled="labelled" :theme-key="themeKey"/></ChartFrame>
+          <ChartFrame v-model="sizes.joint" label="三维分布" style="--chart-height:520px"><Chart3D :data="result" :groups="groups" :labelled="labelled" :theme-key="themeKey"/></ChartFrame>
         </template>
         <KeepAlive><ExplorePivot v-if="jointView==='pivot'" :axes="result.axes" :row-fields="result.axes.slice(0,2).map(a=>a.name)" :column-fields="[result.axes[2].name]" :view-key="viewKey" :job="job" :field-preview="fieldPreview" :target="appliedTarget" :population="appliedPopulation"/></KeepAlive>
       </template>
@@ -158,13 +164,15 @@ const count=n=>n?.toLocaleString()??'—'
       <h3 v-if="section.title" class="section-title">{{section.title}}</h3>
       <ExploreChartGrid v-model="sizes['grid:'+section.key]" :items="section.items" :columns="section.columns" :heights="section.heights" :left-percent="section.key==='two'?layout.width:undefined" :left-pixels="section.leftPixels" v-slot="{item:{pair:item,card,brief}}">
         <section v-if="item" class="subplot pair-panel" :aria-label="item.names.join(' × ')+'的交叉结果'">
-          <header><h4>{{item.names.join(' × ')}}</h4><el-select class="compact-choice" :aria-label="item.names.join(' × ')+'的交叉图形'" :model-value="item.format" @update:model-value="emit('pair-format',item.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in item.choices" :key="id" :value="id" :label="label"/></el-select></header>
-          <div class="pair-info"><span v-if="sampleScope" class="muted">{{sampleScope}}</span><span v-if="item.format!=='table'" class="muted">有效配对 {{count(item.pair.valid)}}<template v-if="item.format==='scatter'"> · 全组散点 {{count(item.pair.points.length)}}</template><template v-if="item.pair.pearson!=null"> · 全组 Pearson r {{item.pair.pearson.toFixed(3)}}</template></span>
-            <label v-if="result.target">{{result.target}} <el-select class="compact-choice" :aria-label="item.names.join(' × ')+'的分组筛选'" :model-value="item.group===null?-1:item.labels.indexOf(item.group)" @update:model-value="filters.set(item.key,item.labels[Number($event)]??null)" size="small" :empty-values="[null, undefined]"><el-option :value="-1" label="全部"/><el-option v-for="(name,i) in item.labels" :key="name" :value="i" :label="name"/></el-select></label>
+          <div class="plot-content">
+            <header><h4>{{item.names.map(fieldLabel).join(' × ')}}</h4><el-select class="compact-choice" :aria-label="item.names.join(' × ')+'的交叉图形'" :model-value="item.format" @update:model-value="emit('pair-format',item.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in item.choices" :key="id" :value="id" :label="label"/></el-select></header>
+            <div class="pair-info"><span v-if="sampleScope" class="muted">{{sampleScope}}</span><span v-if="item.format!=='table'" class="muted">有效配对 {{count(item.pair.valid)}}<template v-if="item.format==='scatter'"> · 全组散点 {{count(item.pair.points.length)}}</template><template v-if="item.pair.pearson!=null"> · 全组 Pearson r {{item.pair.pearson.toFixed(3)}}</template></span>
+              <label v-if="result.target">{{fieldLabel(result.target)}} <el-select class="compact-choice" :aria-label="item.names.join(' × ')+'的分组筛选'" :model-value="item.group===null?-1:item.labels.indexOf(item.group)" @update:model-value="filters.set(item.key,item.labels[Number($event)]??null)" size="small" :empty-values="[null, undefined]"><el-option :value="-1" label="全部"/><el-option v-for="(name,i) in item.labels" :key="name" :value="i" :label="name"/></el-select></label>
+            </div>
+            <div v-if="item.option" class="grid-chart"><Chart :option="item.option" :groups="item.categories" :theme-key="themeKey"/></div>
+            <KeepAlive><ExplorePivot fill v-if="item.format==='table'" :axes="result.axes" :row-fields="[item.names[1]]" :column-fields="[item.names[0]]" :view-key="viewKey" :job="job" :field-preview="fieldPreview" :group="item.group" :target="appliedTarget" :population="appliedPopulation" @summary="pivotBrief=$event"/></KeepAlive>
           </div>
-          <div v-if="item.option" class="grid-chart"><Chart :option="item.option" :theme-key="themeKey"/></div>
-          <KeepAlive><ExplorePivot fill v-if="item.format==='table'" :axes="result.axes" :row-fields="[item.names[1]]" :column-fields="[item.names[0]]" :view-key="viewKey" :job="job" :field-preview="fieldPreview" :group="item.group" :target="appliedTarget" :population="appliedPopulation" @summary="pivotBrief=$event"/></KeepAlive>
-          <details v-if="item.format==='means'"><summary>均值与配对样本数</summary><DataTable :rows="item.pair.means.filter(r=>item.group===null||r['标签']===item.group)" :height="260"/></details>
+          <details v-if="item.format==='means'" open><summary>均值与配对样本数</summary><DataTable :rows="item.pair.means.filter(r=>item.group===null||r['标签']===item.group)" :height="260"/></details>
         </section>
       <section v-else-if="brief&&pairBrief" class="subplot brief">
         <header><h4>交叉摘要</h4></header>
@@ -180,14 +188,16 @@ const count=n=>n?.toLocaleString()??'—'
         </dl>
       </section>
       <section v-else-if="card" class="subplot marginal" :aria-label="card.dist.feature+'的分析结果'">
-        <header><h4>{{card.dist.feature}}</h4><el-select class="compact-choice" :aria-label="card.dist.feature+'的结果图形'" :model-value="card.format" @update:model-value="emit('format',card.dist.feature,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in card.choices" :key="id" :value="id" :label="label"/></el-select></header>
-        <p class="muted">{{sampleScope?sampleScope+' · ':''}}{{kindNames[card.dist.kind]}} · 有效 {{count(card.dist.valid)}} · 缺失 {{count(card.dist.missing)}} · 唯一值 {{count(card.dist.unique)}}<template v-if="card.dist.invalid"> · 无效 {{count(card.dist.invalid)}}</template></p>
-        <div v-if="card.option" class="grid-chart"><Chart :option="card.option" :theme-key="themeKey"/></div>
-        <DataTable v-else fill :rows="distributionRows(card.dist)" :height="270"/>
-        <p v-if="card.format==='box'" class="muted">须线为最小值和最大值，箱体显示上下四分位数及中位数。</p>
-        <p v-else-if="card.dist.kind==='date'" class="muted">{{card.dist.distribution_note}}</p>
-        <p v-else-if="card.dist.kind==='text'" class="muted">按非缺失文本的字符数统计。</p>
-        <details v-if="card.dist.by_group?.length"><summary>按 {{result.target}} 汇总</summary><DataTable :rows="card.dist.by_group" :height="260"/></details>
+        <div class="plot-content">
+          <header><h4>{{fieldLabel(card.dist.feature)}}</h4><el-select class="compact-choice" :aria-label="card.dist.feature+'的结果图形'" :model-value="card.format" @update:model-value="emit('format',card.dist.feature,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in card.choices" :key="id" :value="id" :label="label"/></el-select></header>
+          <p class="muted">{{sampleScope?sampleScope+' · ':''}}{{kindNames[card.dist.kind]}} · 有效 {{count(card.dist.valid)}} · 缺失 {{count(card.dist.missing)}} · 唯一值 {{count(card.dist.unique)}}<template v-if="card.dist.invalid"> · 无效 {{count(card.dist.invalid)}}</template></p>
+          <div v-if="card.option" class="grid-chart"><Chart :option="card.option" :theme-key="themeKey"/></div>
+          <DataTable v-else fill :rows="distributionRows(card.dist)" :height="270"/>
+          <p v-if="card.format==='box'" class="muted">须线为最小值和最大值，箱体显示上下四分位数及中位数。</p>
+          <p v-else-if="card.dist.kind==='date'" class="muted">{{card.dist.distribution_note}}</p>
+          <p v-else-if="card.dist.kind==='text'" class="muted">按非缺失文本的字符数统计。</p>
+        </div>
+        <details v-if="card.dist.by_group?.length" open><summary>按 {{fieldLabel(result.target)}} 汇总</summary><DataTable :rows="card.dist.by_group" :height="260"/></details>
       </section>
       </ExploreChartGrid>
     </template>
@@ -207,8 +217,12 @@ const count=n=>n?.toLocaleString()??'—'
 .three-d>summary{cursor:pointer;color:var(--accent-text);font-size:var(--font-section)}
 .three-d>summary small{font-size:var(--font-caption);font-weight:400;margin-inline-start:12px}
 .joint-toolbar{border-top:1px solid var(--line-soft);padding:10px 0}
-.subplot{display:flex;flex:1 1 0;flex-direction:column;min-width:0;min-height:0;overflow:auto;padding:12px;border:1px solid var(--border)}
-.subplot header,.subplot>p,.pair-info,.subplot details{flex:none}.subplot h4{font-size:var(--font-section);overflow-wrap:anywhere}
+.subplot{display:flex;flex:1 1 0;flex-direction:column;min-width:0;min-height:0;overflow:auto;border:1px solid var(--border)}
+.plot-content{display:flex;flex-direction:column;flex:1 0 auto;height:calc(var(--plot-height) - 2px);min-width:0;overflow:auto}
+.plot-content,.brief{padding:12px}
+.subplot header,.plot-content>p,.pair-info,.subplot details{flex:none}.subplot h4{font-size:var(--font-section);overflow-wrap:anywhere}
+.subplot details{margin:0 12px 12px;border-top:1px solid var(--line-soft)}
+.subplot summary{cursor:pointer;color:var(--accent-text);font-size:var(--font-body);padding-top:10px}
 .subplot header .el-select,.pair-info .el-select{width:145px;max-width:100%}.pair-info,.subplot p{font-size:var(--font-caption);margin:5px 0}
 .grid-chart{flex:1 0 140px;min-width:0;position:relative}.grid-chart :deep(.chart){position:absolute;inset:0;width:100%;height:100%}
 .brief dl{display:grid;grid-template-columns:auto 1fr;gap:12px;margin:14px 0;font-size:var(--font-body)}.brief dt{color:var(--muted)}.brief dd{margin:0;overflow-wrap:anywhere}

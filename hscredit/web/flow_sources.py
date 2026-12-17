@@ -182,7 +182,7 @@ def pickle_dataframe(file, *, source_name=None):
     raise ValueError("pickle 中需要 DataFrame、Series、按列字典或记录列表")
 
 
-def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acquisition=None, suffix="", frame=None):
+def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acquisition=None, suffix="", frame=None, columns=None):
     """按版本读取数据；显式启用刷新时根据取数配置重新获取。
 
     **参数**
@@ -193,6 +193,7 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
     :param source: 取数节点标识，控制刷新时读取数据的方式。
     :param acquisition: 取数方式附带的文件、链接或查询配置。
     :param suffix: 多来源场景下用于区分环境变量的后缀。
+    :param columns: 下游字段集明确保留的快照列。
     :param frame: 当前上游输入的数据表。
 
     **输出结果**
@@ -208,7 +209,7 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
     if source == "graph_dataset":
         return workspace.read_graph_dataset(dataset_id, revision)
     if os.environ.get("HSCREDIT_FLOW_REFRESH") != "1":
-        return workspace.read_dataset(dataset_id, revision)
+        return workspace.read_flow_frame(dataset_id, revision, columns=columns)
     config = acquisition or {}
     encoding = config.get("encoding", "utf-8-sig")
     sheet = config.get("sheet", "")

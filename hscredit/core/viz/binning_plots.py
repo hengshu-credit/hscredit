@@ -3750,7 +3750,7 @@ def _draw_2d_bin_boundaries(
         raise ValueError("二维分箱轮廓内缩量必须大于 0 且小于 0.5")
 
     display_solution = np.flipud(solution)
-    bin_ids = sorted(int(bin_id) for bin_id in np.unique(display_solution))
+    bin_ids = sorted(int(bin_id) for bin_id in np.unique(display_solution) if bin_id >= 0)
     if bin_colors is None:
         bin_colors = dict(zip(bin_ids, get_series_colors(len(bin_ids))))
 
@@ -4304,7 +4304,7 @@ def bin_2d_plot(
 
     # 最终二维箱使用高区分度类别色绘制内缩轮廓，共享边界两侧保留各自箱色。
     solution = np.asarray(b2d.solution_)
-    bin_ids = sorted(int(bin_id) for bin_id in np.unique(solution))
+    bin_ids = sorted(int(bin_id) for bin_id in np.unique(solution) if bin_id >= 0)
     boundary_colors = dict(zip(bin_ids, get_series_colors(len(bin_ids))))
     for heatmap_ax in (ax_prop, ax_bad, ax_lift, ax_reject, ax_improve):
         _draw_2d_bin_boundaries(

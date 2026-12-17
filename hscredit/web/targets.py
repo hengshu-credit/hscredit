@@ -31,6 +31,10 @@ class TargetOptions(BaseModel):
     """页面共用的标签来源、阈值与缺失处理。"""
 
     label_mode: Literal["target", "overdue"] = "target"
+    # 新标签口径使用 tag + operator + dpd，保留 overdue/dpds 作为兼容的批量表达。
+    tag: Optional[Union[str, List[str]]] = None
+    operator: Optional[Literal[">", ">=", "<", "<="]] = None
+    dpd: Optional[Union[float, List[float]]] = None
     overdue: List[str] = Field(default_factory=list)
     dpds: List[float] = Field(default_factory=list, max_items=20)
     overdue_operator: Literal[">", ">=", "<", "<="] = ">"
@@ -40,6 +44,15 @@ class TargetOptions(BaseModel):
 
     @root_validator(pre=True)
     def infer_label_mode(cls, values):
+        tag, operator_value, dpd = values.get("tag"), values.get("operator"), values.get("dpd")
+        if any(value is not None for value in (tag, operator_value, dpd)):
+            if values.get("label_mode") not in (None, "overdue") or values.get("overdue") or values.get("dpds"):
+                raise ValueError("tag + operator + dpd 不能与其他标签口径同时指定")
+            tags = [tag] if isinstance(tag, str) else list(tag or [])
+            dpds = [dpd] if isinstance(dpd, (int, float, str)) and not isinstance(dpd, bool) else list(dpd or [])
+            if not tags or any(not isinstance(item, str) or not item for item in tags) or not dpds:
+                raise ValueError("tag + operator + dpd 必须同时提供有效值")
+            values = {**values, "label_mode": "overdue", "overdue": tags, "dpds": dpds, "overdue_operator": operator_value or ">"}
         target = values.get("target")
         if isinstance(target, dict):
             if not target or values.get("label_mode") == "overdue" or any(values.get(k) for k in ("overdue", "dpds", "targets", "evaluation_targets", "positive_labels")):
@@ -96,7 +109,7 @@ class LabelParams(TargetOptions):
 
     def recipe(self):
         # 历史口径的标识保存在 DataFrame.attrs 中，未使用的编辑器字段不改变其身份。
-        exclude = {"inferred_sources", "opaque_sources"}
+        exclude = {"inferred_sources", "opaque_sources", "tag", "operator", "dpd"}
         if self.label_mode != "python":
             exclude.update({"target_code", "source_fields"})
         return self.dict(exclude=exclude)

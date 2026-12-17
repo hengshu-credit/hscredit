@@ -134,6 +134,8 @@ class Workspace:
         if len(frame) > MAX_DATASET_ROWS or len(frame.columns) > MAX_DATASET_COLUMNS:
             raise ValueError("单个数据集最多支持 200 万行、2000 个字段")
         frame = frame.copy().reset_index(drop=True)
+        frame.attrs.pop("_hs_rows", None)
+        frame.attrs.pop("_hs_processing", None)
         frame.columns = frame.columns.map(str)
         if not frame.columns.is_unique or any(not x.strip() for x in frame.columns):
             raise ValueError("字段名称必须非空且唯一")
@@ -150,9 +152,14 @@ class Workspace:
     def dataset_defaults(template, frame):
         """只保留在新字段结构中仍然有效的分析默认选项。"""
         result = {}
-        for key in ("default_target", "default_date", "default_amount", "default_features", "default_overdue"):
+        if "dictionary" in template:
+            result["dictionary"] = [entry for entry in template["dictionary"] if entry["field"] in frame]
+        for key in ("inference_steps", "input_types", "default_target", "default_date", "default_amount", "default_features", "default_overdue"):
             value = template.get(key)
-            if isinstance(value, list):
+            if key in ("inference_steps", "input_types"):
+                if value:
+                    result[key] = value
+            elif isinstance(value, list):
                 result[key] = [col for col in value if col in frame]
             elif value in frame and (key != "default_target" or frame[value].nunique() == 2):
                 result[key] = value
@@ -160,12 +167,29 @@ class Workspace:
 
     def add_dataset(self, frame, name, *, processing=None, defaults=None, splitting=None):
         frame, summary = self.prepare_dataset(frame)
+        from .execution import frame_identity, sample_rows
+
         summary.update(self.dataset_defaults(defaults or {}, frame))
+        summary.update(frame_identity(frame))
+        positions = None
+        if processing and defaults:
+            summary["row_origin"], positions = sample_rows(self, defaults)
+            if positions is not None:
+                summary["origin_indices"] = True
+            summary["inference_steps"] = [*defaults.get("inference_steps", []), *processing.get("frozen", processing.get("rules", []))]
+            summary["input_types"] = defaults.get("input_types") or {c["name"]: c["dtype"] for c in defaults["columns"]}
         if processing:
             summary["processing"] = processing
         if splitting:
             summary["splitting"] = splitting
-        return self._write_new_dataset(name, summary, lambda path: frame.to_parquet(path, index=False))
+        def save(path):
+            frame.to_parquet(path, index=False, row_group_size=32768)
+            if positions is not None:
+                import numpy as np
+
+                np.save(path.parent / "origin.npy", positions.astype(np.int32), allow_pickle=False)
+
+        return self._write_new_dataset(name, summary, save)
 
     def add_graph_dataset(self, payload, name):
         """注册带任务标签的图 JSON 快照，文件与元数据一起发布。
@@ -269,12 +293,22 @@ class Workspace:
                 if name not in occupied:
                     break
                 number += 1
-            fields = {k: v for k, v in source.items() if k in {"rows", "columns", "missing_rate", "duplicates", "note"} or k.startswith("default_")}
+            fields = {k: v for k, v in source.items() if k in {"rows", "columns", "missing_rate", "duplicates", "note", "dictionary"} or k.startswith("default_")}
 
             if source.get("kind") == "graph":
                 fields.update(kind="graph", graph=source["graph"])
                 return self._write_new_dataset(name, fields, lambda path: shutil.copyfile(self.path("datasets", identifier) / "graph.json", path), filename="graph.json")
-            return self._write_new_dataset(name, fields, lambda path: shutil.copyfile(self.data_path(source), path))
+            for key in ("row_set", "origin_indices", "inference_steps", "input_types"):
+                if key in source:
+                    fields[key] = source[key]
+            fields["row_origin"] = source.get("row_origin", source["id"])
+
+            def save(path):
+                shutil.copyfile(self.data_path(source), path)
+                if fields.get("origin_indices"):
+                    shutil.copyfile(self.data_path(source).parent / "origin.npy", path.parent / "origin.npy")
+
+            return self._write_new_dataset(name, fields, save)
 
     def add_split_datasets(self, parts, *, source, config, excluded_rows, paths=None, plan_id=None, plan_revision=None, groups=None, pinned=False):
         """仅保存相对源版本的行位置，原子发布划分方案。"""
@@ -308,6 +342,35 @@ class Workspace:
                 raise ValueError("数据版本不存在")
             return json.loads(snapshot.read_text(encoding="utf-8"))
 
+    def save_dictionary(self, identifier, entries, *, expected_revision, expected_dictionary_revision):
+        """原子替换当前数据版本的字段字典，不改写样本、索引或分析版本。"""
+        from .processing import DatasetConflict
+
+        with self.lock:
+            meta = self.dataset_version(identifier, include_examples=False)
+            if meta.get("kind") == "graph":
+                raise ValueError("图数据集不支持字段字典")
+            if meta.get("revision", 1) != expected_revision or meta.get("dictionary_revision", 0) != expected_dictionary_revision:
+                raise DatasetConflict("数据集或字典已更新，请导出需要保留的修改，刷新后重新编辑")
+            fields = {col["name"] for col in meta["columns"]}
+            seen = set()
+            for entry in entries:
+                field = entry["field"]
+                if field not in fields:
+                    raise ValueError(f"数据集中不存在字段「{field}」")
+                if field in seen:
+                    raise ValueError(f"字典中字段「{field}」重复")
+                if not entry["name"].strip():
+                    raise ValueError(f"请填写字段「{field}」的中文名称")
+                seen.add(field)
+            if meta.get("storage") == "indices":
+                path = self.subsets.directory(meta["root_id"], meta["generation"]) / (identifier + ".json")
+            else:
+                path = self.path("datasets", identifier) / "metadata.json"
+            changes = {"dictionary": entries, "dictionary_revision": expected_dictionary_revision + 1}
+            write_json(path, {**meta, **changes})
+            return changes
+
     def data_path(self, metadata):
         if metadata.get("kind") == "graph":
             raise ValueError("图数据集请使用图学习画布节点")
@@ -317,11 +380,30 @@ class Workspace:
         return self.path("datasets", metadata["id"]) / filename
 
     def read_dataset(self, identifier, revision=None, *, columns=None):
-        with self.lock:
-            metadata = self.dataset_version(identifier, revision, include_examples=False)
-            if metadata.get("storage") == "indices":
-                return self.subsets.read(metadata, columns)
-            return pd.read_parquet(self.data_path(metadata), columns=columns)
+        # 版本文件不可变，读取快照后释放元数据锁再执行磁盘 I/O。
+        metadata = self.dataset_version(identifier, revision, include_examples=False)
+        if metadata.get("storage") == "indices":
+            frame = self.subsets.read(metadata, columns)
+        else:
+            frame = pd.read_parquet(self.data_path(metadata), columns=columns)
+        if metadata.get("inference_steps"):
+            frame.attrs["_hs_processing"] = {"rules": metadata["inference_steps"], "types": metadata.get("input_types", {})}
+        return frame
+
+    def read_flow_frame(self, identifier, revision, *, columns=None):
+        from .execution import sample_rows
+
+        metadata = self.dataset_version(identifier, revision, include_examples=False)
+        frame = self.read_dataset(identifier, revision, columns=columns)
+        origin, positions = sample_rows(self, metadata)
+        frame.attrs["_hs_rows"] = {"origin": origin}
+        if positions is not None:
+            frame.attrs["_hs_rows"]["positions"] = positions.astype("int32").tobytes().hex()
+        return frame
+
+    def read_rows(self, metadata, positions, columns=None):
+        """只投影预览命中行，包含多级索引子集。"""
+        return self.subsets.read(metadata, columns, positions=positions)
 
     def dataset_in_use(self, identifier):
         """同时保护训练、测试与其他评估集。"""
@@ -352,18 +434,25 @@ class Workspace:
             versions = directory / "versions"
             versions.mkdir(exist_ok=True)
             baseline = versions / f"{revision}.json"
-            if not baseline.exists():
+            if not baseline.exists() or current.get("dictionary_revision"):
                 write_json(baseline, current)
             filename = f"data-{uuid4().hex}.parquet"
             updated = {**current, **summary, "data_file": filename, "revision": revision + 1, "updated_at": now(), "processing": processing}
+            from .execution import frame_identity
+
+            prior = template or current
+            updated["row_origin"] = prior.get("row_origin", identifier)
+            updated["row_set"] = frame_identity(frame)["row_set"]
             history = current.get("history") or [{"revision": revision, "at": current["created_at"], "description": "初始数据", "columns": len(current["columns"])}]
             updated["history"] = history + [{"revision": revision + 1, "at": updated["updated_at"], "description": processing["description"], "columns": len(frame.columns)}]
-            for key in ("default_target", "default_date", "default_amount", "default_features", "default_overdue"):
+            for key in ("default_target", "default_date", "default_amount", "default_features", "default_overdue", "dictionary", "dictionary_revision"):
                 updated.pop(key, None)
-            updated.update(self.dataset_defaults(template or current, frame))
+            updated.update(self.dataset_defaults(prior, frame))
+            updated["inference_steps"] = [*prior.get("inference_steps", []), *processing.get("frozen", processing.get("rules", []))]
+            updated["input_types"] = prior.get("input_types") or {c["name"]: c["dtype"] for c in prior["columns"]}
             snapshot = versions / f"{revision + 1}.json"
             try:
-                frame.to_parquet(directory / filename, index=False)
+                frame.to_parquet(directory / filename, index=False, row_group_size=32768)
                 write_json(snapshot, updated)
                 write_json(directory / "metadata.json", updated)
             except Exception:

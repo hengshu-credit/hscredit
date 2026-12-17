@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, conint, root_validator
 
+from .form_catalog import form_catalog
 from .parameters import OptimalBinning, parameter_catalog, validate_library_params
 from .analysis import MODEL_CATALOG
 from .targets import LabelDictionary, LabelField, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
@@ -29,8 +30,9 @@ from .storage import Workspace, now, write_json
 from .processing import DatasetConflict, FUNCTIONS, OPERATORS, compile_rules, parse_expression_text, process_frame, preview_result
 from .profiles import column_profile
 from .correlation import CorrelationFields, dataset_correlation
-from .database_import import DatabaseConnectionRequest, DatabaseImportRequest, check_database_connection, import_database_dataset
-from .preview import PreviewFilter, preview_rows, preview_values
+from .database_import import DatabaseConnectionRequest, DatabaseImportRequest, SQLFormatRequest, check_database_connection, format_sql, import_database_dataset
+from .execution import check_disjoint, complete_preview, split_fields, reject_shared_vectors, rule_fields, selected_columns, validate_target_features
+from .preview import PreviewFilter, preview_page, preview_values
 from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
@@ -102,6 +104,7 @@ class AxisOptions(BaseModel):
 
 class ExplorePreviewRequest(BaseModel):
     axis_options: Dict[str, AxisOptions] = Field(default_factory=dict)
+    library_params: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
     class Config:
         extra = "forbid"
@@ -126,6 +129,8 @@ class JobRequest(TargetOptions):
     primary_index: int = Field(default=0, ge=0)
     axis_options: Dict[str, AxisOptions] = Field(default_factory=dict)
     workflow: bool = False
+    include_target_features: bool = False
+    sample_key: Optional[str] = Field(None, min_length=1)
     strategy_mode: Literal["single", "pair", "binary", "multiway"] = "single"
     model_mode: Literal["experiment", "compare"] = "experiment"
     evaluation_datasets: List[Dict[str, Any]] = Field(default_factory=list, max_items=20)
@@ -235,15 +240,16 @@ class BatchJobRequest(BaseModel):
     datasets: List[DatasetRunBinding] = Field(min_items=1)
 
 
-def validate_job(data, config):
+def validate_job(data, config, columns=None):
+    fields_available = data if columns is None else columns
     config["method"] = OptimalBinning.validate_method(config.get("method", "quantile"))
     validate_library_params(config)
     if config["kind"] == "interaction":
-        validate_columns(data, config["features"])
+        validate_columns(fields_available, config["features"])
         if len(config["features"]) > 3:
             raise ValueError("最多选择三个交互变量")
         if config["target"]:
-            validate_columns(data, [config["target"]])
+            validate_columns(fields_available, [config["target"]])
             if config["target"] in config["features"]:
                 raise ValueError("标签不能同时作为交互变量")
         exploration_offset(config["freq"])
@@ -258,7 +264,7 @@ def validate_job(data, config):
         if config["kind"] == "model" and config["model_mode"] == "experiment" and len(config["models"]) != 1:
             raise ValueError("模型实验每次只能选择一个模型")
         if config["kind"] == "strategy":
-            validate_columns(data, config["features"])
+            validate_columns(fields_available, config["features"])
             count = {"single": 1, "pair": 2}.get(config["strategy_mode"])
             if count and len(config["features"]) != count:
                 raise ValueError(f"当前挖掘模式需要选择 {count} 个变量")
@@ -272,7 +278,7 @@ def validate_job(data, config):
                 except Exception as exc:
                     raise ValueError(f"规则“{rule.name}”不能在当前训练集上执行：{exc}") from exc
         if config.get("group"):
-            validate_columns(data, [config["group"]])
+            validate_columns(fields_available, [config["group"]])
     if config["kind"] == "explore":
         exploration_offset(config["freq"])
         for options in config.get("axis_options", {}).values():
@@ -280,14 +286,14 @@ def validate_job(data, config):
                 exploration_offset(options["freq"])
         if config.get("workflow") and config["features"]:
             fields = config["features"]
-            validate_columns(data, fields)
+            validate_columns(fields_available, fields)
             if len(fields) > 3:
                 raise ValueError("最多选择三个探索字段")
             if config.get("group") in fields:
                 raise ValueError("分组标签不能同时作为探索字段")
         for field in (config["feature"], config["other"]):
             if field:
-                validate_columns(data, [field])
+                validate_columns(fields_available, [field])
         if config["other"] and (not config["feature"] or any(not pd.api.types.is_numeric_dtype(data[c]) for c in (config["feature"], config["other"]))):
             raise ValueError("散点图需要两个数值字段")
         if config["label_mode"] == "overdue":
@@ -299,9 +305,8 @@ def validate_job(data, config):
         raise ValueError("报告时间粒度只支持日、周、月和季度")
     if config["min_n_bins"] > config["max_n_bins"]:
         raise ValueError("最小分箱数不能大于最大分箱数")
-    validate_columns(data, config["features"])
-    if set(config["features"]).intersection(source_columns(config)):
-        raise ValueError("标签字段不能同时作为特征")
+    validate_columns(fields_available, config["features"])
+    validate_target_features(config)
     if config["kind"] == "third_party" and config["label_mode"] == "overdue":
         overdue_options(data, config)
     elif config["kind"] in {"third_party", "ruleset"}:
@@ -317,7 +322,7 @@ def validate_job(data, config):
             raise ValueError(f"{MODEL_CATALOG[key]['name']}：{MODEL_CATALOG[key]['reason']}")
     for key in ("date", "amount", "group"):
         if config[key]:
-            validate_columns(data, [config[key]])
+            validate_columns(fields_available, [config[key]])
     for model, params in config.get("model_fit_params", {}).items():
         if config["kind"] != "model" or model not in config["models"]:
             raise ValueError(f"拟合参数未绑定到所选模型：{model}")
@@ -327,7 +332,7 @@ def validate_job(data, config):
         for key in params.keys() & {"sample_weight", "base_margin", "init_score", "baseline"}:
             value = params[key]
             if isinstance(value, str):
-                validate_columns(data, [value])
+                validate_columns(fields_available, [value])
             elif value is not None and (not isinstance(value, list) or len(value) != len(data)):
                 raise ValueError(f"{model} 的 {key} 需要字段名或与原样本等长的数组")
     for model, params in config["model_params"].items():
@@ -417,6 +422,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                     workspace.update("jobs", job["id"], status="失败", message="上次服务退出，任务中断，请重新提交", finished_at=now())
             await asyncio.to_thread(calls.initialize)
             manager.start()
+            app.state.strategy_preview_slots = asyncio.Semaphore(2)
             cleanup = asyncio.create_task(calls.maintain())
             try:
                 yield
@@ -487,7 +493,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/catalog")
     def catalog():
-        return {"models": MODEL_CATALOG, "parameters": parameter_catalog(), "max_upload_mb": 100, "processing": {"functions": FUNCTIONS, "operators": OPERATORS}}
+        return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True}, "max_upload_mb": 100, "processing": {"functions": FUNCTIONS, "operators": OPERATORS}}
 
     @app.get("/api/datasets")
     def datasets():
@@ -536,6 +542,10 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
         return load_demo(workspace)
 
+    from .data_dictionary import install_dictionary
+
+    install_dictionary(app, workspace)
+
     @app.get("/api/datasets/{identifier}")
     def dataset(identifier: str, revision: Optional[int] = Query(None, ge=1)):
         return workspace.dataset_version(identifier, revision) if revision else workspace.get("datasets", identifier)
@@ -557,12 +567,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/datasets/{identifier}/preview")
     def preview(identifier: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), query: str = ""):
-        return preview_rows(workspace.read_dataset(identifier), page, page_size, query, {})
+        return preview_page(workspace, identifier, None, page, page_size, query, {})
 
     @app.post("/api/datasets/{identifier}/preview")
     def filtered_preview(identifier: str, request: PreviewFilter, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), revision: Optional[int] = Query(None, ge=1)):
-        data = workspace.read_dataset(identifier, revision)
-        return preview_rows(data, page, page_size, request.query, request.filters)
+        return preview_page(workspace, identifier, revision, page, page_size, request.query, request.filters)
 
     @app.get("/api/datasets/{identifier}/preview-values")
     def dataset_preview_values(identifier: str, field: str, query: str = "", revision: Optional[int] = Query(None, ge=1)):
@@ -595,7 +604,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         metadata = workspace.dataset_version(identifier, revision)
         if fields or not isinstance(config.get("target"), dict):
             validate_columns({c["name"] for c in metadata["columns"]}, fields)
-            frame = workspace.read_dataset(identifier, metadata["revision"], columns=fields)
+            frame = workspace.read_dataset(identifier, metadata.get("revision", 1), columns=fields)
         else:
             frame = pd.DataFrame(index=pd.RangeIndex(metadata["rows"]))
         return list(preview_counts(frame, config))
@@ -618,21 +627,70 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     def field_summary(identifier: str, request: FieldSummaryRequest):
         return selected_field_summary(workspace, identifier, **request.dict())
 
+    def preview_strategy(request):
+        from hscredit.exceptions import HSCreditError
+        from .workflows import strategy_preview
+
+        config = request.model_dump() if hasattr(request, "model_dump") else request.dict()
+        if config["kind"] != "strategy" or not config["workflow"]:
+            raise ValueError("请选择策略挖掘任务")
+        metadata = workspace.dataset_version(request.dataset_id, request.dataset_revision, include_examples=False)
+        fields = list(dict.fromkeys([*request.features, *source_columns(config), *[config[k] for k in ("date", "group", "amount") if config[k]]]))
+        validate_columns({c["name"] for c in metadata["columns"]}, fields)
+        data = workspace.read_dataset(request.dataset_id, metadata.get("revision", 1), columns=fields)
+        validate_job(data, config)
+        for scope in ("binning", "pair_binning"):
+            if scope in config["library_params"]:
+                config["library_params"][scope]["n_jobs"] = 1
+        try:
+            return strategy_preview(data, config)
+        except (HSCreditError, TypeError, KeyError) as exc:
+            raise ValueError(f"策略预览失败：{exc}") from exc
+
+    @app.post("/api/strategy-preview")
+    async def strategy_field_preview(request: JobRequest, connection: Request):
+        # 排队期间已经切换配置的预览无需再启动拟合。
+        async with app.state.strategy_preview_slots:
+            if await connection.is_disconnected():
+                return Response(status_code=204)
+            return await asyncio.to_thread(preview_strategy, request)
+
     @app.post("/api/datasets/{identifier}/explore-preview")
     def field_preview(identifier: str, request: ExplorePreviewRequest, target: Optional[str] = None, population: Literal["valid", "good", "bad"] = "valid"):
         labels = dict(request.labels.dict(), kind="explore")
-        return preview_exploration(workspace, identifier, request.revision, request.features, request.group, request.bins, request.freq, labels, target, population, request.pivot, request.dict(exclude_none=True)["axis_options"])
+        return preview_exploration(
+            workspace,
+            identifier,
+            request.revision,
+            request.features,
+            request.group,
+            request.bins,
+            request.freq,
+            labels,
+            target,
+            population,
+            request.pivot,
+            request.dict(exclude_none=True)["axis_options"],
+            request.library_params,
+        )
 
-    def processing_input(identifier, request):
+    def processing_input(identifier, request, *, preview=False):
         with workspace.lock:
-            metadata = workspace.get("datasets", identifier)
+            metadata = workspace.dataset_version(identifier, include_examples=False)
             revision = metadata.get("revision", 1)
             if revision != request.expected_revision:
                 raise DatasetConflict("数据集已被更新，请刷新后重新预览")
-            return metadata, workspace.read_dataset(identifier, revision)
+            projection = None
+            if preview and isinstance(request, ProcessingRequest):
+                types = {c["name"]: "boolean" if "bool" in c["dtype"].lower() else "numeric" if c["kind"] == "numeric" else "date" if c["dtype"].startswith("datetime") else "string" for c in metadata["columns"]}
+                _, _, _, plan = compile_rules(types, request.rules)
+                projection = list(dict.fromkeys(name for step in plan for name in [*step["references"], step["target"]] if name in types)) or list(types)[:1]
+            elif preview:
+                projection = split_fields(request.dict(), metadata["columns"])
+            return metadata, workspace.read_dataset(identifier, revision, columns=projection)
 
-    def splitting_input(identifier, request, plan_id, plan_revision):
-        metadata, data = processing_input(identifier, request)
+    def splitting_input(identifier, request, plan_id, plan_revision, *, preview=False):
+        metadata, data = processing_input(identifier, request, preview=preview)
         if "group_path" in metadata:
             raise ValueError("请通过分组的划分入口更新所属方案")
         existing = workspace.split_names_in_use(identifier, plan_id, plan_revision)
@@ -643,8 +701,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.post("/api/datasets/{identifier}/split/preview")
     def splitting_preview(identifier: str, request: SplitRequest, plan_id: Optional[str] = None, plan_revision: Optional[int] = Query(None, ge=1)):
-        _, data, parts = splitting_input(identifier, request, plan_id, plan_revision)
-        return split_preview(data, parts, request)
+        meta, data, parts = splitting_input(identifier, request, plan_id, plan_revision, preview=True)
+        return complete_preview(workspace, meta, parts, split_preview(data, parts, request))
 
     def tree_input(identifier, request, plan_id, plan_revision, groups=None):
         with workspace.lock:
@@ -663,10 +721,13 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 metadata = workspace.dataset_version(info["source_dataset_id"], info["source_revision"], include_examples=False)
             names = validate_tree(request.tree, request.expected_revision)
             existing = workspace.split_names_in_use(metadata["id"], plan_id, plan_revision)
-            data = workspace.read_dataset(metadata["id"], request.expected_revision)
+            projection = split_fields(request.tree, metadata["columns"]) if groups is None else None
+            data = workspace.read_dataset(metadata["id"], request.expected_revision, columns=projection)
         if existing.intersection(names):
             raise ValueError("结果名称与已有数据集重复，请使用其他名称")
         parts, result = execute_tree(data, request, metadata["columns"], groups)
+        if groups is None:
+            complete_preview(workspace, metadata, parts, result)
         return metadata, parts, result, request, branch
 
     @app.post("/api/datasets/{identifier}/split-tree/preview")
@@ -696,7 +757,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.post("/api/datasets/{identifier}/processing/preview")
     def processing_preview(identifier: str, request: ProcessingRequest):
-        metadata, data = processing_input(identifier, request)
+        metadata, data = processing_input(identifier, request, preview=True)
         result, plan, stats = process_frame(data, request.rules)
         return preview_result(data, result, plan, stats, metadata.get("revision", 1))
 
@@ -712,8 +773,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     @app.post("/api/datasets/{identifier}/processing/apply")
     def processing_apply(identifier: str, request: ProcessingRequest):
         metadata, data = processing_input(identifier, request)
-        result, plan, stats = process_frame(data, request.rules)
-        processing = {"source_dataset_id": identifier, "source_revision": request.expected_revision, "rules": request.rules, "plan": plan, "statistics": stats, "description": f"字段加工：{len(request.rules)} 个步骤", "engine": "NumExprDerive", "at": now()}
+        result, plan, stats = process_frame(data, request.rules, freeze=True)
+        processing = {"frozen": result.attrs.pop("_hs_frozen"), "source_dataset_id": identifier, "source_revision": request.expected_revision, "rules": request.rules, "plan": plan, "statistics": stats, "description": f"字段加工：{len(request.rules)} 个步骤", "engine": "NumExprDerive", "at": now()}
         if request.save_as:
             if not request.name or not request.name.strip():
                 raise ValueError("另存时请填写数据集名称")
@@ -755,6 +816,10 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
         return completion_catalog()
 
+    @app.post("/api/code/format-sql")
+    def format_sql_code(request: SQLFormatRequest):
+        return {"code": format_sql(request)}
+
     @app.post("/api/code/format-python")
     def format_python_code(request: PythonFormatRequest):
         try:
@@ -783,7 +848,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         steps = list(steps)
         names = code_variable_names(steps)
         frame_fields = {names[key.split(".")[0]] + key[len(key.split(".")[0]) :]: fields for key, fields in frame_fields.items()}
-        return {"error": error, "frame_fields": frame_fields, "code": flow_code(steps, workspace.root, request.dataset_id, request.dataset_revision, error)}
+        frame_nodes = {names[step_id]: node.id for node, _, _, step_id in steps if names[step_id] in frame_fields or names[step_id] + ".out" in frame_fields}
+        return {"error": error, "frame_fields": frame_fields, "frame_nodes": frame_nodes, "code": flow_code(steps, workspace.root, request.dataset_id, request.dataset_revision, error)}
 
     def prepare_job(config, source):
         config["dataset_revision"] = source.get("revision", 1)
@@ -793,37 +859,66 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             plan_graph(FlowGraph(**config["flow_graph"]), {c["name"] for c in source["columns"]}, (config["dataset_id"], config["dataset_revision"]), workspace)
             return job_metadata({k: config[k] for k in ("kind", "dataset_id", "dataset_revision", "flow_graph")}, source)
         config.pop("flow_graph", None)
-        data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"])
+        columns = [c["name"] for c in source["columns"]]
+        reject_shared_vectors(config, config.get("test_dataset") or config.get("evaluation_datasets"))
         if config["kind"] == "ruleset":
             from .serving import validated_rules
-            from hscredit.core.rules.rule import get_columns_from_query
-
-            config["features"] = sorted({c for rule in validated_rules(config["selected_rules"]) for c in get_columns_from_query(rule.expr)})
+            validated_rules(config["selected_rules"])
+            config["features"] = rule_fields(config["selected_rules"])
         if config.get("workflow") and config["kind"] == "model" and not config["features"]:
             excluded = set(source_columns(config))
-            config["features"] = [c for c in source.get("default_features", data.columns) if c not in excluded]
+            config["features"] = [c for c in source.get("default_features", columns) if c not in excluded]
             if len(config["features"]) > 200:
                 raise ValueError("默认特征超过 200 个，请添加字段选择参数")
-        validate_job(data, config)
+        # 入队仅需标签值、规则试算和数值类型校验。其他字段只核对快照模式。
+        fields = [c for c in source_columns(config) if c]
+        sample_key = config.get("sample_key")
+        if sample_key:
+            fields.append(sample_key)
+        if config["kind"] == "ruleset" or (config["kind"] == "strategy" and config["strategy_mode"] == "binary"):
+            fields.extend(config["features"])
+        if config.get("other"):
+            fields.extend(c for c in (config["feature"], config["other"]) if c)
+        fields = list(dict.fromkeys(fields))
+        if fields:
+            validate_columns(columns, fields)
+        data = workspace.read_dataset(source["id"], config["dataset_revision"], columns=fields) if fields else pd.DataFrame(index=pd.RangeIndex(source["rows"]))
+        validate_job(data, config, columns)
+        if sample_key and data[sample_key].isna().any():
+            raise ValueError("样本隔离字段不能有缺失值")
+        used_keys = set(data[sample_key].astype("string")) if sample_key else set()
         if config.get("psi_dataset"):
             if config["kind"] != "explore":
                 raise ValueError("PSI 对照样本仅用于字段概况")
             config["psi_dataset"], _ = bind_psi_dataset(workspace, source, config["psi_dataset"], source_columns(config))
         bound_ids = {config["dataset_id"]}
+        bound_sources = [source]
         for binding in [*config["evaluation_datasets"], *([config["test_dataset"]] if config["test_dataset"] else [])]:
             if set(binding) - {"id", "revision"} or not binding.get("id"):
                 raise ValueError("数据集绑定格式不正确")
             if not isinstance(binding["id"], str) or binding["id"] in bound_ids:
                 raise ValueError("训练、测试与评估不能重复绑定同一数据集")
             bound_ids.add(binding["id"])
-            version = workspace.dataset_version(binding["id"], binding.get("revision"))
+            version = workspace.dataset_version(binding["id"], binding.get("revision"), include_examples=False)
             binding["revision"] = version.get("revision", 1)
-            evaluation = workspace.read_dataset(binding["id"], binding["revision"])
-            required = list(dict.fromkeys([*config["features"], *source_columns(config), *[config[k] for k in ("date", "group", "amount") if config[k]]]))
-            missing = [col for col in required if col not in evaluation]
+            if config["kind"] in ("model", "strategy"):
+                for other in bound_sources:
+                    check_disjoint(workspace, other, version)
+                bound_sources.append(version)
+            available = {col["name"] for col in version["columns"]}
+            missing = [col for col in selected_columns(config, training=False) if col not in available]
             if missing:
                 raise ValueError(f"数据集「{version['name']}」缺少字段：{'、'.join(missing)}")
             try:
+                evaluation = workspace.read_dataset(binding["id"], binding["revision"], columns=list(dict.fromkeys([*source_columns(config), *([sample_key] if sample_key else [])])))
+                if sample_key:
+                    keys = evaluation[sample_key]
+                    if keys.isna().any():
+                        raise ValueError("样本隔离字段不能有缺失值")
+                    ids = set(keys.astype("string"))
+                    if ids.intersection(used_keys):
+                        raise ValueError(f"样本隔离字段「{sample_key}」存在重叠，请检查样本划分")
+                    used_keys.update(ids)
                 labels = label_map(evaluation, config, evaluation=True)
                 if config["kind"] == "model" and binding is config["test_dataset"]:
                     training_label(labels)
@@ -853,7 +948,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             for index, (identifier, revision) in enumerate(bindings):
                 config = request.model_dump() if hasattr(request, "model_dump") else request.dict()
                 config["dataset_id"] = identifier
-                source = workspace.dataset_version(identifier, revision)
+                source = workspace.dataset_version(identifier, revision, include_examples=False)
+                reject_shared_vectors(config, len(bindings) > 1)
                 try:
                     metadata = prepare_job(config, source)
                 except ValueError as exc:
@@ -976,6 +1072,12 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         from .job_reports import workbook_page
 
         return workbook_page(workbook_path(identifier, filename), sheet, page, column_page, first_col=first_col, column_count=column_count, include_catalog=include_catalog)
+
+    @app.get("/api/jobs/{identifier}/workbooks/{filename}/locate")
+    def locate_field(identifier: str, filename: str, sheet: str, field: str = Query(..., min_length=1)):
+        from .job_reports import locate_workbook_field
+
+        return locate_workbook_field(workbook_path(identifier, filename), sheet, field)
 
     @app.get("/api/jobs/{identifier}/workbooks/{filename}/images/{index}")
     def preview_workbook_image(identifier: str, filename: str, index: int, sheet: str):

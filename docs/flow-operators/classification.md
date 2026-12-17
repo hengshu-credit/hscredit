@@ -26,7 +26,7 @@
 classifier = flow.train_model(samples, model='logistic', params={'C': 0.5})
 ```
 
-## 图模型训练 `train_graph`
+## 图模型训练（历史节点） `train_graph`
 
 拟合指定的 PyG 学习器。
 
@@ -37,8 +37,8 @@ classifier = flow.train_model(samples, model='logistic', params={'C': 0.5})
 
 | 配置项 | 初始值 | 作用 |
 | --- | --- | --- |
-| `learner` | `'GraphSAGE'` | 图学习器 可选 GCN、GraphSAGE、GAT、GATv2、GIN、GINE、PNA、SGC、GravNet、GraphTransformer、GPS、SGFormer、DUALFormer、KAAGAT、WLKS、Polynormer、HGT、HAN、RelGNN。 |
 | `params` | 见节点初始配置 | 传给底层模型构造器。 |
+| `learner` | `'GraphSAGE'` | 图学习器 可选 GCN、GraphSAGE、GAT、GATv2、GIN、GINE、PNA、SGC、GravNet、GraphTransformer、GPS、SGFormer、DUALFormer、KAAGAT、WLKS、Polynormer、HGT、HAN、RelGNN。 |
 
 **调用示例**
 
@@ -776,4 +776,441 @@ classifier = flow.train_model(samples, model='tabnet', params={'max_epochs': 5},
 ```python
 classifier = flow.train_model(samples, model='tabpfn', params={'n_estimators': 4},
                                  unlabeled=unlabeled, pretrain_epochs=3)
+```
+
+## GCN `GCN`
+
+对含自环的邻接矩阵做度归一化，聚合相邻节点表示。 适合将邻接同质性作为比较基线。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GCN`
+
+固定算法　`learner='GCN'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GCN', params={'max_epochs': 12}, tuning=search)
+```
+
+## GraphSAGE `GraphSAGE`
+
+分别变换本节点特征和邻居聚合结果，在独立新图上复用学到的聚合器。 本实现使用给定图的完整邻域，operator_kwargs 可传 aggr。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GraphSAGE`
+
+固定算法　`learner='GraphSAGE'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GraphSAGE', params={'max_epochs': 12}, tuning=search)
+```
+
+## GAT `GAT`
+
+对邻接边计算注意力，按权重更新每个目标节点。 heads 指定注意力头数，各头取均值，输出维度为 hidden_dim。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GAT`
+
+固定算法　`learner='GAT'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GAT', params={'max_epochs': 12}, tuning=search)
+```
+
+## GATv2 `GATv2`
+
+使用 GATv2 动态注意力，根据源节点与目的节点的组合计算邻居权重。 heads 控制并行注意力头数，dropout 用于注意力系数和层间正则化。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GATv2`
+
+固定算法　`learner='GATv2'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GATv2', params={'max_epochs': 12}, tuning=search)
+```
+
+## GIN `GIN`
+
+对邻居表示求和，再用多层感知机编码自身及邻居特征。 在 operator_kwargs 设置 train_eps=True 可学习自身特征的系数。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GIN`
+
+固定算法　`learner='GIN'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GIN', params={'max_epochs': 12}, tuning=search)
+```
+
+## GINE `GINE`
+
+将消息边的特征纳入 GIN 的邻域聚合。 edge_attr 与消息边按行对齐，默认从其最后一维推断 edge_dim。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GINE`
+
+固定算法　`learner='GINE'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GINE', params={'max_epochs': 12}, tuning=search)
+```
+
+## PNA `PNA`
+
+按多种统计量聚合邻居，并用训练图的入度直方图缩放消息。 operator_kwargs 接收 aggregators 和 scalers 等 PNAConv 参数。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.PNA`
+
+固定算法　`learner='PNA'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='PNA', params={'max_epochs': 12}, tuning=search)
+```
+
+## SGC `SGC`
+
+执行 K 步归一化图传播并线性投影。 K 通过 operator_kwargs 传入，默认每一层传播两步。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.SGC`
+
+固定算法　`learner='SGC'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='SGC', params={'max_epochs': 12}, tuning=search)
+```
+
+## GravNet `GravNet`
+
+将节点投影到可学习空间，在近邻上聚合特征。 operator_kwargs 的 k 指定近邻数。整图任务按 batch 建立邻域。PyG 2.7 安装与 Torch 匹配的 torch-cluster。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GravNet`
+
+固定算法　`learner='GravNet'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GravNet', params={'max_epochs': 12}, tuning=search)
+```
+
+## GraphTransformer `GraphTransformer`
+
+在已有邻接边上计算多头点积注意力，聚合目的节点的邻域。 operator_kwargs 可传 beta=True，在根节点与消息表示之间学习门控。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GraphTransformer`
+
+固定算法　`learner='GraphTransformer'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GraphTransformer', params={'max_epochs': 12}, tuning=search)
+```
+
+## GPS `GPS`
+
+结合局部 GraphSAGE 消息传递与图内全局注意力。 hidden_dim 须能被 heads 整除。整图任务用 batch 标记全局注意力的边界。位置或结构编码可事先拼入 x。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.GPS`
+
+固定算法　`learner='GPS'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='GPS', params={'max_epochs': 12}, tuning=search)
+```
+
+## SGFormer `SGFormer`
+
+用 PyG SGFormer 融合全局注意力和局部图卷积分支。 num_layers 指定封装堆叠的模块数；模块内深度由 trans_num_layers 和 gnn_num_layers 控制。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.SGFormer`
+
+固定算法　`learner='SGFormer'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='SGFormer', params={'max_epochs': 12}, tuning=search)
+```
+
+## DUALFormer `DUALFormer`
+
+在每个图内对特征通道计算全局注意力，再沿原图做局部传播。多个图可共用一个批次。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.DUALFormer`
+
+固定算法　`learner='DUALFormer'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='DUALFormer', params={'max_epochs': 12}, tuning=search)
+```
+
+## KAAGAT `KAAGAT`
+
+KAA-GAT 在每个注意力头内学习端点特征的 B 样条打分，再按入边归一化并聚合邻居。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.KAAGAT`
+
+固定算法　`learner='KAAGAT'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='KAAGAT', params={'max_epochs': 12}, tuning=search)
+```
+
+## WLKS `WLKS`
+
+用 WLKS-{0,D} 提取结构特征，以 PyTorch 分类头学习子图类别。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.WLKS`
+
+固定算法　`learner='WLKS'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='WLKS', params={'max_epochs': 12}, tuning=search)
+```
+
+## Polynormer `Polynormer`
+
+用局部多项式表示进行编码，可启用图内的线性全局注意力。 operator_kwargs 接收 local_layers、global_layers、beta 及 global_attention。PyG 2.7 的局部分支默认启用。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于同构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.Polynormer`
+
+固定算法　`learner='Polynormer'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='Polynormer', params={'max_epochs': 12}, tuning=search)
+```
+
+## HGT `HGT`
+
+按节点类型投影特征，按规范关系计算异构 Transformer 注意力。 hidden_dim 须能被 heads 整除。节点分类选择 target_type，边分类选择 target_edge_type。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于异构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.HGT`
+
+固定算法　`learner='HGT'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='HGT', params={'max_epochs': 12}, tuning=search)
+```
+
+## HAN `HAN`
+
+分别聚合不同关系的邻居，并通过语义注意力合并表示。 可将业务元路径预先构造为边类型。hidden_dim 须能被 heads 整除。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于异构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.HAN`
+
+固定算法　`learner='HAN'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='HAN', params={'max_epochs': 12}, tuning=search)
+```
+
+## RelGNN `RelGNN`
+
+关系型异构图的复合消息传递。将实体到记录的聚合和记录到实体的注意力合并为一层。
+
+- 输入　`in` 固定图划分（训练、验证与测试图目标）。`tuning` 验证搜索（可选）（固定验证集搜索配置）
+- 输出　图学习器及保留的划分
+
+适用于异构图的节点、边、子图、整图分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。
+
+底层 API　`hscredit.core.models.RelGNN`
+
+固定算法　`learner='RelGNN'`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `params` | 见节点初始配置 | 传给底层模型构造器。 |
+
+**调用示例**
+
+```python
+trained = flow.train_graph(parts, learner='RelGNN', params={'max_epochs': 12}, tuning=search)
 ```

@@ -1,10 +1,11 @@
 <script setup>
 import {Close} from '@element-plus/icons-vue'
-import {watch} from 'vue'
+import {computed,watch} from 'vue'
 import {useProfileDrag} from '../profile-drag'
 import ColumnProfileBody from './ColumnProfileBody.vue'
 
-defineProps({field: Object, dataset: Object, left: Boolean, above: Boolean})
+const props=defineProps({fieldLabel:String, field: Object, dataset: Object, left: Boolean, above: Boolean})
+const entry=computed(()=>!props.field.derived&&props.dataset?.dictionary?.find(item=>item.field===props.field.name))
 const pinned = defineModel('pinned',{type:Boolean})
 const emit = defineEmits(['close','enter','leave'])
 const {position, dragging, floatingStyle, startDrag, moveDrag, stopDrag, resetPosition} = useProfileDrag(pinned,'.picker-float')
@@ -17,11 +18,15 @@ watch(pinned, value => { if (!value) resetPosition() })
     <div class="picker-float-head" title="拖动标题栏移动面板" @pointerdown="startDrag" @pointermove="moveDrag"
       @pointerup="stopDrag" @pointercancel="stopDrag" @lostpointercapture="stopDrag">
       <span class="profile-grip" aria-hidden="true">⠿</span>
-      <strong :title="field.name">{{field.name}}</strong>
+      <strong :title="fieldLabel">{{fieldLabel}}</strong>
       <div class="profile-actions" title=""><el-checkbox v-model="pinned" size="small">固定面板</el-checkbox>
         <el-button text :icon="Close" aria-label="关闭字段详情" @click="emit('close')"/></div>
     </div>
     <div :key="field.name" class="picker-float-content">
+      <div v-if="entry?.description||entry?.unit" class="column-dictionary">
+        <span v-if="entry.description">{{entry.description}}</span>
+        <span v-if="entry.unit" class="muted"> {{entry.unit}}</span>
+      </div>
       <p v-if="field.derived" class="profile-note">前序步骤结果，保存加工后可查看字段概况。</p>
       <ColumnProfileBody v-else-if="dataset" :dataset-id="dataset.id" :revision="dataset.revision||1" :column="field.name" visible/>
     </div>

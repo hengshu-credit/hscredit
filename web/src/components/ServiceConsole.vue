@@ -3,7 +3,7 @@ import {computed, onMounted, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../api'
 import {writeDraft} from '../form-drafts'
-import {formatServiceJson} from '../service-json'
+import {serviceBody} from '../service-json'
 import CodeEditor from './CodeEditor.vue'
 import ServiceApiDocs from './ServiceApiDocs.vue'
 import ServiceCredentialsDialog from './ServiceCredentialsDialog.vue'
@@ -66,8 +66,7 @@ async function test(){
     const res=await fetch(endpoint.value,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+state.token.trim()},body})
     const raw=await res.text()
     if(current!==state.request)return
-    const text=formatServiceJson(raw)??raw
-    state.result={status:res.status,ok:res.ok,id:res.headers.get('X-Request-ID'),text}
+    state.result={status:res.status,ok:res.ok,id:res.headers.get('X-Request-ID'),...serviceBody(raw)}
   }catch(e){if(current===state.request)state.error=e instanceof SyntaxError?'请求体需要有效的 JSON':e.message}
   finally{if(current===state.request)state.running=false}
 }
@@ -122,7 +121,8 @@ async function copyToken(){
         <div class="test-panes"><section><div class="pane-title"><h3>请求体</h3><el-button link @click="state.text=JSON.stringify(requestBody.example,null,2)">使用示例</el-button></div>
           <CodeEditor v-model="state.text" :schema="requestBody.schema" label="预测请求体" fill resize="none"/>
         </section><section><div class="pane-title"><h3>响应</h3><small v-if="state.result?.id" class="call-id muted">调用编号 {{state.result.id}}</small><el-tag v-if="state.result" :type="state.result.ok?'success':'danger'">HTTP {{state.result.status}}</el-tag></div>
-          <pre v-if="state.result" class="result-body">{{state.result.text}}</pre>
+          <CodeEditor v-if="state.result" :model-value="state.result.text" :language="state.result.language"
+                      label="预测响应体" placeholder="（空正文）" read-only fill resize="none"/>
           <el-alert v-else-if="state.error" type="error" :title="state.error" :closable="false"/>
           <div v-else class="response-empty" role="status">{{state.running?'正在请求…':'等待发送请求'}}</div>
         </section></div>
@@ -145,15 +145,15 @@ async function copyToken(){
 .test-body{display:flex;flex-direction:column}
 .test-body>.endpoint{flex-wrap:nowrap}.test-body>.endpoint code{flex:1}.test-body>.endpoint .el-button{flex:none}
 .endpoint{gap:8px 12px;padding:9px 12px;background:var(--soft);border:1px solid var(--line-soft);margin-bottom:20px}
-.endpoint strong{color:var(--accent-text);font-size:12px}.endpoint code,.result-body{font-family:var(--service-mono);font-variation-settings:normal;font-size:12px;line-height:1.6}
+.endpoint strong{color:var(--accent-text);font-size:12px}.endpoint code{font-family:var(--service-mono);font-variation-settings:normal;font-size:12px;line-height:1.6}
 .endpoint code{min-width:0;overflow-wrap:anywhere}.endpoint .el-button{margin-left:auto}
 .token-field{display:grid;gap:5px;min-width:0}.token-controls{display:flex;align-items:center;gap:4px}.token-controls .el-input{flex:1;min-width:0}.token-controls .el-button{margin:0}
 .test-controls,.test-panes{display:grid;gap:12px}.test-controls{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}.test-controls label{display:grid;gap:5px;font-size:13px}
 .test-panes{flex:1;min-height:240px;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(240px,1fr);margin-top:16px}
 .test-panes>section{display:flex;flex-direction:column;min-height:0;min-width:0}
 .pane-title{flex:none;justify-content:space-between;min-height:32px;margin-bottom:5px}.pane-title h3{font-size:14px}.call-id{margin-left:auto;overflow-wrap:anywhere}
-.test-panes .code-editor,.result-body,.response-empty{flex:1;min-height:0}
-.result-body,.response-empty{border:1px solid var(--border);background:var(--soft);margin:0;padding:12px}.result-body{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.response-empty{color:var(--muted);font-size:13px}
+.test-panes .code-editor,.response-empty{flex:1;min-height:0}
+.response-empty{border:1px solid var(--border);background:var(--soft);padding:12px;color:var(--muted);font-size:13px}
 @container(max-width:620px){.test-controls,.test-panes{grid-template-columns:1fr}.test-panes{min-height:492px}.service-console>.panel-heading,.service-console>.el-tabs{padding-inline:12px}.console-body{padding:12px}.endpoint .el-button{margin-left:0}}
 @media(max-width:900px){.console-body{overflow:visible;scrollbar-gutter:auto}.test-panes{grid-auto-rows:clamp(240px,45dvh,480px)}}
 </style>

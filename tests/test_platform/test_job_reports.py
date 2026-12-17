@@ -29,6 +29,19 @@ def jobs(tmp_path):
         yield client, record
 
 
+def test_locate_raw_field_across_workbook_windows(jobs):
+    client, record = jobs
+    directory, url = record(["report.xlsx"])
+    book = Workbook()
+    book.active.title = "评估"
+    book.active["CZ112"] = "age_year"
+    book.save(directory / "report.xlsx")
+    path = url + "/workbooks/report.xlsx/locate"
+    assert client.get(path, params={"sheet": "评估", "field": "age_year"}).json() == {"row": 112, "column": 104, "col": "CZ"}
+    assert client.get(path, params={"sheet": "评估", "field": "age"}).json() == {}
+    assert client.get(path, params={"sheet": "已删除", "field": "age_year"}).status_code == 400
+
+
 def test_native_report_matches_download_across_sheets_and_pages(jobs):
     client, record = jobs
     directory, url = record(["report.xlsx", "comparison.xlsx"])

@@ -1,6 +1,7 @@
 <script setup>
 import {computed, onScopeDispose, provide, ref, watch} from 'vue'
 import {api} from '../api'
+import {featureConsent,targetSources} from '../job-config'
 import {taskName} from '../task-center'
 import CodeEditor from './CodeEditor.vue'
 import {taskConfigSchema} from '../editor-context'
@@ -8,7 +9,7 @@ import FieldSelect from './FieldSelect.vue'
 import CrossValidationSetting from './CrossValidationSetting.vue'
 import SavedTaskTargets from './SavedTaskTargets.vue'
 import {scopeOptions} from '../parameter-overrides'
-import {binningOptions} from '../workflow-parameters'
+import {workflowSpecs} from '../workflow-parameters'
 import OptionalParameters from './OptionalParameters.vue'
 import ModelSelection from './ModelSelection.vue'
 import {selectedModelParameters} from '../model-options'
@@ -47,6 +48,7 @@ const configSchema = computed(() => taskConfigSchema(draft.value, columns.value,
 function replaceLabels(payload){
   for(const key of ['target','targets','target_order','overdue','dpds','overdue_operator','del_grey','label_mode','positive_label','positive_labels','evaluation_targets','primary_index','handle_missing_target'])delete draft.value[key]
   Object.assign(draft.value,JSON.parse(JSON.stringify(payload)))
+  if(['strategy','model','third_party'].includes(draft.value.kind))draft.value.features=draft.value.features.filter(c=>!targetSources(draft.value).includes(c))
 }
 const parameterContext=computed(()=>{
   const cfg=draft.value
@@ -90,6 +92,7 @@ async function submit() {
   error.value = ''
   try {
     const config = advanced.value ? readConfig() : {...draft.value}
+    if(!advanced.value&&['strategy','model','third_party'].includes(config.kind))config.include_target_features=featureConsent(config)
     if(!advanced.value&&config.kind==='model'){
       if(!config.models?.length)throw Error('请选择对比模型')
       config.model_params=selectedModelParameters(config.models,props.catalog,config.model_params)
@@ -131,7 +134,7 @@ async function submit() {
       </template>
       <el-form-item v-else-if="!['ruleset','explain'].includes(job.kind)" label="分析特征" class="full-width"><FieldSelect v-model="draft.features" :fields="columns" label="分析特征" multiple :limit="200"/></el-form-item>
       <el-form-item v-if="['explore','interaction'].includes(job.kind)" label="分布格数"><el-input-number v-model="draft.bins" :min="2" :max="100"/></el-form-item>
-      <OptionalParameters :context="parameterContext" v-if="Object.keys(groups).length" class="full-width" title="分析参数" :specs="groups.binning?binningOptions('分箱与规则',parameterCatalog.methods):[]" :values="draft" :extensions="groups" v-model:overrides="draft.library_params" @change="(k,v)=>draft[k]=v"/>
+      <OptionalParameters :context="parameterContext" v-if="Object.keys(groups).length" class="full-width" title="分析参数" :specs="groups.binning?workflowSpecs(parameterCatalog,'binning'):[]" :values="draft" :extensions="groups" v-model:overrides="draft.library_params" @change="(k,v)=>draft[k]=v"/>
       <el-form-item v-if="job.kind==='model'" label="CV 交叉验证"><CrossValidationSetting v-model="draft.cv"/></el-form-item>
       <el-form-item v-if="job.kind==='ruleset'" label="组合逻辑"><el-radio-group v-model="draft.rule_logic"><el-radio-button value="or">任一命中</el-radio-button><el-radio-button value="and">全部命中</el-radio-button></el-radio-group></el-form-item>
       <el-form-item v-if="job.kind==='explain'" label="样本行号（从 1 开始）"><el-select :model-value="draft.sample_rows.map(n=>n+1)" multiple filterable allow-create default-first-option @update:model-value="v=>draft.sample_rows=v.map(n=>Number(n)-1)"/></el-form-item>

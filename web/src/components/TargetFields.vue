@@ -1,11 +1,13 @@
 <script setup>
+import {useFieldLabels,useTargetLabels} from '../use-field-labels'
 import TableFrame from './TableFrame.vue'
 import FieldSelect from "./FieldSelect.vue"
 import {computed, ref, watch} from 'vue'
 import DictionaryTargets from './DictionaryTargets.vue'
 import {api} from '../api'
-
 const props = defineProps({config: {type: Object, required: true}, dataset: {type: Object, required: true}, training: {type: Boolean, default: true}})
+const {fieldLabel,conditionLabel}=useFieldLabels(undefined,()=>props.dataset)
+const {targetLabel}=useTargetLabels(()=>props.config.payload,()=>props.dataset)
 const draft = computed(() => props.config.draft)
 const training = computed(() => props.training && props.config.purpose === 'training')
 const preview = ref(null), busy = ref(false), message = ref('')
@@ -54,7 +56,7 @@ async function loadPreview() {
         <template v-if="draft.mode==='target'">
           <label>标签字段 <small>必选 · 可多选</small><FieldSelect v-model="draft.fields" :fields="config.binary" multiple :limit="config.purpose==='explore'?30:11" label="标签字段" placeholder="选择二分类字段"/></label>
           <div v-if="draft.fields.length" class="value-list"><div class="value-head"><span>标签字段</span><span>坏样本取值 · 必选</span></div>
-            <div v-for="name in draft.fields" :key="name"><span>{{name}}</span><el-select v-model="draft.positives[name]" :aria-label="name+'的坏样本取值'" :filterable="!!dataset.flowFields" :allow-create="dataset.flowFields&&config.binary.find(c=>c.name===name)?.unique==null" default-first-option placeholder="选择一个值"><el-option v-for="v in config.values(name)" :key="v" :label="String(v)" :value="v"/></el-select></div>
+            <div v-for="name in draft.fields" :key="name"><span>{{fieldLabel(name)}}</span><el-select v-model="draft.positives[name]" :aria-label="name+'的坏样本取值'" :filterable="!!dataset.flowFields" :allow-create="dataset.flowFields&&config.binary.find(c=>c.name===name)?.unique==null" default-first-option placeholder="选择一个值"><el-option v-for="v in config.values(name)" :key="v" :label="String(v)" :value="v"/></el-select></div>
           </div>
         </template>
         <div v-if="draft.mode==='overdue'" class="target-grid">
@@ -69,14 +71,14 @@ async function loadPreview() {
         <label v-if="draft.mode==='dict'&&draft.entries.some(row=>row.operator==='raw')">灰样本处理 <small>可选</small><el-checkbox v-model="draft.dictionaryGrey">原值标签剔除非 0/1 样本</el-checkbox></label></div>
       </section>
       <section v-if="training && !config.error && config.conditions.length>1" class="target-section"><h3>训练主标签 <small>单选 · 其余口径用于评估</small></h3>
-        <el-select v-model="config.primary" filterable aria-label="训练主标签"><el-option v-for="c in config.conditions" :key="c" :value="c"/></el-select></section>
+        <el-select v-model="config.primary" filterable aria-label="训练主标签"><el-option v-for="c in config.conditions" :key="c" :value="c" :label="draft.mode==='dict'?c:conditionLabel(c)"/></el-select></section>
       <p v-if="config.error" class="target-error" role="status">{{config.error}}</p>
       <section v-else class="target-section"><div class="preview-heading"><h3>样本分布 <small>{{config.conditions.length}} 个口径</small></h3>
         <el-button v-if="dataset.id" :loading="busy" @click="loadPreview">预览样本分布</el-button></div>
         <p v-if="message" class="target-error" role="alert">{{message}}</p>
         <TableFrame v-if="preview" max-height="240" v-slot="{tableSize}">
           <el-table v-bind="tableSize" :data="preview" stripe size="small">
-            <el-table-column prop="标签" label="标签" min-width="120"><template #default="{row,$index}">{{row.标签}} <el-tag v-if="training&&$index===(draft.mode==='target'?0:config.primaryIndex)" size="small">主标签</el-tag></template></el-table-column>
+            <el-table-column prop="标签" label="标签" min-width="120"><template #default="{row,$index}">{{targetLabel(row.标签)}} <el-tag v-if="training&&$index===(draft.mode==='target'?0:config.primaryIndex)" size="small">主标签</el-tag></template></el-table-column>
             <el-table-column v-for="k in ['有效样本','好样本','坏样本','剔除样本']" :key="k" :prop="k" :label="k" min-width="72" align="right"/>
             <el-table-column label="坏样本率" min-width="80" align="right"><template #default="{row}">{{row.坏样本率===null?'—':(100*row.坏样本率).toFixed(2)+'%'}}</template></el-table-column>
           </el-table>

@@ -22,7 +22,9 @@ button:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3p
 .stat-card strong{display:block;font-size:30px;line-height:1.4;font-weight:600;margin-top:8px;letter-spacing:-.7px}
 .stat-card small{font-size:12px;font-weight:400;margin-left:10px;color:var(--muted)}
 .stat-card>.el-icon{position:absolute;right:24px;top:26px;font-size:23px;color:var(--el-color-primary);background:var(--el-color-primary-light-9);padding:9px;width:42px;height:42px;border-radius:var(--radius)}
-.dataset-name{display:inline-flex;align-items:center;gap:10px;font-weight:500}
+td.dataset-name-cell .cell{display:flex;align-items:center}
+.dataset-name-cell .cell>:is(.el-table__expand-icon,.el-table__placeholder){display:grid;place-items:center;flex:none}
+.dataset-name{display:flex;align-items:center;min-width:0;gap:10px;font-weight:500}
 .dataset-name .el-icon{color:var(--el-color-primary)}
 .dataset-group{cursor:pointer}.dataset-group .el-icon{color:var(--muted)}
 .el-pagination{justify-content:flex-end;margin-top:12px}
@@ -34,17 +36,10 @@ button:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3p
 .chart-grid>.panel{min-width:0}
 .explore-chart-grid{align-items:start}
 .chart.distribution-chart{height:390px}
-.dataset-health-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
-.dataset-health-metrics>div{display:grid;grid-template-columns:auto 1fr;gap:8px 14px;align-items:baseline}
-.dataset-health-metrics strong{font-size:28px;font-weight:600}
-.dataset-health-metrics small{font-size:14px}
-.dataset-health-metrics span{font-size:13px}
-.dataset-health-metrics p{grid-column:1/-1;margin:0}
 .explore-frequency-help{margin:12px 0 0}.explore-stale{margin-bottom:18px}
 .field-statistics{display:grid;grid-template-rows:auto auto minmax(0,1fr);align-self:stretch;contain:size}
 .field-statistics-table{min-height:0;min-width:0}
 .field-statistics .el-table .cell{line-height:1.6}
-@media(max-width:650px){.dataset-health-metrics{grid-template-columns:1fr;gap:18px}}
 .chart{height:350px;width:100%}
 .explore-controls{display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap}
 .explore-controls label{display:flex;flex-direction:column;gap:10px;font-size:12px;min-width:160px;flex:1}

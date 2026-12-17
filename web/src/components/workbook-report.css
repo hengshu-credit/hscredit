@@ -63,3 +63,5 @@ th[colspan]:not([colspan="1"]){text-align:center}td[rowspan]:not([rowspan="1"]){
 .report-figures :deep(.report-image:not(.tree-figure)){--figure-height:min(34vh,300px)}
 .report-figures :deep(.tree-figure){width:100%}
 @container (max-width:700px){.report-paper:not(.wide-paper) .parallel{flex-direction:column}.report-paper:not(.wide-paper) .parallel>.report-table-scroll{width:100%;flex:auto}}
+.report-tables [data-field-match=true]{outline:2px solid var(--accent-text);outline-offset:-2px;background:var(--accent-soft)}
+.sheet-title .workbook-field-picker{width:min(231px,100%)}

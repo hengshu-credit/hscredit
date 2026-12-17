@@ -10,6 +10,23 @@ import psutil
 from .storage import Workspace, records, write_json
 
 
+def _plot_font_settings():
+    """在轻量任务进程中直接注册内置字体，无需安装系统字体或修改用户字体缓存。"""
+    from matplotlib import font_manager
+    from hscredit.core.viz.style import _detect_cjk_fonts
+    from hscredit.utils.fonts import get_bundled_font_path
+
+    path = str(get_bundled_font_path())
+    try:
+        font_manager.fontManager.addfont(path)
+        family = font_manager.FontProperties(fname=path).get_name()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"无法加载内置绘图字体，尝试使用系统中文字体：{exc}", file=sys.stderr)
+        family = None
+    fonts = ([family] if family else []) + _detect_cjk_fonts() + ["DejaVu Sans"]
+    return {"font.family": fonts, "font.sans-serif": fonts, "axes.unicode_minus": False}
+
+
 def run(root, identifier):
     workspace = Workspace(root)
     metadata = workspace.get("jobs", identifier)
@@ -26,11 +43,14 @@ def run(root, identifier):
             pass
 
     try:
+        import matplotlib as mpl
+        from .execution import selected_columns
         from .analysis import strategy, third_party, train
         from .exploration import explore_dataset
         from hscredit.core.viz.utils import _threaded_agg_rendering
 
-        with _threaded_agg_rendering():
+        # HSCREDIT_LIGHT_IMPORT 跳过了顶层 init_setting，须在创建标题、图例和画布之前选定字体。
+        with mpl.rc_context(_plot_font_settings()), _threaded_agg_rendering():
             if config["kind"] == "flow":
                 from .flow import run_flow
 
@@ -47,8 +67,8 @@ def run(root, identifier):
             elif config["kind"] == "interaction":
                 from .interactions import interactions
 
-                data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"])
-                kinds = {c["name"]: c["kind"] for c in workspace.dataset_version(config["dataset_id"], config["dataset_revision"])["columns"]}
+                data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"], columns=selected_columns(config) or None)
+                kinds = {c["name"]: c["kind"] for c in workspace.dataset_version(config["dataset_id"], config["dataset_revision"], include_examples=False)["columns"]}
                 result = {"artifacts": [], "interaction": interactions(data, config["features"], config["target"], config["bins"], config["freq"], kinds)}
             elif config.get("workflow") and config["kind"] in {"strategy", "ruleset", "explain"}:
                 from .workflows import strategy_workflow, ruleset_workflow
@@ -60,7 +80,7 @@ def run(root, identifier):
 
                 result = experiment(workspace, config, directory, progress)
             else:
-                data = workspace.read_dataset(config["dataset_id"], config.get("dataset_revision"))
+                data = workspace.read_dataset(config["dataset_id"], config.get("dataset_revision"), columns=selected_columns(config) or None)
                 result = {"strategy": strategy, "model": train, "third_party": third_party}[config["kind"]](data, config, directory, progress)
         if not any(file.endswith(".xlsx") for file in result["artifacts"]):
             from .job_reports import write_result_workbook

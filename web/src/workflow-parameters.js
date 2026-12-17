@@ -2,8 +2,6 @@
 export const option=(key,label,description,defaultValue,settings={})=>({key,label,description,default:defaultValue,...settings})
 export const choices=values=>values.map(value=>({value,label:String(value)}))
 export const assets=datasets=>datasets.map(d=>({value:d.id,label:d.name}))
-const methodNames={quantile:'等频',uniform:'等距',tree:'决策树',chi:'卡方',mdlp:'MDLP',best_iv:'最优 IV',best_ks:'最优 KS',best_lift:'最优 LIFT',or_tools:'运筹优化',cp_sat:'约束规划',cart:'CART 决策树',kmeans:'K 均值聚类',monotonic:'单调分箱',genetic:'遗传算法',smooth:'平滑分箱',kernel_density:'核密度',target_bad_rate:'目标坏样本率'}
-export const named=map=>Object.entries(map).map(([value,label])=>({value,label}))
 export const running=job=>job&&['排队中','运行中','停止中'].includes(job.status)
 export async function pollJob(job,api){
   if(!running(job.value))return
@@ -19,13 +17,27 @@ const parameterGroups = {
   '报告统计':['date','freq','amount','group','dropna'],
   '报告输出':['pictures','corr','margins','long_format','explain'],
 }
-export function binningOptions(group,methods=Object.keys(methodNames)) {
-  return [
-    option('method','分箱方法','在拟合样本上确定数值特征的分箱边界','quantile',{group,choices:methods.map(value=>({value,label:(methodNames[value]||value)+'（'+value+'）'}))}),
-    option('min_n_bins','最少分箱数','允许低变异字段只保留一个箱',1,{group,min:1,max:50}),
-    option('max_n_bins','最多分箱数','限制单个数值字段的分箱粒度',5,{group,min:2,max:50}),
-    option('min_bin_size','每箱最少样本','小于 1 时为比例，达到 1 时按样本数计算',1,{group,min:0.000001,max:1000000}),
-  ]
+// 业务参数的名称、描述、约束和默认值来自 JobRequest 目录。这里只补控件和数据集相关选项。
+export function workflowSpecs(catalog, context, columns=[], searchSchema=null){
+  const report = context==='model' ? {group:'评估报告'} : {}
+  const controls={
+    sample_key:{fields:columns,group:'训练与验证'},
+    features:{fields:columns,multi:true,hint:'留空使用推荐特征或全部非标签来源字段'},
+    date:{fields:columns.filter(c=>c.kind==='date'),...report},
+    group:{fields:columns,...report}, amount:{fields:columns.filter(c=>c.kind==='numeric'),...report},
+    freq:{when:d=>!!d.date,...report}, explain:report,
+    pictures:{hint:'分箱图、KS 曲线',multi:true},
+    cv:{type:'cv',hint:'关闭'},threshold:{step:0.05},
+    selector_threshold:{step:0.01,when:d=>d.selector!=='none'},
+    n_iter:{when:d=>d.search},search_spaces:{type:'json',default:'{}',schema:searchSchema,when:d=>d.search},
+    base_score:{when:d=>d.scorecard},pdo:{when:d=>d.scorecard},random_state:{group:'训练与验证'},
+  }
+  return (catalog?.forms?.[context]||[]).map(key=>({...catalog.fields[key],
+    ...(catalog.forms.binning.includes(key)?report:{}),...controls[key]}))
+}
+export function workflowDefaults(catalog,context){
+  const defaults=Object.fromEntries((catalog?.forms?.[context]||[]).map(k=>[k,catalog.fields[k].default]))
+  return JSON.parse(JSON.stringify(defaults))
 }
 export function parameterGroup(spec){
   if(spec.group)return spec.group
@@ -36,9 +48,9 @@ export function parameterGroup(spec){
 // 按工作流列出首屏参数。只匹配当前目录中的项，底层同名项按作用域区分。
 const binningKeys=['method','max_n_bins','min_bin_size','min_n_bins','binning.monotonic','binning.missing_separate']
 const commonByContext={
-  model:['features','model:*','cv','selector','selector_threshold','search','n_iter','search_spaces','threshold','scorecard','base_score','pdo'],
+  model:['features','sample_key','model:*','cv','selector','selector_threshold','search','n_iter','search_spaces','threshold','scorecard','base_score','pdo'],
   estimator:['model:*'],
-  single:binningKeys,
+  single:[...binningKeys,'sample_key'],
   legacy_strategy:binningKeys,
   pair:['pair_binning.method_x','pair_binning.method_y','pair_binning.max_n_bins_2d',...binningKeys],
   binary:['tree_depth','tree_min_samples',...binningKeys],

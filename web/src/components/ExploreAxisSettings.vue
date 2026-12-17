@@ -1,13 +1,15 @@
 <script setup>
+import {useFieldLabels} from '../use-field-labels'
 import {computed,ref} from 'vue'
 import {Setting} from '@element-plus/icons-vue'
 import {fieldChoices} from '../explore-formats'
+const {fieldLabel}=useFieldLabels()
 
 const props=defineProps({field:String,kind:String,format:String,options:Object,bins:Number,freq:String})
 const emit=defineEmits(['apply'])
 const opened=ref(false),draft=ref({})
 const frequencies={M:'按月',D:'按日',W:'按周',Q:'按季度',Y:'按年',h:'按小时'}
-const title=computed(()=>props.field+' · '+fieldChoices(props.kind).find(([id])=>id===props.format)?.[1])
+const title=computed(()=>fieldLabel(props.field)+' · '+fieldChoices(props.kind).find(([id])=>id===props.format)?.[1])
 const usesBins=computed(()=>['numeric','text'].includes(props.kind)&&props.format!=='box')
 function open(){
   draft.value={bins:props.bins??20,freq:props.freq||'M',top_n:30,pieLabels:'auto',horizontal:false,showEmpty:true,...props.options}
@@ -26,7 +28,7 @@ function apply(){
 }
 </script>
 <template>
-  <el-button size="small" :icon="Setting" :title="field+'的分布设置'" :aria-label="field+'的分布设置'" aria-haspopup="dialog" @click="open"/>
+  <el-button size="small" :icon="Setting" :title="fieldLabel(field)+'的分布设置'" :aria-label="field+'的分布设置'" aria-haspopup="dialog" @click="open"/>
   <el-dialog v-model="opened" :title="title" width="min(420px, 94vw)" align-center append-to-body destroy-on-close>
     <el-form label-position="top" @submit.prevent="apply">
       <el-form-item v-if="usesBins" label="分布格数"><el-input-number v-model="draft.bins" :min="2" :max="100" :precision="0"/></el-form-item>

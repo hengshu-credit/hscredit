@@ -12,6 +12,14 @@ from hscredit.core.models.graph.data import GraphData, HeteroGraphData
 from .graph_datasets import GraphDataset
 
 GRAPH_LEARNERS = ("GCN", "GraphSAGE", "GAT", "GATv2", "GIN", "GINE", "PNA", "SGC", "GravNet", "GraphTransformer", "GPS", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN")
+GRAPH_TASKS = ("node", "edge", "subgraph", "graph")
+GRAPH_LEARNER_INPUTS = {
+    name: {
+        "graph_type": "heterogeneous" if name in {"HGT", "HAN", "RelGNN"} else "homogeneous",
+        "tasks": ("subgraph", "graph") if name == "WLKS" else GRAPH_TASKS,
+    }
+    for name in GRAPH_LEARNERS
+}
 
 
 def graph_learners_for(graph_type, task):
@@ -36,8 +44,7 @@ def graph_learners_for(graph_type, task):
 
         learners = graph_learners_for("heterogeneous", "node")
     """
-    hetero = {"HGT", "HAN", "RelGNN"}
-    return [name for name in GRAPH_LEARNERS if (name in hetero) == (graph_type == "heterogeneous") and (name != "WLKS" or task in {"subgraph", "graph"})]
+    return [name for name, inputs in GRAPH_LEARNER_INPUTS.items() if inputs["graph_type"] == graph_type and task in inputs["tasks"]]
 
 
 @dataclass

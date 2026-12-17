@@ -50,6 +50,11 @@ def _json_column(values, dtype):
 
 def prediction_frame(model, records, fields):
     """保留原始字段身份、类别域、时区及可空类型，旧制品沿用其已有字段信息。"""
+    recipe = getattr(model, "hscredit_inference_", {}).get("processing")
+    if recipe:
+        from .deployment import prepare_inputs
+
+        return prepare_inputs(recipe, records)
     schema = input_schema(model)
     if schema is None:
         return pd.DataFrame.from_records(records, columns=fields or None)

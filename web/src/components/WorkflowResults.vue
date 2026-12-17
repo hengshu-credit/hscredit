@@ -7,6 +7,8 @@ import ReportImage from './ReportImage.vue'
 import WorkbookReport from './WorkbookReport.vue'
 import {download} from '../api'
 import {ElMessage} from 'element-plus'
+import {useFieldLabels,useReportDataset,useTargetLabels} from '../use-field-labels'
+import {binValue} from '../pair-binning'
 const props=defineProps({job:Object,selectable:Boolean})
 const emit=defineEmits(['select'])
 const chosen=ref([])
@@ -15,9 +17,30 @@ const tables=computed(()=>Object.entries(result.value.tables||{}).filter(([name]
 const comparisons=computed(()=>tables.value.filter(([name])=>name.startsWith('跨样本指标 / ')))
 const comparisonName=ref('')
 watch(comparisons,items=>{comparisonName.value=items[0]?.[0]||''},{immediate:true})
-const candidates=computed(()=>[...(result.value.candidates||[]),...(result.value.branches||[])])
+const candidates=computed(()=>[...(result.value.candidates||[]),...(result.value.branches||[])].filter(row=>
+  result.value.strategy_mode!=='pair'||row.name!=='二维分箱 -3'||Object.values(row.metrics||{}).some(m=>m.样本总数>0)))
 const dataset=ref(''),tableName=ref('')
-watch(()=>props.job?.id,()=>{chosen.value=[]})
+const fieldSource=useReportDataset(()=>props.job,()=>dataset.value)
+const {fieldLabel}=useFieldLabels(undefined,()=>fieldSource.value)
+const {reportLabel}=useTargetLabels(()=>props.job?.config,()=>fieldSource.value)
+const tableLabel=title=>reportLabel(title.split(' / ').map(fieldLabel).join(' / '))
+const ruleField=ref('')
+const ruleFields=computed(()=>{
+  const resultMap=new Map()
+  for(const row of candidates.value){
+    // 旧报告没有规则字段清单，按原始表达式中的标识符与本次分析字段取交集。
+    const names=result.value.rule_fields?.[row.id]
+    if(names)resultMap.set(row.id,names)
+    else{
+      const tokens=new Set((row.expression||'').match(/[\p{L}\p{N}_]+/gu)||[])
+      resultMap.set(row.id,(result.value.features||[]).filter(name=>tokens.has(name)||row.expression?.includes('`'+name+'`')))
+    }
+  }
+  return resultMap
+})
+const ruleOptions=computed(()=>[...new Set([...ruleFields.value.values()].flat())])
+const visibleRules=computed(()=>ruleField.value?candidates.value.filter(row=>ruleFields.value.get(row.id).includes(ruleField.value)):candidates.value)
+watch(()=>props.job?.id,()=>{chosen.value=[];ruleField.value=''})
 const datasets=computed(()=>result.value.datasets||Object.keys(candidates.value[0]?.metrics||{}))
 watch(datasets,names=>{dataset.value=names[0]||''},{immediate:true})
 function matchesDataset(name){
@@ -30,6 +53,7 @@ const workbook=computed(()=>result.value.workbooks?.[dataset.value])
 const downloads=computed(()=> (props.job?.artifacts||[]).filter(file=>!file.endsWith('.png')&&!file.endsWith('.xlsx')))
 const activeRows=computed(()=>result.value.tables?.[tableName.value]||[])
 const primaryTable=computed(()=>relevantTables.value.find(([name])=>name===dataset.value+' / 2D分箱表'||name.startsWith('树规则表')&&(!name.includes(' / ')||name.endsWith(' / '+dataset.value)))?.[0])
+const gridTable=computed(()=>result.value.tables?.[dataset.value+' / 2D分箱明细表'])
 const images=computed(()=>[...(result.value.images||[]),...Object.values(result.value.visuals||{}).flatMap(v=>(v.images||[]).map(img=>({...img,title:v.name+' / '+img.title})))])
 async function save(file){try{await download(props.job.id,file)}catch(e){ElMessage.error(e.message)}}
 </script>
@@ -38,38 +62,58 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
     <div class="panel-heading"><div><h2>分析结果</h2><span class="muted">{{job.dataset_name}} · 版本 {{job.dataset_revision||1}}</span></div><el-tag>{{job.status}}</el-tag></div>
     <el-alert :title="job.message" :type="job.status==='失败'?'error':'info'" :closable="false"/>
     <el-progress v-if="['运行中','排队中','停止中'].includes(job.status)" :percentage="job.progress"/>
+    <p v-if="result.best_model" class="muted">默认制品 model.joblib · {{result.visuals?.[result.best_model]?.name||result.best_model}}<template v-if="result.validation_scores?.[result.best_model]!=null"> · 验证 AUC {{result.validation_scores[result.best_model].toFixed(4)}}</template> · 分类阈值 {{job.config.threshold}}</p>
     <p v-if="result.note" class="muted">{{result.note}}</p>
     <template v-if="job.status==='成功'">
       <div v-if="datasets.length>1" class="result-sample"><label>查看评估样本</label><el-select v-model="dataset" aria-label="查看评估样本"><el-option v-for="label in datasets" :key="label" :value="label"/></el-select></div>
-      <WorkbookReport :key="job.id" :job="job" :preferred-file="workbook" foldable/>
+      <WorkbookReport :key="job.id" :job="job" :preferred-file="workbook" :field-source="fieldSource||null" foldable/>
       <section v-if="comparisons.length">
         <div class="panel-heading"><h3>跨样本指标</h3><el-select v-if="comparisons.length>1" v-model="comparisonName" aria-label="选择模型和评估标签" style="width:min(320px,100%)">
-          <el-option v-for="([name]) in comparisons" :key="name" :value="name" :label="name.slice('跨样本指标 / '.length)"/>
-        </el-select><span v-else class="muted">{{comparisonName.slice('跨样本指标 / '.length)}}</span></div>
+          <el-option v-for="([name]) in comparisons" :key="name" :value="name" :label="reportLabel(name.slice('跨样本指标 / '.length))"/>
+        </el-select><span v-else class="muted">{{reportLabel(comparisonName.slice('跨样本指标 / '.length))}}</span></div>
         <DataTable :rows="result.tables[comparisonName]||[]"/>
       </section>
-      <section v-if="selectable&&result.candidates?.length">
+      <section v-if="selectable&&candidates.length">
         <h3>{{result.strategy_mode==='pair'?'二维分箱规则表':['binary','multiway'].includes(result.strategy_mode)?'树节点规则表':'单变量分箱规则表'}}</h3>
         <p class="muted">名称可修改；多选后按“或”合并为一条规则，也可逐条加入规则集。切换数据集可核对同一规则的命中表现。</p>
+        <div v-if="ruleOptions.length" class="result-sample">
+          <el-select v-model="ruleField" filterable clearable aria-label="按规则字段筛选" placeholder="搜索规则字段名或中文名称">
+            <el-option v-for="name in ruleOptions" :key="name" :label="fieldLabel(name)" :value="name"/>
+          </el-select>
+          <span class="muted">显示 {{visibleRules.length}} / {{candidates.length}} 条规则，已选 {{chosen.length}} 条</span>
+        </div>
         <TableFrame max-height="420" v-slot="{tableSize}">
-          <el-table v-bind="tableSize" :data="candidates" row-key="id" @selection-change="chosen=$event">
-            <el-table-column type="selection" width="40"/>
+          <el-table v-bind="tableSize" :key="job.id" :data="visibleRules" row-key="id" @selection-change="chosen=$event">
+            <el-table-column type="selection" reserve-selection width="40"/>
             <el-table-column label="规则名称" min-width="176"><template #default="{row}"><el-input v-model="row.name" aria-label="规则名称"/></template></el-table-column>
-            <el-table-column v-for="metric in ['样本总数','样本占比','坏样本率','LIFT值']" :key="metric" :label="metric==='样本总数'?'命中样本数':metric" min-width="92"><template #default="{row}">{{row.metrics?.[dataset]?.[metric]==null?'—':Number(row.metrics[dataset][metric].toPrecision(5))}}</template></el-table-column>
-            <el-table-column prop="expression" label="精确执行表达式" min-width="272"/>
+            <el-table-column v-if="ruleOptions.length" label="涉及字段" min-width="168" show-overflow-tooltip><template #default="{row}">{{ruleFields.get(row.id).map(fieldLabel).join('、')}}</template></el-table-column>
+            <el-table-column v-for="metric in ['样本总数','样本占比','坏样本率','LIFT值']" :key="metric" :label="metric==='样本总数'?'命中样本数':metric" align="right" min-width="92"><template #default="{row}">{{binValue(metric,row.metrics?.[dataset]?.[metric])}}</template></el-table-column>
+            <el-table-column prop="expression" label="精确执行表达式" min-width="320">
+              <template #default="{row}"><code class="rule-expr">{{row.expression}}</code></template>
+            </el-table-column>
           </el-table>
         </TableFrame>
         <div class="download-bar"><el-button :disabled="!chosen.length" @click="emit('select',chosen.map(r=>({...r})))">逐条加入规则集</el-button><el-button :disabled="!chosen.length" @click="emit('select',[{name:chosen.map(r=>r.name).join(' 或 ').slice(0,100),expression:chosen.map(r=>'('+r.expression+')').join(' | ')}])">合并选中分箱并命名</el-button></div>
       </section>
-      <section v-if="primaryTable"><h3>{{primaryTable}}</h3><DataTable :rows="result.tables[primaryTable]"/><div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>i.title==='树图'||i.title===dataset+' / 2D分箱图')" :key="img.file" :job="job.id" :file="img.file" :title="img.title"/></div></section>
+      <section v-if="primaryTable">
+        <div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>i.title==='树图'||i.title===dataset+' / 2D分箱图')" :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
+        <h3>{{result.strategy_mode==='pair'?'合并分箱表':tableLabel(primaryTable)}}</h3>
+        <DataTable :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]"/>
+        <template v-if="gridTable">
+          <h3>逐格明细表 · 主标签</h3>
+          <DataTable continuous :rows="gridTable" :format-value="binValue"/>
+        </template>
+      </section>
       <section v-if="result.features?.length"><h3>各变量分箱与稳定性</h3><div :class="{'feature-pair':result.strategy_mode==='pair'}"><FeatureSection v-for="feature in result.features" :key="feature" :feature="feature" :job="job.id" :dataset="dataset" :tables="tables" :images="images"/></div></section>
-      <el-tabs><el-tab-pane v-if="relevantTables.length" label="评估表格" lazy><el-select v-model="tableName" filterable aria-label="选择评估表格"><el-option v-for="([name]) in relevantTables" :key="name" :value="name"/></el-select><DataTable :rows="activeRows"/></el-tab-pane>
-        <el-tab-pane label="分布、趋势与解释图" lazy><div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>!i.title.startsWith('报告预览')&&matchesDataset(i.title))" :key="img.file" :job="job.id" :file="img.file" :title="img.title"/></div></el-tab-pane></el-tabs>
+      <el-tabs><el-tab-pane v-if="relevantTables.length" label="评估表格" lazy><el-select v-model="tableName" filterable aria-label="选择评估表格"><el-option v-for="([name]) in relevantTables" :key="name" :label="tableLabel(name)" :value="name"/></el-select><DataTable :continuous="tableName.includes('分箱')" :rows="activeRows"/></el-tab-pane>
+        <el-tab-pane label="分布、趋势与解释图" lazy><div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>!i.title.startsWith('报告预览')&&matchesDataset(i.title))" :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div></el-tab-pane></el-tabs>
       <div v-if="downloads.length" class="download-bar"><el-button v-for="file in downloads" :key="file" @click="save(file)">下载 {{file}}</el-button></div>
     </template>
   </section>
 </template>
 <style scoped>
+.rule-expr{font:var(--font-caption)/1.6 var(--code-font);white-space:pre-wrap;overflow-wrap:anywhere}
+.report-visual-grid>.report-image:only-child{grid-column:1/-1}
 .result-sample{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}.result-sample .el-select{width:min(360px,100%)}
 .feature-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.feature-pair>section{min-width:0}@media(max-width:900px){.feature-pair{grid-template-columns:1fr}}
 </style>

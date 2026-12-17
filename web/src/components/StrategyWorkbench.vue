@@ -5,26 +5,33 @@ import CodeEditor from './CodeEditor.vue'
 import FieldSelect from "./FieldSelect.vue"
 import TargetConfig from './TargetConfig.vue'
 import {copyTargetDraft,useTargetConfig} from '../target-config'
-import {datasetDraftKey,rememberForm} from '../form-drafts'
-import {computed,ref,reactive,watch,onBeforeUnmount} from 'vue'
+import {datasetDraftKey,rememberForm,readDraft,writeDraft} from '../form-drafts'
+import {computed,inject,ref,reactive,watch,onBeforeUnmount} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../api'
 import OptionalParameters from './OptionalParameters.vue'
-import {option,named,binningOptions,pollJob} from '../workflow-parameters'
+import {workflowDefaults,workflowSpecs,pollJob} from '../workflow-parameters'
 import {scopeOptions} from '../parameter-overrides'
 import WorkflowResults from './WorkflowResults.vue'
+import StrategyPreview from './StrategyPreview.vue'
+import {matchesStrategyJob} from '../strategy-preview'
 import BatchResultPicker from './BatchResultPicker.vue'
 import {submitDatasetRuns} from '../dataset-runs'
 const props=defineProps({catalog:Object,dataset:Object,datasets:Array,runDatasets:{type:Array,required:true},samplePlan:{type:Object,required:true}})
 const loading=ref(false),error=ref(''),job=ref(null),selectedRules=ref([]),dragIndex=ref(null)
 const emit=defineEmits(['sample-context'])
+const jobs=inject('platformJobs',ref([]))
 const ruleKeys = new WeakMap()
 function ruleKey(rule) {
   if (!ruleKeys.has(rule)) ruleKeys.set(rule, Symbol())
   return ruleKeys.get(rule)
 }
-const basketKey='hscredit-selected-rules:'+props.dataset.id
-try{selectedRules.value=JSON.parse(localStorage.getItem(basketKey)||'[]')}catch{}
+const basketKey=datasetDraftKey(props.dataset,'selected-rules')
+const savedRules=readDraft(basketKey)
+if(savedRules)selectedRules.value=savedRules
+else if((props.dataset.revision||1)===1){
+  try{selectedRules.value=JSON.parse(localStorage.getItem('hscredit-selected-rules:'+props.dataset.id)||'[]')}catch{}
+}
 const mode = ref('single'), treeMode = ref('binary')
 const section = computed({
   get: () => ['binary','multiway'].includes(mode.value) ? 'tree' : mode.value,
@@ -32,7 +39,7 @@ const section = computed({
 })
 const targetConfig=useTargetConfig(()=>props.dataset,()=>mode.value==='ruleset'?'report':'training')
 const drafts = reactive(Object.fromEntries(['single','pair','binary','multiway','ruleset'].map(key => [key, {
-  form:{features:[],library_params:{},method:'quantile',min_n_bins:1,max_n_bins:5,min_bin_size:1,date:null,group:null,amount:null,freq:'M',tree_depth:3,tree_min_samples:10,rule_logic:'or',rule_name:'规则集'},
+  form:{...workflowDefaults(props.catalog,key),features:[],library_params:{},rule_logic:props.catalog.defaults.rule_logic,rule_name:props.catalog.defaults.rule_name},
   rows:[], jobId:'',
 }])))
 rememberForm(datasetDraftKey(props.dataset,'strategy'),
@@ -51,7 +58,7 @@ rememberForm(datasetDraftKey(props.dataset,'strategy'),
   })
 const form = computed(() => drafts[mode.value].form)
 const treeRows = computed(() => drafts[mode.value].rows)
-const columns=computed(()=>props.dataset?.columns||[]),features=computed(()=>columns.value.filter(c=>!targetConfig.sources.includes(c.name)))
+const columns=computed(()=>props.dataset?.columns||[]),features=columns
 const splitFields = computed(() => features.value.filter(field => form.value.features.includes(field.name)))
 const checkedEdits = computed(() => treeRows.value.map(row => {
   try { return {payload: treeEditPayload(row, mode.value, splitFields.value)} }
@@ -65,26 +72,37 @@ watch(mode, value => {
   error.value=''
   if (value === 'binary' || value === 'multiway') treeMode.value=value
   emit('sample-context',value==='ruleset'?'ruleset':'strategy')
-  if (drafts[value].jobId) open({id:drafts[value].jobId})
+  if (drafts[value].jobId) open({id:drafts[value].jobId},true)
 }, {immediate:true})
-watch(()=>targetConfig.sources.slice(),names=>{
-  for (const draft of Object.values(drafts)) draft.form.features=draft.form.features.filter(c=>!names.includes(c))
-})
-const specs=computed(()=>[
-  option('date','时间字段','按期查看分箱风险和稳定性',null,{fields:columns.value.filter(c=>c.kind==='date')}),
-  option('group','分组字段','按渠道等业务分组查看分布',null,{fields:columns.value}),
-  option('freq','时间频率','有时间字段时使用的汇总周期','M',{choices:named({D:'日',W:'周',M:'月',Q:'季度'}),when:d=>!!d.date}),
-  option('amount','金额字段','在报告中增加金额口径',null,{fields:columns.value.filter(c=>c.kind==='numeric')}),
-  ...binningOptions('分箱与规则',props.catalog?.methods),
-  ...(mode.value==='binary'?[option('random_state','随机种子','用于训练二叉树',42,{min:0,max:2147483647})]:[]),
-  ...(['binary','multiway'].includes(mode.value)?[option('tree_depth','最大树深','限制自动分裂深度',3,{min:1,max:10}),option('tree_min_samples','叶节点最少样本','控制叶节点覆盖量',10,{min:1})]:[]),
-])
+watch(()=>targetConfig.sources.slice(),(names,old)=>{
+  for (const draft of Object.values(drafts)) draft.form.features=draft.form.features.filter(c=>!names.includes(c)||old.includes(c))
+},{flush:'sync'})
+const specs=computed(()=>workflowSpecs(props.catalog,mode.value,columns.value))
 
-watch(selectedRules,()=>localStorage.setItem(basketKey,JSON.stringify(selectedRules.value)),{deep:true})
+watch(selectedRules,()=>writeDraft(basketKey,selectedRules.value),{deep:true})
 const ready=computed(()=>props.dataset&&!targetConfig.error&&checkedEdits.value.every(row=>!row.error)&&(mode.value==='ruleset'?selectedRules.value.length:mode.value==='single'?form.value.features.length===1:mode.value==='pair'?form.value.features.length===2:form.value.features.length>0))
-function config(){return {kind:mode.value==='ruleset'?'ruleset':'strategy',workflow:true,dataset_id:props.dataset.id,...form.value,tree_edits:checkedEdits.value.map(row=>row.payload),...targetConfig.payload,dataset_revision:props.dataset.revision||1,strategy_mode:mode.value==='ruleset'?'single':mode.value,features:mode.value==='ruleset'?[]:form.value.features,...props.samplePlan.payload,selected_rules:(mode.value==='ruleset'?selectedRules.value:[]).map(({name,expression})=>({name,expression}))}}
+function config(){
+  const ruleset=mode.value==='ruleset'
+  return {
+    ...form.value,...targetConfig.payload,...props.samplePlan.payload,workflow:true,
+    kind:ruleset?'ruleset':'strategy',strategy_mode:ruleset?'single':mode.value,
+    dataset_id:props.dataset.id,dataset_revision:props.dataset.revision||1,
+    features:ruleset?[]:form.value.features,sample_key:form.value.sample_key||null,
+    include_target_features:ruleset||form.value.features.some(c=>targetConfig.sources.includes(c)),
+    tree_edits:checkedEdits.value.map(row=>row.payload),
+    selected_rules:(ruleset?selectedRules.value:[]).map(({name,expression})=>({name,expression})),
+  }
+}
+const analysis=computed(()=>mode.value!=='ruleset'&&ready.value?config():null)
+const report=computed(()=>ready.value&&!props.samplePlan.error&&matchesStrategyJob(job.value,config(),props.runDatasets)?job.value:null)
+const preview=computed(()=>{
+  if(!analysis.value)return null
+  // 评估样本的统计只在正式运行时计算。
+  const {evaluation_datasets,...training}=analysis.value
+  return training
+})
 async function run(){
-  if(!ready.value)return
+  if(!ready.value||props.samplePlan.error)return
   const current=++request
   const draft=drafts[mode.value]
   loading.value=true;error.value=''
@@ -96,15 +114,30 @@ async function run(){
   }catch(e){if(current===request)error.value=e.message}finally{if(current===request)loading.value=false}
 }
 async function refresh(){try{await pollJob(job,api)}catch(e){error.value=e.message}}
-async function open(row){
+async function open(row,restore=false){
   const token=++request
   loading.value=false
   try{
-    const record=await api('/jobs/'+row.id)
+    let record=await api('/jobs/'+row.id)
+    // 旧草稿可能指向没有网格明细的报告，只在同配置、同版本已有完整结果时恢复新版。
+    if(restore&&token===request&&record.status==='成功'&&record.result?.strategy_mode==='pair'&&!record.batch_id&&!Object.keys(record.result.tables||{}).some(k=>k.endsWith(' / 2D分箱明细表'))){
+      const newer=jobs.value.find(j=>j.kind==='strategy'&&j.status==='成功'&&!j.batch_id&&j.created_at>record.created_at
+        &&j.dataset_id===record.dataset_id&&matchesStrategyJob(j,record.config,[props.dataset]))
+      if(newer){
+        const latest=await api('/jobs/'+newer.id)
+        if(Object.keys(latest.result?.tables||{}).some(k=>k.endsWith(' / 2D分箱明细表')))record=latest
+      }
+    }
     if(token===request){job.value=record;drafts[mode.value].jobId=record.id}
   }catch(e){if(token===request)error.value=e.message}
 }
-async function stop(){try{job.value=await api(`/jobs/${job.value.id}/stop`,{method:'POST'})}catch(e){error.value=e.message}}
+async function stop(){
+  const id=job.value.id
+  try{
+    const stopped=await api(`/jobs/${id}/stop`,{method:'POST'})
+    if(job.value?.id===id)job.value=stopped
+  }catch(e){if(job.value?.id===id)error.value=e.message}
+}
 function addRules(rules){for(const item of rules){let name=item.name,index=2;while(selectedRules.value.some(r=>r.name===name))name=`${item.name} ${index++}`;selectedRules.value.push({name,expression:item.expression})}ElMessage.success('已加入规则集，可在规则集评估页命名、排序与评估')}
 function move(from,to){if(from===null||from===to||to<0||to>=selectedRules.value.length)return;const list=[...selectedRules.value];list.splice(to,0,list.splice(from,1)[0]);selectedRules.value=list;dragIndex.value=null}
 const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>{request++;clearInterval(poll)})
@@ -119,15 +152,24 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>{request++;cl
 </el-form>
     <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="checkedEdits.map(row=>row.error)"/>
     <section v-if="mode==='ruleset'"><div class="form-grid"><label>规则集名称<el-input v-model="form.rule_name"/></label><label>组合逻辑<el-select v-model="form.rule_logic"><el-option label="任一命中（或）" value="or"/><el-option label="全部命中（且）" value="and"/></el-select></label></div><p class="muted">拖拽行调整顺序，也可使用上移／下移。调整后重新评估累积命中与增量效果。</p><div v-for="(rule,i) in selectedRules" :key="ruleKey(rule)" class="rule-row" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="move(dragIndex,i)"><span>{{i+1}}</span><el-input v-model="rule.name" aria-label="规则命名"/><CodeEditor v-model="rule.expression" :expression-context="{fields:features}" label="规则表达式" language="expression" :rows="1"/><el-button :disabled="i===0" @click="move(i,i-1)">上移</el-button><el-button :disabled="i===selectedRules.length-1" @click="move(i,i+1)">下移</el-button><el-button @click="selectedRules.splice(i,1)">移除</el-button></div><el-button @click="selectedRules.push({name:'手写规则 '+(selectedRules.length+1),expression:''})">添加手写规则</el-button></section>
-    <div class="submit-bar"><el-button :disabled="!ready" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button><el-button v-if="job&&['排队中','运行中'].includes(job.status)" @click="stop">停止任务</el-button></div>
+    <div class="submit-bar">
+      <el-button :disabled="!ready||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
+      <el-button v-if="job&&['排队中','运行中'].includes(job.status)" @click="stop">{{report?'停止任务':'停止上次任务'}}</el-button>
+      <span v-if="mode!=='ruleset'" class="muted">
+        {{mode==='pair'&&form.features.length===1?'再选择一个字段即可预览二维分箱。':'选好字段后自动预览拟合样本，点击「生成分析」获取完整报告和候选规则。'}}
+      </span>
+    </div>
   </section>
+  <StrategyPreview v-if="preview" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview"/>
+  <el-alert v-if="job&&!report" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。" type="info" :closable="false"/>
   <BatchResultPicker :job="job" @select="open"/>
-  <WorkflowResults :job="job" :selectable="mode!=='ruleset'" @select="addRules"/>
+  <WorkflowResults :job="report" :selectable="mode!=='ruleset'" @select="addRules"/>
 
 </template>
 <style scoped>
 .rule-row{display:grid;grid-template-columns:auto minmax(120px,18%) minmax(0,1fr) repeat(3,auto);gap:8px;align-items:start;margin:10px 0;padding:10px;border:1px solid var(--border);background:var(--surface)}
 .rule-row>span{line-height:var(--control-height);color:var(--muted)}.rule-row>.el-button{margin:0}
 .form-grid label{display:grid;gap:8px}.workflow-results{margin-top:16px}
+.submit-bar{flex-wrap:wrap}.submit-bar .muted{font-size:var(--font-caption)}
 @media(max-width:900px){.rule-row{grid-template-columns:auto auto auto minmax(0,1fr)}.rule-row .el-input{grid-column:2/-1}.rule-row .code-editor{grid-column:1/-1}}
 </style>

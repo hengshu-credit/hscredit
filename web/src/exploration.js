@@ -4,6 +4,8 @@ import {submitDatasetRuns} from './dataset-runs.js'
 
 export const runningStatuses=['排队中','运行中','停止中']
 
+const wait = milliseconds => new Promise(resolve => setTimeout(resolve,milliseconds))
+
 export function useFieldPreview({request, completed, api}){
   const view=shallowRef(null), loading=ref(false), error=ref(''), retry=ref(0)
   // 轮询刷新数据集对象时，仅在实际预览参数变化后重新请求。
@@ -17,9 +19,7 @@ export function useFieldPreview({request, completed, api}){
       return
     }
     if(view.value?.source===current && !view.value.job)return
-    const previous=view.value
-    if(previous?.job && (previous.job.datasetId!==preview.datasetId || previous.job.revision!==preview.body.revision))view.value=null
-    if(previous?.preview && (previous.preview.path!==preview.path || previous.preview.body.revision!==preview.body.revision))view.value=null
+    view.value=null
     const controller=new AbortController()
     loading.value=true
     const timer=setTimeout(async()=>{
@@ -54,12 +54,13 @@ function explorationKey(config){
     const opts=config.axis_options?.[name]
     return opts&&Object.values(opts).some(v=>v!=null)?[[name,opts.bins??null,opts.freq??null,opts.top_n??null]]:[]
   })
-  return JSON.stringify([summaryKey(config),config.feature||null,config.other||null,config.bins??20,config.freq||'M',config.workflow?config.features:null,config.group||null,...axes])
+  return JSON.stringify([summaryKey(config),config.library_params||{},config.feature||null,config.other||null,config.bins??20,config.freq||'M',config.workflow?config.features:null,config.group||null,...axes])
 }
 
 export function useExploration({config,api,refresh,onError,clearError,runDatasets}){
   const eda=ref(null),jobId=ref(''),applied=ref(null)
   const currentJob=ref(null)
+  const currentJobs=ref([])
   const pending = shallowRef(null), following = ref(false)
   const loading = computed(() => !!pending.value || following.value)
   const sources=computed(()=>runDatasets?.value??[{id:config.value.dataset_id,revision:config.value.dataset_revision||1}])
@@ -80,7 +81,22 @@ export function useExploration({config,api,refresh,onError,clearError,runDataset
   function reset(){
     revision++
     pending.value=null;following.value=false
-    jobId.value='';currentJob.value=null;eda.value=null;applied.value=null;requested.value='';settled='';lastRun=''
+    jobId.value='';currentJob.value=null;currentJobs.value=[];eda.value=null;applied.value=null;requested.value='';settled='';lastRun=''
+  }
+
+  async function stopJobs(ids){
+    const unique=[...new Set(ids.filter(Boolean))]
+    if(!unique.length)return
+    const responses=await Promise.all(unique.map(id=>api(`/jobs/${id}/stop`,{method:'POST'})))
+    const waiting=unique.filter((id,index)=>responses[index]?.status==='停止中')
+    if(!waiting.length)return
+    const deadline=Date.now()+30000
+    while(Date.now()<deadline){
+      const rows=await Promise.all(waiting.map(id=>api(`/jobs/${id}`)))
+      if(rows.every(row=>!runningStatuses.includes(row?.status)))return
+      await wait(120)
+    }
+    throw new Error('等待原有任务停止超时，请稍后重试')
   }
 
   async function load(){
@@ -93,28 +109,43 @@ export function useExploration({config,api,refresh,onError,clearError,runDataset
       return
     }
     const submission={key,summary:summaryKey(snapshot)}
+    const previousIds=currentJobs.value.map(job=>job?.id||job)
     pending.value=submission
     clearError()
     try{
-      const [job]=await submitDatasetRuns(api,{kind:'explore',...snapshot},bindings.value)
-      if(pending.value!==submission)return
-      // 新任务入队后才切换当前结果。其他已入队任务继续执行。
+      const created=await submitDatasetRuns(api,{kind:'explore',...snapshot},bindings.value)
+      if(pending.value!==submission){
+        try{await stopJobs(created.map(job=>job.id))}catch{}
+        return
+      }
+      // 新任务成功入队后再停止旧任务，配置校验失败时不影响正在执行的结果。
+      if(previousIds.length){
+        try{await stopJobs(previousIds)}catch(e){onError(`原有任务停止失败，新任务仍已开始：${e.message}`)}
+      }
+      if(pending.value!==submission){
+        try{await stopJobs(created.map(job=>job.id))}catch{}
+        return
+      }
+      const [job]=created
+      // 新任务入队并完成旧任务停止后才切换当前结果；批量任务全部保留以便下次统一停止。
       revision++;requested.value=key;settled='';lastRun='';following.value=true
-      currentJob.value=job;jobId.value=job.id;await refresh()
+      currentJobs.value=created;currentJob.value=job;jobId.value=job.id;await refresh()
     }catch(e){if(pending.value===submission)onError(e.message)}
     finally{if(pending.value===submission)pending.value=null}
   }
 
   async function settle(jobs){
+    if(pending.value)return
     const id=jobId.value,row=jobs.find(j=>j.id===id),rev=revision
     if(!row||runningStatuses.includes(row.status)||settled===id)return
+    currentJobs.value=currentJobs.value.map(job=>jobs.find(item=>item.id===job.id)||job)
     settled=id
     try{
       if(row.status==='成功'){
         const job=await api(`/jobs/${id}`)
         if(rev!==revision)return
         const hasTargets = !!(job.config.targets?.length || job.config.overdue?.length && job.config.label_mode==='overdue' || job.config.target && typeof job.config.target==='object')
-        const result = {...job.result.exploration,interaction:job.result.interaction,job:{id:job.id,datasetId:job.dataset_id,revision:job.dataset_revision||1,name:job.dataset_name,hasTargets}}
+        const result = {...job.result.exploration,interaction:job.result.interaction,job:{id:job.id,datasetId:job.dataset_id,revision:job.dataset_revision||1,name:job.dataset_name,hasTargets,config:job.config}}
         const completedConfig = {...job.config,dataset_revision:job.dataset_revision||job.config.dataset_revision||1}
         // 仅图表变化时保留概况行及表头的引用，避免 DataTable 重置筛选和分页。
         const reuseSummary = eda.value && applied.value && summaryKey(applied.value) === summaryKey(completedConfig)
@@ -130,7 +161,7 @@ export function useExploration({config,api,refresh,onError,clearError,runDataset
 
   async function view(row,trackingKey=requested.value){
     revision++;settled='';pending.value=null;lastRun='';requested.value=trackingKey;clearError()
-    jobId.value=row.id;currentJob.value=row;eda.value=null;applied.value=null;following.value=true
+    jobId.value=row.id;currentJob.value=row;currentJobs.value=[row];eda.value=null;applied.value=null;following.value=true
     await settle([row])
   }
   return {eda,loading,following,runningCurrentConfig,jobId,currentJob,summaryCurrent,summaryLoading,chartsCurrent,trackingKey:requested,load,settle,reset,view}

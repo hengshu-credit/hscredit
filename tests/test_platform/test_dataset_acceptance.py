@@ -187,6 +187,8 @@ def test_mine_evaluate_and_publish_selected_bins(assets):
         assert any("评估集1" in t and section in t for t in titles), section
 
     pair = run(client, "strategy", train, strategy_mode="pair", features=FEATURES, **options)
+    for row in pair["result"]["candidates"]:
+        assert set(pair["result"]["rule_fields"][row["id"]]) == set(Rule(row["expression"]).feature_names_in_)
     rules = [{k: row[k] for k in ["name", "expression"]} for row in pair["result"]["candidates"][:2]]
     leaf_masks = [Rule(row["expression"]).predict(evaluation).to_numpy() for row in pair["result"]["candidates"]]
     np.testing.assert_array_equal(np.sum(leaf_masks, axis=0), np.ones(len(evaluation)))
@@ -209,6 +211,7 @@ def test_manual_tree_report(assets, mode, edits):
     client, _, (train, _, other), (_, _, evaluation) = assets
     tree = run(client, "strategy", train, strategy_mode=mode, target=DEMO_TARGET, features=FEATURES, tree_edits=edits, tree_depth=2, evaluation_datasets=[{"id": other}])
     assert "tree_report.xlsx" in tree["artifacts"]
+    assert any("age_year" in fields for fields in tree["result"]["rule_fields"].values())
     assert any(k.startswith("报告预览 / tree_report.xlsx") for k in tree["result"]["tables"])
     masks = [Rule(r["expression"]).predict(evaluation).to_numpy() for r in tree["result"]["candidates"]]
     np.testing.assert_array_equal(np.sum(masks, axis=0), np.ones(len(evaluation)))

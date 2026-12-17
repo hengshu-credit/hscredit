@@ -1,7 +1,10 @@
 <script setup>
+import {useFieldLabels} from '../use-field-labels'
 import {computed,provide,ref,watch} from 'vue'
 import FlowTreeEdits from './FlowTreeEdits.vue'
 import FieldSelect from './FieldSelect.vue'
+import FlowFieldSelect from './FlowFieldSelect.vue'
+import FieldSelectFrame from './FieldSelectFrame.vue'
 import CodeEditor from './CodeEditor.vue'
 import FlowImplementation from './FlowImplementation.vue'
 import FlowOperatorGuide from './FlowOperatorGuide.vue'
@@ -16,7 +19,8 @@ import {windowMessageBox} from '../window-message-box'
 import SplitCondition from './SplitCondition.vue'
 import {emptyCondition} from '../split-tree'
 const props=defineProps({node:Object,catalog:Object,graph:Object,dataset:Object,models:Object,snapshots:Map,datasets:Array,preview:Boolean})
-provide('fieldPickerDataset',computed(()=>props.dataset?.id?props.dataset:null))
+const {fieldLabel:columnLabel}=useFieldLabels(undefined,()=>props.dataset)
+provide('fieldPickerDataset',computed(()=>props.dataset))
 const emit=defineEmits(['update','inputs','rule-inputs','save-custom'])
 const pythonTypes={frame:'pandas.DataFrame',samples:'Samples',pipeline:'Samples',rules:'Rules',artifact:'Artifact（分类）',regression_artifact:'Artifact（回归）',report:'dict[str, list[dict]]',tuning:'dict'}
 const spec=computed(()=>props.catalog[props.node.op])
@@ -46,15 +50,19 @@ const joinLabels={inner:'inner · 匹配行',left:'left · 保留左表',right:'
 const graphSplitLabels={auto:'按任务选择',inductive:'归纳 · 独立图',transductive:'直推 · 同图留出'}
 const graphAsset=computed(()=>{
   const parent=id=>{
-    const edge=props.graph.edges.find(item=>item.target===id && item.target_port==='in')
+    const edge=props.graph.edges.find(item=>item.target===id && (item.target_port||'in')==='in')
     return props.graph.nodes.find(item=>item.id===edge?.source)
   }
   const learner=props.node.op==='graph_report'?parent(props.node.id):props.node
-  if(learner?.op!=='train_graph')return null
+  if(props.catalog[learner?.op]?.output!=='graph_model')return null
   const binding=parent(parent(learner.id)?.id)?.params
   if(!binding?.dataset_id)return null
   return props.snapshots?.get(binding.dataset_id+'/'+binding.revision)
     || props.datasets?.find(item=>item.id===binding.dataset_id && item.revision===binding.revision)
+})
+const graphMismatch=computed(()=>{
+  const input=spec.value.graph_input,meta=graphAsset.value?.graph
+  return input && meta && (input.graph_type!==meta.graph_type || !input.tasks.includes(meta.task))
 })
 const graphTargetFields=computed(()=>(graphAsset.value?.graph?.target_fields || []).map(name=>({name})))
 function fieldChoices(key,field){
@@ -237,6 +245,7 @@ function applyCondition(){
       <el-button size="small" :disabled="!(node.rule_inputs>1)||upstream('group_'+node.rule_inputs).length>0" @click="emit('rule-inputs',node.rule_inputs-1)">移除末项</el-button>
     </div>
     <p v-if="pairedSelector" class="muted">沿用上游目标和候选字段，仅在训练集拟合，对评估集复用筛选结果。</p>
+    <el-alert v-if="graphMismatch" type="warning" :closable="false" :title="spec.label+' 与上游图类型或分类任务不匹配'" :description="spec.guide.usage"/>
     <section v-if="spec.custom" class="custom-function">
       <el-form-item v-if="node.op==='custom_source'" label="输入快照">
         <el-select :model-value="params.dataset_id" filterable aria-label="自定义取数输入快照" @change="bindCustomSnapshot">
@@ -249,16 +258,16 @@ function applyCondition(){
         <dt>返回值</dt><dd v-for="p in spec.output_ports" :key="p.id"><template v-if="p.binding!=='返回值'"><code>{{p.binding}}</code> · </template>{{pythonTypes[p.type]}}</dd>
       </dl>
       <div v-if="schema.output_columns" class="flow-param"><label>输出字段（留空沿用输入字段）</label>
-        <el-select :model-value="params.output_columns" multiple filterable allow-create default-first-option aria-label="自定义输出字段"
-          placeholder="字段有变化时，填入全部输出字段" @update:model-value="v=>change('output_columns',v)">
-          <el-option v-for="col in columns" :key="col.name" :value="col.name" :label="col.name"/>
-        </el-select></div>
+        <FieldSelectFrame label="自定义输出字段" multiple>
+          <FlowFieldSelect :columns="columns" :model-value="params.output_columns" multiple aria-label="自定义输出字段"
+            placeholder="字段有变化时，填入全部输出字段" @update:model-value="v=>change('output_columns',v)"/>
+        </FieldSelectFrame></div>
     </section>
     <FlowLabelDefinition :columns="columns" v-if="node.op==='label_definition'" :model-value="params" @update:model-value="v=>emit('update',v)"/>
-    <p v-if="(spec.selector_options||['train_model','train_regression','calibrate_model'].includes(spec.family))&&primaryLabel" class="muted">上游主标签 · {{primaryLabel}}</p>
+    <p v-if="(spec.selector_options||['train_model','train_regression','calibrate_model'].includes(spec.family))&&primaryLabel" class="muted">上游主标签 · {{columnLabel(primaryLabel)}}</p>
     <FlowLabelDefinition v-if="node.op==='define_labels'" :columns="columns" :model-value="params"
       @update:model-value="v=>emit('update',{...v,label_mode:v.label_mode==='dict'?'target':v.label_mode})"/>
-    <p v-if="node.op==='field_set'" class="muted">标签及来源字段自动排除出训练集。报告字段随样本保留，可用于按时间、分组或金额分析。</p>
+    <p v-if="node.op==='field_set'" class="muted">标签来源默认不入模，选择“仅保留”后可以手动加入来源字段。报告字段随样本保留，可用于按时间、分组或金额分析。</p>
     <div v-if="node.op==='merge_frames'" class="flow-param">
       <label>关联键配置</label>
       <el-radio-group :model-value="joinMode" size="small" aria-label="关联键配置" @change="setJoinMode">
@@ -324,15 +333,17 @@ function applyCondition(){
       <template v-else-if="key==='cutoffs'"><el-input v-for="(part,i) in params.parts.slice(1)" :key="part.id" :model-value="params.cutoffs[i]||''" :placeholder="part.name+'起始日期 YYYY-MM-DD'" @update:model-value="v=>setBoundary(i,v)"/></template>
       <FieldSelect allow-manual v-else-if="['on','left_on','right_on'].includes(key)" :model-value="params[key]" :fields="joinFields[key]" multiple :label="field.title" placeholder="按关联顺序选择字段" @update:model-value="v=>change(key,v)"/>
       <template v-else-if="node.op==='field_set'&&['fields','report_fields','date','group','amount'].includes(key)">
-        <el-select v-if="!columns.length" :model-value="key==='group'?[params.group||[]].flat():params[key]" filterable allow-create default-first-option clearable
-          :multiple="['fields','report_fields','group'].includes(key)" placeholder="输入字段名，按回车确认" :aria-label="field.title" @change="v=>change(key,v)"/>
+        <FieldSelectFrame v-if="!columns.length" :label="field.title" :multiple="['fields','report_fields','group'].includes(key)">
+          <el-select :model-value="key==='group'?[params.group||[]].flat():params[key]" filterable allow-create default-first-option clearable
+            :multiple="['fields','report_fields','group'].includes(key)" placeholder="输入字段名，按回车确认" :aria-label="field.title" @change="v=>change(key,v)"/>
+        </FieldSelectFrame>
         <FieldSelect v-else :model-value="params[key]" :fields="columns" :multiple="['fields','report_fields','group'].includes(key)"
           clearable :label="field.title" @update:model-value="v=>change(key,v||'')"/>
         <template v-if="['date','group','amount'].includes(key)">
           <el-checkbox v-for="name in [params[key]||[]].flat()" :key="name" :model-value="params.train_roles?.includes(name)||false"
             :disabled="params.report_fields?.includes(name)||columns.some(c=>c.name===name&&(c.labelField||c.labelSource))"
             @change="v=>change('train_roles',v?[...new Set([...(params.train_roles||[]),name])]:(params.train_roles||[]).filter(c=>c!==name))">
-            {{name}} 参与模型训练
+            {{columnLabel(name)}} 参与模型训练
           </el-checkbox>
         </template>
       </template>

@@ -51,6 +51,7 @@ export function useSamplePlan(datasets, primaryId, context, tree) {
   }
   const error = computed(() => {
     const d = draft.value
+    if (sharedRows.value.length) return '训练、拟合与评估样本存在重叠，请调整样本'
     if (context.value === 'model' && d.testMode === 'external' && !binding(d.test)) return '请选择独立测试样本'
     if (context.value === 'model' && d.testMode === 'holdout' && !(d.fraction >= 0.1 && d.fraction <= 0.5)) return '留出比例须在 10% 至 50% 之间'
     return ''

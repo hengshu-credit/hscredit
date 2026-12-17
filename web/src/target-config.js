@@ -1,4 +1,5 @@
 import {computed, reactive, watch} from 'vue'
+import {overdueCondition} from './field-labels.js'
 
 export function copyTargetDraft(to, from) {
   const snapshot = JSON.parse(JSON.stringify(from))
@@ -73,7 +74,7 @@ export function useTargetConfig(dataset, purpose) {
       !(unprofiled(binary.value.find(c=>c.name===n)) && draft.positives[n]!=null)) ? '请选择每个标签的坏样本取值' : ''
   })
   const conditions = computed(() => {
-    if (draft.mode === 'overdue') return draft.overdue.flatMap(n => (thresholds.value.dpds || []).map(d => n+' '+draft.operator+' '+d+' 天'))
+    if (draft.mode === 'overdue') return draft.overdue.flatMap(tag => (thresholds.value.dpds || []).map(dpd => overdueCondition(tag,draft.operator,dpd)))
     if (draft.mode === 'dict') return draft.entries.map(row => row.name.trim())
     return sources.value.map(n => n+' = '+(draft.positives[n] == null ? '待选取值' : String(draft.positives[n])))
   })

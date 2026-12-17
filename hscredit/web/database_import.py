@@ -11,9 +11,11 @@ from hscredit.exceptions import DependencyError
 from .database_tunnel import SSHTunnel, database_route
 from .storage import MAX_DATASET_COLUMNS, MAX_DATASET_ROWS
 
+DatabaseType = Literal["mysql", "starrocks", "clickhouse", "hive", "impala", "oracle", "maxcompute"]
+
 
 class DatabaseConnectionRequest(BaseModel):
-    db_type: Literal["mysql", "starrocks", "clickhouse", "hive", "impala", "oracle", "maxcompute"]
+    db_type: DatabaseType
     address: str = Field(min_length=1)
     port: Optional[int] = Field(default=None, ge=1, le=65535)
     database: str = ""
@@ -57,19 +59,31 @@ class DatabaseConnectionRequest(BaseModel):
         return options
 
 
-class DatabaseImportRequest(DatabaseConnectionRequest):
-    name: str = Field(min_length=1, max_length=150)
+class DatabaseQueryRequest(DatabaseConnectionRequest):
     sql: str = Field(min_length=1)
 
 
-def _select_query(sql, db_type):
+class DatabaseImportRequest(DatabaseQueryRequest):
+    name: str = Field(min_length=1, max_length=150)
+
+
+class SQLFormatRequest(BaseModel):
+    db_type: DatabaseType
+    code: str = Field(max_length=200000)
+
+    class Config:
+        extra = "forbid"
+
+
+def _select_query(sql, db_type, *, pretty=False):
     try:
         from sqlglot import exp, parse
-        from sqlglot.errors import SqlglotError
+        from sqlglot.errors import ErrorLevel, SqlglotError
     except ImportError:
         raise ValueError("缺少 SQL 解析依赖，请在平台环境安装 hscredit[web]") from None
 
     dialect = {"impala": "hive", "maxcompute": "hive"}.get(db_type, db_type)
+    terminated = sql.rstrip().endswith(";")
     sql = sql.strip().removesuffix(";").rstrip()
     try:
         statements = parse(sql, read=dialect)
@@ -82,7 +96,21 @@ def _select_query(sql, db_type):
         raise ValueError("导入查询不能包含写入操作或锁定子句")
     if any(comment.upper().startswith(("!", "M!")) for node in query.walk() for comment in node.comments or ()):
         raise ValueError("导入查询不支持可执行注释")
-    return sql
+    if not pretty:
+        return sql
+    # 仅在用户主动格式化时生成 SQL，不能等价回读时保留编辑器原文。
+    try:
+        formatted = query.sql(dialect=dialect, pretty=True, unsupported_level=ErrorLevel.RAISE)
+        if parse(formatted, read=dialect) != [query]:
+            raise ValueError("格式化可能改变查询含义，已保留原 SQL")
+    except SqlglotError:
+        raise ValueError("当前方言无法格式化这条查询，已保留原 SQL") from None
+    return formatted + (";" if terminated else "")
+
+
+def format_sql(request):
+    """按所选数据库方言格式化只读查询，不建立连接。"""
+    return _select_query(request.code, request.db_type, pretty=True) if request.code.strip() else request.code
 
 
 @contextmanager
@@ -119,9 +147,11 @@ async def check_database_connection(request):
     return {"message": "已通过 SSH 隧道连接数据库" if request.tunnel else "数据库连接成功"}
 
 
-def _read_snapshot(db_type, sql, options, proxy):
+def _read_snapshot(db_type, sql, options, proxy, limits):
     with _database(db_type, options, proxy) as database, database.stream_query(sql, chunksize=10_000) as stream:
         for chunk in stream:
+            if limits and (stream.rows_read > limits[0] or len(chunk.columns) > limits[1]):
+                raise ValueError(f"字典查询结果最多支持 {limits[0]} 行、{limits[1]} 列，请缩小查询范围")
             if stream.rows_read > MAX_DATASET_ROWS or len(chunk.columns) > MAX_DATASET_COLUMNS:
                 raise ValueError("查询结果超过 200 万行或 2000 个字段，请缩小查询范围")
         if stream.state != StreamState.COMPLETED:
@@ -129,11 +159,11 @@ def _read_snapshot(db_type, sql, options, proxy):
         return stream.to_dataframe()
 
 
-async def query_dataframe(request):
+async def query_dataframe(request, *, limits=None):
     """用直连或 SSH 隧道执行只读查询，返回完整 DataFrame。"""
     sql = _select_query(request.sql, request.db_type)
     async with database_route(request) as (options, proxy):
-        frame = await run_in_threadpool(_read_snapshot, request.db_type, sql, options, proxy)
+        frame = await run_in_threadpool(_read_snapshot, request.db_type, sql, options, proxy, limits)
     if frame.empty:
         raise ValueError("查询结果为空，请调整查询条件")
     return frame

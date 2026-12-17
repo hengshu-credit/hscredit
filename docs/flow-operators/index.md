@@ -13,7 +13,7 @@
 | [分箱器](binning.md) | 19 |
 | [编码器](encoding.md) | 13 |
 | [模型调参](search.md) | 3 |
-| [分类模型](classification.md) | 28 |
+| [分类模型](classification.md) | 47 |
 | [回归模型](regression.md) | 25 |
 | [概率校准](calibration.md) | 6 |
 | [评分转换](scores.md) | 6 |

@@ -36,7 +36,7 @@ function completeExpression(text, offset, context) {
     return {start, end, items}
   }
   const items = []
-  for (const {name, dtype, derived} of fields) {
+  for (const {name, dtype, derived, dictionaryName} of fields) {
     if (!processing && name.includes('`')) continue
     let insertText
     if (quote === '`') insertText = name
@@ -46,7 +46,8 @@ function completeExpression(text, offset, context) {
     } else if (processing && colArgument) insertText = JSON.stringify(name)
     else if (processing) insertText = 'col(' + JSON.stringify(name) + ')'
     else insertText = identifier.test(name) && !reserved.has(name) ? name : '`' + name + '`'
-    items.push({label: name, detail: derived ? '前序加工字段' : dtype || '数据集字段', insertText})
+    const detail=derived?'前序加工字段':dtype||'数据集字段'
+    items.push({label:name,detail:dictionaryName?dictionaryName+' · '+detail:detail,filterText:dictionaryName?name+' '+dictionaryName:name,insertText})
   }
   if (!quote && !colArgument && processing) {
     items.push({label: 'col', detail: '引用字段', snippet: true, insertText: text[end] === '(' ? 'col' : 'col("$1")'})

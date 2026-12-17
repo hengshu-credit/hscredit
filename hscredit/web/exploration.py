@@ -8,6 +8,7 @@ from uuid import uuid4
 from .parameters import validate_library_params
 from .analysis import explore_charts, explore_summary, numeric_correlation
 from .explore_time import exploration_offset
+from .exploration_binning import build_exploration_binning
 from .targets import iter_labels, preview_counts, source_columns, validate_columns
 
 
@@ -23,9 +24,14 @@ def bind_psi_dataset(workspace, source, binding, excluded):
     return {"id": comparison["id"], "revision": comparison.get("revision", 1)}, shared
 
 
-def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, library_params=None, axis_options=None):
+def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, library_params=None, axis_options=None):
     """图表配置不参与摘要缓存键；版本固定后读取，避免新旧数据混用。"""
     exploration_offset(freq)
+    if any(value is not None for value in (tag, operator, dpd)):
+        label_mode="overdue"
+        overdue=[tag] if isinstance(tag, str) else list(tag or [])
+        dpds=[dpd] if isinstance(dpd, (int, float, str)) and not isinstance(dpd, bool) else list(dpd or [])
+        overdue_operator=operator or ">"
     metadata = workspace.dataset_version(identifier, revision, include_examples=False)
     version = metadata.get("revision", 1)
     config = {"format": 1, "revision": version, "targets": targets or [], "positive_labels": positive_labels or {}}
@@ -70,14 +76,26 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
     if summary_only:
         return summary
     if data is None:
-        data = workspace.read_dataset(identifier, version)
+        fields = None
+        if axes:
+            params = (library_params or {}).get("summary", {})
+            fields = list(dict.fromkeys(c for c in [*axes, group, params.get("group"), params.get("date"), *source_columns(dict(config, kind="explore"))] if c))
+        data = workspace.read_dataset(identifier, version, columns=fields)
     if axes:
         from .interactions import interactions
 
         kinds = {c["name"]: c["kind"] for c in metadata["columns"]}
         charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options)
         charts["target_counts"] = list(preview_counts(data, dict(config, kind="explore")))
-        return {**summary, "other": other, **charts["distributions"][0], "interaction": charts}
+        binning = build_exploration_binning(
+            data,
+            axes,
+            dict(config, kind="explore"),
+            group=group,
+            freq=freq,
+            library_params=library_params,
+        )
+        return {**summary, "other": other, **charts["distributions"][0], "interaction": charts, "binning": binning}
     kind = next((c["kind"] for c in metadata["columns"] if c["name"] == feature), None)
     return {**summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data)}
 
@@ -120,7 +138,7 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
     return {"summary": result["summary"], "summary_columns": result["summary_columns"]}
 
 
-def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None):
+def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None, library_params=None):
     """仅从指定版本读取当前预览所需的列。"""
     from .interactions import interaction_axes, interactions
     from .pivot import frame_pivot, pivot_fields
@@ -129,9 +147,12 @@ def preview_exploration(workspace, identifier, revision, features, group, bins, 
     metadata = workspace.dataset_version(identifier, revision, include_examples=False)
     kinds = {item["name"]: item["kind"] for item in metadata["columns"]}
     validate_columns(kinds, features + ([group] if group else []))
-    fields = list(dict.fromkeys([*features, *([group] if group else []), *source_columns(labels)]))
+    summary_params = (library_params or {}).get("summary", {})
+    trend_fields = [summary_params.get("date"), summary_params.get("group")]
+    fields = list(dict.fromkeys([*features, *([group] if group else []), *[field for field in trend_fields if field], *source_columns(labels)]))
     validate_columns(kinds, fields)
     data = workspace.read_dataset(identifier, revision, columns=fields)
+    label_source = data
     axes = interaction_axes(data, features, kinds, axis_options)
     if pivot is not None:
         target, population = pivot.target, pivot.population
@@ -144,8 +165,19 @@ def preview_exploration(workspace, identifier, revision, features, group, bins, 
         pivot_fields(interaction, pivot)
         return frame_pivot(data, interaction, bins, pivot)
     chart = interactions(data, features, group, bins, freq, axis_definitions=axes, outcomes=outcomes)
+    binning = build_exploration_binning(
+        data,
+        features,
+        labels,
+        group=group,
+        freq=freq,
+        library_params=library_params,
+        only_label=target,
+        label_source=label_source,
+    )
     if target is None:
         chart["target_counts"] = list(preview_counts(data, labels))
+    chart["binning"] = binning
     return chart
 
 
@@ -174,6 +206,8 @@ def explore_target_view(workspace, job, name=None, population="valid"):
     fields = list(source_columns(config))
     axes = [axis["name"] for axis in chart["axes"]]
     group = chart.get("target")
+    summary_params = (config.get("library_params") or {}).get("summary", {})
+    fields.extend(field for field in (summary_params.get("date"), summary_params.get("group")) if field)
     if name is None and "target_counts" in chart:
         return chart["target_counts"]
     # 保留一个分析轴也能为只由标签向量定义的旧任务恢复原样本索引。
@@ -185,4 +219,17 @@ def explore_target_view(workspace, job, name=None, population="valid"):
     if name is None:
         return list(preview_counts(data, config))
     outcomes = target_outcomes(data, config, name, population)
-    return interactions(data.loc[outcomes.index], axes, group, config["bins"], config.get("freq", "M"), axis_definitions=chart["axes"], outcomes=outcomes)
+    label_source = data
+    filtered = data.loc[outcomes.index]
+    result = interactions(filtered, axes, group, config["bins"], config.get("freq", "M"), axis_definitions=chart["axes"], outcomes=outcomes)
+    result["binning"] = build_exploration_binning(
+        filtered,
+        axes,
+        dict(config, kind="explore"),
+        group=group,
+        freq=config.get("freq", "M"),
+        library_params=config.get("library_params"),
+        only_label=name,
+        label_source=label_source,
+    )
+    return result

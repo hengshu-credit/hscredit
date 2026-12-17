@@ -17,21 +17,30 @@ export function bulkFieldState(fields, selected, atLimit) {
     remove:checked || (atLimit && count > 0)}
 }
 
-export function fieldNameIndex(available) {
+export function fieldNameIndex(available,aliases=new Map()) {
   const exact = new Set(available)
   const folded = new Map()
-  for (const name of exact) {
-    const key = name.toLowerCase()
-    folded.set(key, folded.has(key) ? null : name)
+  const aliasNames=new Map()
+  function add(term,name){
+    const key=term.toLowerCase()
+    folded.set(key, folded.has(key)&&folded.get(key)!==name ? null : name)
   }
-  return {exact,folded}
+  for (const name of exact) {
+    add(name,name)
+    const alias=aliases.get(name)
+    if(!alias||alias===name)continue
+    aliasNames.set(name,alias.toLowerCase())
+    add(alias,name)
+    add(name+'（'+alias+'）',name)
+  }
+  return {exact,folded,aliasNames}
 }
 // 保留输入位置，多行粘贴后可以把光标移回任意一项查看候选。
 export function fieldTerms(text, {exact,folded}) {
   const input = text.trim()
   if (!input) return []
   const offset = text.indexOf(input)
-  if (exact.has(input)) return [{text:input,start:offset,end:offset+input.length}]
+  if (exact.has(input)||folded.has(input.toLowerCase())) return [{text:input,start:offset,end:offset+input.length}]
   const bracketed = input.startsWith('[') && input.endsWith(']')
   if (bracketed) {
     try {
@@ -64,9 +73,10 @@ export function suggestedFieldNames(term, index) {
   const query = term.toLowerCase(), same = [], prefix = [], contains = []
   for (const name of index.exact) {
     const lower = name.toLowerCase()
-    if (lower === query) same.push(name)
-    else if (lower.startsWith(query)) prefix.push(name)
-    else if (lower.includes(query)) contains.push(name)
+    const alias=index.aliasNames?.get(name)
+    if (lower === query||alias===query) same.push(name)
+    else if (lower.startsWith(query)||alias?.startsWith(query)) prefix.push(name)
+    else if (lower.includes(query)||alias?.includes(query)) contains.push(name)
   }
   if (index.exact.has(term)) return [term,...same.filter(n=>n!==term),...prefix,...contains]
   return [...same,...prefix,...contains]

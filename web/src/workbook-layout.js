@@ -63,12 +63,16 @@ export function reportBlocks(page) {
       }
     }
     let grouped = false
+    const headers=new Map()
     for (const [i,row] of rows.entries()) {
       if (row.header && !rows[i-1]?.header) {
+        headers.clear()
         grouped = !!rows[i+1]?.header
       }
       row.groupedHeader = grouped && row.header
       row.cells = row.cells.map(cell => {
+        if(row.header&&cell.text)headers.set(cell.col,cell.text)
+        if(!row.header&&headers.has(cell.col))cell={...cell,headerText:headers.get(cell.col)}
         // 跨到最底层的字段只是叶标题；真正有下一级的标题才显示分组标记。
         if (row.groupedHeader && cell.text !== '' && rows[i+cell.rowspan]?.header) {
           return {...cell, groupLabel:true, align:'left'}

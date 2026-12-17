@@ -1,5 +1,9 @@
 <script setup>
-import {computed} from 'vue'
+import {computed,ref} from 'vue'
+import CodeEditor from './CodeEditor.vue'
+import {useFieldLabels} from '../use-field-labels'
+const {fieldLabel}=useFieldLabels()
+const search=ref('')
 
 const props=defineProps({media:{type:Object,required:true},example:Object,caption:String,method:String})
 const fields=computed(()=>{
@@ -11,32 +15,37 @@ const fields=computed(()=>{
       const full=path+name
       const type=Array.isArray(field.type)?field.type.join(' | '):field.type||'任意'
       const bounds=field.minItems!=null ? `（${field.minItems}–${field.maxItems} 条）` : ''
-      rows.push({name,path:full,depth,type,required:method||schema.required?.includes(name)?'是':'否',
+      const label=path==='records[].'?fieldLabel(name):name
+      rows.push({name,label,path:full,depth,type,required:method||schema.required?.includes(name)?'是':'否',
         description:(field.description||field.title||'')+bounds})
       if(field.items)visit(field.items,full+'[].',depth+1)
       else visit(field,full+'.',depth+1)
     }
   }
   visit(props.media.schema)
-  return rows
+  const query=search.value.trim().toLowerCase()
+  return query?rows.filter(row=>row.label.toLowerCase().includes(query)):rows
 })
 </script>
 <template>
   <div class="payload">
-    <div class="fields"><table><thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
+    <div class="fields"><el-input v-model="search" placeholder="搜索字段名或中文名称" aria-label="搜索接口字段" clearable/><table><thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
       <tbody><tr v-for="field in fields" :key="field.depth+'-'+field.path">
-        <td :title="field.path" :style="{paddingInlineStart:(10+field.depth*14)+'px'}"><code>{{field.name}}</code></td>
+        <td :title="field.path" :style="{paddingInlineStart:(10+field.depth*14)+'px'}"><code>{{field.label}}</code></td>
         <td>{{field.type}}</td><td>{{field.required}}</td><td>{{field.description}}</td>
       </tr></tbody>
-    </table></div>
-    <div v-if="example" class="example"><strong>{{caption}}</strong><pre><code>{{JSON.stringify(example,null,2)}}</code></pre></div>
+    </table><el-empty v-if="!fields.length" description="没有匹配的字段" :image-size="42"/></div>
+    <div v-if="example" class="example">
+      <strong>{{caption}}</strong>
+      <CodeEditor :key="caption" :model-value="JSON.stringify(example,null,2)" :label="caption" read-only fill resize="none"/>
+    </div>
   </div>
 </template>
 <style scoped>
 .payload{display:grid;grid-template-columns:minmax(0,3fr) minmax(240px,2fr);border:1px solid var(--border)}
-.fields,.example{min-width:0;max-height:440px;overflow:auto}.example{background:var(--soft);border-inline-start:1px solid var(--border)}
+.fields,.example{min-width:0;max-height:440px;overflow:auto}.example{display:flex;flex-direction:column;min-height:260px;background:var(--soft);border-inline-start:1px solid var(--border)}
 .example strong{display:block;padding:7px 12px;font-size:var(--font-caption);color:var(--muted)}
-.example pre{margin:0;padding:0 12px 12px;background:transparent;white-space:pre-wrap;overflow-wrap:anywhere}
+.example .code-editor{flex:1;min-height:0;border:0;border-top:1px solid var(--line-soft)}
 table{width:100%;border-collapse:separate;border-spacing:0;text-align:left}
 th,td{padding:7px 10px;border-bottom:1px solid var(--line-soft);vertical-align:top;overflow-wrap:anywhere}
 th{position:sticky;top:0;color:var(--muted);background:var(--soft);font-size:var(--font-caption)}

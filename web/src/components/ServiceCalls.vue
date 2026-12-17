@@ -1,7 +1,8 @@
 <script setup>
 import TableFrame from './TableFrame.vue'
+import CodeEditor from './CodeEditor.vue'
 import {computed, ref, watch} from 'vue'
-import {formatServiceJson} from '../service-json'
+import {serviceBody} from '../service-json'
 import {api} from '../api'
 import {rememberForm} from '../form-drafts'
 import {pageSizes, useTablePagination} from '../table-pagination'
@@ -18,10 +19,7 @@ const saving = ref(false), settingsError = ref('')
 const selected = ref(''), detail = ref(null), detailError = ref(''), bodyTab = ref('request')
 const raw = ref(false)
 const body = computed(()=>detail.value?.[bodyTab.value+'_body'])
-const formatted = computed(()=>{
-  if(!body.value?.text || body.value.encoding!=='utf-8')return null
-  return formatServiceJson(body.value.text)
-})
+const displayBody=computed(()=>serviceBody(body.value?.text,body.value?.encoding))
 const shorten = computed(() => mode.value === 'days' && (retention.value === null || days.value < retention.value))
 const validDays = computed(() => Number.isInteger(days.value) && days.value >= 1 && days.value <= 36500)
 const stamp = seconds => new Date(seconds * 1000).toLocaleString('zh-CN', {hour12:false})
@@ -141,8 +139,10 @@ async function save() {
       <p class="muted">{{stamp(detail.started_at)}} · HTTP {{detail.status}} · {{detail.duration_ms.toFixed(1)}} ms · {{detail.id}}</p>
       <el-tabs v-model="bodyTab"><el-tab-pane label="请求" name="request"/><el-tab-pane label="响应" name="response"/></el-tabs>
       <p v-if="detail[bodyTab+'_body'].encoding==='base64'" class="muted">二进制原文以 Base64 展示</p>
-      <el-checkbox v-if="formatted!==null" v-model="raw">显示原文</el-checkbox>
-      <pre class="call-body">{{(!raw && formatted!==null ? formatted : body?.text) || '（空正文）'}}</pre>
+      <el-checkbox v-if="displayBody.language==='json'" v-model="raw">显示原文</el-checkbox>
+      <CodeEditor :key="bodyTab" :label="bodyTab==='response'?'调用响应体':'调用请求体'" read-only
+                  :model-value="raw?body.text:displayBody.text" :language="displayBody.language"
+                  placeholder="（空正文）" :rows="14"/>
       <el-collapse><el-collapse-item title="HTTP 头"><pre class="call-body">{{detail[bodyTab+'_headers'].map(([k,v])=>k+': '+v).join('\n')}}</pre></el-collapse-item></el-collapse>
     </template>
     <el-skeleton v-else :rows="4" animated/>

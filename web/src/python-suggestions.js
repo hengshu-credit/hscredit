@@ -45,7 +45,16 @@ function lex(text){
   return tokens
 }
 const item=(label,kind,detail='',doc='',insert=label)=>({label,kind,detail,doc,insert})
-const fieldsOf=fields=>(fields||[]).map(c=>typeof c==='string'?c:c.name).filter(Boolean)
+function fieldItems(fields,escape=name=>name){
+  return (fields||[]).flatMap(field=>{
+    const name=typeof field==='string'?field:field.name
+    if(!name)return []
+    const alias=field.dictionaryName
+    const suggestion=item(name,'Field',alias||'数据字段','',escape(name))
+    if(alias)suggestion.filterText=name+' '+alias
+    return [suggestion]
+  })
+}
 
 export function pythonSuggestions(text,offset,api={},context={}){
   const tokens=lex(text.slice(0,offset)),last=tokens.at(-1)
@@ -112,7 +121,7 @@ export function pythonSuggestions(text,offset,api={},context={}){
     // 自动补上的引号由编辑器保留；在字段中间补全时同时替换后半个字段。
     const tail=text.slice(offset).split('\n',1)[0],close=tail.indexOf(last.quote)
     if(close>=0)end+=close
-    candidates=fieldsOf(fields).map(name=>item(name,'Field','数据字段','',name.replaceAll('\\','\\\\').replaceAll(last.quote,'\\'+last.quote).replaceAll('\n','\\n').replaceAll('\r','\\r')))
+    candidates=fieldItems(fields,name=>name.replaceAll('\\','\\\\').replaceAll(last.quote,'\\'+last.quote).replaceAll('\n','\\n').replaceAll('\r','\\r'))
   }else if(from||path){
     const module=from?from[1]:path[1].replace(/\.$/,'')
     const known=api[module]||api[modules[module.split('.').at(-1)]]
@@ -126,7 +135,7 @@ export function pythonSuggestions(text,offset,api={},context={}){
     }
     if(!type)return null
     candidates=Object.entries(api[type]||{}).map(([name,spec])=>item(name,spec.callable?'Method':'Property',name+spec.signature,spec.doc))
-    if(frames.has(owner))for(const name of fieldsOf(frames.get(owner)))if(/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name))candidates.push(item(name,'Field','数据字段'))
+    if(frames.has(owner))for(const field of fieldItems(frames.get(owner)))if(/^[\p{L}_][\p{L}\p{N}_]*$/u.test(field.label))candidates.push(field)
   }else{
     candidates=[]
     if(top?.call&&top.argStart===tokens.length){
@@ -140,7 +149,7 @@ export function pythonSuggestions(text,offset,api={},context={}){
   }
   const prefix=text.slice(start,offset).toLowerCase(),seen=new Set()
   const items=candidates.filter(c=>{
-    if(!c.label.toLowerCase().startsWith(prefix)||seen.has(c.label))return false
+    if(seen.has(c.label)||!(c.label.toLowerCase().startsWith(prefix)||c.filterText?.toLowerCase().includes(prefix)))return false
     seen.add(c.label);return true
   })
   return {start,end,items}

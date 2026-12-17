@@ -78,6 +78,7 @@ class ServiceRequest(BaseModel):
     model_file: str = "model.joblib"
     rules: List[Dict[str, str]] = Field(default_factory=list, max_items=200)
     logic: Literal["or", "and"] = "or"
+    processing: Optional[Dict[str, Any]] = None
 
 
 class PredictRequest(BaseModel):
@@ -195,6 +196,12 @@ def install_serving(app, workspace, *, local_only, record_bodies):
         estimator = model.steps[-1][1] if isinstance(model, Pipeline) else model
         if getattr(estimator, "is_graph_model", False):
             raise ValueError("图模型需要图结构输入；当前预测服务仅接收表格记录，请在 Python 或图工作流中推理")
+        contract = getattr(model, "hscredit_inference_", {})
+        recipe = contract.get("processing")
+        if contract.get("threshold") is not None:
+            threshold = contract["threshold"]
+            if not isinstance(threshold, (int, float)) or not 0 < threshold < 1:
+                raise ValueError("制品分类阈值须在 0 和 1 之间")
         description = describe_model(model)
         if not description["methods"]:
             raise ValueError("文件不包含可预测的模型")
@@ -238,6 +245,10 @@ def install_serving(app, workspace, *, local_only, record_bodies):
                             examples[field] = json_safe(dtype.categories[0]) if len(dtype.categories) else None
                         except TypeError as exc:
                             raise ValueError(f"字段 {field} 的类别无法表示为 JSON 值") from exc
+            if recipe:
+                names = recipe["fields"]
+                types = recipe["types"]
+                examples = {k: v for k, v in examples.items() if k in names and k not in recipe["output"]}
             metadata = {
                 **description,
                 "id": identifier,
@@ -311,14 +322,21 @@ def install_serving(app, workspace, *, local_only, record_bodies):
 
     @app.post("/api/services", status_code=201)
     def create_service(request: ServiceRequest):
-        from hscredit.core.models import RulesClassifier, RuleSet
+        from .execution import rules_predictor
 
         if bool(request.source_job) == bool(request.rules):
             raise ValueError("请选择任务模型或填写 RuleSet，两种来源只能选择一种")
+        if request.source_job and request.processing is not None:
+            raise ValueError("任务制品已绑定输入加工步骤")
         if request.source_job:
             model = joblib.load(job_model_path(workspace, request.source_job, request.model_file))
         else:
-            model = RulesClassifier(RuleSet(name=request.name, rules=validated_rules(request.rules), logic=request.logic, n_jobs=1), n_jobs=1)
+            model = rules_predictor(validated_rules(request.rules), request.logic, request.name)
+            if request.processing is not None:
+                from .deployment import rule_recipe
+                from .execution import rule_fields
+
+                model.hscredit_inference_ = {"processing": rule_recipe(request.processing, rule_fields(request.rules))}
         if request.source_job:
             job = workspace.get("jobs", request.source_job)
             fields = job["config"]["features"] if job["kind"] == "model" else None

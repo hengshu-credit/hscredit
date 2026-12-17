@@ -1,31 +1,48 @@
 // 画布存储业务节点和有向边，坐标与执行顺序相互独立。
+import {overdueCondition} from './field-labels.js'
 export const graphLabels={frame:'DataFrame',partitions:'分区数据集',data:'数据',samples:'训练 / 评估样本',pipeline:'特征流水线',rules:'候选规则',artifact:'推理制品',regression_artifact:'回归模型制品',report:'评估报告',selected:'筛后数据与已拟合筛选器',fitted:'已拟合筛选器'}
 export const optionLabels={keep:'保留',exclude:'剔除',binary:'手工二叉树',multiway:'手工多叉树',inner:'inner · 共同字段',outer:'outer · 全部字段',left:'left · 左表字段',right:'right · 右表字段',condition:'按条件',time:'按时间',group:'按分组',ratio:'按比例',cutoff:'按时间边界',random:'随机拆分',oot:'时间外验证',quantile:'等频',uniform:'等距',tree:'决策树',or:'任一命中',and:'全部命中'}
 export const clone=value=>JSON.parse(JSON.stringify(value))
 Object.assign(optionLabels,{keep:'仅保留字段集',exclude:'剔除字段集'})
 
+// 画布连线和训练沿用原列名，节点摘要与字段选项使用对应的展示条件。
+export function flowOverdueLabels(p){
+  const op=p.overdue_operator||'>'
+  const dpds=Array.isArray(p.dpds)?p.dpds:[]
+  return (p.overdue||[]).flatMap(tag=>dpds.map(dpd=>({
+    name:op==='>'?tag+'_'+dpd+'+':tag+op+dpd,
+    title:overdueCondition(tag,op,dpd)
+  })))
+}
+
 export function labelFields(p,columns){
-  let names,sources
+  let names,sources,overdue
   if(p.label_mode==='python'){
     names=p.target_order||[]
     sources=p.opaque_sources&&!p.source_fields?.length?columns.map(c=>c.name):[...(p.inferred_sources||[]),...(p.source_fields||[])]
   }else if(p.label_mode==='overdue'){
     sources=p.overdue||[]
-    names=sources.flatMap(c=>(p.dpds||[]).map(d=>(p.overdue_operator||'>')==='>'?c+'_'+d+'+':c+p.overdue_operator+d))
+    overdue=flowOverdueLabels(p)
+    names=overdue.map(item=>item.name)
   }else if(p.target&&typeof p.target==='object'){
     names=p.target_order?.length?p.target_order:Object.keys(p.target)
     sources=Object.values(p.target).map(v=>v?.field)
   }else names=sources=[p.target,...(p.evaluation_targets||[])].filter(Boolean)
   const result=new Map(columns.map(c=>[c.name,c.labelField||sources.includes(c.name)
     ?{...c,labelSource:true,labelField:false,primaryLabel:false,regressionTarget:false}:c]))
-  for(const name of names)result.set(name,{...result.get(name),name,kind:'numeric',...(p.task_type==='regression'?{regressionTarget:true}:{unique:2,values:[{value:0},{value:1}]}),labelField:true,primaryLabel:name===names[p.primary_index||0]})
+  for(const [index,name] of names.entries())result.set(name,{
+    ...result.get(name),name,kind:'numeric',
+    ...(p.task_type==='regression'?{regressionTarget:true}:{unique:2,values:[{value:0},{value:1}]}),
+    labelField:true,primaryLabel:name===names[p.primary_index||0],
+    ...(overdue?{overdueTitle:overdue[index].title}:{})
+  })
   return [...result.values()]
 }
 export function projectedFields(p,columns){
   const selected=new Set(p.fields||[]),report=new Set([p.date,...[p.group||[]].flat(),p.amount,...(p.report_fields||[])].filter(Boolean))
   const training=new Set(p.train_roles||[])
   const reserved=columns.filter(c=>c.labelField||c.reportField||c.reportOnly||report.has(c.name)).map(c=>report.has(c.name)?{...c,reportField:true,reportOnly:!training.has(c.name)}:c)
-  const candidates=columns.filter(c=>!c.labelSource&&!c.labelField&&!c.reportField&&!c.reportOnly&&!report.has(c.name))
+  const candidates=columns.filter(c=>(!c.labelSource||p.mode==='keep')&&!c.labelField&&!c.reportField&&!c.reportOnly&&!report.has(c.name)).map(c=>c.labelSource?{...c,labelSource:false}:c)
   const byName=new Map(candidates.map(c=>[c.name,c]))
   return [...(p.mode==='keep'?[...selected].map(n=>byName.get(n)).filter(Boolean):candidates.filter(c=>!selected.has(c.name))),...reserved]
 }
@@ -138,18 +155,10 @@ export function inputPorts(node,catalog,graph){
   })
   if(catalog[op]?.input_ports)return catalog[op].input_ports
   if(op==='combine_rules')return Array.from({length:node.rule_inputs||1},(_,i)=>({id:'group_'+(i+1),label:'规则组 '+(i+1),binding:'groups['+i+']'}))
-  return fixedInputs(op,catalog).map(p=>({...p,binding:catalog[op]?.input_parameters?.[p.id]||p.id}))
-}
-function fixedInputs(op,catalog){
+  // 兼容只有 Python 形参映射的历史目录。当前目录直接返回 input_ports。
   const spec=catalog[op]
-  op=spec?.family||op
-  if(op==='define_labels')return [{id:'in',label:'数据表 / 训练集'},{id:'test',label:'独立评估集（可选）'}]
-  if(op==='apply_selection')return [{id:'fitted',label:'已拟合筛选器',types:['fitted']},{id:'data',label:'待筛数据集',types:['frame']}]
-  if(catalog[op]?.reference)return [{id:'in',label:'拟合数据',types:catalog[op].inputs},{id:'reference',label:'对照集（可选）',types:['frame']}]
-  if(op==='concat_frames'||op==='merge_frames')return [{id:'left',label:'左数据集'},{id:'right',label:'右数据集'}]
-  if(op==='pair_samples'||op==='train_regression')return [{id:'train',label:'训练集'},{id:'test',label:'评估集'}]
-  if(op==='calibrate_model')return [{id:'artifact',label:'分类模型',types:['artifact']},{id:'calibration',label:'独立校准集',types:['frame']}]
-  return spec?.inputs?.length?[{id:'in',label:'上游节点'}]:[]
+  if(!spec?.inputs?.length)return []
+  return Object.entries(spec.input_parameters||{in:'in'}).map(([id,binding])=>({id,binding,label:id==='in'?'上游节点':id}))
 }
 
 function upgradeOperator(node,catalog){
@@ -310,8 +319,16 @@ export function portPosition(node,side,index,count,direction){
 }
 
 export function nodeSummary({op,params:p={}},spec,sourceCaption,models){
-  if(op==='label_definition')return (p.task_type==='regression'?'回归':'分类')+' · '+(p.label_mode==='overdue'?(p.overdue||[]).join('、'):typeof p.target==='string'?p.target:(p.target_order||Object.keys(p.target||{}))[p.primary_index||0]||'待配置')
-  if(op==='define_labels')return p.label_mode==='overdue'?(p.overdue||[]).join('、')+' · '+(p.dpds||[]).join('/')+' 天':typeof p.target==='string'?p.target||'待定义标签':(p.target_order||Object.keys(p.target||{}))[p.primary_index||0]||'待定义标签'
+  if(op==='label_definition'||op==='define_labels'){
+    const prefix=op==='label_definition'?(p.task_type==='regression'?'回归':'分类')+' · ':''
+    const index=p.primary_index||0
+    if(p.label_mode==='overdue'){
+      const labels=flowOverdueLabels(p)
+      return prefix+(labels[index]?.title||'待定义标签')+(labels.length>1?'（共 '+labels.length+' 个口径）':'')
+    }
+    const title=typeof p.target==='string'?p.target:(p.target_order||Object.keys(p.target||{}))[index]
+    return prefix+(title||(op==='label_definition'?'待配置':'待定义标签'))
+  }
   if(op==='mine_tree_rules')return (optionLabels[p.mode||'binary'])+' · LIFT ≥ '+(p.min_lift??1)
   if(op==='feature_batch_report')return p.group_col?'按 '+p.group_col+' 独立分析':'逐样本独立分箱'
   if(op==='comparison_report')return '按样本与标签评估'
@@ -319,6 +336,10 @@ export function nodeSummary({op,params:p={}},spec,sourceCaption,models){
   if(op==='field_set')return optionLabels[p.mode]+' · '+(p.fields||[]).length+' 个字段'
   if(op==='configure_search')return Object.keys(typeof p.search_space==='object'&&p.search_space||{}).length+' 个参数 · '+(p.cv===null?'单次留出':(p.cv??3)+' 折')+' · '+p.n_trials+' 次试验'
   if(op==='graph_search')return (p.search_method==='optuna'?'Optuna · '+(p.n_trials??20)+' 次试验':'网格搜索')+' · '+optionLabels[p.metric||'log_loss']
+  if(spec.graph_input){
+    const kind=spec.graph_input.graph_type==='heterogeneous'?'异构图':'同构图'
+    return p.params?.max_epochs?kind+' · 最多 '+p.params.max_epochs+' 轮':kind
+  }
   if(spec.family==='split_dataset')return (p.parts?.length||0)+' 份数据集'
   if(op==='merge_frames')return (p.how||'inner')+' · '+(p.on?.join('、')||p.left_on?.join('、')||'待选关联键')
   if(spec.custom)return 'Python · '+spec.signature.replace(/^def |:$/g,'')
@@ -618,7 +639,7 @@ export function graphLearningCanvas(asset){
   const steps=[
     ['source','graph_dataset',0,140,{dataset_id:asset.id,revision:asset.revision}],
     ['split','split_graph',250,140,{}],['search','graph_search',250,0,{}],
-    ['train','train_graph',510,140,{learner:asset.graph.graph_type==='heterogeneous'?'HGT':'GraphSAGE'}],
+    ['train',asset.graph.graph_type==='heterogeneous'?'HGT':'GraphSAGE',510,140,{}],
     ['report','graph_report',760,140,{}],
   ]
   return {version:2,direction:'LR',groups:[],nodes:steps.map(([id,op,x,y,params])=>({id,op,x,y,params})),

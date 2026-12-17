@@ -1,4 +1,5 @@
 // 从指定的上游端口推导字段。画布提示数据只补足尚未接线的输入。
+import {annotatedColumns} from './field-labels.js'
 import {frameMethod,labelFields,mergedFields,methodLink,outputPorts,projectedFields} from './flow-graph.js'
 
 function sharedFields(lists){
@@ -8,7 +9,7 @@ function sharedFields(lists){
 
 export function flowDatasetForNode(current,{graph,catalog,hint,snapshots,legacyBinding,portColumns},forOutput=false,port='out'){
   if(!current)return hint
-  const fallback=hint?.columns||[]
+  const fallback=annotatedColumns(hint)
   const nodes=new Map(graph.nodes.map(n=>[n.id,n])),memo=new Map()
   const isSnapshot=n=>catalog[n.op]?.data_source||n.op==='custom_source'
   function snapshot(n){
@@ -33,9 +34,9 @@ export function flowDatasetForNode(current,{graph,catalog,hint,snapshots,legacyB
     const incoming=()=>applyLabels(n,fieldList(links[0]))
     let cols
     if(spec?.custom&&p.output_columns?.length){
-      const known=new Map((isSnapshot(n)?snapshot(n)?.columns||[]:incoming()).map(c=>[c.name,c]))
+      const known=new Map((isSnapshot(n)?annotatedColumns(snapshot(n)):incoming()).map(c=>[c.name,c]))
       cols=p.output_columns.map(name=>known.get(name)||{name})
-    }else if(isSnapshot(n))cols=snapshot(n)?.columns||[]
+    }else if(isSnapshot(n))cols=annotatedColumns(snapshot(n))
     else if(frameMethod(n.op)){
       const base=applyLabels(n,fieldList(methodLink(n,graph,port)))
       if(n.op==='label_definition')cols=port==='out'?[]:labelFields(p,base)
@@ -72,7 +73,7 @@ export function flowDatasetForNode(current,{graph,catalog,hint,snapshots,legacyB
   const side=slot=>fieldList(links.find(e=>(e.target_port||'in')===slot))
   const joinInputs={left:side('left'),right:side('right')}
   let columns
-  if(!links.length)columns=applyLabels(current,current.op==='custom_source'?snapshot(current)?.columns||[]:fallback)
+  if(!links.length)columns=applyLabels(current,current.op==='custom_source'?annotatedColumns(snapshot(current)):fallback)
   else if(frameMethod(current.op)||current.op==='define_labels')columns=sharedFields(links.map(e=>applyLabels(current,fieldList(e))))
   else if(current.op==='merge_frames')columns=sharedFields([joinInputs.left,joinInputs.right])
   else if(current.op==='feature_batch_report')columns=sharedFields(links.map(fieldList))

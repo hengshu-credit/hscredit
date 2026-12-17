@@ -40,7 +40,8 @@ export function distributionRows(dist){
 export function fieldChart(dist,format,options={}){
   const names=dist.distribution.map(r=>binLabel(r['区间'],dist.kind)),values=dist.distribution.map(r=>r['样本数'])
   const labelled=dist.distribution.some(r=>r['坏样本']!=null)
-  const countsByOutcome=labelled?['好样本','坏样本'].map(name=>({name,data:dist.distribution.map(row=>targetDetails(row)[name])})):[{name:'样本数',data:values}]
+  const outcomes=labelled?dist.distribution.map(targetDetails):[]
+  const countsByOutcome=labelled?['好样本','坏样本'].map(name=>({name,data:outcomes.map(row=>row[name])})):[{name:'样本数',data:values}]
   const legend=labelled?{legend:{type:'scroll',top:0}}:{}
   if(format==='pie')return {legend:{type:'scroll',bottom:0},tooltip:{trigger:'item',valueFormatter:(value,i)=>labelled?value+'（好样本 '+countsByOutcome[0].data[i]+'，坏样本 '+countsByOutcome[1].data[i]+'）':value},series:[{type:'pie',radius:['35%','63%'],label:{show:options.pieLabels==='show'||(options.pieLabels!=='hide'&&names.length<=8),formatter:labelled?p=>p.name+' '+p.percent+'%\n坏样本 '+countsByOutcome[1].data[p.dataIndex]:'{b} {d}%'},data:names.map((name,i)=>({name,value:values[i]}))}]}
   if(format==='box'){
@@ -58,6 +59,15 @@ export function fieldChart(dist,format,options={}){
     return {name:!labelled&&cumulative?'累计占比（%）':s.name,type:format==='bar'?'bar':'line',stack:format==='bar'?'样本数':undefined,
       showSymbol:names.length<30,data:cumulative?s.data.map(n=>{sum+=n;return total?100*sum/total:null}):s.data}
   })
+  if(labelled&&format==='bar'&&['numeric','text'].includes(dist.kind)){
+    const rateAxis={type:'value',name:'坏样本率',position:'right',min:0,axisLabel:{formatter:'{value}%',hideOverlap:true},splitLine:{show:false}}
+    series.push({
+      name:'坏样本率',type:'line',semanticRole:'badRate',yAxisIndex:1,symbolSize:6,connectNulls:false,
+      data:outcomes.map(row=>row['坏样本率（%）']??null),
+      tooltip:{valueFormatter:value=>Number.isFinite(value)?value.toFixed(2)+'%':'—'},
+    })
+    return {...distributionAxes(names,{right:60,top:50}),...legend,yAxis:[counts,rateAxis],series}
+  }
   return {...distributionAxes(names),...legend,yAxis:cumulative?{type:'value',name:'累计占比（%）',max:100}:counts,series}
 }
 function axis(a){

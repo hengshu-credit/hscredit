@@ -1,7 +1,9 @@
 <script setup>
+import {useFieldLabels} from '../use-field-labels'
 import {computed,ref,watch} from 'vue'
 import {ArrowDown} from '@element-plus/icons-vue'
 import {emptyNode,literalNode,functionNode,changeNodeKind,parseNumericLiteral,removeOperationTerm} from '../processing'
+const {fieldLabel}=useFieldLabels()
 const props=defineProps({modelValue:{type:Object,required:true},fields:{type:Array,default:()=>[]},catalog:{type:Object,required:true},path:{type:Array,default:()=>[]},depth:{type:Number,default:0}})
 const emit=defineEmits(['update:modelValue','pick','remove'])
 const node=computed(()=>props.modelValue),label=computed(()=>props.path.length?props.path.join('.'):'根表达式')
@@ -26,7 +28,7 @@ function setArg(i,arg){patch({args:node.value.args.map((a,index)=>index===i?arg:
         <el-option label="ƒx 组合表达式" value="OPERATION" :disabled="depth>=8"/><el-option label="函数" value="FUNCTION" :disabled="depth>=8"/>
         <el-option label="取负 / 取反" value="UNARY" :disabled="depth>=8"/>
       </el-select>
-      <el-input v-if="node.kind==='FIELD'" class="fx-field-input" :model-value="node.name||''" readonly placeholder="选择字段" :aria-label="`选择字段：${node.name||'未选择'}`" aria-haspopup="dialog" @click="emit('pick',path)" @keydown.enter.prevent="emit('pick',path)" @keydown.space.prevent="emit('pick',path)" @keydown.down.prevent="emit('pick',path)"><template #prefix><span class="fx-field-tag">{{typeLabel[selectedField?.valueType]||'字段'}}</span></template><template #suffix><el-icon><ArrowDown/></el-icon></template></el-input>
+      <el-input v-if="node.kind==='FIELD'" class="fx-field-input" :model-value="fieldLabel(node.name)||''" readonly placeholder="选择字段" :aria-label="`选择字段：${node.name||'未选择'}`" aria-haspopup="dialog" @click="emit('pick',path)" @keydown.enter.prevent="emit('pick',path)" @keydown.space.prevent="emit('pick',path)" @keydown.down.prevent="emit('pick',path)"><template #prefix><span class="fx-field-tag">{{typeLabel[selectedField?.valueType]||'字段'}}</span></template><template #suffix><el-icon><ArrowDown/></el-icon></template></el-input>
       <template v-else-if="node.kind==='LITERAL'"><el-select :model-value="node.value_type" aria-label="常量类型" class="fx-literal-type" @update:model-value="emit('update:modelValue',literalNode($event==='STRING'?'':$event==='BOOLEAN'?false:$event==='MISSING'?null:0,$event))"><el-option label="数字" value="NUMBER"/><el-option label="文本" value="STRING"/><el-option label="布尔" value="BOOLEAN"/><el-option label="缺失值" value="MISSING"/></el-select>
         <el-input v-if="node.value_type==='NUMBER'" :model-value="numericText" inputmode="decimal" aria-label="数值常量" placeholder="输入数字，例如 0.0001" @update:model-value="setNumericText"/>
         <el-input v-else-if="node.value_type==='STRING'" :model-value="node.value" aria-label="文本常量" placeholder="输入文本（可留空）" maxlength="500" @update:model-value="patch({value:$event})"/>

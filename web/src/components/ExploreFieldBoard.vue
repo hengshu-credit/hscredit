@@ -1,8 +1,10 @@
 <script setup>
+import {useFieldLabels} from '../use-field-labels'
 import {computed,ref} from 'vue'
 import {Close,ArrowDown} from '@element-plus/icons-vue'
 import {placeField} from '../explore-fields'
 import FieldContentPicker from './FieldContentPicker.vue'
+const {fieldLabel}=useFieldLabels()
 
 const props=defineProps({columns:{type:Array,required:true},axes:{type:Array,required:true},group:{type:String,default:''}})
 const emit=defineEmits(['change'])
@@ -55,7 +57,7 @@ function drop(event,key){
             <button type="button" class="shelf-target" :aria-label="'选择'+role.name" aria-haspopup="dialog" :disabled="role.key!=='group'&&role.key>axes.length"
               :draggable="!!value(role.key)" @dragstart="start($event,value(role.key))" @dragend="end" @click="selectRole(role.key);picker=true">
               <span class="shelf-role">{{role.name}}</span>
-              <span class="shelf-value" :title="value(role.key)">{{value(role.key)||role.hint}} <el-icon><ArrowDown/></el-icon></span>
+              <span class="shelf-value" :title="fieldLabel(value(role.key))">{{fieldLabel(value(role.key))||role.hint}} <el-icon><ArrowDown/></el-icon></span>
             </button>
             <button v-if="value(role.key)" type="button" class="remove-field" :aria-label="'移除'+role.name" @click="remove(role.key)"><el-icon><Close/></el-icon></button>
             <div v-if="role.key!=='group'&&value(role.key)" class="shelf-display"><slot name="format" :field="value(role.key)"/></div>

@@ -3,6 +3,20 @@ import assert from 'node:assert/strict'
 import {ref} from 'vue'
 import {useExploration} from '../src/exploration.js'
 import {fieldSummaryTable,distributionOption,summaryRows} from '../src/exploration-chart.js'
+import {overdueLabels,displayReportLabel} from '../src/field-labels.js'
+
+test('基础字段统计的多级和扁平表头统一展示逾期条件，取值仍按原始字段键',()=>{
+  const labels=overdueLabels({overdue:['MOB1'],dpds:[7]})
+  const label=text=>displayReportLabel(text,labels)
+  const summary=[{特征名:'loan_amt','MOB1@7 / IV':0.23}]
+  const summary_columns=[{label:'MOB1@7',children:[{key:'MOB1@7 / IV',label:'IV'}]}]
+  const grouped=fieldSummaryTable({summary,summary_columns},['loan_amt'],label)
+  assert.equal(grouped.columns[1].label,'MOB1 > 7')
+  assert.equal(grouped.rows[0][grouped.columns[1].children[0].key],0.23)
+  assert.equal(summary_columns[0].label,'MOB1@7')
+  const flat=fieldSummaryTable({summary},['loan_amt'],label)
+  assert.deepEqual(flat.columns[1],{key:'MOB1@7 / IV',label:'MOB1 > 7 / IV'})
+})
 
 test('时间分布按服务端顺序画折线，坐标轴标签与滑块空间分离',()=>{
   const option=distributionOption({kind:'date',distribution:[{'区间':'2025-01','样本数':2},{'区间':'2025-02','样本数':0}]})

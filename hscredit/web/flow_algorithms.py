@@ -8,7 +8,9 @@ from hscredit.core import encoders
 from hscredit.core.binning import OptimalBinning
 from hscredit.core.models import ProbabilityCalibrator
 from hscredit.core.models.scorecard import score_transformer
+from .flow_graph_learning import GRAPH_LEARNERS
 from .models import model_catalog
+from .form_catalog import METHOD_NAMES
 from .flow_regressors import regressor_catalog
 from .parameters import parameter_specs
 
@@ -49,7 +51,6 @@ class Algorithm:
 
 ENCODERS = {name: getattr(encoders, name) for name in encoders.__all__ if name != "BaseEncoder"}
 ENCODER_LABELS = {"WOEEncoder": "WOE 编码", "TargetEncoder": "目标编码", "CountEncoder": "计数编码", "OneHotEncoder": "独热编码", "OrdinalEncoder": "序数编码", "QuantileEncoder": "分位数编码", "CatBoostEncoder": "CatBoost 编码", "CardinalityEncoder": "高基数编码"}
-BIN_LABELS = {"uniform": "等距", "quantile": "等频", "tree": "决策树", "chi": "卡方", "best_ks": "最优 KS", "best_iv": "最优 IV", "mdlp": "MDLP", "or_tools": "运筹优化", "cp_sat": "约束规划", "cart": "CART", "kmeans": "KMeans 聚类", "monotonic": "单调", "genetic": "遗传算法", "smooth": "平滑", "kernel_density": "核密度", "best_lift": "最优 LIFT", "target_bad_rate": "目标坏率"}
 CALIBRATION_LABELS = {"platt": "Platt 校准", "isotonic": "保序校准", "beta": "Beta 校准", "histogram": "直方图校准"}
 SCORE_CLASSES = {"standard": ("标准评分转换", score_transformer.StandardScoreTransformer), "linear": ("线性评分转换", score_transformer.LinearScoreTransformer), "quantile": ("分位数评分转换", score_transformer.QuantileScoreTransformer), "boxcox": ("Box-Cox 评分转换", score_transformer.BoxCoxScoreTransformer)}
 
@@ -127,10 +128,9 @@ def algorithm_catalog():
         name = info["class_name"]
         if name == "CalibratedModel" or info["module"].endswith("calibration.methods"):
             continue
-        package = info["module"].split(".")[3]
-        subgroup = {"classical": "经典模型", "boosting": "提升模型", "net": "神经网络", "rules": "规则模型", "scorecard": "评分卡", "calibration": "经典模型"}[package]
+        subgroup = "经典模型" if info["family"] == "calibration" else info["group"]
         result[name] = Algorithm(info["name"], "train_model", {"model": model}, name, unavailable=info["reason"], subgroup=subgroup)
-        if subgroup == "神经网络":
+        if info["family"] == "net":
             result[name + "Regressor"] = Algorithm(info["name"] + " 回归", "train_regression", {"model": model}, name, unavailable=info["reason"], subgroup=subgroup)
             reason = info["reason"]
             if model == "tabpfn" and not reason:
@@ -142,6 +142,8 @@ def algorithm_catalog():
                     reason = "TabPFN 预训练需要支持微调的 tabpfn>=9.2 和 Python 3.10+"
             for suffix, family, task in [("Classifier", "train_model", "分类"), ("Regressor", "train_regression", "回归")]:
                 result[name + "Semi" + suffix] = Algorithm(name + " 预训练＋" + task, family, {"model": model}, name, unavailable=reason, subgroup="半监督学习")
+    for name in GRAPH_LEARNERS:
+        result[name] = Algorithm(name, "train_graph", {"learner": name}, name, subgroup="图分类模型")
     for key, info in regressor_catalog().items():
         result[key] = Algorithm(info["name"], "train_regression", {"model": key}, key, unavailable=info["reason"], subgroup=info["group"])
     managed = {"target"}
@@ -167,7 +169,7 @@ def algorithm_catalog():
         if method == "smooth":
             options["smoothing_method"] = parameter_specs(cls)["method"]
         options["min_n_bins"]["default"] = options["min_bin_size"]["default"] = 1
-        result[cls.__name__] = Algorithm(BIN_LABELS[method] + "分箱", "bin_features", {"method": method}, cls.__name__, options)
+        result[cls.__name__] = Algorithm(METHOD_NAMES[method].removesuffix("分箱") + "分箱", "bin_features", {"method": method}, cls.__name__, options)
     for method, label in CALIBRATION_LABELS.items():
         cls = ProbabilityCalibrator.CALIB_METHODS[method]
         options = parameter_specs(cls)

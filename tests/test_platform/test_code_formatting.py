@@ -1,4 +1,4 @@
-"""验证 Python 格式化保持代码语义、注释和异常反馈，不执行用户代码。"""
+"""验证 Python 和 SQL 格式化的语义、注释和异常反馈，不执行用户代码。"""
 
 import ast
 
@@ -55,3 +55,31 @@ def test_format_empty_and_formatted_input(client):
         response = client.post("/api/code/format-python", json={"code": code})
         assert response.status_code == 200
         assert response.json()["code"] == code
+
+
+@pytest.mark.parametrize("engine", ["mysql", "starrocks", "clickhouse", "hive", "impala", "oracle", "maxcompute"])
+def test_format_sql_without_connection_or_execution(client, engine, monkeypatch):
+    from hscredit.web import database_import
+
+    monkeypatch.setattr(database_import, "database_route", lambda *_: pytest.fail("格式化不应连接数据库"))
+    code = "with t as (select field_name,cn_name from fields) select field_name,cn_name from t where cn_name='保留  空格';"
+    payload = {"db_type": engine, "code": code}
+    response = client.post("/api/code/format-sql", json=payload)
+    assert response.status_code == 200, response.text
+    formatted = response.json()["code"]
+    assert "\n" in formatted and "SELECT" in formatted and "'保留  空格'" in formatted and formatted.endswith(";")
+    assert client.post("/api/code/format-sql", json={**payload, "code": formatted}).json()["code"] == formatted
+    assert client.get("/api/datasets").json() == []
+
+
+@pytest.mark.parametrize("code", ["select (", "select 1; select 2", "delete from fields", "select * from fields for update"])
+def test_sql_formatter_rejects_invalid_queries(client, code):
+    response = client.post("/api/code/format-sql", json={"db_type": "mysql", "code": code})
+    assert response.status_code == 400
+    assert "code" not in response.json()
+
+
+def test_sql_formatter_only_accepts_dialect_and_code(client):
+    payload = {"db_type": "mysql", "code": "select 1"}
+    for extra in ({"password": "ignored"}, {"db_type": "unsupported"}, {"code": "x" * 200001}):
+        assert client.post("/api/code/format-sql", json={**payload, **extra}).status_code == 422

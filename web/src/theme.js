@@ -63,7 +63,9 @@ export function applyTheme(value, win=window) {
   root.classList.toggle('dark',state.dark)
   Object.assign(root.dataset,{theme:state.dark?'dark':'light',sidebar:t.sidebar,table:t.table,weak:String(t.weak),fixedSidebar:String(t.fixedSidebar)})
   const onPrimary=contrast(state.accentText,'#ffffff')>=contrast(state.accentText,'#111827')?'#ffffff':'#111827'
-  const variables={'--el-color-primary':state.accentText,'--on-primary':onPrimary,'--accent':state.accent,'--accent-text':state.accentText,'--brand':state.background,'--on-brand':state.onBrand,'--chart-accent':state.accentText,'--chart-secondary':state.secondary,'--chart-negative':negativeChartColor(state.accent,state.surface)}
+  const variables={'--el-color-primary':state.accentText,'--on-primary':onPrimary,'--accent':state.accent,'--accent-text':state.accentText,'--brand':state.background,'--on-brand':state.onBrand,'--chart-accent':state.accentText,'--chart-secondary':state.secondary,'--chart-negative':negativeChartColor(state.accent,state.surface),
+    // 标签视图固定语义色，好样本沿用主题主色，坏样本使用色卡中的珊瑚红。
+    '--chart-good':state.accentText,'--chart-bad':'#F76E6C','--chart-bad-alt':'#FE7715'}
   for(let i=1;i<=9;i++) variables[`--el-color-primary-light-${i}`]=mix(state.accentText,state.surface,i/10)
   variables['--el-color-primary-dark-2']=mix(state.accentText,state.dark?'#ffffff':'#111827',0.2)
   for(const [key,color] of Object.entries(variables)) root.style.setProperty(key,color)

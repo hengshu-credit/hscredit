@@ -1,8 +1,9 @@
 <script setup>
-import {computed, nextTick, onMounted, reactive, ref, watch} from 'vue'
+import {computed, nextTick, onMounted, provide, reactive, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {ArrowRight, Folder} from '@element-plus/icons-vue'
 import {rulesSchema} from '../editor-context'
+import {rulePublication} from '../job-config'
 import CodeEditor from './CodeEditor.vue'
 import FilePickerButton from './FilePickerButton.vue'
 import ServiceCalls from './ServiceCalls.vue'
@@ -17,9 +18,15 @@ const fieldSource=ref()
 watch(()=>props.dataset?.id,(id,previous)=>{
   if(fieldSource.value===previous || !props.datasets?.some(row=>row.id===fieldSource.value))fieldSource.value=id
 },{immediate:true})
-const ruleFields=computed(()=>props.datasets?.find(d=>d.id===fieldSource.value)?.columns||[])
+const ruleSource=computed(()=>props.datasets?.find(d=>d.id===fieldSource.value))
+provide('fieldPickerDataset',ruleSource)
+const ruleFields=computed(()=>ruleSource.value?.columns||[])
 const publishing=ref(false), callService=ref(null), services=ref([]), jobs=ref([]), activeId=ref('')
 const source=ref('job'),name=ref(''),jobId=ref(''),file=ref('model.joblib'),upload=ref(null),trusted=ref(false),logic=ref('or'),rulesText=ref('[{"name":"高风险","expression":"评分 < 500"}]')
+const ruleDocument=computed(()=>{
+  try{const value=JSON.parse(rulesText.value);return Array.isArray(value?.rules)?value:null}catch{return null}
+})
+const ruleInputSchema=computed(()=>ruleDocument.value?{type:'object',properties:{name:{type:'string'},logic:{enum:['and','or']},rules:rulesSchema,processing:{type:'object'}}}:rulesSchema)
 const error=ref(''),publishError=ref(''),busy=ref(false),loading=ref(false)
 const sessions=reactive(new Map()), updating=reactive(new Set())
 const active=computed(()=>services.value.find(row=>row.id===activeId.value))
@@ -104,7 +111,7 @@ async function publish(){
       const body=new FormData();body.append('file',upload.value);body.append('name',name.value.trim());body.append('trusted',String(trusted.value))
       row=await api('/services/upload',{method:'POST',body})
     }else{
-      const binding=source.value==='job'?{source_job:jobId.value,model_file:file.value}:{rules:JSON.parse(rulesText.value),logic:logic.value}
+      const binding=source.value==='job'?{source_job:jobId.value,model_file:file.value}:rulePublication(rulesText.value,logic.value)
       row=await api('/services',{method:'POST',body:JSON.stringify({name:name.value.trim(),...binding})})
     }
     services.value=[row,...services.value];selectService(row)
@@ -169,7 +176,7 @@ onMounted(async()=>{
         </el-form-item>
         <el-form-item label="文件来源"><el-checkbox v-model="trusted">我确认文件来自可信来源</el-checkbox><span class="form-help">pickle/joblib 反序列化可以执行代码，请仅导入您信任的模型。</span></el-form-item>
       </template>
-      <template v-if="source==='rules'"><el-form-item label="字段提示来源"><el-select v-model="fieldSource" clearable filterable placeholder="选择参考数据集"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name"/></el-select></el-form-item><el-form-item label="组合逻辑"><el-select v-model="logic"><el-option label="任一命中" value="or"/><el-option label="全部命中" value="and"/></el-select></el-form-item><el-form-item class="full-width" label="RuleSet 规则（JSON数组，包含 name 和 expression）"><CodeEditor v-model="rulesText" :schema="rulesSchema" :expression-context="{fields:ruleFields, embedded:true}" label="RuleSet 规则" :rows="5"/></el-form-item></template>
+      <template v-if="source==='rules'"><el-form-item label="字段提示来源"><el-select v-model="fieldSource" clearable filterable placeholder="选择参考数据集"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name"/></el-select></el-form-item><el-form-item label="组合逻辑"><el-select v-if="!ruleDocument" v-model="logic"><el-option label="任一命中" value="or"/><el-option label="全部命中" value="and"/></el-select><span v-else>使用文件中的逻辑 · {{ruleDocument.logic==='and'?'全部命中':ruleDocument.logic==='or'?'任一命中':'请填写 logic'}}</span></el-form-item><el-form-item class="full-width" label="RuleSet 规则（完整规则集或规则数组）"><CodeEditor v-model="rulesText" :schema="ruleInputSchema" :expression-context="{fields:ruleFields, embedded:true}" label="RuleSet 规则" :rows="5"/></el-form-item></template>
     </div><div class="submit-bar"><p class="muted">共享部署请在「服务管理」中设置独立账密后上线。</p><el-button type="primary" :loading="busy" :disabled="!name.trim()||(source==='job'&&!files.includes(file))||(source==='upload'&&(!upload||!trusted))" @click="publish">发布服务</el-button></div></el-form>
     <WindowResizeHandle/>
   </el-dialog>

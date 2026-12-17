@@ -43,10 +43,10 @@ test('只有当前来源进入请求，主标签跟随所选组合，换版本�
   assert.deepEqual(config.sources, ['分类'])
   assert.ok(!('overdue' in config.payload))
   Object.assign(config.draft, {mode:'overdue', text:'7 30', grey:true})
-  config.primary = 'MOB3 > 7 天'
+  config.primary = 'MOB3 > 7'
   assert.equal(config.payload.primary_index, 2)
   config.draft.operator = '<='
-  assert.equal(config.primary, 'MOB3 <= 7 天')
+  assert.equal(config.primary, 'MOB3 <= 7')
   assert.equal(config.payload.del_grey, false)
   assert.ok(!('target' in config.payload))
   assert.deepEqual(config.sources, ['MOB1','MOB3'])

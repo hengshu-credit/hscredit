@@ -305,6 +305,18 @@ def _page_cells(ws, bounds, merges, links, sheets, heading_addresses):
     return rows, cells
 
 
+def locate_workbook_field(path, sheet, field):
+    """在完整工作表中定位原始字段名，不受预览窗口和分页限制。"""
+    with closing(load_workbook(path, read_only=True, data_only=True)) as book:
+        if sheet not in book.sheetnames:
+            raise ValueError("工作表不存在")
+        for row in book[sheet].iter_rows():
+            for cell in row:
+                if cell.value == field:
+                    return {"row": cell.row, "column": cell.column, "col": get_column_letter(cell.column)}
+    return {}
+
+
 def workbook_page(path, sheet, page, column_page=1, *, first_col=None, column_count=30, include_catalog=True):
     """读取选中工作表的单元格窗口，保留原始行列坐标。"""
     with closing(load_workbook(path, read_only=True, data_only=True)) as book:

@@ -10,6 +10,7 @@ from sklearn.base import BaseEstimator, ClassifierMixin
 
 from hscredit._public_api import EXPORTS
 from .parameters import parameter_specs
+from .form_catalog import MODEL_GROUPS, MODEL_PARAMETERS, MODEL_DESCRIPTIONS
 
 _ALIASES = {"LogisticRegression": "logistic", "RandomForest": "random_forest", "ExtraTrees": "extra_trees", "GradientBoosting": "gradient_boosting"}
 _NAMES = {"LogisticRegression": "逻辑回归", "RandomForest": "随机森林", "ExtraTrees": "极端随机树", "GradientBoosting": "梯度提升树", "SVM": "支持向量机", "DecisionTreeClassifier": "决策树", "ScoreCard": "WOE 评分卡", "RoundScoreCard": "整数评分卡", "ProbabilityScoreCard": "概率评分卡", "ProbabilityCalibrator": "概率校准模型", "RulesClassifier": "规则集分类器", "CalibratedModel": "已拟合校准组合"}
@@ -158,12 +159,16 @@ def model_catalog():
         for key, values in {"C": [0.01, 0.1, 1, 10], "max_depth": [3, 5, 8], "learning_rate": [0.01, 0.05, 0.1], "n_estimators": [50, 100, 200]}.items():
             if key in search:
                 search[key] = values if name != "TabPFN" else [2, 4, 8]
-        category = "表格神经网络" if ".net" in module else "提升树" if ".boosting" in module else "评分卡与规则" if any(x in module for x in ("scorecard", "rules", "calibration")) else "经典模型"
+        family = module.split(".")[3]
+        category = MODEL_GROUPS.get(family, "其他模型")
         catalog[_ALIASES.get(name, name.lower())] = {
             "name": _NAMES.get(name, name),
             "class_name": name,
             "module": module,
+            "family": family,
             "group": category,
+            "description": MODEL_DESCRIPTIONS.get(name, ""),
+            "parameter_specs": {key: MODEL_PARAMETERS[key] for key in params if key in MODEL_PARAMETERS},
             "params": params,
             "extra_params": _extra_model_params(cls, name, params),
             "fit_params": _fit_parameter_specs(cls, name),
@@ -298,4 +303,4 @@ def make_model(key, params, seed):
         settings["model"] = LogisticRegression(calculate_stats=True, max_iter=1000, random_state=seed)
     if name == "CatBoost":
         settings["allow_writing_files"] = False
-    return cls(**settings), entry["group"] == "表格神经网络"
+    return cls(**settings), entry["family"] == "net"

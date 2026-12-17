@@ -3,7 +3,7 @@ import {computed,watch} from 'vue'
 import {Check} from '@element-plus/icons-vue'
 import {useFieldPickerPages} from '../field-picker-pages'
 
-const props=defineProps({names:{type:Array,required:true},selected:{type:Set,required:true},term:String,multiple:Boolean})
+const props=defineProps({fieldLabel:{type:Function,required:true},names:{type:Array,required:true},selected:{type:Set,required:true},term:String,multiple:Boolean})
 const emit=defineEmits(['choose'])
 const names=computed(()=>props.names)
 const {list,rows,before,after,jump,scroll,wheel}=useFieldPickerPages(names)
@@ -16,9 +16,9 @@ watch(names,()=>jump())
       <table aria-label="匹配候选列表"><tbody>
         <tr v-if="before" class="field-spacer" aria-hidden="true"><td :style="{height:before+'px'}"/></tr>
         <tr v-for="name in rows" :key="name" data-field-row :class="{chosen:selected.has(name)}"><td>
-          <button type="button" class="picker-option" :aria-pressed="selected.has(name)" :title="name" @click="emit('choose',name)">
+          <button type="button" class="picker-option" :aria-pressed="selected.has(name)" :title="fieldLabel(name)" @click="emit('choose',name)">
             <span class="picker-mark" :class="{multi:multiple}" aria-hidden="true"><el-icon v-if="selected.has(name)"><Check/></el-icon></span>
-            <span>{{name}}</span>
+            <span>{{fieldLabel(name)}}</span>
           </button>
         </td></tr>
         <tr v-if="after" class="field-spacer" aria-hidden="true"><td :style="{height:after+'px'}"/></tr>

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {effectScope,nextTick,ref} from 'vue'
 import {useExploration,useFieldPreview} from '../src/exploration.js'
 
-test('预览保留已显示的图，只接受最新字段的响应，清空后取消未完成的请求',async t=>{
+test('预览换参时立即清空旧图，只接受最新字段的响应，清空后取消未完成的请求',async t=>{
   const request=ref(null),completed=ref(null),calls=[]
   const scope=effectScope()
   t.after(()=>scope.stop())
@@ -18,7 +18,7 @@ test('预览保留已显示的图，只接受最新字段的响应，清空后�
   calls[0].resolve({field:'评分'})
   await nextTick()
   await select('金额')
-  assert.equal(preview.view.value.interaction.field,'评分')
+  assert.equal(preview.view.value,null)
   await select('期限')
   calls[2].resolve({field:'期限'})
   await nextTick()
@@ -205,7 +205,7 @@ test('数据切换时迟到的旧任务结果不能覆盖当前结果或加载�
   assert.ok(!requests.some(path=>path.endsWith('/stop')))
 })
 
-test('改参只提交新任务，两次配置均保留，切换数据也不会停止已提交任务',async()=>{
+test('改参提交新任务并停止旧任务，两次配置均保留',async()=>{
   const {state,config,requests,jobs}=setup()
   await state.load()
   const first=state.jobId.value
@@ -221,7 +221,7 @@ test('改参只提交新任务，两次配置均保留，切换数据也不会�
   assert.equal(state.currentJob.value.id,second)
   assert.equal(state.loading.value,true)
   state.reset()
-  assert.ok(!requests.some(r=>r.path.endsWith('/stop')))
+  assert.deepEqual(requests.filter(r=>r.path.endsWith('/stop')).map(r=>r.path),['/jobs/1/stop'])
 })
 
 test('新配置未通过校验时原任务仍可完成并展示',async()=>{
@@ -241,7 +241,7 @@ test('新配置未通过校验时原任务仍可完成并展示',async()=>{
   assert.equal(state.chartsCurrent.value,false)
 })
 
-test('已入队任务的提交响应迟到时只跟踪最新提交，两项任务都继续执行',async()=>{
+test('已入队任务的提交响应迟到时停止旧任务并只跟踪最新提交',async()=>{
   const config=ref({dataset_id:'甲', bins:20}), calls=[]
   let acceptFirst
   const state=useExploration({config,refresh:async()=>{},clearError:()=>{},onError:assert.fail,api:async(path,options)=>{
@@ -256,6 +256,6 @@ test('已入队任务的提交响应迟到时只跟踪最新提交，两项任�
   await state.load()
   acceptFirst()
   await first
-  assert.deepEqual(calls,['/jobs','/jobs'])
+  assert.deepEqual(calls,['/jobs','/jobs','/jobs/20/stop'])
   assert.equal(state.jobId.value,'8')
 })

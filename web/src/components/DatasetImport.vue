@@ -4,13 +4,14 @@ import {ElDialog} from 'element-plus'
 import {Upload} from '@element-plus/icons-vue'
 import FilePickerButton from './FilePickerButton.vue'
 import GraphDatasetImport from './GraphDatasetImport.vue'
+import CodeEditor from './CodeEditor.vue'
 import {api} from '../api'
 import {rememberForm,writeDraft} from '../form-drafts'
 
 const open = defineModel({type:Boolean})
 const InlineImport=(_, {slots})=>h('section',{class:'embedded-import'},[slots.default?.(),slots.footer?.()])
-const props=defineProps({embedded:Boolean,lockedSource:String,draftKey:{type:String,default:'dataset-import'},preset:Object})
-const emit = defineEmits(['imported'])
+const props=defineProps({embedded:Boolean,lockedSource:String,draftKey:{type:String,default:'dataset-import'},preset:Object,dictionary:Boolean})
+const emit = defineEmits(['imported','preview'])
 const source = ref(props.lockedSource||'file'), name = ref(''), file = ref(null), fileInput = ref(null)
 const encoding = ref('utf-8-sig'), sheet = ref(''), importing = ref(false), testing = ref(false), error = ref('')
 const busy = computed(() => importing.value || testing.value)
@@ -29,7 +30,8 @@ const needsKey = computed(() => tunnel.auth !== 'password')
 const needsPassword = computed(() => tunnel.auth !== 'key')
 const canConnect = computed(() => connection.address.trim() && (engine.value !== 'maxcompute' || connection.database.trim()) &&
   (!useTunnel.value || (tunnel.host.trim() && tunnel.port && tunnel.username.trim() && (!needsKey.value || keyFile.value) && (!needsPassword.value || tunnel.password))))
-const canSubmit = computed(() => source.value === 'file' ? !!file.value : !!(canConnect.value && name.value.trim() && sql.value.trim()))
+const canSubmit = computed(() => source.value === 'file' ? !!file.value : !!(canConnect.value && (props.dictionary||name.value.trim()) && sql.value.trim()))
+defineExpose({canSubmit,busy,importing,submit})
 
 function resetTunnel(){
   Object.assign(tunnel, emptyTunnel())
@@ -83,7 +85,7 @@ const safeSettings=() => ({
   useTunnel:useTunnel.value,tunnel:{host:tunnel.host,port:tunnel.port,auth:tunnel.auth,host_fingerprint:tunnel.host_fingerprint},
 })
 if(props.preset?.db_type){engine.value=props.preset.db_type;sql.value=props.preset.sql||''}
-rememberForm(props.draftKey, safeSettings, saved => {
+if(!props.dictionary)rememberForm(props.draftKey, safeSettings, saved => {
   source.value=props.lockedSource||saved.source;name.value=saved.name;sheet.value=saved.sheet;encoding.value=saved.encoding
   engine.value=saved.engine;sql.value=saved.sql;useTunnel.value=saved.useTunnel
   Object.assign(connection,saved.connection)
@@ -110,8 +112,13 @@ async function submit() {
       body.append('sheet',sheet.value)
       dataset = await api('/datasets',{method:'POST',body})
     } else {
-      const body = {...await connectionBody(), name:name.value.trim(), sql:sql.value}
-      dataset = await api('/datasets/database',{method:'POST',body:JSON.stringify(body)})
+      const body = {...await connectionBody(), sql:sql.value}
+      if(props.dictionary){
+        const result=await api('/datasets/dictionary/database',{method:'POST',body:JSON.stringify(body)})
+        emit('preview',result)
+        return
+      }
+      dataset = await api('/datasets/database',{method:'POST',body:JSON.stringify({...body,name:name.value.trim()})})
     }
     const recipe=source.value==='database'?{db_type:engine.value,sql:sql.value}:{filename:file.value.name,encoding:encoding.value,sheet:sheet.value}
     file.value = null
@@ -185,15 +192,19 @@ async function submit() {
           <el-button :disabled="!canConnect || importing" :loading="testing" @click="testConnection">测试连接</el-button>
           <span v-if="testMessage" role="status">{{testMessage}}</span>
         </div>
-        <el-form-item label="查询 SQL"><el-input v-model="sql" class="sql-input" type="textarea" resize="vertical" :rows="4" placeholder="SELECT customer_id, score FROM risk_scores"/></el-form-item>
-        <p class="muted import-hint">使用只读账号。查询结果保存为本次分析的数据集快照，连接信息仅用于此次导入。</p>
+        <el-form-item label="查询 SQL">
+          <CodeEditor v-model="sql" language="sql" :sql-dialect="engine" label="查询 SQL" :rows="6" :disabled="busy"
+            :placeholder="dictionary?'SELECT field_name, cn_name, description, unit FROM field_dictionary':'SELECT customer_id, score FROM risk_scores'"/>
+        </el-form-item>
+        <p v-if="dictionary" class="muted import-hint">请使用只读账号。结果至少包含字段名和中文名称，最多 10,000 行、80 列。预览不会创建数据集。</p>
+        <p v-else class="muted import-hint">使用只读账号。查询结果保存为本次分析的数据集快照，连接信息仅用于此次导入。</p>
       </template>
-      <el-form-item label="数据集名称"><el-input v-model="name" :placeholder="source === 'file' ? '留空使用文件名' : '例如：授信评分样本'" maxlength="150"/></el-form-item>
+      <el-form-item v-if="!dictionary" label="数据集名称"><el-input v-model="name" :placeholder="source === 'file' ? '留空使用文件名' : '例如：授信评分样本'" maxlength="150"/></el-form-item>
     </el-form>
     <el-alert v-if="error" type="error" :closable="false" :title="error" show-icon/>
     <template #footer>
       <el-button v-if="!embedded" :disabled="busy" @click="open=false">取消</el-button>
-      <el-button v-if="source!=='graph'" type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : embedded?'导入数据集':'导入并预览'}}</el-button>
+      <el-button v-if="source!=='graph'&&!dictionary" type="primary" :disabled="!canSubmit || testing" :loading="importing" @click="submit">{{importing ? '正在导入' : embedded?'导入数据集':'导入并预览'}}</el-button>
     </template>
     <WindowResizeHandle v-if="!embedded"/>
   </component>
@@ -203,7 +214,6 @@ async function submit() {
 .import-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
 .import-fields .el-input-number{width:100%}
 .embedded-import .import-fields{grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))}.import-actions{display:flex;justify-content:flex-end;gap:8px}.import-hint{margin:0 0 16px}
-.sql-input :deep(textarea){font:var(--font-body)/var(--code-line-height) var(--code-font);font-variation-settings:normal}
 .ssh-settings{min-width:0;margin:0 0 16px;padding:12px 14px 0;border:1px solid var(--el-border-color);border-radius:var(--radius)}
 .ssh-settings legend{padding:0 6px;font-weight:600}
 .connection-test{display:flex;align-items:center;gap:12px;margin:0 0 16px}

@@ -8,17 +8,23 @@ import {datasetDraftKey,rememberForm} from '../form-drafts'
 import ColumnProfile from './ColumnProfile.vue'
 import TableFilters from './TableFilters.vue'
 import {pageSizes, useTablePagination} from '../table-pagination'
+import {filterColumns} from '../field-labels'
+import {useFieldLabels} from '../use-field-labels'
 
 const props = defineProps({dataset: {type:Object, required:true}, themeKey:String})
 const theme = inject('platformTheme')
-const fields = computed(() => props.dataset.columns.map(({name}) => ({key:name, label:name})))
+const {aliases,fieldLabel}=useFieldLabels(undefined,()=>props.dataset)
+const columnSearch=ref('')
+const visibleColumns=computed(()=>filterColumns(props.dataset.columns,columnSearch.value,aliases.value))
+const fields = computed(() => props.dataset.columns.map(({name}) => ({key:name, label:fieldLabel(name)})))
+const dictionary = computed(() => new Map((props.dataset.dictionary||[]).map(entry=>[entry.field,entry])))
 const {drafts, conditions} = useTableFilters()
 const {page, pageSize} = useTablePagination()
 const search = ref(''), keyword = ref('')
 const preview = ref({rows:[], total:0}), loading = ref(false), error = ref(''), retry = ref(0)
 const revision = computed(() => props.dataset.revision || 1)
 function searchPreview() { keyword.value = search.value; page.value = 1 }
-function resetSearch() { search.value = ''; searchPreview() }
+function resetSearch() { columnSearch.value=''; search.value = ''; searchPreview() }
 function loadValues(field, query, signal) {
   const params = new URLSearchParams({revision:revision.value, field, query})
   return api(`/datasets/${props.dataset.id}/preview-values?${params}`, {signal})
@@ -56,17 +62,18 @@ watch([page, pageSize, conditions, keyword, retry], async (_, __, onCleanup) => 
       <div><h2>{{dataset.name}} <span class="subtle">/ 数据预览 · 版本 {{revision}}</span></h2>
         <p class="muted">{{dataset.rows.toLocaleString()}} 行 · {{fields.length}} 个字段 · {{dataset.duplicates}} 条重复行</p>
       </div>
-      <div class="preview-actions"><slot/></div>
+      <div class="preview-actions"><el-input v-model="columnSearch" placeholder="搜索字段名或中文名称" aria-label="搜索预览字段" :prefix-icon="Search" clearable/><slot/></div>
     </div>
-    <TableFilters v-model="drafts" :fields="fields" :load-values="loadValues" :has-search="!!(search || keyword)" @reset="resetSearch">
+    <TableFilters v-model="drafts" :fields="fields" :load-values="loadValues" :has-search="!!(search || keyword || columnSearch)" @reset="resetSearch">
       <template #search><el-input v-model="search" placeholder="搜索数据内容，回车查询" :prefix-icon="Search" aria-label="搜索数据内容" clearable @keyup.enter="searchPreview" @clear="searchPreview"/></template>
     </TableFilters>
     <div v-if="error" role="alert">{{error}} <el-button link type="primary" @click="retry++">重试</el-button></div>
+    <p v-else-if="!visibleColumns.length" class="muted" role="status">没有匹配的字段，请调整字段名或中文名称。</p>
     <template v-else>
       <TableFrame :max-height="theme.table==='fixed'?380:''" v-slot="{tableSize}">
         <el-table v-bind="tableSize" v-loading="loading" :data="preview.rows" stripe empty-text="无匹配数据">
-          <el-table-column v-for="c in dataset.columns" :key="c.name" :prop="c.name" :label="c.name" min-width="124" show-overflow-tooltip>
-            <template #header><ColumnProfile :dataset-id="dataset.id" :revision="revision" :column="c.name" :theme-key="themeKey"/></template>
+          <el-table-column v-for="c in visibleColumns" :key="c.name" :prop="c.name" :label="c.name" min-width="124" show-overflow-tooltip>
+            <template #header><ColumnProfile :dataset-id="dataset.id" :revision="revision" :column="c.name" :theme-key="themeKey" :entry="dictionary.get(c.name)"/></template>
             <template #default="{row}">
               <span v-if="row[c.name] == null" class="muted" title="缺失值">—</span>
               <span v-else-if="row[c.name] === ''" class="muted">空字符串</span>
@@ -79,3 +86,9 @@ watch([page, pageSize, conditions, keyword, retry], async (_, __, onCleanup) => 
     </template>
   </section>
 </template>
+
+<style scoped>
+.preview-actions{display:flex;flex-wrap:wrap;gap:8px}
+.preview-actions>.el-input{width:216px}
+.preview-actions :deep(.el-button+.el-button){margin-left:0}
+</style>

@@ -3,11 +3,13 @@ import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Brush,CopyDocument,MagicStick} from '@element-plus/icons-vue'
 import {api} from '../api'
+import {useFieldLabels} from '../use-field-labels'
 import {codeStyles,getCodeStyle,setCodeStyle,codeStyleEvent} from '../code-editor-style'
 
 const props = defineProps({
   modelValue: {type: String, default: ''},
   language: {type: String, default: 'json'},
+  sqlDialect: {type: String, default: 'mysql'},
   label: {type: String, required: true},
   rows: {type: Number, default: 4},
   placeholder: {type: String, default: ''},
@@ -20,6 +22,13 @@ const props = defineProps({
   expressionContext: Object,
 })
 const emit = defineEmits(['update:modelValue'])
+const {aliases}=useFieldLabels(()=>props.expressionContext?.fields)
+const expressionContext=computed(()=>{
+  const context=props.expressionContext
+  if(!context?.fields||!aliases.value.size)return context
+  const fields=context.fields.map(field=>aliases.value.has(field.name)?{...field,dictionaryName:aliases.value.get(field.name)}:field)
+  return {...context,fields}
+})
 const host = ref(null), fallback = ref(null), ready = ref(false), failed = ref(false)
 const formatting=ref(false),codeStyle=ref(getCodeStyle())
 const locked=computed(()=>props.disabled||props.readOnly)
@@ -28,7 +37,8 @@ async function copyCode(){
   try{await navigator.clipboard.writeText(props.modelValue);ElMessage.success('已复制代码')}
   catch{ElMessage.error('复制失败，请选中源码后复制')}
 }
-const showToolbar=computed(()=>props.language==='python'||props.language==='json'&&ready.value)
+const languageTitle=computed(()=>({python:'Python',json:'JSON',sql:'SQL',plaintext:props.readOnly?'纯文本':null})[props.language])
+const showToolbar=computed(()=>languageTitle.value&&(props.language!=='json'||ready.value))
 let formatController
 const contentHeight = ref(0)
 const box=ref(null), surface=ref(null), chosenHeight=ref(null), chosenWidth=ref(null)
@@ -73,14 +83,17 @@ function focus() {
 }
 defineExpose({focus})
 
-async function formatPython(model,token){
+async function formatCode(model,token){
   if(locked.value||formatting.value||!model.getValue().trim())return []
   const version=model.getVersionId(),controller=new AbortController()
+  const dialect=props.sqlDialect
+  const payload={code:model.getValue()}
+  if(props.language==='sql')payload.db_type=dialect
   formatController=controller;formatting.value=true
   const cancel=token.onCancellationRequested(()=>controller.abort())
   try{
-    const result=await api('/code/format-python',{method:'POST',body:JSON.stringify({code:model.getValue()}),signal:controller.signal})
-    if(controller.signal.aborted||token.isCancellationRequested||model.isDisposed()||model.getVersionId()!==version||locked.value)return []
+    const result=await api('/code/format-'+props.language,{method:'POST',body:JSON.stringify(payload),signal:controller.signal})
+    if(controller.signal.aborted||token.isCancellationRequested||model.isDisposed()||model.getVersionId()!==version||locked.value||props.sqlDialect!==dialect)return []
     return [{range:model.getFullModelRange(),text:result.code}]
   }catch(error){
     if(!controller.signal.aborted&&!model.isDisposed())ElMessage.error(error.message)
@@ -101,9 +114,9 @@ onMounted(async () => {
       placeholder: props.placeholder, readOnly: locked.value,tabFocusMode:!props.fill,
     })
     runtime.setEditorSchema(editor, props.schema)
-    runtime.setExpressionContext(editor, props.expressionContext)
+    runtime.setExpressionContext(editor, expressionContext.value)
     runtime.setPythonContext(editor, props.pythonContext)
-    if(props.language==='python')runtime.setPythonFormatter(editor,formatPython)
+    if(['python','sql'].includes(props.language))runtime.setCodeFormatter(editor,formatCode)
     contentHeight.value = editor.getContentHeight()
     editor.onDidContentSizeChange(event => { contentHeight.value = event.contentHeight })
     editor.onDidChangeModelContent(() => {if(!syncing&&!locked.value)emit('update:modelValue', editor.getValue())})
@@ -125,12 +138,12 @@ watch(() => props.pythonContext, context => { if (editor) runtime.setPythonConte
 watch(() => props.placeholder, placeholder=>editor?.updateOptions({placeholder}))
 watch(locked, readOnly => editor?.updateOptions({readOnly}))
 watch(() => props.schema, schema => { if (editor) runtime.setEditorSchema(editor, schema) })
-watch(() => props.expressionContext, context => { if (editor) runtime.setExpressionContext(editor, context) })
+watch(expressionContext, context => { if (editor) runtime.setExpressionContext(editor, context) })
 onBeforeUnmount(() => {
   window.removeEventListener(codeStyleEvent,syncCodeStyle)
   formatController?.abort()
   if (editor) {
-    runtime.setPythonFormatter(editor, null)
+    runtime.setCodeFormatter(editor, null)
     runtime.setEditorSchema(editor, null)
     editor.dispose()
   }
@@ -140,7 +153,7 @@ onBeforeUnmount(() => {
 <template>
   <div ref="box" class="code-editor" :class="{'fill-editor':fill}" :style="{width:horizontal && chosenWidth!==null ? chosenWidth+'px' : undefined}">
     <div v-if="showToolbar" class="code-editor-toolbar">
-      <span>{{language==='python'?'Python':'JSON'}}</span>
+      <span>{{languageTitle}}</span>
       <div class="code-editor-tools">
         <el-select class="compact-choice" size="small" :model-value="codeStyle" aria-label="代码样式"
                    title="选择代码配色，应用于此浏览器的代码编辑器" @update:model-value="setCodeStyle">
@@ -148,7 +161,7 @@ onBeforeUnmount(() => {
           <el-option v-for="(style,key) in codeStyles" :key="key" :value="key" :label="style.label"/>
         </el-select>
         <el-button v-if="!readOnly" size="small" class="code-format-button" :icon="MagicStick" :disabled="locked||!ready" :loading="formatting"
-                   :aria-label="language==='python'?'格式化 Python 代码':'格式化 JSON'" :title="'格式化 '+(language==='python'?'Python':'JSON')+'（Shift + Alt + F）'"
+                   :aria-label="language==='python'?'格式化 Python 代码':'格式化 '+languageTitle" :title="'格式化 '+languageTitle+'（Shift + Alt + F）'"
                    @click="editor.getAction('editor.action.formatDocument').run()">格式化代码</el-button>
         <slot name="actions"/>
         <el-button v-if="readOnly&&!$slots.actions" size="small" :icon="CopyDocument" :aria-label="'复制'+label" @click="copyCode">复制代码</el-button>

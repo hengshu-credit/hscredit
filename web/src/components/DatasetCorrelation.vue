@@ -1,4 +1,5 @@
 <script setup>
+import {useFieldLabels} from '../use-field-labels'
 import {tooltipText} from '../chart-labels'
 import TableFrame from './TableFrame.vue'
 import {computed, inject, ref, shallowRef, watch} from 'vue'
@@ -6,6 +7,7 @@ import {InfoFilled} from '@element-plus/icons-vue'
 import {api} from '../api'
 import Chart from './Chart.vue'
 import FieldSelect from './FieldSelect.vue'
+const {fieldLabel}=useFieldLabels()
 
 const props = defineProps({dataset:{type:Object,required:true}, themeKey:String})
 const theme = inject('platformTheme')
@@ -89,12 +91,20 @@ const chart = computed(() => {
   }
   return {
     animation:false,
-    tooltip:{trigger:'item',formatter:({value:[j,i,v]}) => tooltipText(`${rows[i]} × ${columns[j]}\n${method(rows[i],columns[j])}  ${display(v)}`)},
+    tooltip:{trigger:'item',formatter:({value:[j,i,v]}) => tooltipText(`${fieldLabel(rows[i])} × ${fieldLabel(columns[j])}\n${method(rows[i],columns[j])}  ${display(v)}`)},
     grid:{left:8,right:16,top:10,bottom:46,containLabel:true},
-    xAxis:{type:'category',data:columns,axisLabel:{rotate:columns.length>4?35:0,width:110,overflow:'truncate',hideOverlap:true}},
-    yAxis:{type:'category',inverse:true,data:rows,axisLabel:{width:110,overflow:'truncate',hideOverlap:true}},
-    visualMap:{min:-1,max:1,orient:'horizontal',left:'center',bottom:0,text:['+1','−1']},
-    series:[{type:'heatmap',data}],
+    xAxis:{type:'category',data:columns,axisLabel:{formatter:fieldLabel,rotate:columns.length>4?35:0,width:110,overflow:'truncate',hideOverlap:true}},
+    yAxis:{type:'category',inverse:true,data:rows,axisLabel:{formatter:fieldLabel,width:110,overflow:'truncate',hideOverlap:true}},
+    visualMap:{
+      min:-1,max:1,dimension:2,orient:'horizontal',left:'center',bottom:0,text:['+1','−1'],
+      hoverLink:true,precision:2,itemHeight:240,itemWidth:14,indicatorSize:'70%',
+    },
+    series:[{
+      type:'heatmap',semanticRole:'correlation',data,progressive:0,
+      animation:true,animationDuration:0,animationDurationUpdate:0,stateAnimation:{duration:110,easing:'cubicOut'},
+      emphasis:{focus:'self'},
+      blur:{itemStyle:{opacity:.22}},
+    }],
   }
 })
 </script>
@@ -136,8 +146,8 @@ const chart = computed(() => {
       </div>
       <TableFrame v-else-if="result" height="var(--matrix-table-height)" v-slot="{tableSize}">
         <el-table v-bind="tableSize" :data="tableRows" stripe aria-label="相关性表">
-          <el-table-column prop="name" label="字段" fixed width="136" show-overflow-tooltip/>
-          <el-table-column v-for="(name,j) in result.columns" :key="j" :label="name" align="right" min-width="106" show-overflow-tooltip>
+          <el-table-column prop="name" label="字段" fixed width="160" show-overflow-tooltip><template #default="{row}">{{fieldLabel(row.name)}}</template></el-table-column>
+          <el-table-column v-for="(name,j) in result.columns" :key="j" :label="fieldLabel(name)" :min-width="fieldLabel(name)===name?106:180" align="right" show-overflow-tooltip>
             <template #default="{row}"><span :title="method(row.name,name)">{{display(row.values[j])}}</span></template>
           </el-table-column>
         </el-table>

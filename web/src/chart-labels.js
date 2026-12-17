@@ -18,10 +18,10 @@ export function tooltipText(value) {
   return span
 }
 
-export function distributionAxes(labels) {
+export function distributionAxes(labels, {right=30, top=30}={}) {
   return {
-    grid:{left:65, right:30, top:30, bottom:64},
+    grid:{left:65, right, top, bottom:64},
     xAxis:{type:'category', data:labels, axisLabel:{interval:'auto', rotate:0, margin:8, width:96, overflow:'truncate', hideOverlap:true}},
-    dataZoom:[{type:'inside'}, {type:'slider', left:65, right:30, bottom:8, height:18, showDetail:false}],
+    dataZoom:[{type:'inside'}, {type:'slider', left:65, right, bottom:8, height:18, showDetail:false}],
   }
 }

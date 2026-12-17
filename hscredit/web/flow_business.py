@@ -35,9 +35,8 @@ def mine_tree_rules(data, *, mode="binary", max_depth=3, min_samples_leaf=20, mi
 
         rules = mine_tree_rules(labeled_data, min_lift=1.2)
     """
-    from hscredit.report.mining import ManualTreeExtractor, MultiwayTreeExtractor
     from .flow_operators import Rules, Samples
-    from .workflows import apply_tree_edits
+    from .workflows import fit_tree
 
     if isinstance(data, pd.DataFrame):
         labels = _labels(data)
@@ -50,10 +49,7 @@ def mine_tree_rules(data, *, mode="binary", max_depth=3, min_samples_leaf=20, mi
     frame = samples.train[[*features, target]]
     if frame[target].nunique() != 2:
         raise ValueError("训练树需要同时包含好样本和坏样本")
-    options = dict(target=target, features=features, max_depth=max_depth, min_samples_leaf=min_samples_leaf, n_jobs=1)
-    tree = ManualTreeExtractor(**options, random_state=seed) if mode == "binary" else MultiwayTreeExtractor(**options)
-    tree.fit(frame)
-    apply_tree_edits(tree, frame, mode, tree_edits)
+    tree = fit_tree(frame, features, target, mode=mode, depth=max_depth, minimum=min_samples_leaf, seed=seed, edits=tree_edits)
     leaves = tree.get_rules()
     baseline = frame[target].mean()
     ranked = []
@@ -161,7 +157,7 @@ def feature_batch_report(
         index = feature_batch_report(train, test, directory=output, name='batch')
     """
     from hscredit.excel import ExcelWriter
-    from hscredit.report import auto_feature_analysis
+    from .execution import feature_report
 
     summary = []
     with TemporaryDirectory(dir=directory) as figures, ExcelWriter().set_filename(str(Path(directory) / f"report_{name}.xlsx")) as writer:
@@ -178,28 +174,8 @@ def feature_batch_report(
                 title = f"{source} · {group if pd.notna(group) else '缺失'}" if group_col else source
                 sheet = _report_sheet(writer, title)
                 target = {label: subset[label] for label in labels}
-                result = auto_feature_analysis(
-                    subset,
-                    features=fields,
-                    target=target,
-                    save=writer,
-                    sheet=sheet,
-                    date=roles.get("date"),
-                    amount=roles.get("amount"),
-                    corr=corr,
-                    pictures=list(pictures),
-                    margins=margins,
-                    dropna=dropna,
-                    long_format=long_format,
-                    freq=freq,
-                    bin_params=dict(method=method, max_n_bins=bins, min_n_bins=1, min_bin_size=1),
-                    output_dir=str(Path(figures) / str(len(summary))),
-                    n_jobs=1,
-                    show_progress=False,
-                    mode="strict",
-                    return_result=True,
-                )
-                result.ensure_publishable()
+                config = dict(date=roles.get("date"), amount=roles.get("amount"), corr=corr, pictures=pictures, margins=margins, dropna=dropna, long_format=long_format, freq=freq, method=method, max_n_bins=bins, min_n_bins=1, min_bin_size=1)
+                feature_report(subset, features=fields, config=config, labels={"target": target}, save=writer, sheet=sheet, output_dir=Path(figures) / str(len(summary)))
                 summary.append(
                     {
                         "输入样本": source,

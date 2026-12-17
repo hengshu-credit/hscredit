@@ -3,44 +3,125 @@ import TableFrame from './TableFrame.vue'
 import {computed,inject,ref,watch} from 'vue'
 import TableFilters from './TableFilters.vue'
 import {pageSizes, useTablePagination} from '../table-pagination'
-import {filterRows, summaryFields, useTableFilters} from '../table-filters'
-const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},height:{default:440},fieldFilters:Boolean,compact:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function})
+import {isFieldReference,isTargetReference,filterColumns} from '../field-labels'
+import {useFieldLabels} from '../use-field-labels'
+import {filterRows, summaryFields, useTableFilters,valueLabel} from '../table-filters'
+const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function})
 const theme=inject('platformTheme',{table:'auto'})
 const {page, pageSize, pageRows} = useTablePagination()
-const search=ref('')
+const search=ref(''),columnSearch=ref('')
+const {aliases,fieldLabel,conditionLabel}=useFieldLabels()
+const {targetLabel,reportLabel}=inject('targetLabels',{targetLabel:conditionLabel,reportLabel:name=>name})
 const {drafts,conditions}=useTableFilters()
-const columns=computed(()=>props.columnGroups.length?props.columnGroups:Object.keys(props.rows[0]||{}).map(key=>({key,label:key})))
+const rawColumns=computed(()=>Object.keys(props.rows[0]||{}).map(name=>({name})))
+const searchColumns=computed(()=>!props.columnGroups.length&&(props.fieldHeaders||rawColumns.value.some(c=>!isFieldReference(c.name)&&aliases.value.has(c.name))))
+const columns=computed(()=>{
+  if(props.columnGroups.length)return props.columnGroups
+  const shown=searchColumns.value?filterColumns(rawColumns.value,columnSearch.value,aliases.value):rawColumns.value
+  return shown.map(({name})=>({key:name,label:props.fieldHeaders?fieldLabel(name):isFieldReference(name)?name:reportLabel(fieldLabel(name))}))
+})
+const references=computed(()=>{
+  const result=new Map()
+  if(props.fieldHeaders)return result
+  for(const c of columns.value.flatMap(col=>col.children||[col])){
+    if(isFieldReference(c.key)||isFieldReference(c.label))result.set(c.key,fieldLabel)
+    else if(isTargetReference(c.label))result.set(c.key,targetLabel)
+  }
+  return result
+})
 const alignColumn=key=>{
   if(!props.compact)return undefined
   return typeof props.rows.find(row=>row[key]!=null)?.[key]==='number'?'right':'left'
 }
-const fields=computed(()=>summaryFields(columns.value))
-const filtered=computed(()=>filterRows(props.rows,fields.value,conditions.value).filter(r=>!search.value||Object.values(r).some(v=>String(v).toLowerCase().includes(search.value.toLowerCase()))))
-watch(()=>props.rows,()=>{page.value=1;search.value='';drafts.value=[]})
+const fields=computed(()=>summaryFields(columns.value).map(c=>{
+  const describe=references.value.get(c.key)
+  return describe?{...c,valueLabel:value=>valueLabel(describe(value))}:c
+}))
+const filtered=computed(()=>{
+  const subset=filterRows(props.rows,fields.value,conditions.value)
+  const term=search.value.trim().toLowerCase()
+  if(!term)return subset
+  const names=references.value
+  return subset.filter(row=>Object.entries(row).some(([key,v])=>String(names.get(key)?.(v)??v).toLowerCase().includes(term)))
+})
+watch(()=>props.rows,()=>{page.value=1;search.value='';columnSearch.value='';drafts.value=[]})
 watch([search,conditions],()=>page.value=1)
-const format=(v,name)=>props.formatValue?props.formatValue(name,v):v===null||v===undefined?'—':typeof v==='number'&&!Number.isInteger(v)?Number(v.toPrecision(6)):typeof v==='object'?JSON.stringify(v):String(v)
+function format(v,col){
+  const label=references.value.get(col.key)?.(v)
+  if(label!=null&&label!==v)return label
+  if(props.formatValue)return props.formatValue(col.label,v)
+  if(v==null)return '—'
+  if(typeof v==='number'&&!Number.isInteger(v))return Number(v.toPrecision(6))
+  return typeof v==='object'?JSON.stringify(v):String(v)
+}
+function columnWidth(c){
+  if(c.minWidth)return c.minWidth
+  if((searchColumns.value&&aliases.value.has(c.key))||(references.value.has(c.key)&&aliases.value.size))return 184
+  return props.compact&&!c.fixed?100:124
+}
 </script>
 <template><div class="data-table" :class="{'data-table-fill':fill,'data-table-compact':compact}">
   <TableFilters v-if="fieldFilters" v-model="drafts" :fields="fields" :rows="rows" :has-search="!!search" @reset="search=''">
-    <template #search><el-input v-model="search" placeholder="搜索表格内容" clearable aria-label="搜索表格内容"/></template>
+    <template #search><el-input v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容"/></template>
   </TableFilters>
-  <div v-if="showTools" class="table-tools"><span class="muted" role="status">{{fieldFilters ? `显示 ${filtered.length} / ${rows.length} 个字段` : `共 ${filtered.length} 条`}}</span><el-input v-if="!fieldFilters" v-model="search" placeholder="搜索表格内容" clearable aria-label="搜索表格内容" style="width:240px"/></div>
-  <TableFrame :fill="fill" :max-height="theme.table==='fixed'?height:''" v-slot="{tableSize}">
-    <el-table v-bind="tableSize" :data="pageRows(filtered)" stripe :empty-text="fieldFilters?'没有符合条件的字段':'暂无结果'" style="width:100%">
+  <div v-if="showTools" class="table-tools"><span class="muted" role="status">{{fieldFilters ? `显示 ${filtered.length} / ${rows.length} 个字段` : `共 ${filtered.length} 条`}}</span><el-input v-if="searchColumns" v-model="columnSearch" clearable aria-label="搜索表格字段" placeholder="搜索字段名或中文名称" style="width:220px"/><el-input v-if="!fieldFilters" v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容" style="width:240px"/></div>
+  <p v-if="searchColumns&&!columns.length" role="status" class="muted">没有匹配的字段</p>
+  <TableFrame v-else :fill="fill" :max-height="continuous||theme.table==='fixed'?height:''" v-slot="{tableSize}">
+    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compact" :scrollbar-always-on="compact||continuous"
+      :scrollbar-tabindex="compact?0:undefined" :empty-text="fieldFilters?'没有符合条件的字段':'暂无结果'" style="width:100%">
       <template v-for="c in columns" :key="c.key||c.label">
-        <el-table-column v-if="c.children" :label="c.label" align="center"><el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="compact?100:124" :align="alignColumn(child.key)" sortable show-overflow-tooltip><template #default="{row}">{{format(row[child.key],child.label)}}</template></el-table-column></el-table-column>
-        <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="compact&&!c.fixed?100:124" sortable show-overflow-tooltip><template #default="{row}">{{format(row[c.key],c.label)}}</template></el-table-column>
+        <el-table-column v-if="c.children" :label="c.label" align="center"><el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="columnWidth(child)" :align="alignColumn(child.key)" sortable show-overflow-tooltip><template #default="{row}">{{format(row[child.key],child)}}</template></el-table-column></el-table-column>
+        <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="columnWidth(c)" sortable show-overflow-tooltip><template #default="{row}">{{format(row[c.key],c)}}</template></el-table-column>
       </template>
     </el-table>
   </TableFrame>
-  <el-pagination v-show="filtered.length>pageSizes[0]" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizes"
+  <el-pagination v-if="!continuous&&filtered.length>pageSizes[0]" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizes"
     :total="filtered.length" :pager-count="5" layout="sizes,prev,pager,next,total"/>
 </div></template>
 <style scoped>
-.data-table-compact :deep(.el-table.el-table--border .el-table__cell){border-right:0}
+.data-table-compact{--scroll-height:0px;--header-rows:1}
+.data-table-compact:has(.el-table--scrollable-x){--scroll-height:12px}
+.data-table-compact:has(.el-table--group){--header-rows:2}
+/* 高度手柄读取内容区的最小高度。缩到最小时也能看到表头、一行数据和横向滚动条。 */
+.data-table-compact :deep(.table-frame-content){
+  min-height:calc(var(--header-rows) * var(--table-header-height) + var(--table-row-height) + var(--scroll-height) + 4px)
+}
+.data-table-compact :deep(.el-table.el-table--border .el-table__cell),
+.data-table-compact :deep(.el-table.el-table--border .el-table-fixed-column--left.is-last-column){border-right:0}
 .data-table-compact :deep(.el-table thead.is-group th.el-table__cell){background-color:var(--table-head)}
-.data-table-compact :deep(.el-table--border::after),.data-table-compact :deep(.el-table__border-left-patch),.data-table-compact :deep(.el-table--border .el-table__inner-wrapper::after){display:none}
-.data-table-compact :deep(.el-table){height:auto;font-variant-numeric:tabular-nums}
+.data-table-compact :deep(.el-table--border::before),.data-table-compact :deep(.el-table--border::after),
+.data-table-compact :deep(.el-table__border-left-patch),.data-table-compact :deep(.el-table--border .el-table__inner-wrapper::after){display:none}
+.data-table-compact :deep(.el-table){height:auto;min-height:inherit;font-variant-numeric:tabular-nums;--el-table-fixed-left-column:none}
+.data-table-compact :deep(th .cell){white-space:nowrap}
+.data-table-compact :deep(.el-table thead.is-group tr+tr th.el-table__cell){
+  background-color:color-mix(in srgb,var(--table-head) 55%,var(--surface))
+}
+/* 各级表头用同样的居中短竖线，冻结列不画线。 */
+.data-table-compact :deep(th.el-table__cell:not(.el-table-fixed-column--left,.el-table-fixed-column--right,:last-child)::after){
+  content:'';position:absolute;right:2px;top:50%;transform:translateY(-50%);height:14px;width:1px;background:var(--table-rule);pointer-events:none
+}
+.data-table-compact :deep(th.el-table__cell.is-leaf:hover::after){width:2px;background:var(--accent-text)}
+
+/* 给横向滚动条单独留一行，透明边缘也可抓取，最后一行数据仍可点击。 */
+.data-table-compact :deep(.el-scrollbar){padding-bottom:var(--scroll-height)}
+.data-table-compact :deep(.el-table:not(.el-table--scrollable-x) .el-scrollbar__bar.is-horizontal),
+.data-table-compact :deep(.el-table:not(.el-table--scrollable-y) .el-scrollbar__bar.is-vertical){display:none}
+.data-table-compact :deep(.el-scrollbar__bar.is-vertical){bottom:calc(var(--scroll-height) + 2px)}
+.data-table-compact :deep(.el-scrollbar__bar.is-horizontal){
+  bottom:0;height:var(--scroll-height);background:var(--soft);cursor:pointer
+}
+.data-table-compact :deep(.is-horizontal>.el-scrollbar__thumb){
+  border-block:3px solid transparent;background-clip:padding-box;cursor:grab;opacity:.8
+}
+.data-table-compact :deep(.is-horizontal>.el-scrollbar__thumb::after){
+  content:'';position:absolute;inset:0;margin:auto;width:10px;height:4px;pointer-events:none;
+  background:repeating-linear-gradient(90deg,var(--surface) 0 2px,transparent 2px 4px)
+}
+.data-table-compact :deep(.is-horizontal>.el-scrollbar__thumb:is(:hover,:active)){border-block-width:2px;opacity:1}
+.data-table-compact :deep(.is-horizontal>.el-scrollbar__thumb:active){cursor:grabbing;background-color:var(--accent-text)}
+.data-table-compact :deep(.el-scrollbar__wrap:focus-visible){outline:2px solid var(--accent-text);outline-offset:-2px}
+/* 向上拖时暂留收起的空间，防止页底回卷使手柄脱离指针。 */
+.data-table-compact :deep(.table-height-handle){width:min(100%,104px);height:22px;margin:4px auto var(--resize-space,0px)}
 
 .data-table-fill{display:flex;flex-direction:column;flex:1 0 120px;min-height:120px;min-width:0}
 </style>

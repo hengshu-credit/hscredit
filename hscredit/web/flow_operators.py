@@ -5,11 +5,12 @@ import json
 from functools import reduce
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
 
 from hscredit.core.models._contracts import positive_probability
+from .deployment import export_model, rules_document
+from .execution import check_frame_overlap, reference_bins, rules_predictor
 from .flow_algorithms import native_transform
 from .analysis import display_table
 from .flow_business import comparison_report, exploration_report, feature_batch_report, mine_tree_rules
@@ -234,7 +235,7 @@ def read_source(workspace, dataset_id, revision, *, target, features, positive_l
 
         model_source = flow.read_source(workspace, asset['id'], asset['revision'], target='坏样本', features=['age_year'])
     """
-    frame = workspace.read_dataset(dataset_id, revision)
+    frame = workspace.read_flow_frame(dataset_id, revision)
     return select_fields(frame, target=target, features=features, positive_label=positive_label)
 
 
@@ -685,7 +686,12 @@ def derive_feature(frame, *, field_name, expression):
     from .processing import field_type, parse_expression_text, process_frame
 
     parsed = parse_expression_text(expression, {name: field_type(frame[name]) for name in frame})
-    result, _, _ = process_frame(frame, [{"target": field_name, "mode": "add", "expression": parsed["expression"]}])
+    rule = {"target": field_name, "mode": "add", "expression": parsed["expression"]}
+    result, _, _ = process_frame(frame, [rule], freeze=True)
+    rule = result.attrs.pop("_hs_frozen")[0]
+    result.attrs.update(frame.attrs)
+    prior = frame.attrs.get("_hs_processing", {})
+    result.attrs["_hs_processing"] = {"rules": [*prior.get("rules", []), rule], "types": prior.get("types") or {k: str(v) for k, v in frame.dtypes.items()}}
     if flow_fields.META in frame.attrs:
         result.attrs[flow_fields.META] = frame.attrs[flow_fields.META]
     return result
@@ -715,7 +721,10 @@ def save_frames(value, directory, name):
     for port, frame in frames.items():
         filename = f"dataset_{name}_{port}.parquet"
         # 交集可能为零列，通过索引保存这类结果的行数。
-        frame.to_parquet(Path(directory) / filename, index=frame.shape[1] == 0)
+        exported = frame.copy(deep=False)
+        exported.attrs.pop("_hs_rows", None)
+        exported.attrs.pop("_hs_processing", None)
+        exported.to_parquet(Path(directory) / filename, index=frame.shape[1] == 0)
         files.append(filename)
     return files
 
@@ -955,6 +964,7 @@ def _train_samples(samples, model, params, seed, regression, unlabeled, pretrain
 
         artifact = _train_samples(samples, "logistic", {}, 42, False, None, {}, {}, None)
     """
+    check_frame_overlap(samples.train, samples.test)
     origin = samples.search_origin if tuning and samples.search_origin is not None else samples
     replay = origin is not samples
     pending = (*samples.search_steps, *samples.steps) if replay else samples.steps
@@ -1125,6 +1135,8 @@ def calibrate_model(artifact, calibration, *, method="platt", positive_label=Non
     from hscredit.core.models import CalibratedModel, ProbabilityCalibrator
 
     samples = artifact.samples
+    check_frame_overlap(samples.train, calibration)
+    check_frame_overlap(samples.test, calibration)
     if positive_label is None:
         # 标签节点输出统一为 0/1；原始校准表复用训练时的同一份定义。
         meta = samples.train.attrs.get(flow_fields.META, {})
@@ -1194,7 +1206,6 @@ def combine_rules(*groups, logic="or", name="组合策略", description=""):
 
         strategy = flow.combine_rules(business_rule, logic='or', name='年龄策略')
     """
-    from hscredit.core.models import combine_rules as native_ruleset, RulesClassifier
     from hscredit.core.rules import Rule
 
     samples = groups[0].samples
@@ -1217,7 +1228,7 @@ def combine_rules(*groups, logic="or", name="组合策略", description=""):
         used_names.add(label)
         rules.append(Rule(rule.expr, name=label, description=rule.description, weight=rule.weight, n_jobs=1))
     rules = tuple(rules)
-    return Artifact(samples, RulesClassifier(native_ruleset(*rules, name=name, description=description, logic=logic, n_jobs=1), n_jobs=1), rules, logic)
+    return Artifact(samples, rules_predictor(rules, logic, name, description), rules, logic)
 
 
 def define_rule(samples, *, name="业务规则", expression="", description=""):
@@ -1301,11 +1312,13 @@ def save_artifact(artifact, directory, name):
         save_artifact(classifier, output, "n5")
     """
     directory = Path(directory)
-    joblib.dump(artifact.model, directory / f"model_{name}.joblib")
+    fields = artifact.prediction_frame(artifact.samples.train).columns
+    export_model(artifact.model, directory / f"model_{name}.joblib", artifact.samples.train, features=fields)
     if artifact.tuning is not None:
         write_json(directory / f"tuning_{name}.json", artifact.tuning)
     if artifact.rules:
-        write_json(directory / f"rules_{name}.json", [{"name": r.name, "expression": r.expr} for r in artifact.rules])
+        items = [{"name": r.name, "expression": r.expr} for r in artifact.rules]
+        write_json(directory / f"rules_{name}.json", rules_document(items, artifact.logic, name, frame=artifact.samples.train))
 
 
 def regression_report(artifact, directory, name, *, metrics=("MAE", "MSE", "RMSE", "R²"), datasets=(), input_names=()):
@@ -1463,7 +1476,6 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
         evaluation = flow.evaluate_report(classifier, output, 'classification', bins=5)
     """
     from hscredit.report import auto_model_report, ruleset_analysis, swap_out_report
-    from hscredit.core.binning import OptimalBinning
     from .flow_business import _input_names
 
     samples, model = artifact.samples, artifact.model
@@ -1477,6 +1489,7 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
         raise ValueError("请将带标签的数据表连接到追加评估样本端口")
     details = []
     for role, frame in evaluations.items():
+        check_frame_overlap(samples.train, frame)
         X = artifact.prediction_frame(frame)
         target = (frame.attrs.get(flow_fields.META, {}).get("labels") or [samples.target])[0]
         probability = positive_probability(model.predict_proba(X), getattr(model, "classes_", None), positive_class=1)
@@ -1521,11 +1534,7 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
         tables["评估集 / 规则累积"] = display_table(ruleset_analysis(samples.test, rules, target=samples.target, n_jobs=1))
         return add_group_summary(tables, path, frames, meta, samples.target)
     train_x = samples.train[samples.features]
-    numeric = train_x.select_dtypes(include="number")
-    rules = {}
-    if numeric.shape[1]:
-        binner = OptimalBinning(method=method, max_n_bins=bins, min_n_bins=1, min_bin_size=1, n_jobs=1).fit(numeric, samples.train[samples.target])
-        rules = binner.splits_
+    rules = reference_bins(train_x, samples.train[samples.target], {"method": method, "max_n_bins": bins})
     groups = {}
     for role, frame in frames.items():
         field_meta = frame.attrs.get(flow_fields.META, meta)

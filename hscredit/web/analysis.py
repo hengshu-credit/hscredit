@@ -3,17 +3,17 @@
 import json
 import re
 
-import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
-from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
-from hscredit.core.models._contracts import FeatureSchema, positive_probability
+from hscredit.core.models._contracts import positive_probability
+from .deployment import export_model
+from .execution import feature_report, reference_bins, validate_target_features
 from .targets import label_map, overdue_options, source_columns, training_label, validate_columns
 from .storage import records, write_json
 from .explore_time import time_distribution
@@ -29,13 +29,12 @@ MODEL_CATALOG = model_catalog()
 def labeled_data(data, config, labels=None):
     features = config.get("features", [])
     validate_columns(data, features)
-    if set(features).intersection(source_columns(config)):
-        raise ValueError("标签字段不能同时作为特征")
+    validate_target_features(config)
     if labels is None:
         labels = label_map(data, config, evaluation=True)
     target, series = training_label(labels)
     # 派生标签同名字段可能已被用作特征，只在训练副本上绑定到空闲列。
-    if config.get("label_mode") == "overdue" or isinstance(config.get("target"), dict):
+    if target in features or config.get("label_mode") == "overdue" or isinstance(config.get("target"), dict):
         while target in data:
             target = "_" + target
     valid = series.notna()
@@ -254,8 +253,8 @@ def estimator_pipeline(estimator, native_input, numeric, categorical):
     return Pipeline([("normalize", normalize), ("prepare", _model_preprocessor(numeric, categorical)), ("model", estimator)])
 
 
-def model_fit_options(params, data, train_index):
-    """先对齐原始数据的标签过滤及留出索引，ModelTuner 再按训练折切分。"""
+def model_fit_options(params, data, train_index, *, pipeline=True):
+    """按原行号对齐拟合参数，保留旧版 Pipeline 接口的 model__ 前缀。"""
     from hscredit.core.models._contracts import SAMPLE_PARAMETER_NAMES
 
     options = {}
@@ -263,13 +262,13 @@ def model_fit_options(params, data, train_index):
         if key in SAMPLE_PARAMETER_NAMES and value is not None:
             values = data[value] if isinstance(value, str) else pd.Series(value, index=data.index)
             value = values.loc[train_index].to_numpy()
-        options["model__" + key] = value
+        options["model__" + key if pipeline else key] = value
     return options
 
 
 def train(data, config, directory, progress, extra_frames=None):
     from hscredit.utils import init_setting
-    from hscredit.core.models import ModelTuner
+    from . import flow_training
     from hscredit.report import auto_model_report, compare_models
     from hscredit.core.viz import roc_plot, ks_plot, lift_plot, confusion_matrix_plot
     from matplotlib import pyplot as plt
@@ -288,9 +287,14 @@ def train(data, config, directory, progress, extra_frames=None):
         X_train, y_train, X_test, y_test = X, y, evaluation[features], evaluation[test_target]
         test_rows = evaluation.index.to_numpy()
     elif config.get("use_holdout", True):
-        train_idx, test_idx = train_test_split(np.arange(len(X)), test_size=config["test_size"], random_state=config["random_state"], stratify=y)
-        X_train, X_test, y_train, y_test = X.iloc[train_idx], X.iloc[test_idx], y.iloc[train_idx], y.iloc[test_idx]
-        test_rows = clean.index.to_numpy()[test_idx]
+        from hscredit.core.model_selection import partition_frame
+
+        group = config.get("sample_key")
+        ratio = config["test_size"]
+        # 与画布拆分共用按组及分层逻辑；仅在单列上确定行号。
+        (_, dev), (_, test) = partition_frame(clean[[group or target]], ["训练", "测试"], ratios=[1 - ratio, ratio], method="group" if group else "random", group_col=group, stratify=None if group else target, random_state=config["random_state"])
+        X_train, X_test, y_train, y_test = X.loc[dev.index], X.loc[test.index], y.loc[dev.index], y.loc[test.index]
+        test_rows = test.index.to_numpy()
     else:
         X_train, y_train, X_test, y_test = X, y, X, y
         test_rows = clean.index.to_numpy()
@@ -299,15 +303,10 @@ def train(data, config, directory, progress, extra_frames=None):
         raise ValueError("训练和主测试样本均须包含两类标签")
     if folds is not None and y_train.value_counts().min() < folds:
         raise ValueError("每类训练样本数必须不少于交叉验证折数")
-    cv = StratifiedKFold(folds, shuffle=True, random_state=config["random_state"]) if folds is not None else None
+    cv = folds
     validate_candidates = cv is not None or config["search"] or len(config["models"]) > 1
     validation_label = "交叉验证" if cv is not None else "训练内单次验证"
-    from hscredit.core.binning import OptimalBinning
-
-    reference_rules = {}
-    if numeric:
-        reference = OptimalBinning(**{"n_jobs": 1, **binning_params(config)}).fit(X_train[numeric], y_train)
-        reference_rules = {name: list(reference.splits_[name]) for name in numeric}
+    reference_rules = reference_bins(X_train, y_train, binning_params(config))
     trials, curves, fitted, tables, visuals, scores, artifacts = [], {}, {}, {}, {}, {}, []
     if config.get("workflow"):
         report_frames = {"训练集": data.loc[X_train.index]}
@@ -329,7 +328,7 @@ def train(data, config, directory, progress, extra_frames=None):
     for index, key in enumerate(config["models"]):
         name = MODEL_CATALOG[key]["name"]
         progress(5 + int(index / len(config["models"]) * 80), f"正在训练与评估{name}")
-        estimator = model_pipeline(key, config["model_params"].get(key, {}), numeric, categorical, config["random_state"])
+        selector = None
         if config.get("selector", "none") != "none":
             from hscredit.core.selectors import NullSelector, IVSelector
 
@@ -339,21 +338,19 @@ def train(data, config, directory, progress, extra_frames=None):
             else:
                 iv_options = {"n_jobs": 1, "bin_params": {"min_n_bins": 1, "min_bin_size": 1}, **selector_opts}
                 selector = IVSelector(threshold=config["selector_threshold"], **iv_options)
-            # 插入每折训练流水线；IV 不读取测试或评估标签。
-            estimator.steps.insert(len(estimator.steps) - 1, ("selection", selector))
-        space = (config["search_spaces"].get(key) or MODEL_CATALOG[key]["search"]) if config["search"] else {}
-        fit_options = model_fit_options(config.get("model_fit_params", {}).get(key, {}), data, X_train.index)
+        recipe = dict(model=key, settings=config["model_params"].get(key, {}), seed=config["random_state"], regression=False, pending=(), fitted=(), unlabeled=None, pretraining={}, selector=selector)
+        fit_options = model_fit_options(config.get("model_fit_params", {}).get(key, {}), data, X_train.index, pipeline=False)
+        tuning = None
         if validate_candidates:
-            tuner = ModelTuner(model_class=estimator, fit_params=fit_options, search_space={f"model__{k}": [model_setting(k, candidate) for candidate in v] for k, v in space.items()}, metric="auc", cv=cv, random_state=config["random_state"], retention="summary", verbose=False, sampler_kwargs=library_options(config, "sampler"), **{"n_jobs": 1, "sampler": "random", **library_options(config, "tuner")})
-            tuner.fit(X_train, y_train, n_trials=config["n_iter"] if config["search"] else 1, show_progress_bar=False, catch=())
-            estimator = tuner.get_best_model()
-            scores[key] = float(tuner.best_score_)
-            for trial in tuner.study_.trials:
-                trials.append({"模型": name, "试验编号": trial.number, "参数": json.dumps(trial.params, ensure_ascii=False), validation_label + "AUC": trial.value})
-            tuner.release_training_data()
-        else:
-            estimator.fit(X_train, y_train, **fit_options)
-        estimator.feature_schema_ = FeatureSchema.from_data(X_train)
+            options = dict(library_options(config, "tuner"))
+            if config.get("sample_key"):
+                options["groups"] = data.loc[X_train.index, config["sample_key"]].to_numpy()
+            tuning = dict(search_space=(config["search_spaces"].get(key) or MODEL_CATALOG[key]["search"]) if config["search"] else {}, metric="auto", cv=cv, n_trials=config["n_iter"] if config["search"] else 1, sampler=options.pop("sampler", "random"), sampler_kwargs=library_options(config, "sampler"), tuner_options=options)
+        estimator, summary = flow_training.train(X_train, y_train, recipe=recipe, fit_params=fit_options, tuning=tuning)
+        if summary:
+            scores[key] = float(summary["最佳得分"])
+            for trial in summary["试验"]:
+                trials.append({"模型": name, "试验编号": trial["编号"], "参数": json.dumps(trial["参数"], ensure_ascii=False), validation_label + "AUC": trial["得分"]})
         probabilities = positive_probability(estimator.predict_proba(X_test), estimator.classes_, positive_class=1)
         predictions = (probabilities >= config["threshold"]).astype(int)
         fitted[key] = estimator
@@ -410,7 +407,7 @@ def train(data, config, directory, progress, extra_frames=None):
             tables.update(extra["tables"])
             artifacts.extend(extra["artifacts"])
             visuals[key]["images"].extend(extra["images"])
-            joblib.dump(fitted[key], directory / f"model_{key}.joblib")
+            export_model(fitted[key], directory / f"model_{key}.joblib", X_train, threshold=config["threshold"])
             artifacts.append(f"model_{key}.joblib")
     best_key = max(scores, key=scores.get) if scores else config["models"][0]
     comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
@@ -420,7 +417,7 @@ def train(data, config, directory, progress, extra_frames=None):
         artifacts.append("comparison.xlsx")
     if validate_candidates:
         tables[validation_label + "与搜索"] = trials
-    joblib.dump(fitted[best_key], directory / "model.joblib")
+    export_model(fitted[best_key], directory / "model.joblib", X_train, threshold=config["threshold"])
     derived = config.get("label_mode") == "overdue" or isinstance(config.get("target"), dict)
     positive = 1 if derived else config.get("positive_labels", {}).get(primary_name, config.get("positive_label", 1))
     write_json(directory / "model_metadata.json", {"features": features, "numeric": numeric, "categorical": categorical, "target": primary_name, "positive_label": positive, "best_model": best_key, "config": config})
@@ -435,17 +432,15 @@ def train(data, config, directory, progress, extra_frames=None):
 
 
 def third_party(data, config, directory, progress):
-    from hscredit.report import auto_feature_analysis
 
     validate_columns(data, config["features"])
-    if set(config["features"]).intersection(source_columns(config)):
-        raise ValueError("标签字段不能同时作为分析特征")
+    validate_target_features(config)
     dropped = 0
     if config["label_mode"] == "overdue":
         label = overdue_options(data, config)
     else:
         labels = label_map(data, config)
-        if len(labels) == 1 and not isinstance(config.get("target"), dict):
+        if len(labels) == 1 and not isinstance(config.get("target"), dict) and not config.get("include_target_features"):
             name, values = next(iter(labels.items()))
             dropped = int(values.isna().sum())
             data = data.loc[values.notna()].assign(**{name: values.dropna().astype(int)})
@@ -456,29 +451,7 @@ def third_party(data, config, directory, progress):
         if config[key]:
             validate_columns(data, [config[key]])
     progress(15, "正在运行自动特征分析，生成分箱统计与图表")
-    result = auto_feature_analysis(
-        data,
-        features=config["features"],
-        **label,
-        date=config["date"],
-        amount=config["amount"],
-        freq=config["freq"],
-        corr=config["corr"],
-        pictures=config["pictures"],
-        dropna=config["dropna"],
-        margins=config["margins"],
-        long_format=config["long_format"],
-        bin_params=binning_params(config),
-        writer_params=library_options(config, "excel_writer"),
-        **library_options(config, "feature_report"),
-        save=str(directory / "report.xlsx"),
-        output_dir=str(directory / "figures"),
-        n_jobs=1,
-        show_progress=False,
-        mode="strict",
-        return_result=True,
-    )
-    result.ensure_publishable()
+    result = feature_report(data, features=config["features"], config=config, labels=label, writer_params=library_options(config, "excel_writer"), save=str(directory / "report.xlsx"), output_dir=directory / "figures")
     tables = {n: records(t.head(2000)) for n, t in result.items() if isinstance(t, pd.DataFrame)}
     tables["章节状态"] = records(result.status_table())
     images = collect_report_images(directory)

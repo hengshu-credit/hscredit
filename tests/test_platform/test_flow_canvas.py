@@ -42,7 +42,7 @@ def test_operator_categories_and_calibration_ports():
     assert "subgroup" not in catalog["apply_selection"]
     assert all(catalog[op]["legacy"] for op in ("null_filter", "iv_filter", "split_dataset", "split_samples"))
     assert [v["label"] for v in catalog.values() if v["group"] == "样本划分" and not v.get("legacy")] == ["随机拆分", "分层抽样", "时间拆分", "分组拆分", "时间外拆分（OOT）", "条件拆分", "图目标划分", "自定义样本划分"]
-    assert folders("分类模型") == ["经典模型", "提升模型", "神经网络", "规则模型", "评分卡", "半监督学习"]
+    assert folders("分类模型") == ["经典模型", "提升模型", "神经网络", "规则模型", "评分卡", "半监督学习", "图分类模型"]
     assert folders("回归模型") == ["经典模型", "提升模型", "神经网络", "半监督学习"]
     for net in ("ResNet", "FTTransformer", "TabM", "TabNet", "TabPFN"):
         assert catalog[net + "SemiClassifier"]["input_parameters"] == {"samples": "samples", "test": "test", "unlabeled": "unlabeled", "tuning": "tuning", "labels": "labels"}
@@ -112,7 +112,8 @@ def test_numbered_rule_ports_bind_by_slot_and_accept_legacy_graphs(tmp_path):
         output.mkdir()
         run_flow(ws, {"flow_graph": graph, "dataset_revision": 1, "dataset_id": ds["id"]}, output, lambda *_: None)
     rules = json.loads(next(output.glob("rules_*.json")).read_text(encoding="utf-8"))
-    assert [r["expression"] for r in rules] == ["额度 > 60", "分数 > 0"]
+    assert rules["logic"] == "or"
+    assert [r["expression"] for r in rules["rules"]] == ["额度 > 60", "分数 > 0"]
     graph["edges"][2]["target_port"] = "group_1"
     with pytest.raises(ValueError, match="依次连接"):
         plan_graph(FlowGraph(**graph), set(data))
@@ -200,3 +201,4 @@ def test_preview_field_completions_follow_projected_frames(tmp_path):
         response.raise_for_status()
         assert not response.json()["error"]
         assert response.json()["frame_fields"] == {"source_data": sorted(["甲", "乙"]), "model_data": ["乙"]}
+        assert response.json()["frame_nodes"] == {"source_data": "s", "model_data": "f"}

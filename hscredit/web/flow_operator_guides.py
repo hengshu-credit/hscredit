@@ -6,7 +6,7 @@ _BASIC = {
     "split_graph": ("按监督目标固定划分训练、验证和测试集。", "直推模式保留母图，归纳模式按独立图重排拓扑。子图可按父图留出，数据自带掩码优先。", "parts = flow.split_graph(graph, validation_ratio=0.2, test_ratio=0.2, seed=42)"),
     "graph_search": (
         "在同一验证集比较图模型超参数。",
-        "接到图模型训练的 tuning 端口。网格搜索穷举候选列表，最多 64 组组合。Optuna 可从列表或 int、float 区间采样，默认 20 次，最多 64 次。" "log_loss、brier 越小越好，其余指标越大越好。auc、ks 适用于二分类。",
+        "接到「图分类模型」下任一算子的 tuning 端口。网格搜索穷举候选列表，最多 64 组组合。Optuna 可从列表或 int、float 区间采样，默认 20 次，最多 64 次。" "log_loss、brier 越小越好，其余指标越大越好。auc、ks 适用于二分类。",
         "search = flow.graph_search(search_method='optuna', n_trials=12, metric='brier',\n" "    candidates={'hidden_dim': [16, 32], 'learning_rate': {'type': 'float', 'low': 0.001, 'high': 0.02, 'log': True}})",
     ),
     "train_graph": ("拟合指定的 PyG 学习器。", "连接图划分和可选搜索配置。模型参数可设置 loss、residual 和 normalization。", "trained = flow.train_graph(parts, learner='GraphSAGE', params={'max_epochs': 12}, tuning=search)"),
@@ -350,6 +350,17 @@ def operator_guide(key, entry):
         options = f", options={{{option!r}: {value!r}}}" if option else ""
         settings = ", ".join(f"{k}={v!r}" for k, v in fixed.items())
         example = f"encoded_samples = flow.encode_features(samples, {settings},\n                                       features=['age_year']{options})"
+    elif family == "train_graph":
+        from hscredit.core.models import graph as graph_models
+
+        learner = fixed["learner"]
+        graph_input = entry["graph_input"]
+        kind = "异构图" if graph_input["graph_type"] == "heterogeneous" else "同构图"
+        labels = {"node": "节点", "edge": "边", "subgraph": "子图", "graph": "整图"}
+        tasks = "、".join(labels[task] for task in graph_input["tasks"])
+        purpose = (getattr(graph_models, learner).__doc__ or f"用 {learner} 训练图分类模型。").splitlines()[0]
+        usage = f"适用于{kind}的{tasks}分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。"
+        example = f"trained = flow.train_graph(parts, learner={learner!r}, params={{'max_epochs': 12}}, tuning=search)"
     elif family in {"train_model", "train_regression"}:
         regression = family == "train_regression"
         model = fixed.get("model", "resnet" if regression else "logistic")

@@ -199,6 +199,8 @@ class SubsetStore:
         normalized, summary = self.workspace.prepare_dataset(frame, index_examples=True)
         at = lineage["at"]
         item = {"id": identifier, "name": name, "parent_id": source["id"], "storage": "indices", "root_id": root_id, "generation": folder.name, "splitting": lineage, "revision": number, "created_at": prior["created_at"] if prior else at, "updated_at": at, "history": [], **summary, **self.workspace.dataset_defaults(source, frame)}
+        if prior and "dictionary" in prior:
+            item["dictionary"] = [entry for entry in prior["dictionary"] if entry["field"] in frame]
         if slot is not None:
             item["group_path"] = list(slot)
         write_json(folder / (identifier + ".json"), item)
@@ -249,11 +251,8 @@ class SubsetStore:
                     raise
             return datasets
 
-    def read(self, metadata, columns, *, positions=None):
-        """先合成多级行索引，再从原始 Parquet 读取命中的行组和请求的列。"""
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-
+    def resolve(self, metadata, positions=None):
+        """按版本逐级合成源表位置，供抽查、分页和样本隔离共用。"""
         while metadata.get("storage") == "indices":
             info = metadata["splitting"]
             parent = self.workspace.dataset_version(info["source_dataset_id"], info["source_revision"], include_examples=False)
@@ -263,6 +262,18 @@ class SubsetStore:
                 raise ValueError("子集索引损坏或与源数据版本不匹配")
             positions = indices if positions is None else indices[positions]
             metadata = parent
+        return metadata, positions
+
+    def read(self, metadata, columns, *, positions=None):
+        """只读取命中的行组和列，最后恢复原始顺序。"""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        metadata, positions = self.resolve(metadata, positions)
+        if not len(positions):
+            import pandas as pd
+
+            return pd.DataFrame(columns=columns or [f["name"] for f in metadata["columns"]])
         order = np.argsort(positions)
         ordered = positions[order]
         pieces = []
@@ -274,8 +285,19 @@ class SubsetStore:
                 end = offset + source.metadata.row_group(group).num_rows
                 stop = ordered.searchsorted(end)
                 if stop > start:
-                    block = source.read_row_group(group, columns=columns)
-                    pieces.append(block.take(ordered[start:stop] - offset))
+                    wanted = ordered[start:stop] - offset
+                    # 旧文件可能只有一个大行组。稀疏预览限制批大小，读取到最后一个需要的位置即停止。
+                    if len(wanted) <= 1024:
+                        seen = first = 0
+                        for block in source.iter_batches(row_groups=[group], columns=columns, batch_size=2048):
+                            last = wanted.searchsorted(seen + len(block))
+                            if last > first:
+                                pieces.append(pa.Table.from_batches([block.take(wanted[first:last] - seen)]))
+                            if last == len(wanted):
+                                break
+                            first, seen = last, seen + len(block)
+                    else:
+                        pieces.append(source.read_row_group(group, columns=columns).take(wanted))
                 offset, start = end, stop
             if start != len(positions):
                 raise ValueError("源文件行数与绑定的数据版本不一致")

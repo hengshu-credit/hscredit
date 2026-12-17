@@ -524,6 +524,30 @@ def bind_pair(pair, labels, task):
     return pair
 
 
+def selected_context(meta, fields, mode):
+    """明确保留的原始来源列可作为输入，内部计算出的目标保持独立。
+
+    **参数**
+
+    :param meta: 已绑定标签和字段角色。
+    :param fields: 用户指定的字段。
+    :param mode: 仅保留或排除字段。
+
+    **输出结果**
+
+    后续训练使用的字段角色。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        selected_context({"sources": ["逾期"]}, ["逾期"], "keep")
+    """
+    if mode != "keep":
+        return meta
+    return {**meta, "sources": [name for name in meta.get("sources", []) if name not in fields or name in meta.get("labels", [])]}
+
+
 def filter_columns(columns, fields, mode, protected):
     """按 keep 或 exclude 选择列并排除受保护的训练字段。
 
@@ -652,9 +676,10 @@ def field_set(data, *, mode="exclude", fields=(), date="", group="", amount="", 
         if isinstance(data, Samples):
             meta.setdefault("labels", [data.target])
         meta = field_context(meta, frame.columns, date=date, group=group, amount=amount, report_fields=report_fields, train_roles=train_roles)
+        meta = selected_context(meta, fields, mode)
         protected = protected_fields(meta)
         selected = filter_columns(frame.columns, fields, mode, set(protected))
-        features = [c for c in selected if c in candidates]
+        features = [c for c in selected if c in candidates or (mode == "keep" and c in frame.attrs.get(META, {}).get("sources", []))]
         features.extend(c for c in meta["train_roles"] if c not in protected and c not in features)
         out = frame.loc[:, list(dict.fromkeys([*features, *(c for c in retained_columns(meta) if c in frame)]))].copy()
         out.attrs[META] = meta

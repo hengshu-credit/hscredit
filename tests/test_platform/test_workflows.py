@@ -51,6 +51,39 @@ def prepared(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["single", "pair", "binary", "multiway"])
+def test_strategy_preview_uses_training_sample_and_creates_no_job(prepared, mode):
+    workspace, data, config, _ = prepared
+    config.update(strategy_mode=mode, features=["评分"] if mode == "single" else ["评分", "金额"], tree_depth=2)
+    with TestClient(create_app(workspace.root)) as client:
+        response = client.post("/api/strategy-preview", json=config)
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview["total"] == len(data) == sum(row["样本总数"] for row in preview["rows"])
+        assert preview["bad"] == data["标签"].sum() == sum(row["坏样本数"] for row in preview["rows"])
+        assert all("坏样本率" in row and "LIFT值" in row for row in preview["rows"])
+        assert ("节点编号" if mode in {"binary", "multiway"} else "分箱标签") in preview["rows"][0]
+        if mode == "pair":
+            grid = preview["grid"]
+            assert len(grid) == len({cell["特征1分箱"] for cell in grid}) * len({cell["特征2分箱"] for cell in grid})
+            for row in preview["rows"]:
+                cells = [cell for cell in grid if cell["二维分箱"] == row["分箱"]]
+                for key in ("样本总数", "好样本数", "坏样本数"):
+                    assert sum(cell[key] for cell in cells) == row[key]
+        assert client.get("/api/jobs").json() == []
+
+
+def test_strategy_preview_primary_label_and_field_validation(prepared):
+    workspace, data, config, _ = prepared
+    with TestClient(create_app(workspace.root)) as client:
+        config.update(label_mode="overdue", target=None, overdue=["金额"], dpds=[10, 60], primary_index=1, overdue_operator=">=", max_n_bins=2)
+        result = client.post("/api/strategy-preview", json=config).json()
+        assert result["bad"] == (data["金额"] >= 60).sum()
+        assert len(result["rows"]) == 2
+        for invalid in ({"strategy_mode": "pair"}, {"features": ["金额"]}, {"features": ["未知"]}, {"kind": "model"}, {"features": []}):
+            assert client.post("/api/strategy-preview", json={**config, **invalid}).status_code == 400
+
+
+@pytest.mark.parametrize("mode", ["single", "pair", "binary", "multiway"])
 def test_strategy_modes_use_executable_rules_and_evaluate_other_samples(prepared, mode):
     from hscredit.core.rules import Rule
 
@@ -63,9 +96,57 @@ def test_strategy_modes_use_executable_rules_and_evaluate_other_samples(prepared
     assert any("评估集" in key for key in result["tables"])
     hits = [Rule(c["expression"]).predict(data).to_numpy() for c in result["candidates"]]
     np.testing.assert_array_equal(np.sum(hits, axis=0), np.ones(len(data)))
+    if mode == "pair":
+        for name in result["datasets"]:
+            titles = list(result["tables"])
+            assert titles.index(f"{name} / 2D分箱表") < titles.index(f"{name} / 2D分箱明细表")
+            assert sum(row["样本总数"] for row in result["tables"][f"{name} / 2D分箱明细表"]) == len(data)
     if mode in {"binary", "multiway"}:
         assert "tree_report.xlsx" in result["artifacts"]
         assert any(k.startswith("报告预览") for k in result["tables"])
+
+
+def test_pair_rules_match_grid_including_edges_missing_and_special():
+    from itertools import product
+
+    from hscredit.core.binning import OptimalBinning2D
+    from hscredit.web.serving import validated_rules
+    from hscredit.web.workflows import _pair_candidates
+
+    frame = pd.DataFrame(list(product([0.5, 1.5, 2.5], repeat=2)) * 20, columns=["特征 甲", "乙"])
+    frame.loc[:3, "特征 甲"] = np.nan
+    frame.loc[4:7, "乙"] = np.nan
+    frame.loc[8:11, "特征 甲"] = -999
+    frame.loc[12:15, "乙"] = -888
+    pair = OptimalBinning2D(method="quantile", max_n_bins=5, max_n_bins_2d=5, min_bin_size=1, user_splits_x=[1, 2], user_splits_y=[1, 2],
+                            user_splits_fixed_x=True, user_splits_fixed_y=True, special_codes_x=[-999], special_codes_y=[-888], n_jobs=1, retain_training_data=True).fit(frame, np.arange(len(frame)) % 2)
+    # 指定非矩形区域，覆盖交错边界以及两个字段同时缺失的未观测组合。
+    pair.solution_ = np.array([[0, 0, 0, 3], [0, 0, 1, 3], [0, 2, 1, 3], [4, 4, 4, -3]])
+    pair.n_bins_2d_ = 5
+    pair._compute_binning_table()
+    candidates = _pair_candidates(pair, frame)
+    assert len(candidates) == 6
+    assert all(row["name"] != "二维分箱 -3" for row in candidates)
+    assert candidates[0]["expression"].count(" | ") == 2
+    edges = [np.nan, 0, 1, 2, 3, np.nextafter(1.0, 0), np.nextafter(2.0, 3)]
+    sample = pd.DataFrame(product(edges + [-999], edges + [-888]), columns=frame.columns)
+    expected = pair.transform(sample).iloc[:, 0].to_numpy()
+    for region, rule in zip([0, 1, 2, 3, 4, -2], validated_rules(candidates)):
+        np.testing.assert_array_equal(rule.predict(sample), expected == region)
+
+
+def test_pair_evaluation_keeps_training_boundaries_and_distinct_counts():
+    from hscredit.core.binning import OptimalBinning2D
+
+    frame = pd.DataFrame({"消费": np.arange(100), "渠道": ["甲", "乙"] * 50})
+    pair = OptimalBinning2D(method="quantile", n_jobs=1, min_bin_size=1, max_n_bins=3).fit(frame, np.arange(100) % 2)
+    evaluation = pd.DataFrame({"消费": [0, 2, 3, np.nan], "渠道": ["甲", "乙", "甲", "甲"]})
+    view = pair.evaluate_grid(evaluation, pd.Series([1, 0, 1, 0]))
+    np.testing.assert_array_equal(view.solution_, pair.solution_)
+    assert pair.get_cross_table()["样本总数"].sum() == 100
+    assert view.get_cross_table()["样本总数"].sum() == 4
+    assert view.get_bin_table()["坏样本数"].sum() == 2
+    assert view.get_cross_table().loc[lambda df: df["二维分箱"] == -3, "样本总数"].sum() == 1
 
 
 @pytest.mark.parametrize("mode", ["binary", "multiway"])

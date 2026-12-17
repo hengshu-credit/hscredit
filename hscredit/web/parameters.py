@@ -48,7 +48,8 @@ SCOPES = {
     "multiway": ["binning", "multiway_tree", "tree_report", "tree_plot", "bin_table", "bin_plot", "trend_plot", "target_plot"],
     "ruleset": ["binning", "ruleset_analysis", "rule_report", "swap_report"],
     "third_party": ["binning", "feature_report", "excel_writer"],
-    "explore": ["summary"],
+    # 探索页复用分箱趋势、多标签分箱和二维分箱的参数目录。
+    "explore": ["summary", "trend_plot", "target_plot", "pair_binning", "pair_plot"],
     "model": ["binning", "selector", "score_transform", "tuner", "model_report", "model_excel", "importance", "model_bins", "roc", "ks", "lift", "confusion", "sampler", "comparison"],
     "explain": ["sample_shap"],
     "legacy_strategy": ["binning"],

@@ -52,7 +52,7 @@ import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin, clone
 
-from ._contracts import UNKNOWN_BIN, parse_numerical_user_splits
+from ._contracts import MISSING_BIN, SPECIAL_BIN, UNKNOWN_BIN, parse_numerical_user_splits
 from .optimal_binning import OptimalBinning
 from ._contracts import validate_constraint_policy, record_constraint_violation
 from ..metrics._binning import compute_bin_stats
@@ -1298,7 +1298,7 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
         """判断指定轴是否需要在二维网格中保留独立 -1 行或列."""
         return bool(np.any(np.asarray(bins) == -1))
 
-    def _compute_cross_table(self) -> None:
+    def _compute_cross_table(self, *, fixed_grid=False) -> None:
         """计算二维预分箱网格统计表。"""
         X, y = self._X, self._y
 
@@ -1309,8 +1309,9 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
 
         # 缺失箱扩展为独立行/列，与另一特征的所有普通箱组成笛卡尔积。
         # user_splits 中的 NaN 表示普通箱位置；这里只为真实保留为 -1 的缺失值扩展行/列。
-        self._has_missing_x_ = self._axis_has_separate_missing(bins_x, is_x=True)
-        self._has_missing_y_ = self._axis_has_separate_missing(bins_y, is_x=False)
+        if not fixed_grid:
+            self._has_missing_x_ = self._axis_has_separate_missing(bins_x, is_x=True)
+            self._has_missing_y_ = self._axis_has_separate_missing(bins_y, is_x=False)
         grid_n_x = self.n_bins_x_ + int(self._has_missing_x_)
         grid_n_y = self.n_bins_y_ + int(self._has_missing_y_)
 
@@ -1353,7 +1354,11 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
         detail_bins[special_mask] = -2
         detail_mask = valid_mask | special_mask
         expected_bins = list(range(len(cells))) + ([-2] if special_mask.any() else [])
-        if detail_mask.any():
+        has_unknown = fixed_grid and (~detail_mask).any()
+        if has_unknown:
+            expected_bins.append(UNKNOWN_BIN)
+            stats = self._compute_bin_stats(detail_bins, y.to_numpy())
+        elif detail_mask.any():
             stats = self._compute_bin_stats(detail_bins[detail_mask], y.to_numpy()[detail_mask])
         else:
             # compute_bin_stats 的空输入路径依赖 np.bincount；使用安全模板取得统一列结构。
@@ -1414,6 +1419,9 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
                     "特征2标签": "任一特征特殊值",
                 }
             )
+        if has_unknown:
+            # 评估集首次出现的缺失轴或未知类别没有训练网格坐标，单列统计以保留全量分母。
+            descriptions.append({"分箱": UNKNOWN_BIN, "分箱标签": "未知值", "特征1名称": self.feature_x_, "特征2名称": self.feature_y_, "特征1分箱": UNKNOWN_BIN, "特征2分箱": UNKNOWN_BIN, "特征1标签": "未知值", "特征2标签": "未知值"})
 
         self.grid_table_ = pd.concat(
             [pd.DataFrame(descriptions), stats.drop(columns="分箱")],
@@ -1824,8 +1832,8 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
             return normal_count if value == -1 else value
 
         def final_bin_for_row(row: pd.Series) -> int:
-            if int(row["分箱"]) == -2:
-                return -2
+            if int(row["分箱"]) < 0:
+                return int(row["分箱"])
             return int(
                 self.solution_[
                     grid_index(int(row["特征1分箱"]), True),
@@ -1856,6 +1864,35 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
         grid = grid.assign(_组合顺序=category + special_order).sort_values(["_组合顺序", "特征1分箱", "特征2分箱"], kind="stable").drop(columns="_组合顺序").reset_index(drop=True)
         self.grid_table_ = grid
         self.cross_table_ = self.grid_table_
+
+    def evaluate_grid(self, X: pd.DataFrame, y: pd.Series) -> "OptimalBinning2D":
+        """用既有切点和区域重算评估集的逐格统计，保留训练分箱器不变。
+
+        :param X: 评估样本的两个特征。
+        :param y: 与特征对齐的有效二分类标签。
+        :return: 仅更新统计的分箱器副本，供二维图表使用。
+        """
+        from copy import copy
+
+        if not self._is_fitted:
+            raise NotFittedError("分箱器尚未拟合，请先调用 fit 方法")
+        view = copy(self)
+        if not X.index.equals(y.index) or not y.isin([0, 1]).all():
+            raise ValueError("评估标签必须为与特征对齐的 0/1 序列")
+        view._X, view._y = X[[self.feature_x_, self.feature_y_]], y
+        view._compute_cross_table(fixed_grid=True)
+        view._compute_binning_table()
+        # KS 曲线也使用当前样本。保留一维箱的训练标签，避免空箱改变坐标轴。
+        for axis, feature in (("binner_x_", self.feature_x_), ("binner_y_", self.feature_y_)):
+            binner = copy(getattr(self, axis))
+            indices = binner.transform(self._axis_input(X, is_x=axis == "binner_x_"), metric="indices")[feature].to_numpy()
+            stats = self._compute_bin_stats(indices, y.to_numpy())
+            labels = binner.get_bin_table(feature).set_index("分箱")["分箱标签"]
+            stats["分箱标签"] = stats["分箱"].map(labels)
+            binner.bin_tables_ = {feature: stats}
+            setattr(view, axis, binner)
+        view._X = view._y = None
+        return view
 
     def _compute_bin_stats(
         self,
@@ -1920,8 +1957,9 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
                 parts.append(f"{left}, {right}")
         return " ∪ ".join(parts)
 
-    def _format_2d_region_label(self, cells: List[Tuple[int, int]]) -> str:
-        """将任意二维连通区域精确表示为不重叠矩形条带的并集。
+    @staticmethod
+    def _region_rectangles(cells: List[Tuple[int, int]]):
+        """将任意二维连通区域拆成不重叠的矩形，供标签和可执行规则共用。
 
         先按特征1分箱逐行收集特征2的连续区间，再合并特征2区间完全相同的
         相邻行。这样矩形区域仍保持简洁标签，L形或阶梯形区域也不会因轴投影
@@ -1949,15 +1987,63 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
             else:
                 strips.append(([i], signature))
 
-        parts = []
         for x_indices, y_spans in strips:
-            x_label = self._axis_projection_label(x_indices, is_x=True)
             for y_indices in y_spans:
-                y_label = self._axis_projection_label(y_indices, is_x=False)
-                display_x = f"({x_label})" if " ∪ " in x_label else x_label
-                display_y = f"({y_label})" if " ∪ " in y_label else y_label
-                parts.append(f"{display_x} × {display_y}")
+                yield x_indices, y_indices
+
+    def _format_2d_region_label(self, cells: List[Tuple[int, int]]) -> str:
+        """用矩形并集表示合并后的二维分箱。"""
+        parts = []
+        for x_indices, y_indices in self._region_rectangles(cells):
+            x_label = self._axis_projection_label(x_indices, is_x=True)
+            y_label = self._axis_projection_label(y_indices, is_x=False)
+            display_x = f"({x_label})" if " ∪ " in x_label else x_label
+            display_y = f"({y_label})" if " ∪ " in y_label else y_label
+            parts.append(f"{display_x} × {display_y}")
         return " ∪ ".join(parts)
+
+    def region_expressions(self) -> Dict[int, str]:
+        """按最终二维箱号生成精确的 Rule 表达式，保留原始切点和保留箱归属。
+
+        :return: 最终箱号到表达式的映射。未知网格不生成规则，特殊值箱在任一轴命中。
+        """
+        from dataclasses import replace
+        from .spec import BinSpec
+
+        if not self._is_fitted:
+            raise NotFittedError("分箱器尚未拟合，请先调用 fit 方法")
+        x_specs = BinSpec.from_binner(self.binner_x_, self.feature_x_)
+        y_specs = BinSpec.from_binner(self.binner_y_, self.feature_y_)
+
+        def axis_condition(specs, indices, normal_count):
+            # 独立缺失轴在 solution_ 中排在最后，在一维分箱器中编号为 -1。
+            spans = [specs[MISSING_BIN if i == normal_count else i] for i in indices]
+            first, last = spans[0], spans[-1]
+            if len(spans) == 1:
+                merged = first
+            elif all(s.kind == "interval" for s in spans):
+                merged = replace(first, upper=last.upper, closed_right=last.closed_right)
+            elif all(s.kind == "categories" for s in spans):
+                base = next((s for s in spans if s.unknown), first)
+                merged = replace(base, values=tuple(v for s in spans for v in s.values))
+            else:
+                return "(" + " | ".join(f"({s.to_expression()})" for s in spans) + ")"
+            merged = replace(merged, include_missing=any(s.include_missing for s in spans), include_values=tuple(v for s in spans for v in s.include_values))
+            expr = merged.to_expression()
+            return f"({expr})" if " | " in expr else expr
+
+        expressions = {}
+        for region, cells in enumerate(self._bin_cells_2d_):
+            parts = []
+            for xs, ys in self._region_rectangles(cells):
+                x = axis_condition(x_specs, xs, self.n_bins_x_)
+                y = axis_condition(y_specs, ys, self.n_bins_y_)
+                parts.append(f"{x} & {y}")
+            expressions[region] = parts[0] if len(parts) == 1 else " | ".join(f"({part})" for part in parts)
+        if SPECIAL_BIN in self.binning_table_["分箱"].values:
+            conditions = [specs[SPECIAL_BIN].to_expression() for specs in (x_specs, y_specs) if SPECIAL_BIN in specs]
+            expressions[SPECIAL_BIN] = " | ".join(f"({condition})" for condition in conditions)
+        return expressions
 
     def _get_grid_bin_label(self, bin_idx: int, is_x: bool) -> str:
         """获取扩展网格标签，缺失行/列使用统一中文标签."""
