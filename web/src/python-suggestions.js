@@ -50,10 +50,28 @@ function fieldItems(fields,escape=name=>name){
     const name=typeof field==='string'?field:field.name
     if(!name)return []
     const alias=field.dictionaryName
-    const suggestion=item(name,'Field',alias||'数据字段','',escape(name))
+    const detail=[alias,field.dtype].filter(Boolean).join(' · ')||'数据字段'
+    const suggestion=item(name,'Field',detail,'',escape(name))
     if(alias)suggestion.filterText=name+' '+alias
     return [suggestion]
   })
+}
+
+// 仅传播可识别的数据表赋值，不把普通字典或单列 Series 当成数据表。
+const frameMethods=new Set(['copy','drop_duplicates','dropna','fillna','sort_values','sort_index','reset_index','query','head','tail','sample','assign'])
+function trackFrame(tokens,start,end,frames,context){
+  const target=tokens[start]?.value
+  if(target==='def'&&context.entryName){
+    frames.clear()
+    const param=tokens[start+3]
+    if(tokens[start+1]?.value===context.entryName&&param?.kind==='name')frames.set(param.value,context.fields||[])
+    return
+  }
+  if(tokens[start]?.kind!=='name'||tokens[start+1]?.value!=='='||tokens[start+2]?.value==='='||Object.hasOwn(context.frames||{},target))return
+  const fields=frames.get(tokens[start+2]?.value)
+  const copied=tokens[start+3]?.value==='.'&&frameMethods.has(tokens[start+4]?.value)&&tokens[start+5]?.value==='('&&tokens[end-1]?.value===')'
+  if(fields&&(end===start+3||copied))frames.set(target,fields)
+  else if(context.entryName||!['df','frame','data'].includes(target))frames.delete(target)
 }
 
 export function pythonSuggestions(text,offset,api={},context={}){
@@ -78,8 +96,14 @@ export function pythonSuggestions(text,offset,api={},context={}){
     }
   }
   const stack=[]
+  let statement=0
   for(let i=0;i<tokens.length;i++){
     const word=tokens[i].value,prior=tokens[i-1]?.value,next=tokens[i+1]?.value,top=stack.at(-1)
+    // 在下一条语句开始时才更新绑定，让 result = result[...] 右侧仍能看到原字段。
+    if(!top&&i>0&&(prior===';'||text.slice(tokens[i-1].start+prior.length,tokens[i].start).includes('\n'))){
+      trackFrame(tokens,statement,prior===';'?i-1:i,frames,context)
+      statement=i
+    }
     if(tokens[i].kind==='name'){
       if(prior==='as'&&Object.hasOwn(modules,tokens[i-2]?.value))aliases[word]=modules[tokens[i-2].value]
       if(prior==='def'||prior==='class')names.set(word,prior==='def'?'Function':'Class')
@@ -104,7 +128,15 @@ export function pythonSuggestions(text,offset,api={},context={}){
   let candidates
   if(inString){
     if(last.quote.length!==1)return null
-    const owner=top?.opening==='['?receiverAt(top.index-1):null
+    let owner
+    if(top?.opening==='['){
+      // df['列']、df[['列1', '列2']] 和 df.loc[:, '列']。
+      const outer=stack.at(-2)
+      const bracket=outer?.opening==='['&&tokens[top.index-1]?.value==='['?outer:top
+      const index=bracket.index-1
+      owner=receiverAt(index)
+      if(owner==='loc'&&tokens[index-1]?.value==='.'&&bracket.argStart>bracket.index+1)owner=receiverAt(index-2)
+    }
     const keyIndex=prev==='='?tokens.length-2:top?.opening==='['&&tokens[top.index-1]?.value==='='?top.index-2:-1
     let fields=frames.get(owner)
     if(!fields&&fieldArgs.has(tokens[keyIndex]?.value)){

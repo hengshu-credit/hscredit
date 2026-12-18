@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {assetHierarchy,datasetHierarchy,datasetPlans,restoreSplitConfig} from '../src/split-editor.js'
+import {assetHierarchy,datasetHierarchy,datasetPlans,restoreSplitConfig,initialPlanId,splitParentKey} from '../src/split-editor.js'
 import {combinationTemplate,serializeTree} from '../src/split-tree.js'
 
 const source={id:'s',name:'原始样本',columns:[{name:'GROUP',kind:'category'},{name:'日期',kind:'date'}]}
@@ -12,6 +12,11 @@ test('源数据默认载入最近保存的方案，副本从空白配置开始',
   assert.deepEqual([...plans.keys()],['latest','old'])
   assert.deepEqual(plans.get('latest'),[rows[2],rows[1]])
   assert.equal(datasetPlans(rows,'copy').size,0)
+  assert.equal(initialPlanId(plans,'','new'),'latest')
+  assert.equal(initialPlanId(plans,'','old'),'old')
+  assert.equal(initialPlanId(plans,'latest','old'),'latest')
+  assert.equal(initialPlanId(plans,'','removed'),'latest')
+  assert.equal(initialPlanId(new Map(),'','new'),'new')
 })
 
 test('已有组合划分重新打开后保持有效条件并可调整比例',()=>{
@@ -24,6 +29,8 @@ test('已有组合划分重新打开后保持有效条件并可调整比例',()=
   assert.deepEqual(reopened,saved)
   assert.deepEqual(reopened.otherwise.config.cutoffs,['2025-03-01'])
   const random=restored.otherwise.children[0]
+  assert.equal(splitParentKey(restored,random.children[1].name),'["otherwise",0]')
+  assert.equal(splitParentKey(restored,'未知子集'),'[]')
   assert.deepEqual(random.form.parts.map(p=>p.percent),[80,20])
   random.form.parts[0].percent=75
   random.form.parts[1].percent=25
@@ -79,6 +86,7 @@ test('空分支不显示，多套方案中同名中间分组的节点标识互�
   const children=['p1','p2'].map(plan_id=>({id:plan_id,parent_id:source.id,name:plan_id,splitting:{plan_id,part_index:0,config:{tree},output_name:name}}))
   const [root]=assetHierarchy(datasetHierarchy([source,...children]))
   const [one,two]=root.children
+  assert.deepEqual([one,two].map(row=>[row.parent_id,row.splitting.plan_id]),[['s','p1'],['s','p2']])
   assert.deepEqual([one,two].map(plan=>plan.children.map(group=>[group.name,group.children.map(d=>d.name)])),[
     [['其余样本',['p1']]], [['其余样本',['p2']]]
   ])

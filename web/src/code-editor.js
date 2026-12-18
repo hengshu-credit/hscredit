@@ -198,15 +198,23 @@ export function createCodeEditor(element, options) {
     overviewRulerBorder: false, overviewRulerLanes: 0, stickyScroll: {enabled: false},
     contextmenu: false, tabFocusMode: true,
     quickSuggestions: {other: true, strings: options.language!=='sql', comments: false}, wordBasedSuggestions: 'off',
-    // 画布视图使用滑动变换。Python 候选框使用编辑器坐标，避免叠加画布的页面偏移。
-    fixedOverflowWidgets: options.language !== 'python',
     ...options,
   })
   editor.getModel().updateOptions({
     tabSize: options.language === 'python' ? 4 : 2, insertSpaces: true,
     bracketColorizationOptions: {enabled: false, independentColorPoolPerBracketType: false},
   })
-  if(options.language==='python')loadPythonApi()
+  if(options.language==='python'){
+    loadPythonApi()
+    // 已有的空引号内没有新字符可触发补全，点击或方向键移入时也提供候选。
+    editor.onDidChangeCursorPosition(({position,reason})=>{
+      if(reason!==monaco.editor.CursorChangeReason.Explicit||!pythonContexts.get(editor.getModel())?.entryName)return
+      const line=editor.getModel().getLineContent(position.lineNumber),index=position.column-1
+      if((line[index]==='"'||line[index]==="'")&&line[index-1]===line[index]&&/\[\s*$/.test(line.slice(0,index-1))){
+        editor.trigger('keyboard','editor.action.triggerSuggest',{})
+      }
+    })
+  }
   if (options.language === 'json') {
     editor.onDidType(text => {
       if (['{', '[', ','].includes(text)) editor.trigger('keyboard', 'editor.action.triggerSuggest', {})

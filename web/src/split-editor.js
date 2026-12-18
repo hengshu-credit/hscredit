@@ -135,6 +135,17 @@ export function datasetPlans(datasets,sourceId){
   return plans
 }
 
+// “更新划分”始终打开已发布的方案，不能被上次取消的新建操作带到空白页。
+export function initialPlanId(plans,requested,saved){
+  return requested||(plans.has(saved)?saved:plans.keys().next().value)||'new'
+}
+
+export function splitParentKey(tree,outputName){
+  if(!outputName)return '[]'
+  const row=sampleRows(tree).find(row=>row.node.type==='dataset'&&row.name===outputName)
+  return JSON.stringify(row?.path.slice(0,-1)||[])
+}
+
 export function datasetHierarchy(datasets){
   const nodes=new Map(datasets.map(d=>[d.id,{...d,children:[]}]))
   const roots=[]
@@ -149,7 +160,7 @@ export function datasetHierarchy(datasets){
   return roots
 }
 
-// 按配置展示统计和操作；方案标题与未迁移的分支只用于导航。
+// 方案标题保留来源和方案标识，允许直接进入对应方案。
 export function assetHierarchy(roots){
   function asset(row){
     if(!row.children.length)return row
@@ -165,7 +176,7 @@ export function assetHierarchy(roots){
       else{
         const method=config?.tree?.config?.method||config?.method
         const label=config?.tree?.type==='condition'?'按条件':splitMethods[method]
-        children.push({id:prefix,name:`方案 ${children.length+1}${label?' · '+label:''}`,isGroup:true,children:branch})
+        children.push({id:prefix,name:`方案 ${children.length+1}${label?' · '+label:''}`,isGroup:true,parent_id:row.id,splitting:members[0].splitting,children:branch})
       }
     }
     return {...row,children}

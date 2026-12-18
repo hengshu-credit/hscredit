@@ -1,8 +1,17 @@
 """可通过 Python 启动的本地风控工作台，Web 依赖按需加载。"""
 
-from .launcher import launch
+from .launcher import launch, launch_inference
 
-__all__ = ["launch", "create_app"]
+__all__ = ["launch", "create_app", "launch_inference", "create_inference_app"]
+
+
+def create_inference_app(data_dir=None, *, local_only=False, record_prediction_bodies=None):
+    """仅创建推理接口。自定义 ASGI 部署默认要求独立服务账密。"""
+    try:
+        from .inference_server import create_inference_app as factory
+    except ImportError as exc:
+        raise ImportError('请先运行 pip install "hscredit[web]"') from exc
+    return factory(data_dir=data_dir, local_only=local_only, record_prediction_bodies=record_prediction_bodies)
 
 
 def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_only=None, record_prediction_bodies=None):

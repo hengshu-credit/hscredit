@@ -7,9 +7,9 @@ import SplitCondition from './SplitCondition.vue'
 import SampleHierarchy from './SampleHierarchy.vue'
 import {Check,ArrowLeft} from '@element-plus/icons-vue'
 import SplitParameters from './SplitParameters.vue'
-const props=defineProps({node:Object,dataset:Object,existing:{type:Array,default:()=>[]},disabled:Boolean})
+const props=defineProps({node:Object,dataset:Object,existing:{type:Array,default:()=>[]},disabled:Boolean,initialKey:{type:String,default:'[]'}})
 const emit=defineEmits(['replace'])
-const selected=ref('[]'),history=ref([])
+const selected=ref(props.initialKey),history=ref([])
 const rows=computed(()=>sampleRows(props.node)),current=computed(()=>rows.value.find(row=>row.key===selected.value)||rows.value[0]),active=computed(()=>current.value.node)
 const ancestors=computed(()=>sampleAncestors(props.node,current.value.path))
 const children=computed(()=>rows.value.filter(row=>row.parent===active.value))

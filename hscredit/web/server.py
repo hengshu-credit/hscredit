@@ -1,16 +1,14 @@
 """风控平台 HTTP 接口、后台任务调度和静态前端资源。"""
 
 import asyncio
-import hmac
 import json
 import mimetypes
 import os
 import shutil
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Literal, Optional, Union
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pandas as pd
@@ -18,7 +16,6 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel, Field, conint, root_validator
 
 from .form_catalog import form_catalog
@@ -40,7 +37,8 @@ from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, vali
 from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager
 from .flow_field_preview import FramePortRequest, port_columns
 from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow_code, operator_catalog, plan_graph
-from .downloads import DOWNLOAD_HEADER
+from .http_guard import install_guard
+from .python_processing import install_python_processing, python_available
 
 
 MODEL_CATALOG = model_catalog()
@@ -428,23 +426,13 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             manager.index.publish(history)
             workspace.job_index = manager.index
             del history
-            await asyncio.to_thread(calls.initialize)
-            manager.start()
-            await calls.start_writer()
             from anyio import CapacityLimiter
 
-            # 预测及预览不争抢 FastAPI 默认线程池，限制同时展开的数据量。
-            app.state.prediction_slots = CapacityLimiter(8)
             app.state.preview_slots = CapacityLimiter(4)
             app.state.strategy_preview_slots = asyncio.Semaphore(2)
-            cleanup = asyncio.create_task(calls.maintain())
-            try:
+            async with calls.running(app):
+                manager.start()
                 yield
-            finally:
-                await calls.close_writer()
-                cleanup.cancel()
-                with suppress(asyncio.CancelledError):
-                    await cleanup
         finally:
             try:
                 await asyncio.to_thread(manager.close)
@@ -455,54 +443,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     app.state.workspace = workspace
     app.state.jobs = manager
 
-    def reject_request(request):
-        host = request.headers.get("host", "")
-        hostname = urlsplit("http://" + host).hostname
-        if local_only and hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
-            if request.url.path.startswith("/services/"):
-                from .prediction_response import PlatformCode, platform_response
-
-                return platform_response(request, PlatformCode.DOMAIN_RESTRICTED, detail="仅允许本机地址访问")
-            return JSONResponse({"detail": "仅允许本机地址访问"}, status_code=403)
-        if request.url.path.startswith("/api/"):
-            if request.headers.get(DOWNLOAD_HEADER) and request.method not in {"GET", "HEAD"}:
-                return JSONResponse({"detail": "链接取数不能代为执行平台管理操作"}, status_code=403)
-            if token and not hmac.compare_digest(request.headers.get("authorization", ""), "Bearer " + token):
-                return JSONResponse({"detail": "访问令牌无效，请使用完整的启动链接"}, status_code=401)
-            origin = request.headers.get("origin")
-            if origin and urlsplit(origin).netloc != host:
-                return JSONResponse({"detail": "不允许跨站请求"}, status_code=403)
-            if request.headers.get("sec-fetch-site") == "cross-site":
-                return JSONResponse({"detail": "不允许跨站请求"}, status_code=403)
-        return None
-
-    class Protect:
-        """原生 ASGI 中间件，避免为每个请求额外复制流和调度转发任务。"""
-
-        def __init__(self, app):
-            self.app = app
-
-        async def __call__(self, scope, receive, send):
-            if scope["type"] != "http":
-                return await self.app(scope, receive, send)
-            request = Request(scope)
-            rejected = reject_request(request)
-            if rejected is not None:
-                return await rejected(scope, receive, send)
-            management = request.url.path.startswith("/api/")
-
-            async def secured(message):
-                if message["type"] == "http.response.start":
-                    headers = MutableHeaders(scope=message)
-                    headers["X-Content-Type-Options"] = "nosniff"
-                    headers["Referrer-Policy"] = "no-referrer"
-                    if management:
-                        headers["Cache-Control"] = "no-store"
-                await send(message)
-
-            return await self.app(scope, receive, secured)
-
-    app.add_middleware(Protect)
+    install_guard(app, local_only=local_only, token=token)
 
     @app.exception_handler(ValueError)
     async def value_error(request, exc):
@@ -529,8 +470,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         return {"status": "正常"}
 
     @app.get("/api/catalog")
-    def catalog():
-        return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True}, "max_upload_mb": 100, "processing": {"functions": FUNCTIONS, "operators": OPERATORS}}
+    def catalog(connection: Request):
+        return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True}, "max_upload_mb": 100, "processing": {"functions": FUNCTIONS, "operators": OPERATORS, "python": python_available(connection, local_only)}}
 
     @app.get("/api/datasets")
     def datasets():
@@ -762,11 +703,12 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 validate_tree(request.tree, request.expected_revision)
                 members = workspace.subsets.plan_members(metadata["parent_id"], plan_id, plan_revision, workspace.list("datasets", include_examples=False), workspace.subsets.load())
                 tree = replace_group_tree(metadata, request.tree, members)
-                request = SplitTreeRequest(expected_revision=info["source_revision"], tree=tree)
+                isolation = request.isolation if "isolation" in request.__fields_set__ else info["config"].get("isolation")
+                request = SplitTreeRequest(expected_revision=info["source_revision"], tree=tree, isolation=isolation)
                 metadata = workspace.dataset_version(info["source_dataset_id"], info["source_revision"], include_examples=False)
             names = validate_tree(request.tree, request.expected_revision)
             existing = workspace.split_names_in_use(metadata["id"], plan_id, plan_revision)
-            projection = split_fields(request.tree, metadata["columns"]) if groups is None else None
+            projection = split_fields(request.dict(), metadata["columns"]) if groups is None else None
             data = workspace.read_dataset(metadata["id"], request.expected_revision, columns=projection)
         if existing.intersection(names):
             raise ValueError("结果名称与已有数据集重复，请使用其他名称")
@@ -799,6 +741,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     def remove_plan(identifier: str, plan_id: str, plan_revision: int = Query(..., ge=1)):
         workspace.subsets.remove_plan(identifier, plan_id, plan_revision)
         return {"message": "已移除划分方案及当前子集"}
+
+    install_python_processing(app, workspace, local_only)
 
     @app.post("/api/datasets/{identifier}/processing/preview")
     def processing_preview(identifier: str, request: ProcessingRequest):

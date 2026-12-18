@@ -1,7 +1,7 @@
 """组合划分条件树：顺序匹配、嵌套动作、样本归属追踪与完整性校验。"""
 
 import math
-from typing import Any, Dict
+from typing import Any, Dict, Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -16,12 +16,23 @@ MAX_LEAVES = 30
 OPERATORS = {"eq", "ne", "gt", "ge", "lt", "le", "in", "not_in", "between", "contains", "is_null", "not_null"}
 
 
+class SplitIsolation(BaseModel):
+    """按业务标识检查最终子集间的重叠，可按结果顺序保留一侧。"""
+
+    class Config:
+        extra = "forbid"
+
+    field: str = Field(min_length=1)
+    policy: Literal["check", "first", "last"] = "check"
+
+
 class SplitTreeRequest(BaseModel):
     class Config:
         extra = "forbid"
 
     expected_revision: int = Field(ge=1)
     tree: Dict[str, Any]
+    isolation: Optional[SplitIsolation] = None
 
 
 def _object(value, required, optional=()):
@@ -216,13 +227,43 @@ def replace_group_tree(group, subtree, members):
     return visit(tree, (), "全部样本")
 
 
+def _isolate_leaves(source, leaves, isolation):
+    """只比较同一方案的最终输出。保留命中子集内的所有记录，不改变时间或条件边界。"""
+    field = isolation.field
+    if field not in source:
+        raise ValueError(f"查重字段不存在：{field}")
+    # 与训练入口的样本隔离口径一致，编号仅用于内存计算，不随明细返回。
+    codes, values = pd.factorize(source[field].astype("string"))
+    owner = np.full(len(values), -1, dtype=np.int32)
+    shared = np.zeros(len(values), dtype=bool)
+    distinct, pairs = [], []
+    for i, (name, frame, _, _) in enumerate(leaves):
+        keys = pd.Index(codes[frame.index]).unique()
+        if -1 in keys:
+            raise ValueError(f"子集「{name}」的查重字段「{field}」存在缺失值，请先处理或排除")
+        repeated = keys[owner[keys] >= 0]
+        if len(repeated):
+            shared[repeated] = True
+            for left, earlier in distinct:
+                count = len(earlier.intersection(repeated, sort=False))
+                if count:
+                    pairs.append({"left": left, "right": name, "count": count})
+        distinct.append((name, keys))
+        if isolation.policy == "last":
+            owner[keys] = i
+        else:
+            owner[keys[owner[keys] < 0]] = i
+    stats = {"field": field, "policy": isolation.policy, "overlap_keys": int(shared.sum()), "pairs": pairs, "excluded_rows": 0}
+    return stats, owner[codes] if isolation.policy != "check" and pairs else None
+
+
 def execute_tree(data, request, columns, groups=None):
     """执行树并产生叶子及节点轨迹，每一行只能保存或排除一次。"""
     validate_tree(request.tree, request.expected_revision)
     kinds = {c["name"]: c["kind"] for c in columns}
     # 内部位置索引与业务字段分离，重复业务值和重复索引都保留。
     source = data.reset_index(drop=True)
-    parts, summaries, trace = [], [], []
+    leaves, parts, summaries, trace = [], [], [], []
     ownership = np.zeros(len(source), dtype=np.uint8)
     excluded_rows = 0
 
@@ -243,15 +284,10 @@ def execute_tree(data, request, columns, groups=None):
         if groups is not None and slot and kind in {"condition", "split"} and len(frame):
             groups.append((slot, node.get("label") or label, frame))
         if kind == "dataset":
-            claim(frame)
             name = node["name"].strip()
-            summary = {"name": name, "path": path, "rows": len(frame), "fraction": len(frame) / len(source), "preview": records(frame.head(5))}
-            if split_config is not None and len(frame):
-                summary.update(split_preview(source, [(name, frame)], split_config)["parts"][0])
-            summaries.append(summary)
-            trace.append({"path": path, "action": "保存数据集", "name": name, "rows": len(frame)})
-            if len(frame):
-                parts.append((name, frame))
+            step = {"path": path, "action": "保存数据集", "name": name, "rows": len(frame)}
+            trace.append(step)
+            leaves.append((name, frame, split_config, step))
         elif kind == "exclude":
             exclude(frame, path, node["reason"].strip())
         elif kind == "condition":
@@ -290,9 +326,28 @@ def execute_tree(data, request, columns, groups=None):
                 walk(child, output, branch, (*slot, index), label, config)
 
     walk(request.tree, source, "全部样本")
+    isolation, owner = _isolate_leaves(source, leaves, request.isolation) if request.isolation else (None, None)
+    for i, (name, frame, config, step) in enumerate(leaves):
+        path = step["path"]
+        if owner is not None and len(frame):
+            keep = owner[frame.index] == i
+            if not keep.all():
+                exclude(frame.loc[~keep], path, f"按「{request.isolation.field}」排除跨子集重复记录")
+                isolation["excluded_rows"] += int((~keep).sum())
+                frame = frame.loc[keep]
+                step["rows"] = len(frame)
+        claim(frame)
+        summary = {"name": name, "path": path, "rows": len(frame), "fraction": len(frame) / len(source), "preview": records(frame.head(5))}
+        if config is not None and len(frame):
+            summary.update(split_preview(source, [(name, frame)], config)["parts"][0])
+        summaries.append(summary)
+        if len(frame):
+            parts.append((name, frame))
     if not ownership.all():
         raise ValueError("划分结果存在重复或遗漏的样本，请检查条件树")
     if not parts:
         raise ValueError("条件树没有产生非空数据集，请调整条件或排除动作")
     preview = {"revision": request.expected_revision, "source_rows": len(source), "excluded_rows": excluded_rows, "parts": summaries, "trace": trace, "empty_datasets": [p["name"] for p in summaries if p["rows"] == 0]}
+    if isolation:
+        preview["isolation"] = isolation
     return parts, preview

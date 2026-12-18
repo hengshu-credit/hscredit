@@ -43,7 +43,10 @@ class PlatformServer:
 
     def add_dataset(self, data, name="Python 数据集"):
         """将内存中的 DataFrame 注册到工作台。"""
-        return self.server.config.app.state.workspace.add_dataset(data, name)
+        workspace = self.server.config.app.state.workspace
+        if not hasattr(workspace, "add_dataset"):
+            raise RuntimeError("请通过风控平台管理数据集")
+        return workspace.add_dataset(data, name)
 
     def __repr__(self):
         return f"hscredit 风控平台：{self.url}"
@@ -62,11 +65,8 @@ def launch(host="127.0.0.1", port=8765, *, data_dir=None, background=False, open
     :param max_concurrent_jobs: 同时运行的任务数，范围为 1 至 10，默认 2。
     :return: 服务句柄。后台模式在服务就绪后返回，前台模式在服务停止后返回。
     """
-    try:
-        import uvicorn
-        from . import create_app
-    except ImportError as exc:
-        raise ImportError('请先运行 pip install "hscredit[web]"') from exc
+    from . import create_app
+
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("端口必须在 0 到 65535 之间")
     try:
@@ -80,6 +80,29 @@ def launch(host="127.0.0.1", port=8765, *, data_dir=None, background=False, open
         from .demo import load_demo
 
         load_demo(app.state.workspace)
+    return _listen(app, host, port, background, open_browser, token, "风控平台")
+
+
+def launch_inference(host="127.0.0.1", port=8766, *, data_dir=None, background=False, record_prediction_bodies=None):
+    """仅监听服务接口。在另一个 Python 进程调用，即可与后台分析任务独立运行。"""
+    from . import create_inference_app
+
+    if not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError("端口必须在 0 到 65535 之间")
+    try:
+        local_only = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local_only = False
+    app = create_inference_app(data_dir=data_dir, local_only=local_only, record_prediction_bodies=record_prediction_bodies)
+    return _listen(app, host, port, background, False, None, "独立推理服务")
+
+
+def _listen(app, host, port, background, open_browser, token, title):
+    try:
+        import uvicorn
+    except ImportError as exc:
+        raise ImportError('请先运行 pip install "hscredit[web]"') from exc
+
     sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
     try:
         sock.bind((host, port))
@@ -112,7 +135,7 @@ def launch(host="127.0.0.1", port=8765, *, data_dir=None, background=False, open
             raise RuntimeError("平台未能正常启动，请检查服务日志")
     else:
         threading.Thread(target=show_when_ready, daemon=True).start()
-    print(f"hscredit 风控平台：{url}")
+    print(f"hscredit {title}：{url}")
     print(f"数据目录：{Path(app.state.workspace.root)}")
     if not background:
         try:

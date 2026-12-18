@@ -1,5 +1,6 @@
 .processing-dataset{display:flex;align-items:center;gap:12px;margin:0 0 18px;font-size:13px;color:var(--muted)}
 .processing-dataset strong{color:var(--text)}
+.processing-destination{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .processing-layout{display:grid;grid-template-columns:210px minmax(0,1fr);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .processing-steps{padding:16px 12px;background:var(--page);border-right:1px solid var(--border)}
 .processing-section-label{display:flex;justify-content:space-between;font-size:13px;font-weight:600;margin:2px 4px 16px}
@@ -19,6 +20,9 @@
 .processing-editor .span-two{grid-column:auto}
 .fx-toolbar{justify-content:flex-start;margin-bottom:10px}
 .fx-toolbar>strong{color:var(--el-color-primary);margin-right:auto;font-size:14px}
+.fx-toolbar .fx-template-arrow{margin-left:6px;font-size:14px;transition:transform .18s ease}
+.fx-toolbar [aria-expanded="true"] .fx-template-arrow{transform:rotate(180deg)}
+@media(prefers-reduced-motion:reduce){.fx-toolbar .fx-template-arrow{transition:none}}
 .fx-node{min-width:0;flex:1}
 .fx-node-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .fx-node-head>.fx-kind{width:145px;flex:none}

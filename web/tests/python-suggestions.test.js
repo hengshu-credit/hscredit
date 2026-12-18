@@ -25,6 +25,36 @@ test('字段补全按变量或当前数据集取值，保留成对的引号',()=
   assert.equal(items('df["参')[0].label,'参考字段')
   assert.equal(items('flow.field_set(data=n1, fields=["金')[0].label,'金额')
 })
+test('加工模板中的 DataFrame 副本继承输入字段，插入时保留配对引号',()=>{
+  for(const quote of ["'",'"']){
+    const code='def process(df: pd.DataFrame) -> pd.DataFrame:\n    result = df.copy()\n    result['+quote+quote+']'
+    const value=result(code,code.length-2)
+    assert.deepEqual(value?.items.map(i=>i.label),['参考字段'])
+    assert.equal(code.slice(0,value.start)+value.items[0].insert+code.slice(value.end),code.replace(quote+quote,quote+'参考字段'+quote))
+  }
+  assert.equal(items('out = n1.copy()\nout = out.drop_duplicates()\nalias = out\nalias["金额档')[0].label,'金额档')
+  assert.equal(items('result = df.copy()\nresult.he')[0].label,'head')
+  assert.equal(items('df = workspace.read_dataset(key)\ndf["参')[0].label,'参考字段')
+})
+test('加工入口的自定义参数和副本支持字典检索、类型提示及特殊列名',()=>{
+  const fields=[{name:'age_year',dictionaryName:'授信年龄',dtype:'int64'},{name:"客户'编号",dtype:'object'}]
+  const prefix='def 清洗(原表: pd.DataFrame):\n    输出 = 原表.copy(deep=True)\n    '
+  const suggest=line=>pythonSuggestions(prefix+line,(prefix+line).length,api,{fields,entryName:'清洗'})?.items||[]
+  const candidate=suggest("输出['年龄")[0]
+  assert.equal(candidate.insert,'age_year')
+  assert.match(candidate.detail,/授信年龄/)
+  assert.match(candidate.detail,/int64/)
+  assert.equal(suggest("原表['客户")[0].insert,"客户\\'编号")
+  assert.equal(suggest('输出[["age_year", "客')[0].label,"客户'编号")
+  assert.equal(suggest("输出.loc[:, 'age")[0].label,'age_year')
+})
+test('不向已改为字典、单列、注释或其他函数的同名变量推荐数据字段',()=>{
+  const prefix='def process(df):\n    result = df.copy()\n    '
+  for(const suffix of ["result = {}\n    result['","result = df['a']\n    result['","# result['", "note = \"result['", "return result\n\ndef other(result):\n    result['"]){
+    const code=prefix+suffix
+    assert.deepEqual(pythonSuggestions(code,code.length,api,{...context,entryName:'process'})?.items||[],[])
+  }
+})
 test('注释、无关字符串及未知对象不弹出流程方法',()=>{
   for(const code of ['# flow.fi','x = "flow.fi','unknown.fi','d = {"fi'])assert.deepEqual(items(code),[])
   assert.equal(items('def calculate(x):\n    return x\ncal')[0].label,'calculate')

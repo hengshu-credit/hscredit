@@ -214,7 +214,9 @@ async function stopJob(row){
   stoppingJobs.value=stoppingJobs.value.filter(id=>id!==row.id)
 }
 
-const splitOpen=ref(false),splitDataset=ref(null),splitPlanId=ref('')
+const splitOpen=ref(false),splitDataset=ref(null),splitPlanId=ref(''),splitOutput=ref(null)
+const splitSources=computed(()=>new Set(datasets.value.filter(d=>d.splitting?.plan_id).map(d=>d.parent_id)))
+function splitLabel(row){return row.parent_id||splitSources.value.has(row.id)?'更新划分':'划分'}
 const assetTable=ref(null)
 const dictionaryDataset=ref(null)
 function openDictionary(row){
@@ -233,19 +235,22 @@ function clickAsset(row){
 function toggleAssetBranch(row,column,event){
   if(row.children.length&&!event.target.closest('button'))assetTable.value.toggleRowExpansion(row)
 }
-function openSplit(row,planId=''){
+function openSplit(row,planId='',output=null){
   splitDataset.value=row
   splitPlanId.value=row.group_path?row.splitting.plan_id:planId
+  splitOutput.value=output
   splitOpen.value=true
 }
 function editSplit(row){
+  if(!row.parent_id||row.group_path)return openSplit(row)
   const source=datasets.value.find(d=>d.id===row.parent_id)
-  if(source)openSplit(source,row.splitting.plan_id)
+  if(source)openSplit(source,row.splitting.plan_id,row.isGroup?null:row)
+  else ElMessage.error('找不到划分来源，请刷新数据资产')
 }
 async function splitSaved(rows){
-  const group=splitDataset.value
+  const previous=splitOutput.value||splitDataset.value
   await refresh()
-  datasetId.value=group?.group_path&&datasets.value.some(d=>d.id===group.id)?group.id:rows[0].id
+  datasetId.value=previous?.parent_id&&datasets.value.some(d=>d.id===previous.id)?previous.id:rows[0].id
 }
 const copyingId=ref('')
 async function copyAndSplit(row){
@@ -380,10 +385,10 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                 <el-table-column label="数据字典" width="124"><template #default="{row}">
                   <el-button v-if="!row.isGroup&&row.kind!=='graph'" link type="primary" :icon="Notebook" :aria-label="'编辑'+row.name+'的数据字典'" title="查看或导入数据字典" @click.stop="openDictionary(row)">{{row.dictionary?.length||0}} / {{row.columns.length}}</el-button>
                 </template></el-table-column>
-                <el-table-column label="操作" width="224" :fixed="compact?undefined:'right'"><template #default="{row}">
+                <el-table-column label="操作" width="244" :fixed="compact?undefined:'right'"><template #default="{row}">
+                  <el-button v-if="row.kind!=='graph'&&(!row.isGroup||row.splitting)" link type="primary" :title="row.group_path?'编辑此分组，预览整体划分':row.parent_id?'修改所属划分方案':'配置或更新数据集划分'" @click.stop="editSplit(row)">{{splitLabel(row)}}</el-button>
                   <template v-if="!row.isGroup">
-                    <el-button v-if="row.parent_id&&!row.group_path" link type="primary" title="调整生成此子集的方案" @click.stop="editSplit(row)">重划</el-button>
-                    <el-button v-if="row.kind!=='graph'" link type="primary" :title="row.group_path?'调整分组并更新整体方案':row.parent_id?'划分此子集':'配置数据集划分'" @click.stop="openSplit(row)">{{row.parent_id&&!row.group_path?'细分':'划分'}}</el-button>
+                    <el-button v-if="row.parent_id&&!row.group_path" link type="primary" title="划分此子集" @click.stop="openSplit(row)">细分</el-button>
                     <el-button v-if="!row.parent_id&&row.kind!=='graph'" link type="primary" title="复制数据集并配置新划分" :loading="copyingId===row.id" :disabled="!!copyingId" @click.stop="copyAndSplit(row)">复制</el-button>
                     <el-button link type="primary" title="加工字段" @click.stop="openProcessing(row)">加工</el-button>
                     <el-button v-if="!row.group_path" link type="primary" title="修改数据集名称" @click.stop="renameDataset(row)">改名</el-button>
@@ -400,8 +405,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           </section>
           <DatasetPreview v-else-if="selected" :key="`${selected.id}:${selected.revision||1}`" :dataset="selected" :theme-key="themeKey">
             <el-button :icon="Notebook" @click="openDictionary(selected)">数据字典</el-button>
-            <el-button v-if="selected.parent_id&&!selected.group_path" title="调整所属划分方案" @click="editSplit(selected)">重划</el-button>
-            <el-button v-else @click="openSplit(selected)">划分</el-button>
+            <el-button @click="editSplit(selected)">{{splitLabel(selected)}}</el-button>
             <el-button :icon="Operation" title="加工字段" @click="openProcessing(selected)">加工</el-button>
           </DatasetPreview>
           <template v-if="selected&&selected.kind!=='graph'">
@@ -473,7 +477,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
       </main>
     </div>
   </div>
-  <DatasetSplit v-model="splitOpen" :dataset="splitDataset" :datasets="datasets" :plan-id="splitPlanId" @saved="splitSaved"/>
+  <DatasetSplit v-model="splitOpen" :dataset="splitDataset" :datasets="datasets" :plan-id="splitPlanId" :output-name="splitOutput?.name" @saved="splitSaved"/>
   <DatasetProcessing v-model="processingOpen" :dataset="processingDataset" :catalog="catalog.processing||{functions:[],operators:[]}" @saved="processingSaved"/>
   <DatasetImport v-model="uploadOpen" @imported="datasetImported"/>
   <DatasetDictionary v-if="dictionaryDataset" :dataset="dictionaryDataset" @close="dictionaryDataset=null" @saved="dictionarySaved"/>

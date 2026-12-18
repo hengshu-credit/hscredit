@@ -16,6 +16,7 @@ const props = defineProps({
   disabled: Boolean,
   readOnly: Boolean,
   fill: Boolean,
+  fixedSuggestions: Boolean,
   pythonContext: Object,
   resize: {type:String, default:'vertical', validator:value=>['vertical','horizontal','both','none'].includes(value)},
   schema: Object,
@@ -112,6 +113,8 @@ onMounted(async () => {
     editor = runtime.createCodeEditor(host.value, {
       value: props.modelValue, language: props.language, ariaLabel: props.label,
       placeholder: props.placeholder, readOnly: locked.value,tabFocusMode:!props.fill,
+      // 画布中的 Python 编辑器使用局部坐标，独立弹窗可让候选列表越过编辑区边缘。
+      fixedOverflowWidgets: props.language!=='python'||props.fixedSuggestions,
     })
     runtime.setEditorSchema(editor, props.schema)
     runtime.setExpressionContext(editor, expressionContext.value)

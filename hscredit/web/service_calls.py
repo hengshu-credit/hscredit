@@ -7,7 +7,7 @@ import logging
 import re
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from urllib.parse import unquote_plus
 from uuid import uuid4
 
@@ -58,6 +58,24 @@ class ServiceCalls:
     def __init__(self, workspace):
         self.path = workspace.root / "services" / "calls.sqlite3"
         self._queue = None
+
+    @asynccontextmanager
+    async def running(self, app):
+        """两种入口共用限流、日志写入及保留期限清理的生命周期。"""
+        from anyio import CapacityLimiter
+
+        app.state.prediction_slots = CapacityLimiter(8)
+        await asyncio.to_thread(self.initialize)
+        await self.start_writer()
+        cleanup = asyncio.create_task(self.maintain())
+        try:
+            yield
+        finally:
+            await app.state.prediction_batches.drain()
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
+            await self.close_writer()
 
     async def start_writer(self):
         """单写者按已到达的请求合并提交，队列满时反压，响应前仍等待事务完成。"""
@@ -142,6 +160,8 @@ class ServiceCalls:
                 CREATE INDEX IF NOT EXISTS calls_by_service ON calls(service, started_at DESC, id DESC);
             """,
             )
+            # 工作台与独立服务可能同时升级同一个日志库。
+            db.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(calls)")}
             for column in ("request_size", "response_size"):
                 if column not in columns:

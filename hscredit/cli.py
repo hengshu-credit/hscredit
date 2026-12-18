@@ -31,6 +31,10 @@ def build_parser() -> argparse.ArgumentParser:
     web_parser.add_argument("--max-concurrent-jobs", type=int, help="同时运行的任务数，范围 1 至 10，默认 2")
     web_parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     web_parser.add_argument("--demo", action="store_true", help="加载 hscredit_dataset 的统一样例字段（不抽样）")
+    serve = subparsers.add_parser("serve", help="仅启动独立预测接口，与工作台共享已发布服务")
+    serve.add_argument("--host", default="127.0.0.1", help="监听地址，非本机监听只允许已设置独立账密的服务")
+    serve.add_argument("--port", default=8766, type=int, help="推理端口，默认 8766")
+    serve.add_argument("--data-dir", help="与风控平台共用的数据目录")
     return parser
 
 
@@ -71,6 +75,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             run_dashboard(args.storage, host=args.host, port=args.port, artifact_dir=args.artifact_dir, quiet=args.quiet)
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             parser.exit(1, f"启动看板失败：{exc}\n")
+        return 0
+
+    if args.command == "serve":
+        from .web import launch_inference
+
+        try:
+            launch_inference(host=args.host, port=args.port, data_dir=args.data_dir)
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            parser.exit(1, f"启动独立推理服务失败：{exc}\n")
         return 0
 
     if args.command == "web":

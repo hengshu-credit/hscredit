@@ -52,6 +52,68 @@ def post(setup, tree, action="preview", revision=1):
     return setup[0].post(f"/api/datasets/{setup[2]['id']}/split-tree/{action}", json={"expected_revision": revision, "tree": tree})
 
 
+def test_update_checks_and_isolates_keys_across_all_final_subsets(setup):
+    client, ws, source, frame = setup
+    # 客户 1 的四行分别出现在三个子集，客户 0 仅在第一份内重复。
+    tree = decision([(group(condition("行号", "lt", 5)), leaf("渠道外"))], decision([(group(condition("行号", "lt", 7)), leaf("训练"))], leaf("OOT")))
+    initial = post(setup, tree, "apply").json()["datasets"]
+    params = {k: initial[0]["splitting"][k] for k in ("plan_id", "plan_revision")}
+    url = f"/api/datasets/{source['id']}/split-tree/"
+    body = {"expected_revision": 1, "tree": tree, "isolation": {"field": "客户", "policy": "check"}}
+    checked = client.post(url + "preview", params=params, json=body)
+    assert checked.status_code == 200, checked.text
+    stats = checked.json()["isolation"]
+    assert stats["overlap_keys"] == 1 and stats["excluded_rows"] == 0
+    assert [(p["left"], p["right"], p["count"]) for p in stats["pairs"]] == [("渠道外", "训练", 1), ("渠道外", "OOT", 1), ("训练", "OOT", 1)]
+    assert [p["rows"] for p in checked.json()["parts"]] == [5, 2, 193]
+    body["isolation"]["policy"] = "first"
+    first = client.post(url + "preview", params=params, json=body).json()
+    assert first["excluded_rows"] == 3 and first["empty_datasets"] == ["训练"]
+    assert [p["rows"] for p in first["parts"]] == [5, 0, 192]
+    assert first["parts"][-1]["preview"][0]["行号"] == 8
+    assert ws.read_dataset(initial[1]["id"])["行号"].tolist() == [5, 6]
+    body["isolation"]["policy"] = "last"
+    preview = client.post(url + "preview", params=params, json=body).json()
+    saved = client.post(url + "apply", params=params, json=body).json()
+    assert saved["parts"] == preview["parts"]
+    assert saved["isolation"] == preview["isolation"]
+    assert saved["excluded_rows"] == saved["isolation"]["excluded_rows"] == 3
+    assert [p["rows"] for p in saved["parts"]] == [4, 0, 193]
+    assert [d["id"] for d in saved["datasets"]] == [initial[0]["id"], initial[2]["id"]]
+    assert all(d["revision"] == 2 and d["splitting"]["config"]["isolation"] == body["isolation"] for d in saved["datasets"])
+    left, right = (ws.read_dataset(d["id"]) for d in saved["datasets"])
+    assert set(left["客户"]).isdisjoint(right["客户"])
+    assert len(left) + len(right) + saved["excluded_rows"] == len(frame)
+    assert ws.read_dataset(initial[1]["id"], 1)["行号"].tolist() == [5, 6]
+    assert client.post(url + "apply", params=params, json=body).status_code == 409
+    # 从中间分组打开旧客户端请求时，仍然执行已保存的整套方案隔离策略。
+    branch = next(d for d in client.get("/api/datasets").json() if d.get("group_path"))
+    params["plan_revision"] = 2
+    result = client.post(f"/api/datasets/{branch['id']}/split-tree/preview", params=params, json={"expected_revision": branch["revision"], "tree": tree["otherwise"]})
+    assert result.json()["isolation"] == saved["isolation"]
+
+
+def test_isolation_validates_keys_and_excludes_only_saved_rows(setup):
+    client, ws, source, frame = setup
+    frame.loc[0, "客户"] = np.nan
+    ws.replace_dataset(source["id"], frame, expected_revision=1, processing={"description": "客户缺失"})
+    url = f"/api/datasets/{source['id']}/split-tree/"
+    body = {"expected_revision": 2, "tree": scenario(), "isolation": {"field": "客户"}}
+    for field in ("客户", "不存在"):
+        body["isolation"]["field"] = field
+        for action in ("preview", "apply"):
+            res = client.post(url + action, json=body)
+            assert res.status_code == 400 and "查重字段" in res.text
+    assert len(ws.list("datasets")) == 1
+    body["tree"]["rules"][0]["action"] = {"type": "exclude", "reason": "不参与划分"}
+    body["tree"]["otherwise"]["children"][0] = split("group", [leaf("训练"), leaf("测试")], group_col="客户")
+    body["isolation"] = {"field": "客户", "policy": "last"}
+    result = client.post(url + "preview", json=body).json()
+    assert result["isolation"]["overlap_keys"] == 1
+    assert result["isolation"]["excluded_rows"] == 3
+    assert result["excluded_rows"] == 43
+
+
 def test_group_holdout_time_oot_random_train_test_end_to_end(setup, monkeypatch):
     import hscredit.core.model_selection as splitting
 

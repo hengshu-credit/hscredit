@@ -18,7 +18,7 @@ const menu=ref(null)
 const defaults={visible:true,snap:true,size:14,type:'dot',color:null,background:null}
 const prefs=readDraft('flow-tools')||{}
 const tools=reactive({selected:0,selectedOperators:0,groupable:0,undo:false,redo:false,area:false,map:false,zoom:100,direction:'LR',line:prefs.line||'polyline',grid:{...defaults,animateEdges:true,...prefs.grid}})
-let version=2,lf,observer,clipboard,pendingFit=false,changeQueued=false
+let version=2,lf,observer,clipboard,changeQueued=false
 const anchorId=(id,side,port)=>id+'_'+side+(port===side?'':':'+port)
 const portId=(anchor,id,side)=>anchor?.startsWith(id+'_'+side+':')?anchor.slice((id+'_'+side+':').length):side
 const edge=(source,target,sp='out',tp='in',order)=>({type:tools.line,sourceNodeId:source,targetNodeId:target,sourceAnchorId:anchorId(source,'out',sp),targetAnchorId:anchorId(target,'in',tp),...(order==null?{}:{properties:{input_order:order}})})
@@ -92,9 +92,7 @@ function viewport(){
   return {width:rect.width,height,top,center:point({clientX:rect.left+rect.width/2,clientY:rect.top+top+height/2})}
 }
 function fit(){
-  if(!lf||!lf.graphModel.nodes.length)return
-  pendingFit=!host.value.clientWidth
-  if(pendingFit)return
+  if(!lf||!lf.graphModel.nodes.length||!host.value?.clientWidth||!host.value.clientHeight)return
   const view=viewport(),bounds=lf.graphModel.getVirtualRectSize()
   let left=bounds.x-bounds.width/2,right=bounds.x+bounds.width/2,top=bounds.y-bounds.height/2,bottom=bounds.y+bounds.height/2
   for(const link of lf.graphModel.edges)for(const point of link.pointsList||[]){
@@ -530,13 +528,14 @@ onMounted(()=>{
   }
   lf.register({type:'operator',view:OperatorView,model:Operator})
   lf.setTheme({polyline:{stroke:'var(--muted)',strokeWidth:1.5},edgeAnimation:{stroke:'var(--accent-text)',strokeDasharray:'8 4',strokeDashoffset:'12px',animationDuration:'.9s'},anchor:{r:5,fill:'var(--surface)',stroke:'var(--accent-text)'},outline:{stroke:'var(--accent-text)'},resizeControl:{width:7,height:7,fill:'var(--surface)',stroke:'var(--accent-text)'},arrow:{offset:7,verticalLength:4}})
-  render(props.initial)
+  // 首次显示和后续尺寸变化都由 ResizeObserver 按实际可用空间适配。
+  render(props.initial,true,false)
   syncExecution()
   styleCanvas()
-  observer=new ResizeObserver(()=>{
-    if(!host.value?.clientWidth)return
-    lf.resize(host.value.clientWidth,host.value.clientHeight)
-    if(pendingFit)fit()
+  observer=new ResizeObserver(([{contentRect:{width,height}}])=>{
+    if(!width||!height)return
+    lf.resize(width,height)
+    fit()
   })
   observer.observe(host.value)
   if(props.readOnly){

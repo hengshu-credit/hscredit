@@ -12,7 +12,7 @@ from uuid import uuid4
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, Form, Header, Query, Request, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, Header, Query, Request, UploadFile
 from pydantic import BaseModel, Field, conint
 from sklearn.pipeline import Pipeline
 from typing import Any, Dict, List, Literal, Optional
@@ -22,6 +22,7 @@ from hscredit.exceptions import SerializationError
 from hscredit.utils.json import json_safe
 from hscredit.utils.serialization import ARTIFACT_FORMAT, artifact_sha256, unpack_artifact
 from .cache import ReadCache
+from .inference_batch import PredictionBatches
 from .prediction_input import input_schema, prediction_frame
 from .prediction_schema import OUTPUT_FIELDS, prediction_document
 from .prediction_response import PREDICTION_ERROR_HANDLERS, PlatformCode, PredictionError, platform_response, response_code_table
@@ -238,7 +239,8 @@ def predict_records(model, frame, method, threshold):
     return {"classes": np.asarray(classes).tolist() if classes is not None else None, "predictions": [dict(zip(result, row)) for row in zip(*result.values())]}
 
 
-def install_serving(app, workspace, *, local_only, record_bodies):
+def install_serving(app, workspace, *, local_only, record_bodies, inference_only=False):
+    management = APIRouter()
     calls = ServiceCalls(workspace)
     models = ModelCache()
     metadata_cache = ReadCache(256, 8 * 1024**2)
@@ -353,8 +355,9 @@ def install_serving(app, workspace, *, local_only, record_bodies):
                 raise
             raise PredictionError(PlatformCode.PARAMETER_INVALID, str(exc)) from exc
 
-    def authenticate(identifier, authorization):
-        metadata = service_metadata(identifier)
+    def authenticate(identifier, authorization, metadata=None):
+        if metadata is None:
+            metadata = service_metadata(identifier)
         issued_at = token_issued_at(metadata, authorization)
         if issued_at is None:
             raise PredictionError(PlatformCode.TOKEN_INVALID, "服务令牌无效", headers={"WWW-Authenticate": "Bearer"})
@@ -364,31 +367,31 @@ def install_serving(app, workspace, *, local_only, record_bodies):
             raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "服务已下线")
         return metadata, issued_at
 
-    @app.get("/api/services/response-codes")
+    @management.get("/api/services/response-codes")
     def service_response_codes():
         return response_code_table()
 
-    @app.get("/api/services")
+    @management.get("/api/services")
     def services():
         return [public(item) for item in workspace.list("services")]
 
-    @app.get("/api/services/{identifier}/calls")
+    @management.get("/api/services/{identifier}/calls")
     def list_calls(identifier: str, page: int = Query(1, ge=1, le=2147483647), page_size: int = Query(20, ge=1, le=100), failed_only: bool = False, call_id: str = Query("", max_length=32)):
         workspace.get("services", identifier)
         return calls.page(identifier, page, page_size, failed_only, call_id)
 
-    @app.put("/api/services/{identifier}/retention")
+    @management.put("/api/services/{identifier}/retention")
     def save_retention(identifier: str, request: CallRetention):
         workspace.get("services", identifier)
         calls.set_retention(identifier, request.retention_days)
         return {"retention_days": request.retention_days}
 
-    @app.get("/api/services/{identifier}/calls/{call_id}")
+    @management.get("/api/services/{identifier}/calls/{call_id}")
     def call_detail(identifier: str, call_id: str):
         workspace.get("services", identifier)
         return calls.detail(identifier, call_id)
 
-    @app.post("/api/services", status_code=201)
+    @management.post("/api/services", status_code=201)
     def create_service(request: ServiceRequest):
         from .execution import rules_predictor
 
@@ -430,7 +433,7 @@ def install_serving(app, workspace, *, local_only, record_bodies):
             return publish(request.name, model, source=request.source_job, model_file=request.model_file, model_key=key, input_fields=fields, field_types=types, threshold=job["config"]["threshold"] if job["kind"] == "model" else None)
         return publish(request.name, model)
 
-    @app.post("/api/services/upload", status_code=201)
+    @management.post("/api/services/upload", status_code=201)
     def upload_model(file: UploadFile = File(...), name: str = Form(...), trusted: bool = Form(False), expected_sha256: Optional[str] = Form(None)):
         if not trusted:
             raise ValueError("模型反序列化会执行文件中的代码，仅可导入您信任的 hscredit 模型")
@@ -450,14 +453,14 @@ def install_serving(app, workspace, *, local_only, record_bodies):
             raise ValueError("无法读取模型，请上传 hscredit 导出的可信 pickle/joblib 制品") from exc
         return publish(name, model, source="手工上传", model_file=Path((file.filename or "").replace("\\", "/")).name, uploaded_content=content, digest=digest)
 
-    @app.patch("/api/services/{identifier}")
+    @management.patch("/api/services/{identifier}")
     def update_service(identifier: str, request: ServiceState):
         with workspace.lock:
             if request.enabled and needs_credentials(workspace.get("services", identifier)):
                 raise ValueError("共享服务须先设置独立账密再上线")
             return public(workspace.update("services", identifier, enabled=request.enabled))
 
-    @app.put("/api/services/{identifier}/credentials")
+    @management.put("/api/services/{identifier}/credentials")
     def set_credentials(identifier: str, credentials: ServiceCredentials):
         if not local_only and credentials.password == DEFAULT_PASSWORD:
             raise ValueError("共享服务须设置独立密码")
@@ -466,7 +469,7 @@ def install_serving(app, workspace, *, local_only, record_bodies):
             state = {"enabled": False} if needs_credentials(workspace.get("services", identifier)) else {}
             return public(workspace.update("services", identifier, service_auth=settings, **state))
 
-    @app.get("/api/services/{identifier}/schema")
+    @management.get("/api/services/{identifier}/schema")
     def service_schema(identifier: str, request: Request):
         metadata = public(workspace.get("services", identifier))
         # 旧服务没有记录制品类型和方法，从已部署的独立副本读取。
@@ -476,7 +479,10 @@ def install_serving(app, workspace, *, local_only, record_bodies):
             metadata["classes"] = [0, 1]
         return prediction_document(metadata, PredictRequest, str(request.base_url).rstrip("/"))
 
-    # 公开推理与文档共用启动端口；管理端不安装 CORS。
+    if not inference_only:
+        app.include_router(management)
+
+    # 独立进程只挂载 /services，不注册管理接口。
     from fastapi.middleware.cors import CORSMiddleware
 
     inference = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, exception_handlers=PREDICTION_ERROR_HANDLERS)
@@ -490,6 +496,8 @@ def install_serving(app, workspace, *, local_only, record_bodies):
         if needs_credentials(metadata):
             raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "共享服务须先设置独立账密再上线")
         if "service_auth" not in metadata:
+            if inference_only:
+                raise PredictionError(PlatformCode.SERVICE_UNAVAILABLE, "请先在工作台为历史服务设置独立账密")
             # 旧服务第一次换取令牌时建立签名密钥；并发调用共用同一份配置。
             with workspace.lock:
                 metadata = service_metadata(identifier)
@@ -512,29 +520,66 @@ def install_serving(app, workspace, *, local_only, record_bodies):
         authenticate(identifier, authorization)
         return service_schema(identifier, request)
 
-    @inference.post("/{identifier}/predict")
-    async def predict(identifier: str, request: Request, payload: PredictRequest, method: PredictionMethod = "all", authorization: Optional[str] = Header(None)):
-        from anyio.to_thread import run_sync
-
-        return await run_sync(run_prediction, identifier, request, payload, method, authorization, limiter=getattr(app.state, "prediction_slots", None))
-
-    def run_prediction(identifier, request, payload, method, authorization):
-        metadata, _ = authenticate(identifier, authorization)
-        required = set(metadata["features"])
-        if any(not required.issubset(row) for row in payload.records):
-            raise PredictionError(PlatformCode.REQUIRED_FIELD_MISSING, "样本缺少模型所需字段，请查看接口文档")
-        model = models.load(workspace.path("services", identifier) / "model.joblib", metadata.get("artifact_sha256"))
+    def score(model, metadata, records, method):
         try:
-            frame = prediction_frame(model, payload.records, metadata["features"])
+            frame = prediction_frame(model, records, metadata["features"])
         except ValueError as exc:
             raise PredictionError(PlatformCode.PARAMETER_INVALID, str(exc)) from exc
         try:
-            data = predict_records(model, frame, method, metadata.get("threshold"))
+            return predict_records(model, frame, method, metadata.get("threshold"))
         except PredictionError:
             raise
         except Exception as exc:
             status = PlatformCode.RESULT_ERROR if metadata.get("model_type", type(model).__name__) == "RulesClassifier" else PlatformCode.MODEL_EXECUTION_ERROR
             raise PredictionError(status, f"输入数据无法预测：{exc}") from exc
+
+    def run_predictions(identifier, method, items):
+        metadata = service_metadata(identifier)
+        required = set(metadata["features"])
+        valid, results = [], [None] * len(items)
+        for i, (records, authorization) in enumerate(items):
+            try:
+                authenticate(identifier, authorization, metadata)
+                if any(not required.issubset(row) for row in records):
+                    raise PredictionError(PlatformCode.REQUIRED_FIELD_MISSING, "样本缺少模型所需字段，请查看接口文档")
+            except PredictionError as exc:
+                results[i] = exc
+            else:
+                valid.append(i)
+        if not valid:
+            return results
+
+        if len(valid) > 1 and metadata.get("model_type") == "RulesClassifier":
+            return results
+        model = models.load(workspace.path("services", identifier) / "model.joblib", metadata.get("artifact_sha256"))
+        if len(valid) == 1:
+            i = valid[0]
+            try:
+                results[i] = score(model, metadata, items[i][0], method)
+            except PredictionError as exc:
+                results[i] = exc
+            return results
+        # 不让同一批中的其它记录影响未知变换、规则或自定义模型的输出。
+        if not _read_only_model(model) or getattr(model, "hscredit_inference_", {}).get("processing"):
+            return results
+        combined = [row for i in valid for row in items[i][0]]
+        try:
+            data = score(model, metadata, combined, method)
+        except PredictionError:
+            # 单行非法值不能使整批失败，也不能把别人的报错返回给当前请求。
+            return results
+        pos = 0
+        for i in valid:
+            end = pos + len(items[i][0])
+            results[i] = {"classes": data["classes"], "predictions": data["predictions"][pos:end]}
+            pos = end
+        return results
+
+    batches = app.state.prediction_batches = PredictionBatches(run_predictions)
+
+    @inference.post("/{identifier}/predict")
+    async def predict(identifier: str, request: Request, payload: PredictRequest, method: PredictionMethod = "all", authorization: Optional[str] = Header(None)):
+        data = await batches.submit(identifier, method, payload.records, authorization, getattr(app.state, "prediction_slots", None))
         return platform_response(request, PlatformCode.SUCCESS, data={"service_id": identifier, **data})
 
     return calls

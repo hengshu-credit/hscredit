@@ -24,7 +24,7 @@ class PlatformCode(Enum):
     DOMAIN_RESTRICTED = ("300004", "域名不在访问白名单", 403, "当前访问主机不在平台允许的范围内，请核对请求地址。")
     RESOURCE_NOT_FOUND = ("501001", "资源不存在", 404, "未找到对应的服务或路由，请核对服务 ID 和接口路径。")
     SYSTEM_ERROR = ("900001", "系统执行异常", 500, "平台处理请求时出现内部异常，可使用 traceId 查询调用记录。")
-    SERVICE_UNAVAILABLE = ("900002", "服务暂不可用", 503, "服务已下线，请在 PaaS 平台查看上线状态。")
+    SERVICE_UNAVAILABLE = ("900002", "服务暂不可用", 503, "服务已下线、尚未配置独立账密或请求过多，请查看详情。")
 
     def __new__(cls, code, message, http_status, description):
         member = object.__new__(cls)

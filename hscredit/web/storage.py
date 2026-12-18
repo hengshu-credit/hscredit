@@ -184,7 +184,11 @@ class Workspace:
         summary.update(self.dataset_defaults(defaults or {}, frame))
         summary.update(frame_identity(frame))
         positions = None
-        if processing and defaults:
+        if processing and processing.get("engine") == "Python":
+            # 脚本可以聚合、重排和替换字段，结果以独立表格保存，不继承输入行号或在线表达式。
+            summary.pop("inference_steps", None)
+            summary.pop("input_types", None)
+        elif processing and defaults:
             summary["row_origin"], positions = sample_rows(self, defaults)
             if positions is not None:
                 summary["origin_indices"] = True
@@ -470,15 +474,23 @@ class Workspace:
             from .execution import frame_identity
 
             prior = template or current
-            updated["row_origin"] = prior.get("row_origin", identifier)
-            updated["row_set"] = frame_identity(frame)["row_set"]
-            history = current.get("history") or [{"revision": revision, "at": current["created_at"], "description": "初始数据", "columns": len(current["columns"])}]
+            updated.update(frame_identity(frame))
+            updated.pop("origin_indices", None)
+            if processing.get("engine") != "Python":
+                updated["row_origin"] = prior.get("row_origin", identifier)
+                if prior.get("origin_indices"):
+                    updated["origin_indices"] = True
+            history = current.get("history") or [{"revision": revision, "at": current["created_at"], "description": current.get("processing", {}).get("description", "初始数据"), "columns": len(current["columns"])}]
             updated["history"] = history + [{"revision": revision + 1, "at": updated["updated_at"], "description": processing["description"], "columns": len(frame.columns)}]
             for key in ("default_target", "default_date", "default_amount", "default_features", "default_overdue", "dictionary", "dictionary_revision"):
                 updated.pop(key, None)
             updated.update(self.dataset_defaults(prior, frame))
-            updated["inference_steps"] = [*prior.get("inference_steps", []), *processing.get("frozen", processing.get("rules", []))]
-            updated["input_types"] = prior.get("input_types") or {c["name"]: c["dtype"] for c in prior["columns"]}
+            if processing.get("engine") == "Python":
+                updated.pop("inference_steps", None)
+                updated.pop("input_types", None)
+            else:
+                updated["inference_steps"] = [*prior.get("inference_steps", []), *processing.get("frozen", processing.get("rules", []))]
+                updated["input_types"] = prior.get("input_types") or {c["name"]: c["dtype"] for c in prior["columns"]}
             snapshot = versions / f"{revision + 1}.json"
             try:
                 frame.to_parquet(directory / filename, index=False, row_group_size=32768)
