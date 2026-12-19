@@ -198,6 +198,7 @@ class Workspace:
             summary["processing"] = processing
         if splitting:
             summary["splitting"] = splitting
+
         def save(path):
             frame.to_parquet(path, index=False, row_group_size=32768)
             if positions is not None:

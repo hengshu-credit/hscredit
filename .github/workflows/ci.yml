@@ -41,8 +41,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
 
       - name: 安装 Python
         uses: actions/setup-python@v7
@@ -98,8 +96,38 @@ jobs:
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
+
+      # 固定验证数据集已发布到 Release。CI 不需要检出 Git LFS 对象，避免
+      # 每个 Python 矩阵任务重复消耗组织的 Git LFS 带宽。
+      - name: 准备固定验证数据集
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import re
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          source = Path("hscredit/utils/datasets.py").read_text(encoding="utf-8")
+          url = re.search(r'_DATASET_URL = "([^"]+)"', source).group(1)
+          expected_sha256 = re.search(r'_DATASET_SHA256 = "([^"]+)"', source).group(1)
+          expected_bytes = int(re.search(r'_DATASET_BYTES = (\d+)', source).group(1))
+          target = Path("hscredit/resources/datasets/hscredit.parquet")
+          target.parent.mkdir(parents=True, exist_ok=True)
+          request = Request(url, headers={"User-Agent": "hscredit-ci-dataset"})
+          digest = hashlib.sha256()
+          total = 0
+          with urlopen(request, timeout=120) as response, target.open("wb") as output:
+              while chunk := response.read(1024 * 1024):
+                  output.write(chunk)
+                  digest.update(chunk)
+                  total += len(chunk)
+          actual_sha256 = digest.hexdigest()
+          if total != expected_bytes or actual_sha256 != expected_sha256:
+              raise SystemExit(
+                  f"验证数据集校验失败: bytes={total}, sha256={actual_sha256}"
+              )
+          print(f"验证数据集已准备: {total} bytes, sha256={actual_sha256}")
 
       - name: 安装 Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
@@ -163,8 +191,6 @@ jobs:
             pkg_resources: "absent"
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
 
       - name: 安装 Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
@@ -208,8 +234,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
 
       - name: 安装 Python
         uses: actions/setup-python@v7

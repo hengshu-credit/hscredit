@@ -12,7 +12,6 @@ from hscredit.core.binning import OptimalBinning, OptimalBinning2D
 from .storage import records
 from .targets import iter_labels
 
-
 _TARGET_COLUMN = "__hscredit_explore_target__"
 _TREND_OPTIONS = {
     "shared_bins",
@@ -272,4 +271,3 @@ def build_exploration_binning(
 
     two_d = _two_dimensional_tables(data, features, labels, pair_options) if len(features) == 2 else []
     return {"trend": trend, "multi_label": multi_label, "two_d": two_d}
-

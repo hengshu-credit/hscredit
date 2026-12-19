@@ -28,10 +28,10 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
     """图表配置不参与摘要缓存键；版本固定后读取，避免新旧数据混用。"""
     exploration_offset(freq)
     if any(value is not None for value in (tag, operator, dpd)):
-        label_mode="overdue"
-        overdue=[tag] if isinstance(tag, str) else list(tag or [])
-        dpds=[dpd] if isinstance(dpd, (int, float, str)) and not isinstance(dpd, bool) else list(dpd or [])
-        overdue_operator=operator or ">"
+        label_mode = "overdue"
+        overdue = [tag] if isinstance(tag, str) else list(tag or [])
+        dpds = [dpd] if isinstance(dpd, (int, float, str)) and not isinstance(dpd, bool) else list(dpd or [])
+        overdue_operator = operator or ">"
     metadata = workspace.dataset_version(identifier, revision, include_examples=False)
     version = metadata.get("revision", 1)
     config = {"format": 1, "revision": version, "targets": targets or [], "positive_labels": positive_labels or {}}

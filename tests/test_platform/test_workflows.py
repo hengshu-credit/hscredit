@@ -118,8 +118,7 @@ def test_pair_rules_match_grid_including_edges_missing_and_special():
     frame.loc[4:7, "乙"] = np.nan
     frame.loc[8:11, "特征 甲"] = -999
     frame.loc[12:15, "乙"] = -888
-    pair = OptimalBinning2D(method="quantile", max_n_bins=5, max_n_bins_2d=5, min_bin_size=1, user_splits_x=[1, 2], user_splits_y=[1, 2],
-                            user_splits_fixed_x=True, user_splits_fixed_y=True, special_codes_x=[-999], special_codes_y=[-888], n_jobs=1, retain_training_data=True).fit(frame, np.arange(len(frame)) % 2)
+    pair = OptimalBinning2D(method="quantile", max_n_bins=5, max_n_bins_2d=5, min_bin_size=1, user_splits_x=[1, 2], user_splits_y=[1, 2], user_splits_fixed_x=True, user_splits_fixed_y=True, special_codes_x=[-999], special_codes_y=[-888], n_jobs=1, retain_training_data=True).fit(frame, np.arange(len(frame)) % 2)
     # 指定非矩形区域，覆盖交错边界以及两个字段同时缺失的未观测组合。
     pair.solution_ = np.array([[0, 0, 0, 3], [0, 0, 1, 3], [0, 2, 1, 3], [4, 4, 4, -3]])
     pair.n_bins_2d_ = 5

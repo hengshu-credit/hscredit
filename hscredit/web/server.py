@@ -40,7 +40,6 @@ from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow
 from .http_guard import install_guard
 from .python_processing import install_python_processing, python_available
 
-
 MODEL_CATALOG = model_catalog()
 
 
@@ -852,6 +851,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         reject_shared_vectors(config, config.get("test_dataset") or config.get("evaluation_datasets"))
         if config["kind"] == "ruleset":
             from .serving import validated_rules
+
             validated_rules(config["selected_rules"])
             config["features"] = rule_fields(config["selected_rules"])
         if config.get("workflow") and config["kind"] == "model" and not config["features"]:

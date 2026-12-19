@@ -86,4 +86,3 @@ def test_explore_preview_api_publishes_binning_sections(tmp_path):
         assert result["trend"]["items"][0]["labels"][0]["panels"]
         assert len(result["multi_label"]["items"]) == 2
         assert len(result["two_d"]) == 2
-

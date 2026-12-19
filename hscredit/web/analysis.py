@@ -23,6 +23,7 @@ from .profiles import histogram_interval
 from .parameters import binning_params, library_options, model_excel_options, model_report_options
 from .models import make_model, model_catalog, model_setting
 
+
 def labeled_data(data, config, labels=None):
     features = config.get("features", [])
     validate_columns(data, features)
