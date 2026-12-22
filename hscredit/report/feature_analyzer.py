@@ -21,10 +21,10 @@ import numpy as np
 import pandas as pd
 
 from ..excel.writer import _report_color_styles
-from openpyxl.worksheet.worksheet import Worksheet
 
 from ..utils.overdue import make_overdue_target, overdue_label, validate_overdue_operator
 from ..core.binning import OptimalBinning, OptimalBinning2D
+from ..core.binning._contracts import BinningConstraintViolation
 from ..core.binning.base import BaseBinning
 from ..core.eda._feature_summary import (
     _FeatureProgressReporter,
@@ -38,7 +38,8 @@ from ..core.metrics._binning import (
     compute_bin_stats,
     quadratic_curve_coefficient,
 )
-from ..excel import ExcelWriter, dataframe2excel
+from ..excel import dataframe2excel
+from ..exceptions import ParallelExecutionError
 from ..utils import init_setting
 from ..utils.parallel import ParallelWorkload, parallel_execute, resolve_n_jobs, validate_parallel_config
 from ._sample_stats import build_group_distribution_table, build_sample_stats_table
@@ -180,7 +181,75 @@ def _feature_efficiency_table_call(task):
     return kind, feature_bin_stats(**call_kwargs)
 
 
-def _auto_feature_compute_call(task):
+def _feature_binning_attempts(params):
+    """只放宽当前字段的约束，优先保留原方法、分箱数与单调方向。"""
+    yield params, ""
+    changes = []
+    if params.get("max_bin_size") is not None:
+        params = {**params, "max_bin_size": None}
+        changes.append("取消每箱样本上限")
+        yield params, "，".join(changes)
+    if params.get("min_bin_size", 0.01) not in (None, 1):
+        params = {**params, "min_bin_size": 1}
+        changes.append("每箱最少 1 条")
+        yield params, "，".join(changes)
+    relaxed = {}
+    if params.get("min_n_bins", 2) > 1:
+        relaxed["min_n_bins"] = 1
+        changes.append("允许单箱")
+    if params.get("monotonic"):
+        relaxed["monotonic"] = False
+        changes.append("取消单调限制")
+    if params.get("min_bad_rate"):
+        relaxed["min_bad_rate"] = 0
+        changes.append("取消最低坏率限制")
+    if relaxed:
+        yield {**params, **relaxed}, "，".join(changes)
+
+    # 目标坏率档位、固定切点等专属约束仍无解时，不把专属参数带入单箱统计。
+    keep = ("special_codes", "missing_separate", "woe_clip", "del_grey", "overdue_operator", "long_format", "round_digits", "n_jobs", "parallel_backend", "parallel_config")
+    single = {key: params[key] for key in keep if key in params}
+    yield dict(single, method="quantile", min_n_bins=1, max_n_bins=1, min_bin_size=1, constraint_policy="legacy"), "改用单个普通箱"
+
+
+def _feature_tables_with_fallback(data, feature, target, desc, margins, amount, params):
+    """在并行任务内部处理可识别的约束冲突。订单与金额共用最终拟合的分箱器。"""
+    if data.empty or not any(data[column].notna().any() for column in target.columns):
+        empty = pd.DataFrame([{"指标名称": feature, "指标含义": desc, "分箱标签": "无有效样本", "样本总数": 0}])
+        detail = {"特征名": feature, "降级处理": "保留字段，不拟合分箱", "普通箱数": 0, "最小普通箱样本数": 0, "原因": "按当前缺失值和标签口径筛选后无有效样本"}
+        return empty, empty.copy() if amount is not None else None, detail
+
+    reason = ""
+    for options, action in _feature_binning_attempts(params):
+        try:
+            sample, fitted = feature_bin_stats(data, feature, target=target, desc=desc, margins=margins, return_binner=True, **options)
+        except (BinningConstraintViolation, ParallelExecutionError) as exc:
+            cause = exc
+            while isinstance(cause, ParallelExecutionError) and cause.__cause__ is not None:
+                cause = cause.__cause__
+            if not isinstance(cause, BinningConstraintViolation):
+                raise
+            reason = reason or str(cause)
+            continue
+        # return_binner 会额外返回内部箱编号，报告保持原有的展示列。
+        sample = sample.loc[:, sample.columns.get_level_values(-1) != "分箱"]
+        weighted = None
+        if amount is not None:
+            weighted = feature_bin_stats(data, feature, target=target, desc=desc, margins=margins, amount=amount, **{**options, "binner": fitted})
+        binner = fitted[feature]
+        violations = binner.constraint_violations_.get(feature)
+        if violations and not action:
+            action, reason = "按兼容策略保留原生分箱", "，".join(violations)
+        detail = None
+        if action:
+            counts = binner.bin_tables_[feature]
+            ordinary = counts.loc[counts["分箱"] >= 0, "样本总数"]
+            detail = {"特征名": feature, "降级处理": action, "普通箱数": len(ordinary), "最小普通箱样本数": int(ordinary.min()) if len(ordinary) else 0, "原因": reason}
+        return sample, weighted, detail
+    raise BinningConstraintViolation(reason)
+
+
+def _auto_feature_compute_call(task, *, binning_fallback=False):
     """计算自动报告中的单个特征，不创建图形或接触 Excel 对象。"""
     (
         data,
@@ -208,29 +277,14 @@ def _auto_feature_compute_call(task):
     elif not isinstance(dropna, bool) and isinstance(dropna, (float, int, str)):
         feature_data = feature_data[feature_data[feature] != dropna].reset_index(drop=True)
 
-    sample_table = feature_bin_stats(
-        feature_data,
-        feature,
-        overdue=overdue,
-        dpds=dpds,
-        desc=feature_desc,
-        target=target,
-        margins=margins,
-        **bin_params,
-    )
-    amount_table = None
-    if use_amount:
-        amount_table = feature_bin_stats(
-            feature_data,
-            feature,
-            overdue=overdue,
-            dpds=dpds,
-            desc=feature_desc,
-            target=target,
-            amount=amount,
-            margins=margins,
-            **bin_params,
-        )
+    fallback = None
+    if binning_fallback:
+        sample_table, amount_table, fallback = _feature_tables_with_fallback(feature_data, feature, target, feature_desc, margins, amount if use_amount else None, bin_params)
+    else:
+        sample_table = feature_bin_stats(feature_data, feature, overdue=overdue, dpds=dpds, desc=feature_desc, target=target, margins=margins, **bin_params)
+        amount_table = None
+        if use_amount:
+            amount_table = feature_bin_stats(feature_data, feature, overdue=overdue, dpds=dpds, desc=feature_desc, target=target, amount=amount, margins=margins, **bin_params)
     actual_target = target.columns[0]
     return {
         "feature": feature,
@@ -238,16 +292,19 @@ def _auto_feature_compute_call(task):
         "sample_table": sample_table,
         "amount_table": amount_table,
         "actual_target": actual_target,
+        "fallback": fallback,
     }
 
 
 def _auto_feature_progress_call(task):
     """执行单个自动报告特征任务，并实时上报开始与完成事件."""
-    compute_task, reporter = task
+    compute_task, reporter, binning_fallback = task
     feature = compute_task[1]
     if reporter is not None:
         reporter.start(feature)
     try:
+        if binning_fallback:
+            return _auto_feature_compute_call(compute_task, binning_fallback=True)
         return _auto_feature_compute_call(compute_task)
     finally:
         if reporter is not None:
@@ -3299,6 +3356,7 @@ def auto_feature_analysis(
     del_grey: Optional[bool] = None,
     show_progress: bool = True,
     *,
+    binning_fallback: bool = False,
     long_format: Optional[bool] = None,
     overdue_operator: Optional[str] = None,
     mode: Optional[str] = None,
@@ -3357,6 +3415,9 @@ def auto_feature_analysis(
     :param start_row: 默认值为 ``2`` 。起始行
     :param dropna: 默认值为 ``False`` 。是否剔除缺失值
     :param writer_params: 默认值为 ``None`` 。Excel 写入器初始化参数
+    :param binning_fallback: 默认 False。启用后，仅对约束无解的字段逐步放宽样本量、箱数、单调性和最低坏率限制，
+        必要时改用单个普通箱。报告列出降级明细，其余错误仍由 mode 控制。
+    :type binning_fallback: bool
     :param long_format: 按标签逐行输出分箱表。省略时沿用 bin_params 的设置，默认使用宽表。
     :param bin_params: 默认值为 ``None`` 。分箱统计参数，支持 feature_bin_stats 的参数
     :param feature_map: 默认值为 ``None`` 。特征名称映射字典
@@ -3459,6 +3520,7 @@ def _auto_feature_analysis_impl(
     del_grey: Optional[bool] = None,
     show_progress: bool = True,
     *,
+    binning_fallback: bool = False,
     long_format: Optional[bool] = None,
     overdue_operator: Optional[str] = None,
     _report_result=None,
@@ -3484,6 +3546,7 @@ def _auto_feature_analysis_impl(
     :param start_row: 起始行
     :param dropna: 是否剔除缺失值
     :param writer_params: Excel 写入器初始化参数
+    :param binning_fallback: 是否对约束不可行的字段单独降级并记录实际处理方式。
     :param long_format: 按标签逐行输出分箱表。省略时沿用 bin_params 的设置，默认使用宽表。
     :param bin_params: 分箱统计参数，支持 feature_bin_stats 的参数
     :param feature_map: 特征名称映射字典
@@ -3698,7 +3761,7 @@ def _auto_feature_analysis_impl(
 
         feature_results = parallel_execute(
             _auto_feature_progress_call,
-            ((task, task_reporter) for task in iter_feature_tasks()),
+            ((task, task_reporter, binning_fallback) for task in iter_feature_tasks()),
             n_jobs=n_jobs,
             parallel_backend=parallel_backend,
             parallel_config=parallel_config,
@@ -3732,16 +3795,22 @@ def _auto_feature_analysis_impl(
             progress_stop_event,
         )
 
+    fallback_table = pd.DataFrame([item["fallback"] for item in feature_results if item["fallback"]])
     if _report_result is not None:
         _report_result.success("输入与分箱计算")
         _report_result.success("样本总体分布", sample_stats)
         _report_result.success("变量综合统计", feature_summary)
+        if not fallback_table.empty:
+            _report_result.success("分箱降级明细", fallback_table)
         if time_distribution is not None and "时间分布" not in _report_result.sections:
             _report_result.success("时间分布", time_distribution)
         for feature_result in feature_results:
-            _report_result.success(f"特征分箱：{feature_result['feature']}", feature_result["sample_table"])
-            if feature_result["amount_table"] is not None:
-                _report_result.success(f"金额分箱：{feature_result['feature']}", feature_result["amount_table"])
+            for label, key in (("特征分箱", "sample_table"), ("金额分箱", "amount_table")):
+                if feature_result[key] is not None:
+                    section = f"{label}：{feature_result['feature']}"
+                    _report_result.success(section, feature_result[key])
+                    if feature_result["fallback"]:
+                        _report_result.sections[section].reason = feature_result["fallback"]["降级处理"]
         _report_result.ensure_publishable()
         _report_result.current_section = "报告渲染"
     writer, worksheet, save_path, owned = resolve_report_output(save, sheet, writer_params=writer_params)
@@ -3754,6 +3823,7 @@ def _auto_feature_analysis_impl(
         "样本总体分布情况",
         "样本时间分布情况",
         "变量综合统计",
+        "分箱降级明细",
         "数值类变量相关性",
         "数值类特征 OR 评分效果评估",
     }
@@ -3906,6 +3976,11 @@ def _auto_feature_analysis_impl(
     feature_summary_rows = {str(feat): feature_summary_start_row + 2 + feature_summary.columns.nlevels + position for position, feat in enumerate(feature_summary["特征名"])}
     end_row += 2
 
+    if not fallback_table.empty:
+        fallback_title, _ = _next_section_title("分箱降级明细")
+        end_row, end_col = dataframe2excel(fallback_table, writer, worksheet, start_row=end_row, title=fallback_title)
+        end_row += 2
+
     if corr:
         corr_figure = corr_plot(
             corr_data,
@@ -3943,10 +4018,12 @@ def _auto_feature_analysis_impl(
 
     for feature_result in feature_results:
         col = feature_result["feature"]
+        fallback = feature_result["fallback"]
+        plot_feature = bool(pictures) and (fallback is None or fallback["普通箱数"] > 0)
         # 计算阶段只保留聚合表，不为每个字段常驻一份完整标签/金额明细。
         # 渲染时一次恢复当前字段所需的两列；所有计算仍已在接触writer前完成。
         required_plot_columns = list(dict.fromkeys([col, target]))
-        temp = data.loc[:, required_plot_columns].copy() if pictures else None
+        temp = data.loc[:, required_plot_columns].copy() if plot_feature else None
         if temp is not None:
             if isinstance(dropna, bool) and dropna:
                 temp = temp.dropna(subset=col).reset_index(drop=True)
@@ -3983,13 +4060,13 @@ def _auto_feature_analysis_impl(
                         _merge_cols_amt_for_title = merge_columns
                     amount_title_columns_len = len(_merge_cols_amt_for_title + [c for c in amount_table.columns if (isinstance(c, (tuple, list)) and c[-1] in return_cols) or (not isinstance(c, (tuple, list)) and c in return_cols) or (isinstance(return_cols[0], (tuple, list)) and isinstance(c, (tuple, list)) and c in return_cols)])
 
-            if pictures and len(pictures) > 0:
+            if plot_feature:
                 if "bin" in pictures:
                     if sample_table.columns.nlevels > 1:
                         level1_cols = sample_table.columns.get_level_values(0).unique().tolist()
                         primary_bin_target = targets.names()[0]
                         target_col = primary_bin_target if primary_bin_target in level1_cols else next(name for name in level1_cols if name != "分箱详情")
-                        plot_table = sample_table[["分箱详情", target_col]]
+                        plot_table = sample_table[["分箱详情", target_col]].copy()
                         plot_table.columns = [c[-1] for c in plot_table.columns]
                     elif "逾期标签" in sample_table.columns:
                         # 长表保留全部标签，单标签图与 KS 和分布图共用首个标签。
@@ -4047,7 +4124,7 @@ def _auto_feature_analysis_impl(
             end_row, end_col = writer.insert_value2sheet(
                 worksheet,
                 (feature_title_row, start_col),
-                value=f"{feature_section_number}.{feature_detail_number}、数据字段: {feature_map.get(col, col)} (缺失率: {round(missing_rate * 100, 2)}%)",
+                value=f"{feature_section_number}.{feature_detail_number}、数据字段: {feature_map.get(col, col)} (缺失率: {round(missing_rate * 100, 2)}%)" + (f" · 分箱降级：{fallback['降级处理']}" if fallback else ""),
                 style="header",
                 end_space=(feature_title_row, start_col + title_span - 1),
             )
@@ -4065,7 +4142,7 @@ def _auto_feature_analysis_impl(
                     hyperlink=f"#'{worksheet.title}'!{writer.get_cell_space((summary_row, feature_name_col))}",
                 )
 
-            if pictures and len(pictures) > 0:
+            if plot_feature:
                 chart_row = end_row + 1
                 if "bin" in pictures:
                     end_row, end_col = writer.insert_pic2sheet(

@@ -151,7 +151,7 @@ async function submit() {
           @keydown.space.prevent="!busy && fileInput.click()" @click="!busy && fileInput.click()"
           @dragover.prevent @drop.prevent="!busy && (file=$event.dataTransfer.files[0])">
           <el-icon><Upload/></el-icon><strong>{{file?.name || '点击选择或拖入文件'}}</strong>
-          <span>CSV、XLSX、Parquet · 单文件上限 100 MB</span>
+          <span>支持 CSV、XLSX、Parquet</span>
           <input ref="fileInput" type="file" accept=".csv,.xlsx,.parquet" hidden @click.stop @change="file=$event.target.files[0]"/>
         </div>
         <div class="form-grid import-fields">

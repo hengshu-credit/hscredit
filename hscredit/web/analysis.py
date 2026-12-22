@@ -454,4 +454,7 @@ def third_party(data, config, directory, progress):
     tables = {n: records(t.head(2000)) for n, t in result.items() if isinstance(t, pd.DataFrame)}
     tables["章节状态"] = records(result.status_table())
     images = collect_report_images(directory)
-    return {"tables": tables, "artifacts": ["report.xlsx"] + [image["file"] for image in images], "images": images, "complete": result.complete, "dropped_target": dropped, "note": "页面展示 hscredit 生成的分析图表与章节结果；Excel 包含完整分析结果，页面每个章节最多预览 2000 行。"}
+    report = {"tables": tables, "artifacts": ["report.xlsx"] + [image["file"] for image in images], "images": images, "complete": result.complete, "dropped_target": dropped, "note": "页面展示 hscredit 生成的分析图表与章节结果；Excel 包含完整分析结果，页面每个章节最多预览 2000 行。"}
+    if "分箱降级明细" in result:
+        report["completion_message"] = f"任务完成，已保留全部 {len(config['features'])} 个字段。其中 {len(result['分箱降级明细'])} 个字段已自动降级，请查看报告中的「分箱降级明细」。"
+    return report

@@ -1,6 +1,7 @@
 """数据字典的文件、只读查询和字面量预览，以及按数据版本保存的接口。"""
 
 import ast
+import codecs
 import csv
 import io
 import json
@@ -10,10 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import List, Literal, Optional
 from urllib.parse import quote
-from zipfile import ZipFile
 
 import pandas as pd
-from fastapi import File, Form, HTTPException, Response, UploadFile
+from fastapi import File, Form, Response, UploadFile
 from openpyxl.styles import Alignment
 from openpyxl.utils.exceptions import IllegalCharacterError
 from pydantic import BaseModel, Field, StrictStr
@@ -22,11 +22,9 @@ from starlette.concurrency import run_in_threadpool
 from hscredit.excel import ExcelWriter, dataframe2excel
 
 from .database_import import DatabaseQueryRequest, query_dataframe
-from .storage import MAX_DATASET_COLUMNS
+from .storage import MAX_DATASET_COLUMNS, upload_stream
 
-MAX_BYTES = 5 * 1024 * 1024
-MAX_ROWS = 10_000
-MAX_COLUMNS = 80
+DATABASE_LIMITS = (10_000, 80)
 HEADERS = ["字段名", "中文名称", "业务说明", "单位 / 取值"]
 
 
@@ -59,7 +57,7 @@ class DictionaryExport(BaseModel):
 
 
 class DictionaryText(BaseModel):
-    text: StrictStr = Field(max_length=MAX_BYTES)
+    text: StrictStr
     format: Literal["literal", "paste"] = "literal"
 
 
@@ -120,19 +118,15 @@ def _cell(value, depth=0):
 def _table(rows, **metadata):
     """原样保留列顺序，避免自动类型推断吞掉前导零或 NA 字段名。"""
     table = []
-    size = 0
     for row in rows:
-        if len(row) > MAX_COLUMNS or len(table) > MAX_ROWS:
-            raise ValueError(f"字典最多支持 {MAX_ROWS} 行、{MAX_COLUMNS} 列")
         values = [_cell(value) for value in row]
         if not any(values):
             continue
         try:
-            size += sum(len(value.encode("utf-8")) for value in values)
+            for value in values:
+                value.encode("utf-8")
         except UnicodeError:
             raise ValueError("字典包含无效的 Unicode 字符，请检查文本编码") from None
-        if size > MAX_BYTES:
-            raise ValueError("字典内容过大，请缩小导入范围")
         if table and len(values) > len(table[0]):
             raise ValueError(f"第 {len(table) + 1} 行超出表头列数，请检查分隔符")
         table.append(values)
@@ -176,11 +170,12 @@ def parse_dictionary(text):
     raise ValueError("请提供非空的字段映射或由对象组成的记录列表")
 
 
-def _delimited(text, *, paste=False):
-    first = text.lstrip().split("\n", 1)[0]
+def _delimited(lines, *, paste=False):
+    lines = iter(lines)
+    first = next((line for line in lines if line.strip()), "")
     delimiter = "\t" if "\t" in first else ";" if ";" in first and "," not in first else ","
     try:
-        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+        reader = csv.reader(chain([first], lines), delimiter=delimiter, strict=True)
         if paste:
             first_row = next((row for row in reader if any(row)), [])
             if len(first_row) < 2:
@@ -193,24 +188,20 @@ def _delimited(text, *, paste=False):
         raise ValueError("请检查字典的引号、分隔符和单元格长度") from None
 
 
-def _file_preview(content, filename, encoding, sheet):
+def _file_preview(stream, filename, encoding, sheet):
+    """直接读取上传流，CSV 逐行解析，Excel 只遍历选定工作表。"""
     suffix = Path(filename).suffix.lower()
     if suffix == ".xlsx":
         from openpyxl import load_workbook
 
         try:
-            with ZipFile(io.BytesIO(content)) as archive:
-                if sum(item.file_size for item in archive.infolist()) > 64 * 1024 * 1024:
-                    raise ValueError("工作簿解压后过大，请只保留字典工作表")
-            book = load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_links=False)
+            book = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
             try:
                 sheets = [ws.title for ws in book.worksheets]
                 if not sheets or (sheet and sheet not in sheets):
                     raise ValueError("请选择有效的 Excel 工作表")
                 ws = book[sheet or sheets[0]]
                 try:
-                    if (ws.max_row or 0) > MAX_ROWS + 1 or (ws.max_column or 0) > MAX_COLUMNS:
-                        raise ValueError(f"字典最多支持 {MAX_ROWS} 行、{MAX_COLUMNS} 列")
                     return _table(ws.values, sheets=sheets, sheet=ws.title)
                 except ValueError as exc:
                     if len(sheets) == 1:
@@ -225,9 +216,10 @@ def _file_preview(content, filename, encoding, sheet):
             raise ValueError("无法读取 Excel 文件，请检查工作簿格式") from None
     try:
         if suffix in {".json", ".dict", ".txt"}:
-            return parse_dictionary(content.decode("utf-8-sig"))
+            return parse_dictionary(codecs.getreader("utf-8-sig")(stream).read())
         if suffix == ".csv" and encoding in {"utf-8", "utf-8-sig", "gb18030"}:
-            return _delimited(content.decode(encoding).lstrip("\ufeff"))
+            codec = "gb18030" if encoding == "gb18030" else "utf-8-sig"
+            return _delimited(codecs.getreader(codec)(stream))
     except UnicodeError:
         raise ValueError("文件编码不匹配，请检查文件编码后重试") from None
     raise ValueError("请上传 CSV、XLSX、JSON、Dict 或 TXT 格式的字典文件")
@@ -305,18 +297,13 @@ def install_dictionary(app, workspace):
 
     @app.post("/api/datasets/dictionary/file")
     def file_preview(file: UploadFile = File(...), encoding: str = Form("utf-8-sig"), sheet: str = Form("")):
-        content = file.file.read(MAX_BYTES + 1)
-        if len(content) > MAX_BYTES:
-            raise HTTPException(413, "字典文件不能超过 5 MB")
-        return _file_preview(content, file.filename or "", encoding, sheet)
+        return _file_preview(upload_stream(file), file.filename or "", encoding, sheet)
 
     @app.post("/api/datasets/dictionary/parse")
     def text_preview(request: DictionaryText):
-        if len(request.text.encode("utf-8")) > MAX_BYTES:
-            raise HTTPException(413, "字典内容不能超过 5 MB")
-        return _delimited(request.text, paste=True) if request.format == "paste" else parse_dictionary(request.text)
+        return _delimited(io.StringIO(request.text, newline=""), paste=True) if request.format == "paste" else parse_dictionary(request.text)
 
     @app.post("/api/datasets/dictionary/database")
     async def database_preview(request: DatabaseQueryRequest):
-        frame = await query_dataframe(request, limits=(MAX_ROWS, MAX_COLUMNS))
+        frame = await query_dataframe(request, limits=DATABASE_LIMITS)
         return await run_in_threadpool(_table, chain([frame.columns], frame.astype(object).where(frame.notna(), None).itertuples(index=False, name=None)))

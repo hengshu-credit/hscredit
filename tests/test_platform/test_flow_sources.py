@@ -14,7 +14,9 @@ from hscredit.web import create_app
 from hscredit.web.flow import FlowGraph, flow_code, plan_graph
 from hscredit.web.flow_sources import DownloadRequest, download_frame, load_datasets
 from hscredit.web import downloads
-from tests.test_platform.test_database_import import source
+from tests.test_platform import test_database_import
+
+source = test_database_import.source
 
 
 def source_graph(op, asset, features, target, recipe=None):
@@ -173,6 +175,28 @@ def test_download_redirect_does_not_forward_private_headers(monkeypatch):
     assert download_frame(request)["x"].tolist() == [1]
     last = received[-1]
     assert last.method == "GET" and last.content == b"" and "X-Private" not in last.headers
+
+
+@pytest.mark.slow
+def test_large_download_and_processed_output_are_not_truncated(tmp_path, monkeypatch):
+    import httpx
+
+    def blocks():
+        yield b"field\n"
+        block = (b"x" * 1023 + b"\n") * 1024
+        for _ in range(101):
+            yield block
+        yield b"last\n"
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=blocks()))
+    client_class = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client_class(transport=transport, **kw))
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    request = DownloadRequest(url="https://source.test/export", processor="python", script="import shutil, sys\nshutil.copyfile(sys.argv[1], sys.argv[2])")
+    data = download_frame(request)
+    assert len(data) == 101 * 1024 + 1
+    assert data["field"].iloc[-1] == "last"
+    assert not list(tmp_path.glob("hscredit-download-*"))
 
 
 def test_unconfigured_source_can_be_previewed_and_blocks_execution(tmp_path):

@@ -11,9 +11,10 @@ from openpyxl import Workbook, load_workbook
 
 from hscredit.web import create_app
 from hscredit.web.storage import Workspace
-from tests.test_platform.test_database_import import source
+from tests.test_platform import test_database_import
 from tests.test_platform.test_subset_versions import binding, configuration
 
+source = test_database_import.source
 ENTRY = {"field": "age_year", "name": "授信年龄", "description": "授信时年龄", "unit": "岁"}
 
 
@@ -167,11 +168,30 @@ def test_file_table_and_paste_preserve_identifiers(client):
     assert cover["sheets"] == ["封面", "Sheet", "业务"] and cover["error"]
     assert client.post(path, files=files, data={"sheet": "业务"}).json()["rows"] == [["b", "乙"]]
     assert client.post(path, files={"file": ("错误.csv", b"x,x\n1,2")}).status_code == 400
-    assert client.post(path, files={"file": ("大.csv", b"x" * (5 * 1024**2 + 1))}).status_code == 413
     for header in ("字段名\t中文名称\n", ""):
         result = client.post("/api/datasets/dictionary/parse", json={"format": "paste", "text": header + "a\t甲\nb\t乙"})
         assert result.json()["rows"] == [["a", "甲"], ["b", "乙"]]
     assert client.get("/api/datasets").json() == []
+
+
+def test_large_dictionary_csv_preserves_all_rows_and_multiline_cells(client):
+    description = "字段说明" * 45
+    csv = '字段名,中文名称,业务说明\r\n001,年龄,"第一行\r\n第二行"\r\n' + "".join(f"x{i},名称,{description}\r\n" for i in range(10_000))
+    content = csv.encode("utf-8-sig")
+    assert len(content) > 5 * 1024**2
+    response = client.post("/api/datasets/dictionary/file", files={"file": ("大字典.csv", content)})
+    assert response.status_code == 200
+    rows = response.json()["rows"]
+    assert len(rows) == 10_001
+    assert rows[0] == ["001", "年龄", "第一行\r\n第二行"]
+    assert rows[-1] == ["x9999", "名称", description]
+
+
+def test_large_dictionary_literal_file_and_editor(client):
+    text = '{"age_year":"授信年龄"}' + " " * (5 * 1024**2)
+    expected = [["age_year", "授信年龄", "", ""]]
+    assert client.post("/api/datasets/dictionary/file", files={"file": ("大字典.json", text.encode())}).json()["rows"] == expected
+    assert client.post("/api/datasets/dictionary/parse", json={"text": text}).json()["rows"] == expected
 
 
 @pytest.mark.parametrize("text", ['{"a":"甲","b":{"name":"乙","desc":"说明","unit":"天"}}', "{'a':'甲','b':{'中文名称':'乙','业务说明':'说明','单位':'天'},}", "mapping = dict(a='甲', b=dict(label='乙', description='说明', unit='天'))"])

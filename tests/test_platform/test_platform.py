@@ -65,6 +65,39 @@ def test_dataset_round_trip_preview_schema_and_persistence(client, frame, tmp_pa
     assert not Workspace(tmp_path).list("datasets")
 
 
+@pytest.mark.parametrize("extension", ["xlsx", "parquet"])
+def test_dataset_upload_reads_file_stream(client, extension):
+    data = pd.DataFrame({"评分": [632, 710], "标签": [1, 0]})
+    content = io.BytesIO()
+    if extension == "xlsx":
+        with pd.ExcelWriter(content, engine="openpyxl") as writer:
+            pd.DataFrame({"说明": ["封面"]}).to_excel(writer, index=False)
+            data.to_excel(writer, sheet_name="数据", index=False)
+    else:
+        data.to_parquet(content, index=False)
+    response = client.post("/api/datasets", files={"file": ("样本." + extension, content)}, data={"sheet": "数据"})
+    assert response.status_code == 200, response.text
+    pd.testing.assert_frame_equal(client.app.state.workspace.read_dataset(response.json()["id"]), data)
+
+
+@pytest.mark.slow
+def test_dataset_upload_over_100_mib(client, tmp_path):
+    path = tmp_path / "大样本.csv"
+    # 重复的文本列易压缩，保留末行标记以确认文件未被截断。
+    block = (b"x" * 1023 + b"\n") * 1024
+    with path.open("wb") as output:
+        output.write(b"field\n")
+        for _ in range(101):
+            output.write(block)
+        output.write(b"last\n")
+    with path.open("rb") as source:
+        response = client.post("/api/datasets", files={"file": (path.name, source)})
+    assert response.status_code == 200, response.text
+    data = client.app.state.workspace.read_dataset(response.json()["id"])
+    assert len(data) == 101 * 1024 + 1
+    assert data["field"].iloc[-1] == "last"
+
+
 def test_preview_preserves_large_customer_identifiers(client, frame):
     frame["用户编码"] = 19859456400262761 + np.arange(len(frame), dtype=np.int64)
     dataset = upload(client, frame)
@@ -306,10 +339,42 @@ def test_real_third_party_report(client, frame, label_mode):
     job = run_job(client, identifier, "third_party", features=["评分"], label_mode=label_mode, overdue=["逾期天数"], dpds=[7], date="日期", amount="金额", pictures=["bin"], corr=False)
     assert job["result"]["complete"] is True
     assert job["result"]["tables"]["章节状态"]
+    assert "分箱降级明细" not in job["result"]["tables"]
+    assert job["message"] == "任务完成"
     response = client.get(f"/api/jobs/{job['id']}/files/report.xlsx")
     assert response.content.startswith(b"PK")
     workbook = pd.read_excel(io.BytesIO(response.content), sheet_name=None)
     assert sum(len(t) for t in workbook.values()) > 10
+
+
+def test_third_party_falls_back_per_feature_with_original_config(client, frame):
+    frame["稀疏评分"] = frame["评分"].where(frame.index < 4)
+    identifier = upload(client, frame)["id"]
+    features = ["评分", "稀疏评分", "空字段", "渠道"]
+    options = {"binning": {"max_bin_size": 0.01, "monotonic": "auto_asc_desc"}}
+    job = run_job(client, identifier, "third_party", features=features, label_mode="overdue", overdue=["逾期天数"], dpds=[7, 30], method="target_bad_rate", min_n_bins=2, max_n_bins=5, min_bin_size=0.01, library_params=options, pictures=["bin"], amount="金额", margins=True)
+    assert job["config"]["library_params"] == options
+    assert job["config"]["min_bin_size"] == 0.01
+    assert job["result"]["complete"] and "分箱降级明细" in job["message"]
+    tables = job["result"]["tables"]
+    assert all(row["状态"] == "成功" for row in tables["章节状态"])
+    assert [key for key in tables if key.startswith("特征分箱：")] == [f"特征分箱：{field}" for field in features]
+    details = {row["特征名"]: row for row in tables["分箱降级明细"]}
+    assert details["评分"]["降级处理"] == "取消每箱样本上限"
+    assert "每箱最少 1 条" in details["稀疏评分"]["降级处理"]
+    assert details["渠道"]["普通箱数"] == 2
+    assert "空字段" not in details
+    for field in features:
+        orders = tables[f"特征分箱：{field}"]
+        amounts = tables[f"金额分箱：{field}"]
+        key = str(("分箱详情", "分箱标签"))
+        assert [row[key] for row in orders] == [row[key] for row in amounts]
+        assert orders[-1][str(("分箱详情", "样本总数"))] == len(frame)
+        assert amounts[-1][str(("分箱详情", "样本总数"))] == frame["金额"].sum()
+    response = client.get(f"/api/jobs/{job['id']}/files/report.xlsx")
+    cells = pd.read_excel(io.BytesIO(response.content), header=None).astype(str).to_numpy().ravel()
+    assert any(cell.endswith("、分箱降级明细") for cell in cells)
+    assert any("稀疏评分" in cell and "每箱最少 1 条" in cell for cell in cells)
 
 
 def test_security_validation_and_failed_job(client, frame):
@@ -489,7 +554,9 @@ def test_brand_svg_has_browser_supported_media_type(tmp_path, monkeypatch):
 
 
 def test_catalog_covers_public_model_families(client):
-    models = client.get("/api/catalog").json()["models"]
+    catalog = client.get("/api/catalog").json()
+    assert catalog["max_upload_mb"] is None
+    models = catalog["models"]
     names = {m["class_name"] for m in models.values()}
     assert {"XGBoost", "LightGBM", "CatBoost", "NGBoost", "RandomForest", "ExtraTrees", "GradientBoosting", "SVM", "DecisionTreeClassifier", "LogisticRegression", "ResNet", "FTTransformer", "TabM", "TabNet", "TabPFN", "ScoreCard", "RoundScoreCard", "ProbabilityScoreCard", "RulesClassifier", "ProbabilityCalibrator"} <= names
     for model in models.values():

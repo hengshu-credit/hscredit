@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
-from tempfile import TemporaryDirectory
 from typing import Dict, Literal
 from urllib.parse import urlsplit
 
@@ -101,8 +100,8 @@ def replay_request(config, suffix):
     return dict(params, headers=dict(headers), body=os.environ.get(body_key, params.get("body", "")))
 
 
-def fetch_content(request, max_bytes):
-    """按 HTTP 重定向语义下载响应，不跨站转发自定义请求头和原请求体。"""
+def fetch_content(request, destination):
+    """将响应分块写入临时文件并返回最终 URL 路径，不跨站转发自定义请求头和原请求体。"""
     if request.method == "GET" and request.body:
         raise ValueError("携带请求体时请选择 POST")
     headers = httpx.Headers(request.headers)
@@ -129,12 +128,10 @@ def fetch_content(request, max_bytes):
                         outgoing = redirect
                         continue
                     response.raise_for_status()
-                    content = bytearray()
-                    for block in response.iter_bytes(65536):
-                        content.extend(block)
-                        if len(content) > max_bytes:
-                            raise ValueError("下载文件不能超过 100 MB")
-                    return content, url.path
+                    with destination.open("wb") as stream:
+                        for block in response.iter_bytes(65536):
+                            stream.write(block)
+                    return url.path
                 finally:
                     response.close()
     except (httpx.HTTPError, httpx.InvalidURL):
@@ -176,42 +173,37 @@ def processing_output(request):
     return Path(*relative.parts)
 
 
-def process_file(content, request, relative, max_bytes):
-    """在独立临时目录执行用户编写的脚本，并读取指定输出文件。"""
+def process_file(source, request, relative):
+    """在下载文件的独立临时目录执行前处理脚本，返回已校验的输出路径。"""
     from .jobs import terminate_process_tree
 
-    with TemporaryDirectory(prefix="hscredit-download-") as tmp:
-        root = Path(tmp)
-        source = root / "input.bin"
-        python = request.processor == "python"
-        script = root / ("process.py" if python else "process.sh")
-        log = root / "stderr.log"
-        output = root / relative
-        output.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(content)
-        script.write_bytes(request.script.replace("\r\n", "\n").encode("utf-8"))
-        command = [sys.executable, script.name] if python else [_bash(), script.name]
-        command.extend([source.name, output.relative_to(root).as_posix()])
-        with log.open("w+b") as errors:
-            process = subprocess.Popen(
-                command,
-                cwd=root,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=errors,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            try:
-                status = process.wait(timeout=SCRIPT_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                terminate_process_tree(process)
-                raise ValueError(f"前处理超时（{SCRIPT_TIMEOUT} 秒）") from None
-            if status:
-                errors.seek(max(0, errors.tell() - 2000))
-                detail = errors.read(2000).decode("utf-8", errors="replace").strip()
-                raise ValueError(f"前处理失败（退出码 {status}）" + (f"：{detail}" if detail else ""))
-        if not output.is_file() or root.resolve() not in output.resolve().parents:
-            raise ValueError("前处理未在指定位置生成输出文件：" + request.output_file)
-        if output.stat().st_size > max_bytes:
-            raise ValueError("前处理输出文件不能超过 100 MB")
-        return output.read_bytes(), output.name
+    root = source.parent
+    python = request.processor == "python"
+    script = root / ("process.py" if python else "process.sh")
+    log = root / "stderr.log"
+    output = root / relative
+    output.parent.mkdir(parents=True, exist_ok=True)
+    script.write_bytes(request.script.replace("\r\n", "\n").encode("utf-8"))
+    command = [sys.executable, script.name] if python else [_bash(), script.name]
+    command.extend([source.name, output.relative_to(root).as_posix()])
+    with log.open("w+b") as errors:
+        process = subprocess.Popen(
+            command,
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=errors,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            status = process.wait(timeout=SCRIPT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            terminate_process_tree(process)
+            raise ValueError(f"前处理超时（{SCRIPT_TIMEOUT} 秒）") from None
+        if status:
+            errors.seek(max(0, errors.tell() - 2000))
+            detail = errors.read(2000).decode("utf-8", errors="replace").strip()
+            raise ValueError(f"前处理失败（退出码 {status}）" + (f"：{detail}" if detail else ""))
+    if not output.is_file() or root.resolve() not in output.resolve().parents:
+        raise ValueError("前处理未在指定位置生成输出文件：" + request.output_file)
+    return output

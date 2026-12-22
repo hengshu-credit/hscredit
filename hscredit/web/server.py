@@ -16,15 +16,15 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, conint, root_validator
+from pydantic import BaseModel, Field, conint
 
 from .form_catalog import form_catalog
 from .parameters import OptimalBinning, parameter_catalog, validate_library_params
 from .models import model_catalog
-from .targets import LabelDictionary, LabelField, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
+from .targets import LabelDictionary, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
 from .exploration import bind_psi_dataset, explore_dataset, explore_target_view, preview_exploration, selected_field_summary
 from .explore_time import exploration_offset
-from .storage import Workspace, now, write_json
+from .storage import Workspace, now, upload_stream, write_json
 from .processing import DatasetConflict, FUNCTIONS, OPERATORS, compile_rules, parse_expression_text, process_frame, preview_result
 from .profiles import column_profile
 from .correlation import CorrelationFields, dataset_correlation
@@ -470,7 +470,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/catalog")
     def catalog(connection: Request):
-        return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True}, "max_upload_mb": 100, "processing": {"functions": FUNCTIONS, "operators": OPERATORS, "python": python_available(connection, local_only)}}
+        return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True}, "max_upload_mb": None, "processing": {"functions": FUNCTIONS, "operators": OPERATORS, "python": python_available(connection, local_only)}}
 
     @app.get("/api/datasets")
     def datasets():
@@ -480,21 +480,13 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     def upload(file: UploadFile = File(...), name: str = Form(""), encoding: str = Form("utf-8-sig"), sheet: str = Form("")):
         from .flow_sources import read_table
 
-        content = file.file.read(100 * 1024 * 1024 + 1)
-        if len(content) > 100 * 1024 * 1024:
-            raise HTTPException(413, "文件大小不能超过 100 MB")
-        data = read_table(content, file.filename or "", encoding, sheet)
+        data = read_table(upload_stream(file), file.filename or "", encoding, sheet)
         return workspace.add_dataset(data, name.strip() or Path(file.filename).stem)
 
     @app.post("/api/datasets/graph")
     def upload_graph(file: UploadFile = File(...), name: str = Form("")):
-        import json
-
-        content = file.file.read(100 * 1024 * 1024 + 1)
-        if len(content) > 100 * 1024 * 1024:
-            raise HTTPException(413, "图文件不能超过 100 MB")
         try:
-            payload = json.loads(content.decode("utf-8-sig"))
+            payload = json.loads(upload_stream(file).read().decode("utf-8-sig"))
         except (UnicodeError, ValueError) as exc:
             raise ValueError("图文件必须是 UTF-8 编码的 JSON") from exc
         return workspace.add_graph_dataset(payload, name.strip() or Path(file.filename or "图数据集").stem)

@@ -278,6 +278,6 @@ class JobManager:
                 node_state = {"flow_execution": outcome["flow_execution"]} if "flow_execution" in outcome else {}
                 if outcome["ok"]:
                     result = outcome["result"]
-                    self.workspace.update("jobs", identifier, status="成功", progress=100, message="任务完成", finished_at=now(), artifacts=result["artifacts"], **node_state)
+                    self.workspace.update("jobs", identifier, status="成功", progress=100, message=result.get("completion_message", "任务完成"), finished_at=now(), artifacts=result["artifacts"], **node_state)
                 else:
                     self.workspace.update("jobs", identifier, status="失败", message=outcome["message"], artifacts=[], finished_at=now(), **node_state)

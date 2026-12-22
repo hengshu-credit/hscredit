@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 from collections.abc import Mapping
+from tempfile import TemporaryDirectory
 from typing import Literal
 
 import pandas as pd
@@ -12,8 +13,7 @@ from pydantic import Field
 
 from .demo import CONTEXT_COLUMNS, DEMO_TARGET, demo_frame
 from .downloads import DownloadOptions, fetch_content, process_file, processing_output, replay_request, saved_download
-
-MAX_BYTES = 100 * 1024 * 1024
+from .storage import upload_stream
 
 
 def read_table(content, filename, encoding="utf-8-sig", sheet=""):
@@ -21,7 +21,7 @@ def read_table(content, filename, encoding="utf-8-sig", sheet=""):
 
     **参数**
 
-    :param content: 上传文件的字节内容。
+    :param content: 可定位的二进制文件对象、文件路径或字节内容。
     :param filename: 输入文件名，用于选择读取器。
     :param encoding: 读取 CSV 时使用的字符编码。
     :param sheet: Excel 工作表名称或序号。
@@ -39,7 +39,7 @@ def read_table(content, filename, encoding="utf-8-sig", sheet=""):
     suffix = Path(filename).suffix.lower()
     if encoding not in {"utf-8-sig", "utf-8", "gb18030"}:
         raise ValueError("不支持该编码")
-    source = io.BytesIO(content)
+    source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
     try:
         if suffix == ".csv":
             return pd.read_csv(source, encoding=encoding)
@@ -119,12 +119,15 @@ def download_frame(request):
         frame = download_frame(DownloadRequest(url=url, format="csv"))
     """
     output = processing_output(request) if request.processor != "none" else None
-    content, filename = fetch_content(request, MAX_BYTES)
-    if output is not None:
-        content, filename = process_file(content, request, output, MAX_BYTES)
-    if request.format != "auto":
-        filename = "data." + request.format
-    return read_table(content, filename, request.encoding, request.sheet)
+    with TemporaryDirectory(prefix="hscredit-download-") as tmp:
+        source = Path(tmp) / "input.bin"
+        filename = fetch_content(request, source)
+        if output is not None:
+            source = process_file(source, request, output)
+            filename = source.name
+        if request.format != "auto":
+            filename = "data." + request.format
+        return read_table(source, filename, request.encoding, request.sheet)
 
 
 def load_datasets(key):
@@ -230,7 +233,7 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
         result = frame
     elif source in {"load_pickle", "pandas_frame"}:
         path = Path(os.environ.get("HSCREDIT_FLOW_FILE" + suffix) or config.get("filename") or os.environ["HSCREDIT_FLOW_FILE" + suffix])
-        result = pickle_dataframe(path) if source == "load_pickle" else read_table(path.read_bytes(), path.name, encoding=encoding, sheet=sheet)
+        result = pickle_dataframe(path) if source == "load_pickle" else read_table(path, path.name, encoding=encoding, sheet=sheet)
     else:
         raise ValueError("未知的取数方式：" + source)
     return workspace.normalize_frame(result)
@@ -304,11 +307,8 @@ def install_flow_sources(app, workspace):
         """
         if not trusted or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
             raise ValueError("请在平台本机确认 pickle 来自可信来源后导入")
-        content = file.file.read(MAX_BYTES + 1)
-        if len(content) > MAX_BYTES:
-            raise HTTPException(413, "文件不能超过 100 MB")
         try:
-            frame = pickle_dataframe(io.BytesIO(content), source_name=file.filename)
+            frame = pickle_dataframe(upload_stream(file), source_name=file.filename)
         except Exception:
             raise ValueError("无法读取为 DataFrame，请检查 pickle 文件内容和格式") from None
         return workspace.add_dataset(frame, name.strip() or Path(file.filename or "pickle").stem)

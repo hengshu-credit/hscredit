@@ -38,7 +38,6 @@ const fileInput=ref(),drag=ref(false),encoding=ref('utf-8-sig'),error=ref(''),fi
 const database=ref(),databaseOpened=ref(false),working=ref(false),saving=ref(false)
 const exporting=ref('')
 const busy=computed(()=>working.value||saving.value||!!exporting.value||!!database.value?.busy)
-const maxBytes=5*1024*1024
 const isPaste=ref(false),pasted=ref(''),issueOnly=ref(false)
 const states=reactive({db:null,file:null,paste:null,json:null})
 function prepareMapping(table,filename){
@@ -93,7 +92,6 @@ async function uploadLiteral(f){
   working.value=true;error.value=''
   try{
     if(!literalFile(f.name))throw Error('请选择 .json、.dict 或 .txt 文件。')
-    if(f.size>maxBytes)throw Error('文件不能超过 5 MB。')
     const value=new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer())
     if(!value.trim())throw Error('文件为空，请选择包含字段映射的文件。')
     if(await replaceLiteral(value,f.name)){
@@ -135,10 +133,8 @@ function showExample(){
 }
 async function read(f,sheet){
   if(!f||busy.value)return
-  if(literalFile(f.name))return uploadLiteral(f)
   working.value=true;error.value=''
   try{
-    if(f.size>maxBytes)throw Error('文件不能超过 5 MB。')
     const body=new FormData()
     body.append('file',f)
     body.append('sheet',sheet||'')
@@ -318,7 +314,7 @@ const activeTitle=computed(()=>tab.value==='db'?'查询结果':'来源数据')
             <el-alert v-if="error" type="error" :title="error" show-icon :closable="false"/>
             <div class="literal-editor" @keydown.ctrl.enter.prevent="parseInput" @keydown.meta.enter.prevent="parseInput" :class="{'is-dragging':drag,'has-error':!!error}" @dragover.prevent="drag=true" @dragleave="drag=false" @drop.prevent="drag=false;uploadLiteral($event.dataTransfer.files[0])">
               <CodeEditor ref="literalEditor" :key="exampleMode" :model-value="literal" :language="exampleMode==='JSON'?'json':'python'" label="JSON 或 Python 字典内容" placeholder="粘贴 JSON 或 Python 字典，或拖入文件" fill resize="none" :disabled="busy" @update:model-value="setLiteral($event)"/>
-              <div class="literal-info"><span>{{literalName||'支持 .json、.dict、.txt · UTF-8 · 最大 5 MB'}}</span><span>{{literal.length.toLocaleString()}} 字符</span></div>
+              <div class="literal-info"><span>{{literalName||'支持 .json、.dict、.txt · UTF-8'}}</span><span>{{literal.length.toLocaleString()}} 字符</span></div>
             </div>
           </section>
           <aside class="literal-samples">
@@ -348,7 +344,7 @@ const activeTitle=computed(()=>tab.value==='db'?'查询结果':'来源数据')
           <input ref="fileInput" type="file" accept=".xlsx,.csv,.json,.dict,.txt" hidden @change="read($event.target.files[0])"/>
           <button class="upload-zone dict-drop" type="button" :class="{'is-dragging':drag}" :disabled="busy" @dragover.prevent="drag=true" @dragleave="drag=false" @drop.prevent="drag=false;read($event.dataTransfer.files[0])" @click="fileInput.click()">
             <el-icon><UploadFilled/></el-icon><strong>{{working?'正在读取文件…':'点击选择文件，或将文件拖到此处'}}</strong>
-            <span>支持 CSV、XLSX、JSON、Dict、TXT，单个文件不超过 5 MB</span>
+            <span>支持 CSV、XLSX、JSON、Dict、TXT</span>
           </button>
         </template>
         <div class="dict-line example-line"><strong>字典格式示例</strong>

@@ -6,6 +6,7 @@ import shutil
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
 from uuid import uuid4
 
 import pandas as pd
@@ -14,6 +15,14 @@ from .cache import ReadCache
 
 MAX_DATASET_ROWS = 2_000_000
 MAX_DATASET_COLUMNS = 2000
+
+
+def upload_stream(upload):
+    """直接复用上传流。Python 3.9/3.10 的缓冲文件缺少 Excel 读取器需要的 seekable 方法。"""
+    stream = upload.file
+    if isinstance(stream, SpooledTemporaryFile) and not hasattr(stream, "seekable"):
+        return stream._file
+    return stream
 
 
 def now():
