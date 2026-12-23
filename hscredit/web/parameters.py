@@ -116,7 +116,7 @@ def parameter_catalog():
         "excel_writer": _group("Excel 样式", ExcelWriter, "fontsize font theme_color opacity condition_color max_table_cells"),
         "summary": _group("字段概况", _summary_method, "max_n_bins psi_method group date freq psi_test_size percentiles random_state numeric_as_categorical force_numeric method bin_params fillna model_type model_params n_jobs parallel_backend", n_jobs=1),
         "model_report": _group("模型评估", ModelReport, "metrics score_direction show_weighted_metrics binning_reference cache_policy n_jobs parallel_backend", n_jobs=1, feature_psi_params={"min_bin_size": 1}),
-        "model_excel": _group("模型 Excel 报告", ModelReport.to_excel, "sheet method with_plots model_name project_desc feature_map show_lift show_importance feature_contribution_label_max_features data_source include_sample_records training_sheet_index", with_plots=False, show_importance=False, include_sample_records=False),
+        "model_excel": _group("模型 Excel 报告", ModelReport.to_excel, "sheet method with_plots model_name project_desc feature_map show_lift show_importance feature_contribution_label_max_features data_source include_sample_records training_sheet_index", include_sample_records=False),
         "tuner": _group("模型调参", ModelTuner, "sampler early_stopping_rounds validation_fraction n_jobs", sampler="random", n_jobs=1),
         "importance": _group("模型解释图", plot_model_feature_importance, "background_size left_top_n right_top_n show_dependence figsize title random_state shap_by_label hatch dpi", background_size=50, left_top_n=20, right_top_n=3, dpi=110),
         "sample_shap": _group("样本解释图", plot_model_sample_shap, "background_size max_display value_precision figsize title random_state dpi", background_size=50, dpi=110),
@@ -154,7 +154,7 @@ def model_report_options(config):
 
 
 def model_excel_options(config):
-    defaults = {"with_plots": False, "show_importance": False, "include_sample_records": False}
+    defaults = {"include_sample_records": False}
     dimensions = {key: config[key] for key in ("amount", "date", "group", "freq") if config.get(key)}
     return {**defaults, **dimensions, "max_n_bins": config["max_n_bins"], **library_options(config, "model_excel")}
 

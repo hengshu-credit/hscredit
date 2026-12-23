@@ -1547,7 +1547,7 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
         target = {col: (lambda frame, c=col: frame[c]) for col in labels} if len(labels) > 1 else labels[0]
         report = auto_model_report(model, datasets=group, target=target, features=samples.features, rules=rules, method=method, max_n_bins=bins, verbose=False, n_jobs=1)
         filename = f"report_{name}.xlsx" if i == 1 else f"report_{name}_labels_{i}.xlsx"
-        report.to_excel(str(directory / filename), method=method, max_n_bins=bins, mode="strict", return_result=True, with_plots=False, **dict(dimensions)).ensure_publishable()
+        report.to_excel(str(directory / filename), method=method, max_n_bins=bins, mode="strict", return_result=True, **dict(dimensions)).ensure_publishable()
         group_tables = {"跨样本评估指标": display_table(report.get_metrics())}
         if len(labels) > 1:
             from hscredit.report._model_protocol import display_label

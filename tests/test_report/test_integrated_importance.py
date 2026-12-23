@@ -287,3 +287,46 @@ def test_full_explanation_report_does_not_repeat_global_importance_graph(tmp_pat
     link = next(cell for row in book["5-模型参数"] for cell in row if cell.value == "查看特征重要性与 SHAP 图")
     assert link.hyperlink.location == "#'3-入模变量分析'!B5"
     book.close()
+
+
+@pytest.mark.parametrize("count", [20, 21, 90])
+def test_many_features_show_individual_shares_on_separate_scale(count):
+    ratios = np.linspace(2, 1, count)
+    ratios /= ratios.sum()
+    table = pd.DataFrame({"序号": np.arange(1, count + 1), "特征重要性%": ratios, "累积特征重要性%": ratios.cumsum()})
+    X = pd.DataFrame({"分数": [1.0, 2.0, 3.0]})
+    y = X["分数"] * 2
+    report = ModelReport(LinearRegression().fit(X, y), X_train=X, y_train=y)
+    figure = report._create_feature_contribution_figure(table)
+    try:
+        cumulative, bars = figure.axes
+        assert cumulative.get_ylim() == pytest.approx((0, 1))
+        assert ratios.max() < bars.get_ylim()[1] <= 0.1
+        if count == 90:
+            assert bars.get_ylim()[1] == pytest.approx(0.05)
+        line = cumulative.lines[0]
+        legend_line = figure.legends[0].get_lines()[0]
+        for artist in (line, legend_line):
+            if count <= 20:
+                assert artist.get_marker() == "o" and artist.get_markersize() < 4
+            else:
+                assert artist.get_marker() == "None" and artist.get_linestyle() == "-"
+        np.testing.assert_allclose([bar.get_height() for bar in bars.patches], ratios)
+        np.testing.assert_allclose(cumulative.lines[0].get_ydata(), ratios.cumsum())
+    finally:
+        plt.close(figure)
+
+
+def test_psi_chart_keeps_empty_field_population_and_aligned_targets():
+    from types import SimpleNamespace
+
+    from hscredit.report.model_report import _feature_psi_inputs
+
+    train = SimpleNamespace(X=pd.DataFrame({"空字段": [np.nan] * 40}), y=pd.Series([0, 1] * 20))
+    test = SimpleNamespace(X=pd.DataFrame({"空字段": [np.nan] * 60}), y=pd.Series([0, 0, 1] * 20))
+    expected, actual, labels = _feature_psi_inputs(train, test, "空字段")
+    rows = viz.psi_plot(expected, actual, y=labels, plot=False, result=True)
+    assert rows["预期样本数"].tolist() == [40] and rows["实际样本数"].tolist() == [60]
+    assert rows["预期坏样本率"].iloc[0] == pytest.approx(0.5)
+    assert rows["实际坏样本率"].iloc[0] == pytest.approx(1 / 3, abs=0.0001)
+    assert rows["总体PSI值"].iloc[0] == 0

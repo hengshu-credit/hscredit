@@ -78,7 +78,8 @@ def test_frequency_updates_chart_without_recomputing_summary(tmp_path, monkeypat
     dataset = workspace.add_dataset(pd.DataFrame({"时间": pd.date_range("2025-01-01", periods=80)}), "日期数据")
     calls = []
 
-    def summary(data, *args):
+    def summary(data, *args, duplicates):
+        assert duplicates == dataset["duplicates"] == 0
         calls.append(len(data))
         return {"summary": [{"样本数": len(data)}]}
 

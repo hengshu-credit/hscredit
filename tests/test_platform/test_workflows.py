@@ -406,3 +406,38 @@ def test_native_scorecard_parameter_sheet_matches_fitted_card(prepared, key):
     np.testing.assert_allclose(column_below("坏样本率", len(rates)), rates["坏样本数"] / rates["样本数"])
     assert "pdo" in column_below("刻度项", len(card.scorecard_scale()))
     book.close()
+
+
+def test_scorecard_workbook_defaults_include_ranked_native_importance_and_images(prepared):
+    from openpyxl import load_workbook
+    from hscredit.web.experiments import experiment
+    from hscredit.web.parameters import model_excel_options, parameter_catalog
+
+    workspace, _, config, output = prepared
+    params = parameter_catalog()["groups"]["model_excel"]["params"]
+    assert params["with_plots"]["default"] is True and params["show_importance"]["default"] is True
+    disabled = model_excel_options({**config, "library_params": {"model_excel": {"with_plots": False, "show_importance": False}}})
+    assert disabled["with_plots"] is False and disabled["show_importance"] is False
+    config.update(kind="model", models=["logistic"], features=["金额", "评分"], scorecard=True, test_dataset=config["evaluation_datasets"][0], evaluation_datasets=[])
+    experiment(workspace, config, output, lambda *_: None)
+    model = joblib.load(output / "model.joblib")
+    # 用最终估计器在标准化数值列上的系数独立核算，强信号排在原始字段顺序的第二列。
+    expected = pd.Series(abs(model.model_.named_steps["model"].coef_[0]), index=config["features"]).sort_values(ascending=False)
+    assert expected.index[0] == "评分"
+    book = load_workbook(output / "report_logistic.xlsx", data_only=True)
+    try:
+        assert book["2-模型性能"]._images
+        assert book["3-入模变量分析"]._images
+        sheet = book["5-模型参数"]
+        chart = (output / "report_logistic_assets" / "feature_contribution.png").read_bytes()
+        assert any(image._data() == chart for image in sheet._images)
+        for title, name in (("5-模型参数", "入参字段"), ("3-入模变量分析", "特征名")):
+            rows = book[title].values
+            header = next(row for row in rows if "累积特征重要性%" in row and name in row)
+            table = pd.DataFrame([next(rows) for _ in range(len(expected))], columns=header)
+            assert table[name].tolist() == expected.index.tolist()
+            np.testing.assert_allclose(table["特征重要性"], expected)
+            np.testing.assert_allclose(table["特征重要性%"], expected / expected.sum())
+            np.testing.assert_allclose(table["累积特征重要性%"], expected.cumsum() / expected.sum())
+    finally:
+        book.close()

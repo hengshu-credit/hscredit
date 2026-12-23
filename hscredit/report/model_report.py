@@ -213,6 +213,43 @@ def _fitted_feature_names(model):
     return _normalize_feature_names(names)
 
 
+def _numeric_pipeline_names(steps, fields):
+    """仅当整条预处理链保持数值字段一一对应时，恢复列转换器加前缀前的名称。"""
+    from sklearn.compose import ColumnTransformer
+    from sklearn.impute import SimpleImputer
+    from sklearn.preprocessing import StandardScaler
+
+    transforms = [step for _, step in steps[:-1]]
+    if len(transforms) == 2:
+        # 平台的输入规范化函数只处理类型与非有限值，不生成新列。
+        func = getattr(transforms[0], "func", None)
+        if getattr(func, "__module__", None) == "hscredit.web.analysis" and getattr(func, "__name__", None) == "normalize_model_input":
+            transforms = transforms[1:]
+    if len(transforms) != 1 or not isinstance(transforms[0], ColumnTransformer):
+        return {}
+    prepare = transforms[0]
+    names = {}
+    for key, transformer, columns in getattr(prepare, "transformers_", []):
+        if not isinstance(columns, (list, tuple, np.ndarray, pd.Index)):
+            return {}
+        if not len(columns) or transformer == "drop":
+            continue
+        components = [step for _, step in getattr(transformer, "steps", [("", transformer)])]
+        if not all(isinstance(step, (SimpleImputer, StandardScaler)) for step in components):
+            return {}
+        if any(not isinstance(col, str) for col in columns):
+            return {}
+        try:
+            if list(transformer.get_feature_names_out(columns)) != list(columns):
+                return {}
+        except (AttributeError, TypeError, ValueError):
+            return {}
+        names.update({f"{key}__{col}": col for col in columns})
+    if len(names) != len(fields) or set(names.values()) != set(fields):
+        return {}
+    return names
+
+
 def _model_input_frame(model, X, features):
     """按拟合字段顺序选择输入，排除报告的标签、日期和金额列。"""
     required_features = _fitted_feature_names(model)
@@ -336,6 +373,16 @@ def _binary_metric_worker(task) -> Tuple[float, float, int, float]:
         len(y_arr),
         bad_rate,
     )
+
+
+def _feature_psi_inputs(train, test, feature):
+    """保持特征与标签的行位置一致。整列缺失时保留缺失箱，避免向分箱器传空表。"""
+    expected, actual = train.X[feature], test.X[feature]
+    valid_train, valid_test = expected.notna(), actual.notna()
+    if not valid_train.any() or not valid_test.any():
+        return expected, actual, np.concatenate([train.y.to_numpy(), test.y.to_numpy()])
+    labels = np.concatenate([train.y.to_numpy()[valid_train.to_numpy()], test.y.to_numpy()[valid_test.to_numpy()]])
+    return expected[valid_train], actual[valid_test], labels
 
 
 def _psi_metric_worker(task) -> float:
@@ -1837,7 +1884,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         if self.task_type_ == "regression" and self.explain_config["model_output"] != "prediction":
             raise ValidationError("回归 SHAP 使用 model_output='prediction'")
 
-    def _native_importance_vectors(self, candidate, fields):
+    def _native_importance_vectors(self, candidate, fields, names):
         """依次尝试模型的原生接口，只返回按报告字段对齐的绝对值。"""
         for attribute in ("get_feature_importances", "feature_importances_", "coef_"):
             try:
@@ -1861,6 +1908,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     if len(array) != len(fields):
                         continue
                     series = pd.Series(array, index=fields)
+                if names and set(series.index) == set(names):
+                    series = series.rename(index=names)
                 if series.index.is_unique:
                     yield series.reindex(self.feature_names).astype(float).abs().replace([np.inf, -np.inf], np.nan)
             except (AttributeError, NotImplementedError):
@@ -1875,16 +1924,16 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
         from ..core.models.classical.sklearn_models import SklearnRiskModel
 
-        pending = [(self.model, _fitted_feature_names(self.model) or self.feature_names)]
+        pending = [(self.model, _fitted_feature_names(self.model) or self.feature_names, {})]
         resolved = pd.Series(index=self.feature_names, dtype=float, name="原生特征重要性")
         seen = set()
         while pending:
-            candidate, fields = pending.pop(0)
+            candidate, fields, names = pending.pop(0)
             if candidate is None or id(candidate) in seen:
                 continue
             seen.add(id(candidate))
             fields = _fitted_feature_names(candidate) or fields
-            pending.extend((getattr(candidate, name, None), fields) for name in ("model_", "_model", "model", "lr_model_", "lr_model", "base_model"))
+            pending.extend((getattr(candidate, name, None), fields, names) for name in ("model_", "_model", "model", "lr_model_", "lr_model", "base_model"))
             steps = getattr(candidate, "steps", None)
             if isinstance(steps, (tuple, list)) and steps and isinstance(steps[-1], (tuple, list)) and len(steps[-1]) == 2:
                 output_fields = fields
@@ -1893,12 +1942,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                         output_fields = list(candidate[:-1].get_feature_names_out(fields))
                     except (AttributeError, NotImplementedError, TypeError, ValueError):
                         output_fields = []  # 未知预处理映射下，估计器系数不能按位置当作原始字段的重要性。
-                pending.append((steps[-1][1], output_fields))
+                pending.append((steps[-1][1], output_fields, _numeric_pipeline_names(steps, fields)))
             if getattr(candidate, "_supports_native_feature_importance", None) is False:
                 continue
             if isinstance(candidate, SklearnRiskModel) and not any(hasattr(candidate._model, attr) for attr in ("feature_importances_", "coef_")):
                 continue  # 如 RBF SVM，原生没有逐字段重要性。
-            for aligned in self._native_importance_vectors(candidate, fields):
+            for aligned in self._native_importance_vectors(candidate, fields, names):
                 if aligned.notna().all():
                     resolved = aligned.rename("原生特征重要性")
                     self._raw_importance_cache = resolved.copy()
@@ -2013,16 +2062,18 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             hatch="/",
             label="特征重要性%",
         )
+        # 超过横轴标签容量后保留全部累计值，仅连接折线，避免密集圆点遮挡走势。
+        show_markers = len(sequence) <= 20
         primary.plot(
             sequence,
             cumulative_ratio,
             color=BAD_RATE_COLOR,
-            linestyle=(0, (4, 3)),
-            marker="o",
+            linestyle=(0, (4, 3)) if show_markers else "-",
+            marker="o" if show_markers else "None",
             markerfacecolor="white",
             markeredgecolor=BAD_RATE_COLOR,
-            markeredgewidth=1.4,
-            markersize=5.5,
+            markeredgewidth=1.0,
+            markersize=3.5,
             linewidth=2.1,
             clip_on=False,
             label="累积特征重要性%",
@@ -2034,7 +2085,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             ylim=(0, 1),
         )
         secondary.set_ylabel("特征重要性%")
-        secondary.set_ylim(0, 1)
+        # 宽表的单项占比通常远小于累计值。右轴按 5 个百分点向上取整并留出柱顶空间。
+        peak = importance_ratio.max(initial=0)
+        bar_limit = np.ceil(peak * 1.2 * 20) / 20 if 0 < peak < 0.25 and not show_labels else 1
+        secondary.set_ylim(0, bar_limit)
+        primary.set_zorder(secondary.get_zorder() + 1)
+        primary.patch.set_visible(False)
         primary.yaxis.set_major_formatter(PercentFormatter(1, decimals=0, is_latex=True))
         secondary.yaxis.set_major_formatter(PercentFormatter(1, decimals=0, is_latex=True))
         if show_labels:
@@ -3172,16 +3228,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 try:
                     train_ds = plot_datasets[ds_keys[0]]
                     test_ds = plot_datasets[ds_keys[1]]
-                    train_mask = train_ds.X[feat].notna()
-                    test_mask = test_ds.X[feat].notna()
-                    train_vals = train_ds.X[feat][train_mask]
-                    test_vals = test_ds.X[feat][test_mask]
-                    psi_y = np.concatenate(
-                        [
-                            train_ds.y.to_numpy()[train_mask.to_numpy()],
-                            test_ds.y.to_numpy()[test_mask.to_numpy()],
-                        ]
-                    )
+                    train_vals, test_vals, psi_y = _feature_psi_inputs(train_ds, test_ds, feat)
                     psi_result = psi_plot(
                         train_vals,
                         test_vals,
@@ -3458,16 +3505,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     try:
                         train_ds = plot_datasets[ds_keys[0]]
                         test_ds = plot_datasets[ds_keys[1]]
-                        train_mask = train_ds.X[feature].notna()
-                        test_mask = test_ds.X[feature].notna()
-                        train_values = train_ds.X[feature][train_mask]
-                        test_values = test_ds.X[feature][test_mask]
-                        psi_target = np.concatenate(
-                            [
-                                train_ds.y.to_numpy()[train_mask.to_numpy()],
-                                test_ds.y.to_numpy()[test_mask.to_numpy()],
-                            ]
-                        )
+                        train_values, test_values, psi_target = _feature_psi_inputs(train_ds, test_ds, feature)
                         psi_result = psi_plot(
                             train_values,
                             test_values,
@@ -4714,15 +4752,23 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             if "特征名" not in features_summary.columns:
                 index_name = features_summary.index.name or "index"
                 features_summary = features_summary.reset_index().rename(columns={index_name: "特征名"})
+            contribution = self._get_model_input_table().set_index("入参字段")
+            if contribution["特征重要性"].notna().any():
+                features_summary = features_summary.drop(columns=["特征重要性", "特征重要性%", "累积特征重要性%"], errors="ignore")
+                for position, name in enumerate(("特征重要性", "特征重要性%", "累积特征重要性%"), 1):
+                    features_summary.insert(position, name, features_summary["特征名"].map(contribution[name]))
             features_summary_start_row = end_row + 1
             end_row, _ = dataframe2excel(
                 features_summary,
                 writer,
                 sheet_name=ws,
                 start_row=features_summary_start_row,
-                right_cols=[0],
-                percent_cols=["缺失率", "KS", "PSI", "众数占比", "零值率", "负值率", "重复率"],
-                **_report_color_styles(["IV", "KS"]),
+                decimal=None,
+                custom_cols=["特征重要性"],
+                custom_format="0.0000",
+                left_cols=[0],
+                percent_cols=["特征重要性%", "累积特征重要性%", "缺失率", "KS", "PSI", "众数占比", "零值率", "负值率", "重复率"],
+                **_report_color_styles(["特征重要性%", "IV", "KS"]),
             )
             feature_name_col = 2 + features_summary.columns.get_loc("特征名")
             features_summary_rows = {str(feat): features_summary_start_row + features_summary.columns.nlevels + position for position, feat in enumerate(features_summary["特征名"])}

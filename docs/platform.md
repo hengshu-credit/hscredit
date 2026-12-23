@@ -680,7 +680,9 @@ probability = model.predict_proba(new_data)[:, 1]  # 页面所选坏样本的概
 
 切换到 **JSON 编辑器** 即可看到当前表单草稿，也可直接粘贴参数对象。例如，一维分箱可以填写 `{"monotonic": "auto_asc_desc", "missing_separate": true}`。多个底层调用都有同名参数时，使用编辑器中显示的“用途.参数名”，如 `bin_plot.title`。切回 **表单** 可查看已调整的值并继续编辑。两种方式均在点击 **应用配置** 后生效。删除键会恢复对应参数的默认行为，显式的 `null` 会原样保留。
 
-任务配置中的 `model_params`、`model_fit_params` 分别按模型保存构造和拟合参数，`library_params` 按底层调用保存分析和报告参数。例如，`library_params.model_excel.with_plots` 控制模型 Excel 报告内的图表。任务中心的 **重新配置** 可以沿用这些值。
+任务配置中的 `model_params`、`model_fit_params` 分别按模型保存构造和拟合参数，`library_params` 按底层调用保存分析和报告参数。模型 Excel 报告默认开启图表和特征重要性。**3-入模变量分析** 和 **5-模型参数** 中的入模特征列表使用同一组重要性、占比和累计占比。工作台逻辑回归的数值字段按标准化后系数的绝对值排序，单项占比等于该绝对值除以所有展示字段的绝对值之和。贡献图的折线读左轴，柱形读右轴。字段数不超过 20 时累计曲线显示小圆点，超过 20 时改用无标记实线，保留所有字段的贡献值和累计值。若编码后的字段无法与原始字段一一对应，模型报告沿用全局 SHAP 回退，并标明重要性来源。
+
+可用 `library_params.model_excel.with_plots=false` 关闭绘图，用 `library_params.model_excel.show_importance=false` 关闭重要性分析章节。任务中心的 **重新配置** 可以沿用这些值。
 
 ## 本地开发与热更新
 
