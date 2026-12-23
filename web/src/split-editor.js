@@ -135,6 +135,13 @@ export function datasetPlans(datasets,sourceId){
   return plans
 }
 
+export function splitNamesInUse(datasets,sourceId,planId){
+  if(!sourceId)return []
+  return datasets.filter(d=>d.id===sourceId||(
+    d.parent_id===sourceId&&!d.group_path&&(!planId||d.splitting?.plan_id!==planId)
+  )).map(d=>d.name)
+}
+
 // “更新划分”始终打开已发布的方案，不能被上次取消的新建操作带到空白页。
 export function initialPlanId(plans,requested,saved){
   return requested||(plans.has(saved)?saved:plans.keys().next().value)||'new'

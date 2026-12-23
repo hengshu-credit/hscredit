@@ -7,7 +7,7 @@ import {datasetDraftKey,readDraft,writeDraft} from '../form-drafts'
 import DataTable from './DataTable.vue'
 import FieldSelect from './FieldSelect.vue'
 import SplitEditor from './SplitEditor.vue'
-import {datasetPlans,initialPlanId,splitParentKey,uniqueSampleName,restoreSplitConfig,sampleRows} from '../split-editor'
+import {datasetPlans,initialPlanId,splitParentKey,uniqueSampleName,restoreSplitConfig,sampleRows,splitNamesInUse} from '../split-editor'
 import {datasetNode,serializeTree,treeError,leafNames} from '../split-tree'
 import '../split-tree.css'
 import '../split-editor.css'
@@ -22,10 +22,11 @@ const field=ref(''),policy=ref('check'),initialKey=ref('[]'),publishedKey=ref(''
 const isolation=computed(()=>field.value?{field:field.value,policy:policy.value}:null)
 let loadedKey=''
 const groupPath=computed(()=>props.dataset?.group_path)
-const plans=computed(()=>datasetPlans(props.datasets.filter(d=>!d.group_path),groupPath.value?props.dataset.parent_id:props.dataset?.id))
+const sourceId=computed(()=>groupPath.value?props.dataset.parent_id:props.dataset?.id)
+const plans=computed(()=>datasetPlans(props.datasets.filter(d=>!d.group_path),sourceId.value))
 const previousRows=computed(()=>new Map((plans.value.get(plan.value?.plan_id)||[]).map(d=>[d.name,d.rows])))
 const siblingNames=ref([])
-const occupied=computed(()=>[...siblingNames.value,...props.datasets.filter(d=>!d.group_path&&(!plan.value||d.splitting?.plan_id!==plan.value.plan_id)).map(d=>d.name)])
+const occupied=computed(()=>[...siblingNames.value,...splitNamesInUse(props.datasets,sourceId.value,plan.value?.plan_id)])
 const query=computed(()=>plan.value?'?'+new URLSearchParams({plan_id:plan.value.plan_id,plan_revision:plan.value.plan_revision}):'')
 const selectionKey=()=>datasetDraftKey(props.dataset,'split-selected-plan')
 function selectPlan(id,reset=false){

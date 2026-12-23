@@ -84,6 +84,6 @@ export function treeError(root,existing=[]){
   const names=leafNames(root)
   if(!names.length||names.length>30)return '请配置 1 到 30 个结果数据集'
   if(new Set(names).size!==names.length)return '所有叶子数据集名称必须互不重复'
-  if(names.some(name=>existing.includes(name)))return '结果名称与已有数据集重复，请修改名称'
+  if(names.some(name=>existing.includes(name)))return '结果名称与已有数据集重复，请避开父数据集和同级子集的名称'
   return ''
 }

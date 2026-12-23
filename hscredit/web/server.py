@@ -678,9 +678,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         metadata, data = processing_input(identifier, request, preview=preview)
         if "group_path" in metadata:
             raise ValueError("请通过分组的划分入口更新所属方案")
-        existing = workspace.split_names_in_use(identifier, plan_id, plan_revision)
-        if any(part.name.strip() in existing for part in request.parts):
-            raise ValueError("结果名称与已有数据集重复，请使用其他名称")
+        workspace.check_split_names(identifier, plan_id, plan_revision, [part.name.strip() for part in request.parts], request.dict())
         parts = split_frame(data, request)
         return metadata, data, parts
 
@@ -706,11 +704,9 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 request = SplitTreeRequest(expected_revision=info["source_revision"], tree=tree, isolation=isolation)
                 metadata = workspace.dataset_version(info["source_dataset_id"], info["source_revision"], include_examples=False)
             names = validate_tree(request.tree, request.expected_revision)
-            existing = workspace.split_names_in_use(metadata["id"], plan_id, plan_revision)
+            workspace.check_split_names(metadata["id"], plan_id, plan_revision, names, request.dict())
             projection = split_fields(request.dict(), metadata["columns"]) if groups is None else None
             data = workspace.read_dataset(metadata["id"], request.expected_revision, columns=projection)
-        if existing.intersection(names):
-            raise ValueError("结果名称与已有数据集重复，请使用其他名称")
         parts, result = execute_tree(data, request, metadata["columns"], groups)
         if groups is None:
             complete_preview(workspace, metadata, parts, result)

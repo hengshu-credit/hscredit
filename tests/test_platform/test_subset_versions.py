@@ -19,6 +19,61 @@ def binding(child):
     return {key: child["splitting"][key] for key in ("plan_id", "plan_revision")}
 
 
+def test_split_names_are_scoped_to_the_direct_source(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        ws = client.app.state.workspace
+        frame = pd.DataFrame({"编号": range(100)})
+        first = ws.add_dataset(frame, "一月")
+        second = ws.add_dataset(frame + 100, "二月")
+        ws.add_dataset(frame, "测试")
+        request = configuration(7)
+        test_ids = []
+        for source in (first, second):
+            url = f"/api/datasets/{source['id']}/split"
+            preview = client.post(url + "/preview", json=request)
+            assert preview.status_code == 200, preview.text
+            saved = client.post(url + "/apply", json=request)
+            assert saved.status_code == 200, saved.text
+            train, test = saved.json()["datasets"]
+            assert [train["name"], test["name"]] == ["训练", "测试"]
+            assert train["parent_id"] == test["parent_id"] == source["id"]
+            test_ids.append(test["id"])
+            assert client.post(url + "/preview", json=request).status_code == 400
+            assert client.post(url + "/apply", json=request).status_code == 400
+            updated = client.post(url + "/apply", params=binding(train), json=configuration(8))
+            assert [d["id"] for d in updated.json()["datasets"]] == [train["id"], test["id"]]
+
+        reloaded = Workspace(tmp_path)
+        assert len([d for d in reloaded.list("datasets") if d["name"] == "测试"]) == 3
+        assert reloaded.read_dataset(test_ids[0])["编号"].between(0, 99).all()
+        assert reloaded.read_dataset(test_ids[1])["编号"].between(100, 199).all()
+
+
+def test_rename_and_repartition_keep_parent_and_child_names_distinct(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        ws = client.app.state.workspace
+        root = ws.add_dataset(pd.DataFrame({"编号": range(100)}), "一月")
+        split_url = f"/api/datasets/{root['id']}/split"
+        train = client.post(split_url + "/apply", json=configuration(7)).json()["datasets"][0]
+        nested = configuration(9)
+        nested["parts"][0]["name"] = "开发"
+        result = client.post(f"/api/datasets/{train['id']}/split/apply", json=nested)
+        assert result.status_code == 200, result.text
+        child = result.json()["datasets"][0]
+        url = f"/api/datasets/{child['id']}"
+        assert client.patch(url, json={"name": " 测试 "}).status_code == 400
+        assert client.patch(url, json={"name": "训练"}).status_code == 400
+        assert client.patch(f"/api/datasets/{train['id']}", json={"name": "开发"}).status_code == 400
+        assert client.patch(f"/api/datasets/{root['id']}", json={"name": "训练"}).status_code == 400
+        for action in ("preview", "apply"):
+            conflict = client.post(f"{split_url}/{action}", params=binding(train), json=nested)
+            assert conflict.status_code == 400, conflict.text
+        assert ws.get("datasets", train["id"])["name"] == "训练"
+        # 可以使用祖先的名称，也可以保留自己的原名。
+        assert client.patch(url, json={"name": "一月"}).status_code == 200
+        assert client.patch(f"/api/datasets/{train['id']}", json={"name": "训练"}).status_code == 200
+
+
 def test_copy_and_split_keeps_source_plan_and_child_rows(tmp_path):
     with TestClient(create_app(tmp_path)) as client:
         ws = client.app.state.workspace
@@ -151,6 +206,8 @@ def test_legacy_copies_can_be_reopened_then_converted(tmp_path):
         visible = ws.list("datasets")
         old = next(d for d in visible if d["id"] == legacy[0]["id"])
         assert old["parent_id"] == root["id"]
+        for name in (root["name"], legacy[1]["name"]):
+            assert client.patch(f"/api/datasets/{old['id']}", json={"name": name}).status_code == 400
         url = f"/api/datasets/{root['id']}/split/apply"
         result = client.post(url, params=binding(old), json=configuration(30))
         assert result.status_code == 200, result.text

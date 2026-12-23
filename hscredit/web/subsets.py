@@ -110,6 +110,47 @@ class SubsetStore:
             raise DatasetConflict("划分方案已更新，请重新打开后调整")
         return children
 
+    @staticmethod
+    def names_in_use(datasets, source_id, excluded_ids=()):
+        """子集只需避开直接来源和同级子集，更新方案时排除被替换的成员。"""
+        occupied = set()
+        for item in datasets:
+            sibling = item.get("parent_id") == source_id and "group_path" not in item
+            if item["id"] == source_id or (sibling and item["id"] not in excluded_ids):
+                occupied.add(item["name"])
+        return occupied
+
+    @staticmethod
+    def check_child_names(datasets, renamed):
+        """父级改名时，不能占用其直接子集的名称。"""
+        if renamed and any(d.get("parent_id") in renamed and d["name"] == renamed[d["parent_id"]] and "group_path" not in d for d in datasets):
+            raise ValueError("父数据集不能与其子集重名")
+
+    def check_rename(self, datasets, identifier, name):
+        # 旧版实体子集的 parent_id 只在可见清单中补齐。
+        current = next(item for item in datasets if item["id"] == identifier)
+        parent_id = current.get("parent_id")
+        if parent_id and name in self.names_in_use(datasets, parent_id, {identifier}):
+            raise ValueError("子集不能与父数据集或同级子集重名")
+        self.check_child_names(datasets, {identifier: name})
+
+    def match_outputs(self, datasets, previous, config, names):
+        """先按名称再按原位置复用子集标识，预览和发布使用相同的父子改名检查。"""
+        leaves = [item for item in previous if "group_path" not in item]
+        previous_by_name = {item["name"]: item for item in leaves}
+        slots = output_slots(config)
+        available_slots = {}
+        for item in leaves:
+            if item["name"] not in names:
+                info = item["splitting"]
+                old_slot = output_slots(info["config"]).get(info.get("output_name", item["name"]))
+                if old_slot is not None:
+                    available_slots[old_slot] = item
+        matches = {name: previous_by_name.get(name) or available_slots.get(slots[name]) for name in names}
+        renamed = {item["id"]: name for name, item in matches.items() if item and item["name"] != name}
+        self.check_child_names(datasets, renamed)
+        return matches
+
     def remove_plan(self, source_id, plan_id, revision):
         """从当前列表移除方案；历史任务按已绑定的版本仍可读取子集。"""
         with self.workspace.lock:
@@ -136,22 +177,12 @@ class SubsetStore:
             datasets = ws.list("datasets", include_examples=False)
             previous = self.plan_members(source["id"], plan_id, plan_revision, datasets, catalog)
             previous_ids = {item["id"] for item in previous}
-            occupied = {item["name"] for item in datasets if item["id"] not in previous_ids and "group_path" not in item}
+            occupied = self.names_in_use(datasets, source["id"], previous_ids)
             names = {name for name, _ in parts}
             if len(names) != len(parts) or occupied.intersection(names):
-                raise ValueError("结果名称与已有数据集重复，请使用其他名称")
+                raise ValueError("子集不能与父数据集或同级子集重名")
             previous_groups = {tuple(item["group_path"]): item for item in previous if "group_path" in item}
-            leaves = [item for item in previous if "group_path" not in item]
-            previous_by_name = {item["name"]: item for item in leaves}
-            slots = output_slots(config)
-            available_slots = {}
-            for item in leaves:
-                if item["name"] not in names:
-                    info = item["splitting"]
-                    old_slot = output_slots(info["config"]).get(info.get("output_name", item["name"]))
-                    if old_slot is not None:
-                        available_slots[old_slot] = item
-            matches = {name: previous_by_name.get(name) or available_slots.get(slots[name]) for name in names}
+            matches = self.match_outputs(datasets, previous, config, names)
             retained = {item["id"] for item in matches.values() if item}
             retained.update(previous_groups[slot]["id"] for slot, _, _ in groups or () if slot in previous_groups)
             removed = previous_ids - retained

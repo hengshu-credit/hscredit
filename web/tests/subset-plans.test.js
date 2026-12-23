@@ -1,9 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {assetHierarchy,datasetHierarchy,datasetPlans,restoreSplitConfig,initialPlanId,splitParentKey} from '../src/split-editor.js'
+import {assetHierarchy,datasetHierarchy,datasetPlans,restoreSplitConfig,initialPlanId,splitParentKey,splitNamesInUse} from '../src/split-editor.js'
 import {combinationTemplate,serializeTree} from '../src/split-tree.js'
 
 const source={id:'s',name:'原始样本',columns:[{name:'GROUP',kind:'category'},{name:'日期',kind:'date'}]}
+
+test('划分名称仅避开直接来源和该来源下其他方案的子集',()=>{
+  const rows=[
+    source,{id:'other',name:'开发'},
+    {id:'a',parent_id:'s',name:'训练',splitting:{plan_id:'p'}},
+    {id:'b',parent_id:'s',name:'验证',splitting:{plan_id:'q'}},
+    {id:'g',parent_id:'s',name:'分组',group_path:[0],splitting:{plan_id:'q'}},
+    {id:'c',parent_id:'other',name:'测试',splitting:{plan_id:'r'}},
+    {id:'d',parent_id:'a',name:'内测',splitting:{plan_id:'nested'}},
+  ]
+  assert.deepEqual(splitNamesInUse(rows,'s'),['原始样本','训练','验证'])
+  assert.deepEqual(splitNamesInUse(rows,'s','p'),['原始样本','验证'])
+  assert.deepEqual(splitNamesInUse(rows,'a'),['训练','内测'])
+})
 
 test('源数据默认载入最近保存的方案，副本从空白配置开始',()=>{
   const child=(parent_id,plan_id,part_index,at)=>({parent_id,splitting:{plan_id,part_index,at}})

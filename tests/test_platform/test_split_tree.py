@@ -52,6 +52,26 @@ def post(setup, tree, action="preview", revision=1):
     return setup[0].post(f"/api/datasets/{setup[2]['id']}/split-tree/{action}", json={"expected_revision": revision, "tree": tree})
 
 
+def test_tree_names_only_conflict_with_source_and_its_other_plans(setup):
+    client, ws, source, frame = setup
+    other = ws.add_dataset(frame, "开发")
+    tree = split("random", [leaf("开发"), leaf("测试")])
+    other_url = f"/api/datasets/{other['id']}/split-tree/apply"
+    other_tree = split("random", [leaf("训练"), leaf("测试")])
+    assert client.post(other_url, json={"expected_revision": 1, "tree": other_tree}).status_code == 200
+    assert post(setup, tree).status_code == 200
+    saved = post(setup, tree, "apply")
+    assert saved.status_code == 200, saved.text
+    children = saved.json()["datasets"]
+    assert [(d["parent_id"], d["name"]) for d in children] == [(source["id"], "开发"), (source["id"], "测试")]
+    for action in ("preview", "apply"):
+        assert post(setup, other_tree, action).status_code == 400
+    url = f"/api/datasets/{children[0]['id']}"
+    assert client.patch(url, json={"name": "训练"}).status_code == 200
+    assert client.patch(url, json={"name": "开发"}).status_code == 200
+    assert client.patch(url, json={"name": "测试"}).status_code == 400
+
+
 def test_update_checks_and_isolates_keys_across_all_final_subsets(setup):
     client, ws, source, frame = setup
     # 客户 1 的四行分别出现在三个子集，客户 0 仅在第一份内重复。

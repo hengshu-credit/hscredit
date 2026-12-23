@@ -22,7 +22,7 @@ export function splitError(form,existing=[]){
   if(names.length<2||names.length>10)return '请配置 2 到 10 个结果数据集'
   if(names.some(n=>!n||n.length>150))return '每个结果名称需要 1 到 150 个字符'
   if(new Set(names).size!==names.length)return '结果数据集名称不能重复'
-  if(names.some(n=>existing.includes(n)))return '结果名称与已有数据集重复，请修改名称'
+  if(names.some(n=>existing.includes(n)))return '结果名称与已有数据集重复，请避开父数据集和同级子集的名称'
   if(form.method==='oot'&&names.length!==2)return '时间外划分需要两个结果数据集'
   const ratio=form.method!=='oot'&&!(form.method==='time'&&form.time_mode==='cutoff')
   if(ratio&&(form.parts.some(p=>!Number.isFinite(p.percent)||p.percent<=0||p.percent>=100)||Math.abs(form.parts.reduce((sum,p)=>sum+p.percent,0)-100)>0.000001))return '每份比例必须大于 0，且合计为 100%'

@@ -127,14 +127,14 @@ class Workspace:
     def update(self, kind, identifier, **changes):
         with self.service_lock if kind == "services" else self.lock:
             value = self.get(kind, identifier)
+            if kind == "datasets" and "name" in changes:
+                self.subsets.check_rename(self.list("datasets", include_examples=False), identifier, changes["name"])
             if kind == "datasets" and value.get("storage") == "indices":
                 if "group_path" in value:
                     raise ValueError("请在所属划分方案中修改中间分组名称")
                 if set(changes) != {"name"}:
                     raise ValueError("索引子集只支持更新名称或重新划分")
                 name = changes["name"]
-                if any(d["name"] == name and d["id"] != identifier for d in self.list("datasets", include_examples=False)):
-                    raise ValueError("数据集名称重复")
                 catalog = self.subsets.load()
                 catalog["members"][identifier]["name"] = name
                 catalog["plans"][value["splitting"]["plan_id"]]["revision"] += 1
@@ -314,7 +314,7 @@ class Workspace:
             source = self.dataset_version(identifier, include_examples=False)
             if source.get("revision", 1) != expected_revision:
                 raise DatasetConflict("数据集已更新，请刷新后复制")
-            occupied = {d["name"] for d in datasets}
+            occupied = {d["name"] for d in datasets if not d.get("parent_id")}
             number = 1
             while True:
                 suffix = "（副本）" if number == 1 else f"（副本 {number}）"
@@ -343,12 +343,15 @@ class Workspace:
         """仅保存相对源版本的行位置，原子发布划分方案。"""
         return self.subsets.save(parts, source, config, excluded_rows, paths, plan_id, plan_revision, groups, pinned)
 
-    def split_names_in_use(self, source_id, plan_id, plan_revision):
+    def check_split_names(self, source_id, plan_id, plan_revision, names, config):
         with self.lock:
             datasets = self.list("datasets", include_examples=False)
             previous = self.subsets.plan_members(source_id, plan_id, plan_revision, datasets, self.subsets.load())
             owned = {child["id"] for child in previous}
-            return {d["name"] for d in datasets if d["id"] not in owned and "group_path" not in d}
+            if self.subsets.names_in_use(datasets, source_id, owned).intersection(names):
+                raise ValueError("子集不能与父数据集或同级子集重名")
+            if previous:
+                self.subsets.match_outputs(datasets, previous, config, names)
 
     def dataset_version(self, identifier, revision=None, *, include_examples=True):
         with self.lock:
