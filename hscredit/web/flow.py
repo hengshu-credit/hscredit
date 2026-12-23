@@ -1377,13 +1377,15 @@ class FeatureReportParams(ConfigModel):
     group_col: str = Field("", title="按客群分别分析（可选）")
     features: List[str] = Field(default_factory=list, title="分析特征（留空沿用上游字段集）")
     bins: int = Field(5, ge=2, le=100, title="最大分箱数")
+    min_n_bins: int = Field(1, ge=1, le=100, title="最少分箱数")
+    min_bin_size: float = Field(1, ge=0.000001, le=1000000, title="每箱最少样本（小于 1 时按比例）")
     method: str = Field("quantile", title="分箱方法")
     pictures: List[Literal["bin", "ks", "hist"]] = Field(default_factory=lambda: ["bin", "ks"], title="报告图表")
     corr: bool = Field(False, title="相关性分析")
     margins: bool = Field(False, title="合计行")
     dropna: bool = Field(False, title="剔除特征缺失样本")
     long_format: bool = Field(False, title="长表输出")
-    freq: Literal["D", "W", "M"] = Field("M", title="日期频率")
+    freq: Literal["D", "W", "M", "Q"] = Field("M", title="日期频率")
 
 
 class TreeMiningParams(ConfigModel):
@@ -2440,6 +2442,8 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             from hscredit.core.binning import OptimalBinning
 
             OptimalBinning.validate_method(params["method"])
+            if node.op == "feature_batch_report" and params["min_n_bins"] > params["bins"]:
+                raise ValueError(f"{label}：最少分箱数不能超过最大分箱数")
         columns = schemas[dependencies[0]] if dependencies else base_columns
         meta = dict(contexts[dependencies[0]]) if dependencies else {}
         if node.op == "label_definition":

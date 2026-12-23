@@ -1,13 +1,43 @@
 // 参数覆盖只保存用户添加的项，省略与显式 null 使用不同的表示。
 import {visit} from 'jsonc-parser'
 
-export function scopeOptions(catalog, context) {
+export function scopeOptions(catalog, context, config) {
   const scopes = catalog?.scopes?.[context] || []
-  return Object.fromEntries(scopes.map(key => [key, catalog.groups[key]]))
+  const groups = Object.fromEntries(scopes.map(key => [key, catalog.groups[key]]))
+  for (const [key, fields] of Object.entries(catalog?.scope_fields?.[context] || {})) {
+    const group = groups[key]
+    groups[key] = {...group, params: Object.fromEntries(Object.entries(group.params).filter(([name]) => fields.includes(name)))}
+  }
+  if (context === 'model' && config) {
+    if (config.workflow && config.model_mode !== 'compare') delete groups.comparison
+    if (!config.workflow) {
+      delete groups.score_transform
+      delete groups.importance
+    }
+  }
+  return groups
 }
 
 export function availableParameters(group, method, sampler='random') {
   return {...group?.methods?.[method], ...group?.variants?.[sampler], ...group?.params}
+}
+
+// 添加入口与表格使用同一批条目。表单字段借用对应接口的用途，但不写入底层覆盖值。
+export function parameterSections(entries, groups) {
+  const sections = new Map()
+  for (const entry of entries) {
+    if (entry.unavailable) continue
+    const scope = entry.scope || entry.formScope
+    const id = scope || '$' + entry.group
+    if (!sections.has(id)) sections.set(id, {
+      label: groups[scope]?.label || entry.group, custom: !!groups[scope]?.custom, params: new Map(),
+    })
+    sections.get(id).params.set(entry.apiName || entry.key, entry)
+  }
+  for (const [scope, group] of Object.entries(groups)) {
+    if (group.custom && !sections.has(scope)) sections.set(scope, {...group, params: new Map()})
+  }
+  return sections
 }
 
 export function parameterRows(values) {
@@ -42,6 +72,15 @@ export function parameterText(value) {
     try { if (parseParameterValue(value, '') === value) return value } catch {}
   }
   return JSON.stringify(value)
+}
+
+export function formParameterValue(spec, text) {
+  // 例如缺失率筛选的取值是字符串 "null"，须按选项的原始类型处理。
+  const literal = spec.choices?.find(c => c.value === text.trim())
+  const value = literal ? literal.value : parseParameterValue(text, spec.label)
+  validateFormValue(spec, value)
+  if (spec.jsonValue || spec.type === 'json') return JSON.stringify(value)
+  return value
 }
 
 export function parseRows(rows, groups, method) {
@@ -108,13 +147,14 @@ function readDocument(text) {
 export function readParameterDocument(text, specs, groups) {
   const doc = readDocument(text)
   const byKey = new Map(specs.map(s => [specName(s), s]))
+  const aliases = new Map(specs.filter(s => s.formScope).map(s => [s.formScope + '.' + (s.apiName || s.key), specName(s)]))
   const values = Object.fromEntries(specs.map(s => [s.key, s.default]))
-  const names = parameterNames(specs, groups, doc.method ?? values.method, doc['tuner.sampler'] ?? doc.sampler)
+  const names = parameterNames(specs, groups, doc.method ?? doc['binning.method'] ?? values.method, doc['tuner.sampler'] ?? doc.sampler)
   const rows = []
   const seen = new Set()
   for (const [name, value] of Object.entries(doc)) {
     const candidates = names.get(name)
-    let key = name
+    let key = aliases.get(name) || name
     if (!byKey.has(name) && candidates) {
       if (candidates.length > 1) throw Error(`${name} 有多个用途，请使用 ${candidates.join(' 或 ')}`)
       key = candidates[0]
@@ -150,6 +190,7 @@ function validateFormValue(s, value) {
     if (items.some(v => !(s.custom && typeof v === 'string') && !allowed.includes(v))) throw Error(`${s.label} 的值不在可选范围内`)
     if (s.limit && items.length > s.limit) throw Error(`${s.label} 最多可选 ${s.limit} 项`)
   } else if (s.jsonValue || typeof s.default === 'number') {
+    if (s.integer && !Number.isInteger(value)) throw Error(`${s.label} 需要整数`)
     if (typeof value !== 'number' || value < s.min || value > s.max) throw Error(`${s.label} 需要有效范围内的数值`)
   } else if (typeof value !== typeof s.default) throw Error(`${s.label} 的参数类型有误`)
 }

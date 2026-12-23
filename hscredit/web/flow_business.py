@@ -119,6 +119,8 @@ def feature_batch_report(
     group_col="",
     features=(),
     bins=5,
+    min_n_bins=1,
+    min_bin_size=1,
     method="quantile",
     corr=False,
     pictures=("bin", "ks"),
@@ -138,6 +140,8 @@ def feature_batch_report(
     :param group_col: 可选客群列名。
     :param features: 分析字段，留空使用当前候选字段。
     :param bins: 每个字段的最大箱数。
+    :param min_n_bins: 每个字段的最少箱数。
+    :param min_bin_size: 每箱最少样本，低于 1 时按比例计算。
     :param method: 分箱算法。
     :param corr: 是否计算相关性。
     :param pictures: 分箱、KS 或分布图选项。
@@ -174,7 +178,7 @@ def feature_batch_report(
                 title = f"{source} · {group if pd.notna(group) else '缺失'}" if group_col else source
                 sheet = _report_sheet(writer, title)
                 target = {label: subset[label] for label in labels}
-                config = dict(date=roles.get("date"), amount=roles.get("amount"), corr=corr, pictures=pictures, margins=margins, dropna=dropna, long_format=long_format, freq=freq, method=method, max_n_bins=bins, min_n_bins=1, min_bin_size=1)
+                config = dict(date=roles.get("date"), amount=roles.get("amount"), corr=corr, pictures=pictures, margins=margins, dropna=dropna, long_format=long_format, freq=freq, method=method, max_n_bins=bins, min_n_bins=min_n_bins, min_bin_size=min_bin_size)
                 feature_report(subset, features=fields, config=config, labels={"target": target}, save=writer, sheet=sheet, output_dir=Path(figures) / str(len(summary)))
                 summary.append(
                     {

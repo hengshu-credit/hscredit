@@ -141,7 +141,11 @@ const axisOptions=computed(()=>Object.fromEntries(axes.value.flatMap(field=>{
   const params=Object.fromEntries(['bins','freq','top_n'].filter(key=>options[key]!=null).map(key=>[key,options[key]]))
   return Object.keys(params).length?[[field,params]]:[]
 })))
-const hasDate=computed(()=>columns.value.some(c=>axes.value.includes(c.name)&&c.kind==='date'))
+const exploreOptions=computed(()=>workflowSpecs(catalog.value.parameters,'explore'))
+function applyExploreOptions(values){
+  if(values.bins!=null)histBins.value=values.bins
+  if(values.freq)timeFreq.value=values.freq
+}
 function setExploreFields(next){
   axes.value=next.axes
   chartGroup.value=next.group
@@ -152,7 +156,7 @@ function kindOf(name){
 const formatsFor=name=>fieldChoices(kindOf(name))
 const combinations=computed(()=>axes.value.flatMap((x,i)=>axes.value.slice(i+1).map(y=>({key:JSON.stringify([x,y]),name:fieldLabel(x)+' × '+fieldLabel(y),choices:pairChoices([kindOf(x),kindOf(y)])}))))
 const stoppingJobs=ref([])
-const exploreConfig=computed(()=>({dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1,workflow:true,axis_options:axisOptions.value,library_params:summaryParams.value,features:axes.value,feature:axes.value[0]||null,group:chartGroup.value||null,bins:histBins.value??20,freq:hasDate.value?timeFreq.value||'M':'M',...summaryTarget.payload,...(sampleContext.value==='summary'?samplePlan.payload:{})}))
+const exploreConfig=computed(()=>({dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1,workflow:true,axis_options:axisOptions.value,library_params:summaryParams.value,features:axes.value,feature:axes.value[0]||null,group:chartGroup.value||null,bins:histBins.value??20,freq:timeFreq.value||'M',...summaryTarget.payload,...(sampleContext.value==='summary'?samplePlan.payload:{})}))
 const {eda,loading:edaLoading,following:followingExplore,runningCurrentConfig,jobId:exploreJobId,trackingKey:exploreTrackingKey,currentJob:exploreJob,view:viewExploreJob,chartsCurrent,load:submitExplore,settle,reset:resetExplore}=useExploration({config:exploreConfig,runDatasets,api,refresh,clearError:()=>{error.value=''},onError:message=>{error.value=message;ElMessage.error(message)}})
 const previewRequest=computed(()=>{
   if(page.value!=='explore'||!selected.value||!axes.value.length)return null
@@ -454,6 +458,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
               </template>
               <template #combinations><div v-if="combinations.length" class="combination-formats"><strong>交叉图形</strong><label v-for="p in combinations" :key="p.key">{{p.name}} <el-select class="compact-choice" :aria-label="p.name+'的布局图形'" :model-value="chosenFormat(p.choices,pairFormats.get(p.key))" @update:model-value="pairFormats.set(p.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in p.choices" :key="id" :value="id" :label="label"/></el-select></label></div></template>
               <template #actions>
+                <OptionalParameters context="explore" row-editor title="基础字段统计参数" :specs="exploreOptions" :values="exploreConfig" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams" @apply="applyExploreOptions"/>
                 <el-button v-if="followingExplore&&exploreJobId" @click="stopJob({id:exploreJobId})">停止</el-button>
                 <el-button type="primary" :loading="runningCurrentConfig" :disabled="!axes.length||!!summaryTarget.error" @click="loadExplore">运行分析</el-button>
               </template>
@@ -466,7 +471,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
               <div v-if="!fieldView&&!previewError" class="panel board-placeholder" role="status"><el-icon><DataAnalysis/></el-icon>{{previewLoading?'正在读取所选字段的分布…':'将字段放入分析位置后，在这里查看分布图。'}}</div>
               <InteractionExplorer v-if="fieldView&&!summaryTarget.error" :key="fieldView.job?.id||fieldView.source" :result="fieldView.interaction" :job="fieldView.job" :field-preview="fieldView.preview" :updating="previewLoading" :theme-key="themeKey" :formats="formats" :axis-settings="axisSettings" :pair-formats="pairFormats" @format="(name,value)=>formats.set(name,value)" @pair-format="(key,value)=>pairFormats.set(key,value)"/>
               <ExploreBinning v-if="fieldView?.binning&&!summaryTarget.error" :key="`binning:${fieldView.job?.id||fieldView.source}`" :data="fieldView.binning" :label-config="fieldView.job?.config||fieldView.preview?.body.labels" :theme-key="themeKey"/>
-              <ExploreFieldStatistics v-if="fieldView&&!summaryTarget.error" :view="fieldView" :psi="exploreConfig.psi_dataset" :parameters="summaryParams"><OptionalParameters context="explore" row-editor title="基础字段统计参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams"/></ExploreFieldStatistics>
+              <ExploreFieldStatistics v-if="fieldView&&!summaryTarget.error" :view="fieldView" :psi="exploreConfig.psi_dataset" :parameters="summaryParams"/>
               <el-alert v-if="eda&&!chartsCurrent&&!edaLoading&&exploreJob?.status==='成功'" :title="axes.length?'配置已变更，点击「运行分析」生成当前报告。':'请先选择分析字段。'" type="info" :closable="false" class="explore-stale"/>
               <WorkbookReport v-if="chartsCurrent&&exploreJob?.status==='成功'" :key="exploreJob.id" :job="exploreJob" foldable/>
             </ExploreFieldBoard>

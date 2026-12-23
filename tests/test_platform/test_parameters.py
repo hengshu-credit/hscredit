@@ -1,5 +1,7 @@
 """验证参数目录、页面任务绑定和底层估计器实际使用的配置。"""
 
+import inspect
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,6 +12,39 @@ from hscredit.web.analysis import model_fit_options, model_pipeline
 from hscredit.web.models import model_catalog
 from hscredit.web.parameters import binning_params, parameter_catalog, validate_library_params
 from hscredit.web.server import JobRequest, validate_job
+
+
+def test_third_party_report_signature_and_job_fields_have_one_owner():
+    from hscredit.report import auto_feature_analysis
+    from hscredit.web.form_catalog import form_catalog
+
+    catalog = form_catalog(JobRequest)
+    fields = set(catalog["forms"]["third_party"]) - set(catalog["forms"]["binning"])
+    report = set(parameter_catalog()["groups"]["feature_report"]["params"])
+    inputs = {"data", "features", "target", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target"}
+    managed = {"save", "output_dir", "progress_callback", "mode", "return_result", "show_progress", "parallel_config", "parallel_backend", "n_jobs"}
+    assert fields.isdisjoint(report)
+    assert set(inspect.signature(auto_feature_analysis).parameters) == fields | report | inputs | managed | {"writer_params", "bin_params"}
+    for keys in catalog["forms"].values():
+        assert len(keys) == len(set(keys))
+        assert set(keys) <= catalog["fields"].keys()
+    assert catalog["fields"]["min_n_bins"]["integer"]
+    assert not catalog["fields"]["min_bin_size"].get("integer")
+
+
+@pytest.mark.parametrize(
+    "scope,name,value",
+    [
+        ("feature_report", "score_direction", {"评分": "wrong"}),
+        ("feature_report", "binning_fallback", "false"),
+        ("feature_report", "suffix", 123),
+        ("feature_bins", "round_digits", 1),
+        ("feature_bins", "return_cols", "坏样本率"),
+    ],
+)
+def test_reject_invalid_third_party_settings(scope, name, value):
+    with pytest.raises(ValueError, match=name):
+        validate_library_params({"kind": "third_party", "library_params": {scope: {name: value}}})
 
 
 def test_method_specific_kwargs_and_2d_options():

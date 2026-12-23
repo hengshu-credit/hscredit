@@ -49,8 +49,8 @@ def test_rule_matrix_reuses_fitted_rules_with_per_sample_labels(tmp_path):
         assert row["命中坏样本数"] == frame.loc[mask & valid, row["标签"]].sum()
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_third_party_combines_independent_groups_and_replays(tmp_path, monkeypatch, shared):
+@pytest.mark.parametrize("shared,custom", [(False, False), (True, False), (True, True)])
+def test_third_party_combines_independent_groups_and_replays(tmp_path, monkeypatch, shared, custom):
     w = Workspace(tmp_path / "platform")
     x = np.arange(100)
     ids = [w.add_dataset(pd.DataFrame({"x": x + i * 150, "y": x % 2, "组": np.where(x % 3 == 0, "一组", "二组")}), str(i))["id"] for i in range(2)]
@@ -77,6 +77,12 @@ def test_third_party_combines_independent_groups_and_replays(tmp_path, monkeypat
         for edge in graph["edges"][-2:]:
             edge["input_order"] = int(edge["target_port"].split("_")[1])
             edge["target_port"] = "sample"
+    if custom:
+        params = graph["nodes"][-1]["params"]
+        params.update(min_n_bins=3, bins=2, min_bin_size=0.05, freq="Q", long_format=True)
+        with pytest.raises(ValueError, match="最少分箱数"):
+            plan_graph(FlowGraph(**graph), {"x", "y", "组"}, workspace=w)
+        params["bins"] = 4
     result = run_flow(w, dict(dataset_id=ids[0], dataset_revision=1, flow_graph=graph), tmp_path, lambda *_: None)
     names = result["node_outputs"]["batch"]["files"]
     entries = next(v for k, v in result["tables"].items() if k.endswith(" / 报告目录"))

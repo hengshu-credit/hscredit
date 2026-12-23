@@ -11,6 +11,10 @@ STRATEGY = (*DIMENSIONS, *BINNING, "sample_key")
 TREE = (*STRATEGY, "tree_depth", "tree_min_samples")
 FORMS = {
     "binning": BINNING,
+    "legacy_strategy": (*BINNING, "mining", "min_lift", "min_samples", "top_n"),
+    "explore": ("bins", "freq"),
+    "interaction": ("bins", "freq"),
+    "holdout": ("use_holdout", "test_size"),
     "single": STRATEGY,
     "pair": STRATEGY,
     "ruleset": STRATEGY,
@@ -20,6 +24,13 @@ FORMS = {
     "third_party": ("date", "amount", "freq", *BINNING, "pictures", "corr", "dropna", "margins", "long_format"),
 }
 FIELDS = {
+    "bins": ("分布格数", "数值分布的默认格数，单独配置的字段优先使用字段设置"),
+    "use_holdout": ("留出测试集", "从主样本中划出独立测试集，关闭时使用训练样本评估"),
+    "test_size": ("留出比例", "分配给留出测试集的样本比例"),
+    "mining": ("挖掘规则", "生成分箱报告后继续挖掘单变量规则"),
+    "min_lift": ("最低提升度", "仅保留达到此提升度的规则"),
+    "min_samples": ("规则最少样本", "规则至少命中的样本数"),
+    "top_n": ("最多规则数", "保留排名靠前的规则数量"),
     "method": ("分箱方法", "在拟合样本上确定数值特征的分箱边界"),
     "min_n_bins": ("最少分箱数", "允许低变异字段只保留一个箱"),
     "max_n_bins": ("最多分箱数", "限制单个数值字段的分箱粒度"),
@@ -107,6 +118,8 @@ def form_catalog(request_class):
     for key, (label, description) in FIELDS.items():
         prop = schema["properties"][key]
         item = dict(key=key, label=label, description=description, default=getattr(defaults, key))
+        if prop.get("type") == "integer":
+            item["integer"] = True
         for attr, output in [("minimum", "min"), ("maximum", "max"), ("maxItems", "limit")]:
             if attr in prop:
                 item[output] = prop[attr]

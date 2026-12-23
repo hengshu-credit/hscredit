@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {parameterRows, parseRows, parameterDocument, readParameterDocument} from '../src/parameter-overrides.js'
-import {orderParameters} from '../src/workflow-parameters.js'
+import {parameterRows, parseRows, parameterDocument, readParameterDocument, parameterSections, formParameterValue, scopeOptions} from '../src/parameter-overrides.js'
+import {orderParameters, workflowSpecs, taskParameterSpecs, taskParameterContext} from '../src/workflow-parameters.js'
+import {modelParameterSpecs} from '../src/model-options.js'
 
 const groups={binning:{params:{monotonic:{},missing_separate:{},user_splits:{},special_codes:{},cat_cutoff:{}},methods:{tree:{max_depth:{}}}}}
 
@@ -88,4 +89,83 @@ test('交叉验证 JSON 接受关闭和整数折数',()=>{
   for(const cv of [null,2,3,10])assert.equal(readParameterDocument(JSON.stringify({cv}),specs,{}).values.cv,cv)
   assert.equal(readParameterDocument('{}',specs,{}).values.cv,null)
   for(const cv of [0,1,2.5,11,false,'3'])assert.throws(()=>readParameterDocument(JSON.stringify({cv}),specs,{}),/交叉验证折数/)
+})
+
+function formCatalog(forms, defaults={}) {
+  const fields=Object.fromEntries(Object.values(forms).flat().map(key=>[key,{key,label:key,default:defaults[key]??null}]))
+  return {forms:{binning:[],...forms},fields}
+}
+
+test('三方新建与重配共用完整表单，报告用途中的长表输出只更新顶层开关',()=>{
+  const binning=['method','max_n_bins','min_n_bins','min_bin_size']
+  const report=['date','amount','freq','pictures','corr','dropna','margins','long_format']
+  const catalog=formCatalog({binning,third_party:[...binning,...report]},{
+    method:'quantile',max_n_bins:5,min_n_bins:1,min_bin_size:1,freq:'M',pictures:['bin','ks'],corr:false,dropna:false,margins:true,long_format:false,
+  })
+  catalog.fields.pictures.choices=['ks','bin','hist'].map(value=>({value}))
+  const columns=[{name:'放款时间',kind:'date'},{name:'放款金额',kind:'numeric'}]
+  const specs=taskParameterSpecs(catalog,{kind:'third_party'},columns)
+  assert.deepEqual(specs.map(s=>s.key),workflowSpecs(catalog,'third_party',columns).map(s=>s.key))
+  const entries=orderParameters(specs.map(s=>({...s,id:s.key})),'third_party')
+  assert.equal(entries.filter(s=>s.common).length,12)
+  const groups={binning:{label:'一维分箱',methods:{tree:{max_depth:{}}}},feature_report:{label:'三方特征报告',params:{sheet:{}}}}
+  const sections=parameterSections([...entries,{scope:'feature_report',key:'sheet'}],groups)
+  const params=sections.get('feature_report').params
+  assert.deepEqual(new Set(params.keys()),new Set([...report,'sheet']))
+  assert.equal(formParameterValue(params.get('long_format'),'true'),true)
+  assert.throws(()=>formParameterValue(params.get('long_format'),'1'),/类型/)
+  assert.equal(formParameterValue(params.get('amount'),'放款金额'),'放款金额')
+  assert.throws(()=>formParameterValue(params.get('amount'),'放款时间'),/可选/)
+  assert.deepEqual(formParameterValue(params.get('pictures'),'["hist"]'),['hist'])
+  assert.equal(params.get('freq').when({date:null}),false)
+  assert.equal(params.get('freq').when({date:'放款时间'}),true)
+  const text=JSON.stringify({'feature_report.long_format':true,'feature_report.sheet':'评估','binning.method':'tree',max_depth:2})
+  const {values,overrides}=readParameterDocument(text,specs,groups)
+  assert.equal(values.long_format,true)
+  assert.deepEqual(plain(overrides),{feature_report:{sheet:'评估'},binning:{max_depth:2}})
+  const doc=parameterDocument(specs,values,overrides,groups)
+  assert.equal(doc.long_format,true)
+  assert.ok(!Object.hasOwn(doc,'feature_report.long_format'))
+  assert.throws(()=>readParameterDocument('{"long_format":true,"feature_report.long_format":false}',specs,groups),/重复/)
+  assert.equal(readParameterDocument('{}',specs,groups).values.long_format,false)
+})
+
+test('按任务模式恢复参数，模型重配保留独立特征选择、搜索空间和正确的报告用途',()=>{
+  const forms={single:['sample_key'],pair:['date'],binary:['tree_depth'],multiway:['tree_min_samples'],
+    ruleset:['group'],legacy_strategy:['mining'],explore:['bins','freq'],interaction:['bins','freq'],
+    model:['features','cv','search','search_spaces','scorecard','explain'],holdout:['use_holdout','test_size']}
+  const catalog=formCatalog(forms,{search:false,scorecard:false,explain:false})
+  for(const mode of ['single','pair','binary','multiway','legacy_strategy','ruleset','explore','interaction']){
+    const config=['ruleset','explore','interaction'].includes(mode)?{kind:mode}:{kind:'strategy',strategy_mode:mode,workflow:mode!=='legacy_strategy'}
+    assert.equal(taskParameterContext(config),mode)
+    assert.deepEqual(taskParameterSpecs(catalog,config,[]).map(s=>s.key),forms[mode])
+  }
+  const experiment={kind:'model',workflow:true,model_mode:'experiment'}
+  const specs=taskParameterSpecs(catalog,experiment,[])
+  assert.deepEqual(specs.map(s=>s.key),['cv','search','search_spaces','scorecard','explain','use_holdout','test_size'])
+  const saved={logistic:{C:[0.1,1]}}
+  const doc=parameterDocument(specs,{cv:2,search:true,search_spaces:JSON.stringify(saved)}, {}, {})
+  assert.deepEqual(doc.search_spaces,saved)
+  assert.deepEqual(JSON.parse(readParameterDocument(JSON.stringify(doc),specs,{}).values.search_spaces),saved)
+  assert.ok(!taskParameterSpecs(catalog,{...experiment,test_dataset:{id:'外部'}},[]).some(s=>s.key==='test_size'))
+  const options={groups:{comparison:{},score_transform:{},importance:{}},scopes:{model:['comparison','score_transform','importance']}}
+  assert.deepEqual(Object.keys(scopeOptions(options,'model',experiment)),['score_transform','importance'])
+  assert.ok(scopeOptions(options,'model',{...experiment,model_mode:'compare'}).comparison)
+  assert.deepEqual(Object.keys(scopeOptions(options,'model',{workflow:false})),['comparison'])
+})
+
+test('添加与 JSON 使用相同的类型检查和用途，模型、采样器和探索参数互不串用',()=>{
+  const spec={key:'max_n_bins',default:5,integer:true,min:2,max:50}
+  assert.throws(()=>formParameterValue(spec,'2.5'),/整数/)
+  assert.throws(()=>readParameterDocument('{"max_n_bins":2.5}',[spec],{}),/整数/)
+  assert.equal(formParameterValue({key:'selector',choices:[{value:'null'}]},'null'),'null')
+  const entries=modelParameterSpecs({params:{C:1}}).map(s=>({...s,id:'model:C',key:'model:C',apiName:'C',group:'模型构造参数'}))
+  const model={model:{label:'模型构造参数',params:{}},sampler:{label:'采样器',custom:true}}
+  assert.ok(orderParameters(entries,'model')[0].common)
+  const sections=parameterSections(entries,model)
+  assert.equal(sections.get('model').params.get('C').key,'model:C')
+  assert.equal(sections.get('sampler').custom,true)
+  const catalog={groups:{trend_plot:{params:{shared_bins:{},title:{}}}},scopes:{explore:['trend_plot'],single:['trend_plot']},scope_fields:{explore:{trend_plot:['shared_bins']}}}
+  assert.deepEqual(Object.keys(scopeOptions(catalog,'explore').trend_plot.params),['shared_bins'])
+  assert.ok(scopeOptions(catalog,'single').trend_plot.params.title)
 })

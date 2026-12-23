@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from contextlib import suppress
+from pathlib import Path
 from uuid import uuid4
 
 from .parameters import validate_library_params
@@ -53,6 +55,11 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         directory = workspace.subsets.directory(metadata["root_id"], metadata["generation"]) / "summary-cache" / identifier
     else:
         directory = workspace.path("datasets", identifier) / "summary-cache"
+    # Windows 下子集的版本目录可能使完整缓存路径超过 MAX_PATH，临时文件和最终文件共用长路径。
+    if os.name == "nt":
+        absolute = os.path.abspath(directory)
+        if len(absolute) + len(key) + 6 >= 260 and not absolute.startswith("\\\\?\\"):
+            directory = Path("\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\") else "\\\\?\\" + absolute)
     path = directory / f"{key}.json"
     data = None
     try:

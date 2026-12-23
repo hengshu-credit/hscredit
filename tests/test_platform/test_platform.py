@@ -407,6 +407,45 @@ def test_real_third_party_report(client, frame, label_mode):
     assert sum(len(t) for t in workbook.values()) > 10
 
 
+def test_third_party_long_table_with_report_and_binning_options(client, frame):
+    catalog = client.get("/api/catalog").json()["parameters"]
+    assert set(catalog["forms"]["third_party"]) == {"date", "amount", "freq", *catalog["forms"]["binning"], "pictures", "corr", "dropna", "margins", "long_format"}
+    assert "long_format" not in catalog["groups"]["feature_report"]["params"]
+    assert catalog["groups"]["feature_report"]["params"]["binning_fallback"]["default"] is True
+    frame.loc[0, "评分"] = np.nan
+    options = {
+        "feature_report": {"sheet": "三方分箱", "suffix": "_复核", "score_direction": {"评分": "higher_risk"}, "binning_fallback": False},
+        "feature_bins": {"round_digits": False, "return_cols": ["坏样本率", "坏样本数"]},
+    }
+    job = run_job(
+        client,
+        upload(client, frame)["id"],
+        "third_party",
+        features=["评分"],
+        label_mode="overdue",
+        overdue=["逾期天数"],
+        dpds=[7, 3, 0],
+        long_format=True,
+        dropna=True,
+        margins=False,
+        amount="金额",
+        date="日期",
+        freq="Q",
+        library_params=options,
+        pictures=["ks"],
+    )
+    assert job["config"]["long_format"] is True and job["config"]["library_params"] == options
+    assert any(image["title"].endswith("评分_复核") for image in job["result"]["images"])
+    for name, total in [("特征分箱：评分", len(frame) - 1), ("金额分箱：评分", frame["金额"].iloc[1:].sum())]:
+        table = pd.DataFrame(job["result"]["tables"][name])
+        assert set(table["逾期标签"]) == {"逾期天数_7+", "逾期天数_3+", "逾期天数_0+"}
+        assert "合计" not in set(table["分箱标签"])
+        assert (table.groupby("逾期标签")["样本总数"].sum() == total).all()
+    response = client.get(f"/api/jobs/{job['id']}/files/report.xlsx")
+    sheet = pd.read_excel(io.BytesIO(response.content), sheet_name="三方分箱", header=None)
+    assert "逾期标签" in sheet.values and "坏样本率" in sheet.values
+
+
 def test_third_party_falls_back_per_feature_with_original_config(client, frame):
     frame["稀疏评分"] = frame["评分"].where(frame.index < 4)
     identifier = upload(client, frame)["id"]

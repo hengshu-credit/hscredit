@@ -47,9 +47,8 @@ const constructorSpecs=computed(()=>props.compare?[]:modelParameterSpecs(selecte
 const allSpecs=computed(()=>[...specs.value,...constructorSpecs.value])
 const settings=computed(()=>({...form,search_spaces:searchText.value,...Object.fromEntries(constructorSpecs.value.map(s=>[s.key,Object.hasOwn(form.model_params[selectedKey.value]||{},s.apiName)?form.model_params[selectedKey.value][s.apiName]:s.default]))}))
 const groups=computed(()=>{
-  const groups=scopeOptions(props.catalog.parameters,'model')
+  const groups=scopeOptions(props.catalog.parameters,'model',{workflow:true,model_mode:props.compare?'compare':'experiment'})
   if(!props.compare){
-    delete groups.comparison
     if(selectedModel.value){
       groups.model={label:'模型构造参数',params:selectedModel.value.extra_params}
       if(Object.keys(selectedModel.value.fit_params||{}).length)groups.fit={label:'模型拟合参数',params:selectedModel.value.fit_params}

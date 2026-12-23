@@ -4,7 +4,7 @@ import {Search,Setting} from '@element-plus/icons-vue'
 import FieldSelect from './FieldSelect.vue'
 import CrossValidationSetting from './CrossValidationSetting.vue'
 import CodeEditor from './CodeEditor.vue'
-import {availableParameters,parameterRows,parameterText,parseParameterValue,parseRows,parameterDocument,readParameterDocument} from '../parameter-overrides'
+import {availableParameters,parameterSections,formParameterValue,parameterRows,parameterText,parseParameterValue,parseRows,parameterDocument,readParameterDocument} from '../parameter-overrides'
 import {orderParameters,parameterGroup} from '../workflow-parameters'
 const props=defineProps({context:{type:String,required:true},specs:{type:Array,required:true},values:{type:Object,required:true},title:{type:String,default:'运行参数'},rowEditor:Boolean,extensions:{type:Object,default:()=>({})},overrides:{type:Object,default:()=>({})}})
 const emit=defineEmits(['change','apply','update:overrides'])
@@ -26,11 +26,11 @@ function selectedOverride(spec){
   try{return parseParameterValue(row.text,row.name)}catch{return undefined}
 }
 const entries=computed(()=>{
-  const entries=props.specs.map(spec=>({...spec,group:parameterGroup(spec),id:spec.key}))
+  const entries=props.specs.map(spec=>({...spec,group:props.extensions[spec.formScope]?.label||parameterGroup(spec),id:spec.key}))
   for(const [scope,group] of Object.entries(props.extensions)){
     const params=availableParameters(group,draft.value.method,sampler.value)
     for(const r of rows.value.filter(r=>r.scope===scope)){
-      if(!Object.hasOwn(params,r.name))params[r.name]={}
+      if(!Object.hasOwn(params,r.name))params[r.name]=group.custom?{}:{unavailable:true,description:'当前配置不使用此参数，请删除覆盖值或切回原方法'}
     }
     for(const [key,spec] of Object.entries(params)){
       entries.push({...spec,id:scope+'.'+key,group:group.label,key,scope})
@@ -50,7 +50,7 @@ const views=computed(()=>[
 const visible=computed(()=>{
   const term=query.value.trim().toLowerCase()
   const items=views.value.find(v=>v.id===view.value)?.items??entries.value
-  return items.filter(s=>(!filter.value||s.group===filter.value)&&(!term||[s.key,s.label,s.group,s.description].join(' ').toLowerCase().includes(term)))
+  return items.filter(s=>(!filter.value||s.group===filter.value)&&(!term||[s.id,s.key,s.formScope&&s.formScope+'.'+(s.apiName||s.key),s.label,s.group,s.description].join(' ').toLowerCase().includes(term)))
 })
 watch([view,filter,query],()=>{if(scrollArea.value)scrollArea.value.scrollTop=0})
 function selectView(id){view.value=id;filter.value='';query.value=''}
@@ -70,16 +70,37 @@ function setOverride(scope,name,text){
   if(index===-1)rows.value.push({scope,name,text})
   else rows.value[index].text=text
 }
-const suggestions=computed(()=>availableParameters(props.extensions[newScope.value],draft.value.method,sampler.value))
+const sections=computed(()=>parameterSections(entries.value,props.extensions))
+const section=computed(()=>sections.value.get(newScope.value))
+const suggestion=computed(()=>section.value?.params.get(newName.value.trim()))
+function clearAddition(){newName.value='';newText.value='';addError.value=''}
 function startAdding(){
-  newScope.value=Object.keys(props.extensions).find(key=>props.extensions[key].label===filter.value)||Object.keys(props.extensions)[0]
-  newName.value='';newText.value='';addError.value='';adding.value=true
+  const options=[...sections.value]
+  newScope.value=options.find(([,g])=>g.label===filter.value)?.[0]||options[0][0]
+  clearAddition();adding.value=true
+}
+function prefill(){
+  addError.value=''
+  const s=suggestion.value
+  if(!s){newText.value='';return}
+  if(s.scope)newText.value=overridesById.value.get(s.id)?.text??parameterText(s.default)??''
+  else newText.value=s.jsonValue||s.type==='json'?draft.value[s.key]:parameterText(draft.value[s.key])
 }
 function add(){
+  const s=suggestion.value
   const row={scope:newScope.value,name:newName.value.trim(),text:newText.value}
-  try{parseRows([...rows.value,row],props.extensions,draft.value.method)}
+  try{
+    if(s&&!s.scope){
+      if(s.when&&!s.when(draft.value))throw Error(s.requires)
+      draft.value[s.key]=formParameterValue(s,newText.value)
+    }else{
+      const other=rows.value.filter(r=>r.scope!==row.scope||r.name!==row.name)
+      parseRows([...other,row],props.extensions,draft.value.method)
+      setOverride(row.scope,row.name,row.text)
+    }
+  }
   catch(e){addError.value=e.message;return}
-  rows.value.push(row);selectGroup(props.extensions[row.scope].label);query.value=row.name;adding.value=false
+  selectGroup(s?.group||section.value.label);query.value=row.name;adding.value=false
 }
 const changed=computed(()=>props.specs.filter(s=>(!s.when||s.when(props.values))&&!same(value(s),s.default)))
 const overrideCount=computed(()=>parameterRows(props.overrides).length)
@@ -105,6 +126,10 @@ const validation=computed(()=>{
   if(overrides.selector&&('regularization' in overrides.selector||'bin_params' in overrides.selector)&&values.selector==='null')return 'regularization 和 bin_params 用于 IV 筛选'
   if(overrides.score_transform&&values.scorecard===false)return '请先启用概率转评分'
   if(overrides.importance&&values.explain===false)return '请启用 SHAP 与变量交互，或删除模型解释图覆盖值'
+  if(props.context==='model'){
+    if(values.selector==='iv_batch'&&(values.cv||values.search||props.extensions.comparison))return '分批 IV 预筛仅用于单模型直接训练，请关闭交叉验证和调参，或改用折内 IV 筛选'
+    if((overrides.tuner||overrides.sampler)&&!values.cv&&!values.search&&!props.extensions.comparison)return '配置调参或采样器参数时，请先启用交叉验证或超参数搜索'
+  }
   if(values.min_n_bins>values.max_n_bins)return '最少分箱数不能超过最多分箱数'
   return ''
 })
@@ -162,15 +187,15 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
         <el-option label="全部分组" value=""/><el-option v-for="name in groups" :key="name" :value="name" :label="name"/>
       </el-select>
       <span v-if="query||filter" role="status">{{visible.length}} 项</span>
-      <el-button v-if="Object.keys(extensions).length" @click="startAdding">添加自定义参数</el-button>
+      <el-button v-if="sections.size" :disabled="adding" @click="startAdding">添加自定义参数</el-button>
     </div>
     <div v-if="adding" class="custom-parameter">
-      <el-select v-model="newScope" aria-label="自定义参数用途" @change="newName='';newText='';addError=''"><el-option v-for="(g,key) in extensions" :key="key" :label="g.label" :value="key"/></el-select>
-      <el-select v-model="newName" aria-label="自定义参数名" placeholder="选择或输入参数名" filterable allow-create default-first-option @change="name=>{newText=parameterText(suggestions[name]?.default)??'';addError=''}">
-        <el-option v-for="(_,key) in suggestions" :key="key" :value="key" :label="key"/>
+      <el-select v-model="newScope" aria-label="自定义参数用途" @change="clearAddition"><el-option v-for="[key,g] in sections" :key="key" :label="g.label" :value="key"/></el-select>
+      <el-select v-model="newName" aria-label="自定义参数名" :placeholder="section?.custom?'选择或输入参数名':'搜索并选择参数名'" filterable :allow-create="section?.custom" default-first-option @change="prefill">
+        <el-option v-for="[key,s] in section?.params" :key="key" :value="key" :label="key"><span>{{key}}</span><span v-if="s.label&&s.label!==key" class="muted"> · {{s.label}}</span></el-option>
       </el-select>
-      <el-input v-model="newText" aria-label="自定义参数值" placeholder="参数值，如 false 或 auto"/>
-      <el-button @click="add">添加</el-button><el-button link @click="adding=false">取消添加</el-button>
+      <el-input v-model="newText" aria-label="自定义参数值" placeholder="参数值，如 false 或 auto" @input="addError=''" @keyup.enter="add"/>
+      <el-button :disabled="!newName" @click="add">添加</el-button><el-button link @click="adding=false">取消添加</el-button>
       <small v-if="addError" role="alert">{{addError}}</small>
     </div>
     <div ref="scrollArea" class="params-scroll">
@@ -186,20 +211,21 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
             <template v-else>{{s.description||'当前接口未提供说明'}}</template>
           </td>
           <td class="param-control"><div v-if="s.scope" class="params-value">
-            <el-select v-if="s.choices" :model-value="selectedOverride(s)" :aria-label="s.group+' '+s.key" @change="v=>setOverride(s.scope,s.key,parameterText(v))">
+            <span v-if="s.unavailable" class="muted">{{overridesById.get(s.id)?.text}}</span>
+            <el-select v-else-if="s.choices" :model-value="selectedOverride(s)" :aria-label="s.group+' '+s.key" @change="v=>setOverride(s.scope,s.key,parameterText(v))">
               <el-option v-for="v in s.choices" :key="String(v)" :label="v===null?'默认':String(v)" :value="v"/>
             </el-select>
             <el-input v-else :model-value="overridesById.get(s.id)?.text??''" :placeholder="display(s.default)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
             <el-button v-if="overridesById.has(s.id)" link :aria-label="'删除 '+s.key+' 覆盖值'" @click="setOverride(s.scope,s.key,'')">删除</el-button>
           </div>
-          <span v-else-if="s.when&&!s.when(draft)" class="muted">{{display(draft[s.key])}} · 未启用</span>
+          <span v-else-if="s.when&&!s.when(draft)" class="muted">{{display(draft[s.key])}} · {{s.requires}}</span>
           <CrossValidationSetting v-else-if="s.type==='cv'" v-model="draft[s.key]"/>
           <FieldSelect v-else-if="s.fields" v-model="draft[s.key]" :fields="s.fields" :multiple="s.multi" :limit="s.limit" :label="s.label" clearable/>
           <el-select v-else-if="s.choices" :class="{'scrollable-tags':s.multi}" v-model="draft[s.key]" :aria-label="s.label" :multiple="s.multi" filterable :allow-create="s.custom" default-first-option><el-option v-for="c in s.choices" :key="c.value" :value="c.value" :label="c.label"/></el-select>
           <CodeEditor v-else-if="s.type==='json'" v-model="draft[s.key]" :label="s.label" :schema="s.schema" :rows="4"/>
           <el-input v-else-if="s.jsonValue" v-model="draft[s.key]" :aria-label="s.label"/>
           <el-switch v-else-if="typeof s.default==='boolean'" v-model="draft[s.key]" :aria-label="s.label"/>
-          <el-input-number v-else-if="typeof s.default==='number'" :model-value="draft[s.key]" :aria-label="s.label" :controls="false" :min="s.min" :max="s.max" :step="s.step||1" @update:model-value="v=>draft[s.key]=v??s.default"/>
+          <el-input-number v-else-if="typeof s.default==='number'" :model-value="draft[s.key]" :aria-label="s.label" :controls="false" :min="s.min" :max="s.max" :step="s.step||1" :step-strictly="s.integer" @update:model-value="v=>draft[s.key]=v??s.default"/>
           <el-input v-else v-model="draft[s.key]" :aria-label="s.label"/>
           <small class="param-default">默认值 · {{defaultLabel(s)}}</small></td>
         </tr></tbody>

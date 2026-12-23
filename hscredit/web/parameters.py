@@ -47,8 +47,8 @@ SCOPES = {
     "binary": ["binning", "binary_tree", "tree_report", "tree_plot", "bin_table", "bin_plot", "trend_plot", "target_plot"],
     "multiway": ["binning", "multiway_tree", "tree_report", "tree_plot", "bin_table", "bin_plot", "trend_plot", "target_plot"],
     "ruleset": ["binning", "ruleset_analysis", "rule_report", "swap_report"],
-    "third_party": ["binning", "feature_report", "excel_writer"],
-    # 探索页复用分箱趋势、多标签分箱和二维分箱的参数目录。
+    "third_party": ["binning", "feature_report", "feature_bins", "excel_writer"],
+    # 保留历史任务的绘图配置读取能力，页面只展示参与探索计算的参数。
     "explore": ["summary", "trend_plot", "target_plot", "pair_binning", "pair_plot"],
     "model": ["binning", "selector", "score_transform", "tuner", "model_report", "model_excel", "importance", "model_bins", "roc", "ks", "lift", "confusion", "sampler", "comparison"],
     "explain": ["sample_shap"],
@@ -58,6 +58,7 @@ SCOPES = {
 
 @lru_cache(maxsize=1)
 def parameter_catalog():
+    from .exploration_binning import _TREND_OPTIONS
     from hscredit.utils.pandas_extensions import _summary_method
     from sklearn.tree import DecisionTreeClassifier
     from hscredit.core.binning import OptimalBinning2D
@@ -93,7 +94,7 @@ def parameter_catalog():
         "binning": {"label": "一维分箱", "params": {**wrapper, "n_jobs": {**wrapper["n_jobs"], "default": 1}}, "methods": methods},
         "pair_binning": {"label": "二维分箱", "params": parameter_specs(OptimalBinning2D, exclude=BIN_COMMON)},
         "bin_plot": _group("单变量分箱图", bin_plot, "desc figsize colors anchor max_len fontdict hatch ending title show_data_points show_overall_bad_rate show_metric_summary metric_summary_layout show_rate_axis iv orientation"),
-        "trend_plot": _group("时间与分组趋势图", bin_trend_plot, "sort_by sort_order max_groups figsize colors title show_overall show_stats orientation anchor max_cols"),
+        "trend_plot": _group("时间与分组趋势图", bin_trend_plot, "shared_bins sort_by sort_order max_groups figsize colors title show_overall show_stats orientation anchor max_cols"),
         "target_plot": _group("多标签分箱图", bin_overdues_plot, "figsize colors title show_stats max_cols"),
         "pair_plot": _group("二维分箱图", bin_2d_plot, "figsize colors title annot fontsize"),
         "tree_plot": _group("树图", DecisionTreeViz, "figsize title", show_stats=True, show_gini=True),
@@ -112,7 +113,8 @@ def parameter_catalog():
         "tree_report": _group("树规则报告", ManualTreeExtractor.report, "leaf_only feature_map sheet project_desc data_source long_format apply_rule_filter"),
         "ruleset_analysis": _group("规则累积分析", ruleset_analysis, "filter_cols long_format"),
         "swap_report": _group("策略迭代报告", swap_out_report, "background summary describe rule_summary impact features current_pass_rate target_names theme_color sheet margins"),
-        "feature_report": _group("三方特征报告", auto_feature_analysis, "data_summary_comment sheet start_col start_row feature_map image_table_gap_rows condition_color"),
+        "feature_report": _group("三方特征报告", auto_feature_analysis, "data_summary_comment sheet start_col start_row feature_map image_table_gap_rows condition_color score_direction suffix binning_fallback", binning_fallback=True),
+        "feature_bins": _group("三方分箱统计表", feature_bin_stats, "round_digits return_cols"),
         "excel_writer": _group("Excel 样式", ExcelWriter, "fontsize font theme_color opacity condition_color max_table_cells"),
         "summary": _group("字段概况", _summary_method, "max_n_bins psi_method group date freq psi_test_size percentiles random_state numeric_as_categorical force_numeric method bin_params fillna model_type model_params n_jobs parallel_backend", n_jobs=1),
         "model_report": _group("模型评估", ModelReport, "metrics score_direction show_weighted_metrics binning_reference cache_policy n_jobs parallel_backend", n_jobs=1, feature_psi_params={"min_bin_size": 1}),
@@ -141,7 +143,14 @@ def parameter_catalog():
         groups[group]["params"]["method"]["choices"] = OptimalBinning.VALID_METHODS
     groups["model_report"]["params"]["binning_reference"]["choices"] = ["train", "independent"]
     groups["summary"]["params"]["psi_method"]["choices"] = ["random_split", "group", "date"]
-    return {"methods": OptimalBinning.VALID_METHODS, "groups": groups, "scopes": SCOPES}
+    # 探索页使用浏览器图表，预览的二维计算固定串行。
+    explore = {
+        "trend_plot": sorted(_TREND_OPTIONS),
+        "pair_binning": [key for key in groups["pair_binning"]["params"] if key != "n_jobs"],
+        "target_plot": [],
+        "pair_plot": [],
+    }
+    return {"methods": OptimalBinning.VALID_METHODS, "groups": groups, "scopes": SCOPES, "scope_fields": {"explore": explore}}
 
 
 def library_options(config, scope):
@@ -163,6 +172,25 @@ def binning_params(config):
     return {**{k: config[k] for k in ("method", "min_n_bins", "max_n_bins", "min_bin_size")}, **library_options(config, "binning")}
 
 
+def _validate_feature_report(config):
+    report = library_options(config, "feature_report")
+    if "suffix" in report and not isinstance(report["suffix"], str):
+        raise ValueError("图片文件名后缀 suffix 需要字符串")
+    if "binning_fallback" in report and not isinstance(report["binning_fallback"], bool):
+        raise ValueError("分箱降级 binning_fallback 需要布尔值")
+    if "score_direction" in report:
+        direction = report["score_direction"]
+        directions = direction.values() if isinstance(direction, dict) else [direction]
+        if any(item not in ("auto", "higher_risk", "higher_safe") for item in directions):
+            raise ValueError("score_direction 仅支持 auto、higher_risk、higher_safe 或按字段指定方向的字典")
+    bins = library_options(config, "feature_bins")
+    if "round_digits" in bins and not isinstance(bins["round_digits"], bool):
+        raise ValueError("分箱指标舍入 round_digits 需要布尔值")
+    columns = bins.get("return_cols")
+    if columns is not None and (not isinstance(columns, list) or not all(isinstance(col, str) for col in columns)):
+        raise ValueError("分箱展示列 return_cols 需要列名数组")
+
+
 def validate_library_params(config):
     options = config.get("library_params", {})
     if not options:
@@ -171,6 +199,8 @@ def validate_library_params(config):
     if kind == "strategy":
         kind = config["strategy_mode"] if config.get("workflow") else "legacy_strategy"
     allowed = set(SCOPES.get(kind, []))
+    if kind == "third_party":
+        _validate_feature_report(config)
     tuner = library_options(config, "tuner")
     if "sampler" in tuner and tuner["sampler"] not in parameter_catalog()["groups"]["tuner"]["params"]["sampler"]["choices"]:
         raise ValueError(f"当前版本不支持采样器 {tuner['sampler']}")

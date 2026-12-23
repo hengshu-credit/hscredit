@@ -23,7 +23,7 @@ export function modelDescription(model) {
 export function modelParameterSpecs(model) {
   return Object.entries(model?.params || {}).map(([key,value]) =>
     option(key,model.parameter_specs?.[key]?.label || key,model.parameter_specs?.[key]?.description || '训练时传给模型的参数',value,{
-      group:'模型超参数', jsonValue:['max_depth','min_samples_leaf'].includes(key), ...(model.choices?.[key] ? {choices:choices(model.choices[key])} : {}),
+      group:'模型超参数', formScope:'model', jsonValue:['max_depth','min_samples_leaf'].includes(key), ...(model.choices?.[key] ? {choices:choices(model.choices[key])} : {}),
     }))
 }
 

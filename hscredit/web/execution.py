@@ -56,7 +56,29 @@ def feature_report(data, *, features, config, labels, save, output_dir, **option
     from hscredit.report import auto_feature_analysis
     from .parameters import binning_params, library_options
 
-    result = auto_feature_analysis(data, features=features, **labels, save=save, output_dir=str(output_dir), date=config.get("date"), amount=config.get("amount"), freq=config["freq"], corr=config["corr"], pictures=list(config["pictures"]), dropna=config["dropna"], margins=config["margins"], long_format=config["long_format"], bin_params=binning_params(config), binning_fallback=True, n_jobs=1, show_progress=False, mode="strict", return_result=True, **library_options(config, "feature_report"), **options)
+    report = {"binning_fallback": True, **library_options(config, "feature_report")}
+    result = auto_feature_analysis(
+        data,
+        features=features,
+        **labels,
+        save=save,
+        output_dir=str(output_dir),
+        date=config.get("date"),
+        amount=config.get("amount"),
+        freq=config["freq"],
+        corr=config["corr"],
+        pictures=list(config["pictures"]),
+        dropna=config["dropna"],
+        margins=config["margins"],
+        long_format=config["long_format"],
+        bin_params={**binning_params(config), **library_options(config, "feature_bins")},
+        n_jobs=1,
+        show_progress=False,
+        mode="strict",
+        return_result=True,
+        **report,
+        **options,
+    )
     result.ensure_publishable()
     return result
 

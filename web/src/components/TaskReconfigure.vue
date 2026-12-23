@@ -4,12 +4,11 @@ import {api} from '../api'
 import {featureConsent,targetSources} from '../job-config'
 import {taskName} from '../task-center'
 import CodeEditor from './CodeEditor.vue'
-import {taskConfigSchema} from '../editor-context'
+import {modelParametersSchema,taskConfigSchema} from '../editor-context'
 import FieldSelect from './FieldSelect.vue'
-import CrossValidationSetting from './CrossValidationSetting.vue'
 import SavedTaskTargets from './SavedTaskTargets.vue'
 import {scopeOptions} from '../parameter-overrides'
-import {workflowSpecs} from '../workflow-parameters'
+import {taskParameterContext,taskParameterSpecs} from '../workflow-parameters'
 import OptionalParameters from './OptionalParameters.vue'
 import ModelSelection from './ModelSelection.vue'
 import {selectedModelParameters} from '../model-options'
@@ -50,11 +49,23 @@ function replaceLabels(payload){
   Object.assign(draft.value,JSON.parse(JSON.stringify(payload)))
   if(['strategy','model','third_party'].includes(draft.value.kind))draft.value.features=draft.value.features.filter(c=>!targetSources(draft.value).includes(c))
 }
-const parameterContext=computed(()=>{
-  const cfg=draft.value
-  return cfg.kind==='strategy'?(cfg.workflow?cfg.strategy_mode:'legacy_strategy'):cfg.kind
+const parameterContext=computed(()=>taskParameterContext(draft.value))
+const featureLimit=computed(()=>{
+  const context=parameterContext.value
+  if(context==='third_party')return undefined
+  if(context==='single')return 1
+  if(context==='pair')return 2
+  if(context==='interaction')return 3
+  const field=props.parameterCatalog.fields.features
+  return draft.value.workflow?field.workflow_limit:field.limit
 })
-const groups=computed(()=>scopeOptions(props.parameterCatalog,parameterContext.value))
+const groups=computed(()=>scopeOptions(props.parameterCatalog,parameterContext.value,draft.value))
+const searchSchema=computed(()=>draft.value.kind==='model'?modelParametersSchema(draft.value.models||[],props.catalog):null)
+const specs=computed(()=>taskParameterSpecs(props.parameterCatalog,draft.value,columns.value,searchSchema.value))
+const settings=computed(()=>({...draft.value,search_spaces:JSON.stringify(draft.value.search_spaces??{})}))
+function setOption(key,value){
+  draft.value[key]=key==='search_spaces'?JSON.parse(value):value
+}
 const current = computed(() => props.datasets.find(d => d.id === draft.value.dataset_id))
 watch([() => binding.value.dataset_id, () => binding.value.dataset_revision], async ([id,revision], _, onCleanup) => {
   let stale = false
@@ -97,7 +108,7 @@ async function submit() {
       if(!config.models?.length)throw Error('请选择对比模型')
       config.model_params=selectedModelParameters(config.models,props.catalog,config.model_params)
       config.model_fit_params=Object.fromEntries(Object.entries(config.model_fit_params||{}).filter(([key])=>config.models.includes(key)))
-      config.search_spaces=Object.fromEntries(Object.entries(config.search_spaces||{}).filter(([key])=>config.models.includes(key)))
+      config.search_spaces=config.search?Object.fromEntries(Object.entries(config.search_spaces||{}).filter(([key])=>config.models.includes(key))):{}
     }
     if(config.kind==='explore'&&config.workflow&&props.job.config.features?.length){
       if(!config.features?.length)throw Error('请选择探索字段')
@@ -132,10 +143,9 @@ async function submit() {
       <template v-else-if="job.kind==='explore'">
         <el-form-item v-for="(label,key) in {feature:'探索字段',other:'散点对照字段'}" :key="key" :label="label"><FieldSelect v-model="draft[key]" :fields="columns" :label="label" clearable/></el-form-item>
       </template>
-      <el-form-item v-else-if="!['ruleset','explain'].includes(job.kind)" label="分析特征" class="full-width"><FieldSelect v-model="draft.features" :fields="columns" label="分析特征" multiple :limit="job.kind==='third_party'?undefined:draft.workflow?parameterCatalog.fields.features.workflow_limit:parameterCatalog.fields.features.limit"/></el-form-item>
-      <el-form-item v-if="['explore','interaction'].includes(job.kind)" label="分布格数"><el-input-number v-model="draft.bins" :min="2" :max="100"/></el-form-item>
-      <OptionalParameters :context="parameterContext" v-if="Object.keys(groups).length" class="full-width" title="分析参数" :specs="groups.binning?workflowSpecs(parameterCatalog,'binning'):[]" :values="draft" :extensions="groups" v-model:overrides="draft.library_params" @change="(k,v)=>draft[k]=v"/>
-      <el-form-item v-if="job.kind==='model'" label="CV 交叉验证"><CrossValidationSetting v-model="draft.cv"/></el-form-item>
+      <el-form-item v-else-if="!['ruleset','explain'].includes(job.kind)" label="分析特征" class="full-width"><FieldSelect v-model="draft.features" :fields="parameterContext==='binary'?columns.filter(c=>c.kind==='numeric'):columns" label="分析特征" multiple :limit="featureLimit"/></el-form-item>
+      <el-form-item v-if="['explore','interaction'].includes(job.kind)&&!specs.length" label="分布格数"><el-input-number v-model="draft.bins" :min="2" :max="100" step-strictly/></el-form-item>
+      <OptionalParameters v-if="specs.length||Object.keys(groups).length" :context="parameterContext" class="full-width" title="分析参数" :specs="specs" :values="settings" :extensions="groups" v-model:overrides="draft.library_params" @change="setOption"/>
       <el-form-item v-if="job.kind==='ruleset'" label="组合逻辑"><el-radio-group v-model="draft.rule_logic"><el-radio-button value="or">任一命中</el-radio-button><el-radio-button value="and">全部命中</el-radio-button></el-radio-group></el-form-item>
       <el-form-item v-if="job.kind==='explain'" label="样本行号（从 1 开始）"><el-select :model-value="draft.sample_rows.map(n=>n+1)" multiple filterable allow-create default-first-option @update:model-value="v=>draft.sample_rows=v.map(n=>Number(n)-1)"/></el-form-item>
     </el-form>
