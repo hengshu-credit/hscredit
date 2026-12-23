@@ -11,7 +11,28 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import time
+from urllib.error import URLError
 from urllib.request import urlopen
+
+
+def _download_source(url, archive):
+    """仅重试暂时的连接故障，每次从头写入并计算完整源码包的摘要。"""
+    for attempt in range(3):
+        try:
+            digest = hashlib.sha256()
+            with urlopen(url, timeout=60) as response, archive.open("wb") as output:
+                for block in iter(lambda: response.read(1024 * 1024), b""):
+                    output.write(block)
+                    digest.update(block)
+            return digest
+        except (URLError, TimeoutError, ConnectionError) as exc:
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            if attempt == 2 or not isinstance(cause, (TimeoutError, ConnectionError)):
+                raise
+            delay = 2 ** (attempt + 1)
+            print(f"源码下载连接中断，{delay} 秒后重试（第 {attempt + 2} 次）", flush=True)
+            time.sleep(delay)
 
 
 def windows_toolchain(project, environment):
@@ -81,11 +102,7 @@ def main():
             with archive.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256")
         if digest.hexdigest() != source["digests"]["sha256"]:
-            digest = hashlib.sha256()
-            with urlopen(source["url"], timeout=60) as response, archive.open("wb") as output:
-                for block in iter(lambda: response.read(1024 * 1024), b""):
-                    output.write(block)
-                    digest.update(block)
+            digest = _download_source(source["url"], archive)
         if digest.hexdigest() != source["digests"]["sha256"]:
             raise ValueError(f"{args.package} 官方源码包 SHA-256 校验失败")
         with tarfile.open(archive) as stream:

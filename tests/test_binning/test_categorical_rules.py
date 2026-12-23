@@ -263,8 +263,8 @@ def test_export_import_preserves_mixed_missing_group_and_neutral_woe():
     assert loaded.transform(values, metric="indices")["工资"].tolist() == [0, 1, 1, -3]
     assert loaded.transform(values, metric="bins")["工资"].tolist() == [
         "1000-3000",
-        "3000-5000, nan",
-        "3000-5000, nan",
+        "3000-5000, missing",
+        "3000-5000, missing",
         "unknown",
     ]
     assert loaded.transform(values, metric="woe")["工资"].tolist() == [0.0, 0.0, 0.0, 0.0]

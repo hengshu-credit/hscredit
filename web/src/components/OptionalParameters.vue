@@ -18,9 +18,9 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const value=s=>props.values[s.key]===undefined?s.default:props.values[s.key]
 const display=v=>v===undefined?'由底层决定':JSON.stringify(v)
 const splitLabels={user_splits:'手工分箱',user_splits_x:'X 轴手工分箱',user_splits_y:'Y 轴手工分箱',user_splits_fixed:'固定手工切点或类别组'}
-const splitHelp='支持单、双引号。np.nan、None、null 表示缺失。类别分箱中，\'\' 和 "" 都表示空字符串，带引号的 "np.nan" 是普通文本。'
+const splitHelp=`支持单、双引号。np.nan、None、null 表示缺失。类别中 '' 和 "" 表示空字符串，'"' 表示一个双引号，'""' 表示两个双引号，'np.nan' 是普通文本。`
 function splitExample(key){
-  if(key==='user_splits')return '{"评分":[10,np.nan,20],"类别":[[null],[""],["A","B"]]}'
+  if(key==='user_splits')return `{"评分":[10,np.nan,20],"类别":[[null],[""],['""'],["A","B"]]}`
   return key.startsWith('special_codes')?'[null, "", -999]':'[10, np.nan, 20]'
 }
 const sampler=computed(()=>{

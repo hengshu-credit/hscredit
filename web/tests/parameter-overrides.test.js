@@ -24,6 +24,9 @@ test('手工分箱区分裸缺失标记、空文本、空白、引号与普通�
 })
 
 test('一维、二维和嵌套分箱配置保持空值位置，特殊值的空串不转为缺失',()=>{
+  const literals = parseParameterValue(`{"渠道":[[np.nan],[""],['"'],['""'],["'"],['A\\\\B']]}`,'user_splits')
+  assert.deepEqual(literals, {渠道:[[null],[''],['"'],['""'],["'"],['A\\B']]})
+  assert.deepEqual(JSON.parse(JSON.stringify(literals)),literals)
   for(const token of ['np.nan','None','NaN','nan','pd.NA','null','空',"''",'""']){
     assert.deepEqual(parseParameterValue("{'分数':[0,"+token+",10]}",'user_splits'),{'分数':[0,null,10]})
     assert.deepEqual(parseParameterValue('[0,'+token+',10]','user_splits_y'),[0,null,10])

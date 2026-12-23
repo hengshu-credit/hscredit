@@ -41,7 +41,9 @@ def test_manual_categories_distinguish_missing_empty_whitespace_and_quotes():
     table, fitted = feature_bin_stats(frame, "渠道", target="标签", rules=groups, return_binner=True, n_jobs=1)
     labels = table.set_index("分箱")["分箱标签"]
     assert labels.is_unique and all(label.strip() for label in labels)
-    assert labels[1] == '""' and labels[2] == '" "'
+    assert labels[1] == "空字符串" and labels[2] == "1 个空格"
+    assert labels[3] == "',\""
+    assert labels[4] == """O'Neil,a"b,a'b"c"""
     assert labels[0] != labels[6]
     assert BinSpec.from_binner(fitted["渠道"], "渠道")[0].label() == "缺失"
     for code, spec in BinSpec.from_binner(fitted["渠道"], "渠道").items():
@@ -76,8 +78,24 @@ def test_manual_missing_label_matches_numeric_and_preserves_literal_missing():
         assert binners[name].transform(frame[[name]], metric="bins").iloc[0, 0] == "missing"
     labels = table.loc[table["指标名称"] == "渠道", "分箱标签"]
     assert labels.is_unique
-    assert {'""', '" "', '"missing"', '"nan"', '"np.nan"'} <= set(labels)
+    assert {"空字符串", "1 个空格", '"missing"', '"nan"', '"np.nan"'} <= set(labels)
     assert "nan" not in set(labels)
+
+
+def test_quote_characters_and_backslashes_are_raw_and_distinct_from_empty_text():
+    values = ["", '"', '""', "'", "''", '品牌"A"', "O'Neil", "a'b\"c", r"A\B", r"原文\"", " ", "  ", "空字符串", "1 个空格", "missing", '"missing"']
+    expected = ["空字符串", *values[1:10], "1 个空格", "2 个空格", '"空字符串"', '"1 个空格"', '"missing"', '""missing""']
+    frame = pd.DataFrame({"渠道": values, "标签": [0, 1] * 8})
+    rules = {"渠道": [[v] for v in values]}
+    table, fitted = feature_bin_stats(frame, "渠道", target="标签", rules=rules, return_binner=True, n_jobs=1)
+    assert table["分箱标签"].tolist() == expected
+    assert table["分箱标签"].is_unique
+    assert fitted["渠道"].export_rules() == rules
+    assert fitted["渠道"].transform(frame[["渠道"]], metric="bins")["渠道"].tolist() == expected
+    for code, spec in BinSpec.from_binner(fitted["渠道"], "渠道").items():
+        if code >= 0:
+            assert spec.label() == f"[{expected[code]}]"
+            np.testing.assert_array_equal(Rule(spec.to_expression()).predict(frame), np.arange(len(values)) == code)
 
 
 def test_manual_marker_must_be_unique_and_single_class_can_be_summarized():

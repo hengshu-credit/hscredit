@@ -7,6 +7,8 @@ from typing import Any, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from ._categorical import category_group_label
+
 
 def field_expression(feature):
     """返回 pandas 表达式字段引用；反引号字段无法无损表达时明确拒绝。"""
@@ -221,7 +223,7 @@ class BinSpec:
         if self.kind == "categories":
             if self.include_missing and not self.values:
                 return "缺失"
-            return str(list(self.values)) + suffix
+            return "[" + category_group_label(self.values, ", ") + "]" + suffix
         lower = "-inf" if self.lower is None else format(self.lower, f".{precision}g")
         upper = "+inf" if self.upper is None else format(self.upper, f".{precision}g")
         interval = f"{'[' if self.closed_left else '('}{lower}, {upper}{']' if self.closed_right else ')'}"

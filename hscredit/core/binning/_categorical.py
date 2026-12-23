@@ -1,6 +1,6 @@
 """类别变量分箱的类型安全排序与规则辅助函数。"""
 
-import json
+import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 import numpy as np
@@ -16,20 +16,33 @@ CategoryOrder = Optional[
 ]
 
 
-_RESERVED_LABELS = {"nan", "NaN", "np.nan", "None", "null", MISSING_BIN_LABEL, "unknown", "special", "合计"}
+_EMPTY_LABEL = "空字符串"
+_RESERVED_LABELS = {"nan", "NaN", "np.nan", "None", "null", MISSING_BIN_LABEL, "unknown", "special", "合计", _EMPTY_LABEL}
+
+
+def _category_label(value: Any) -> str:
+    """仅为不可见值和可能与展示标签混淆的文本添加标识，保留原始引号和反斜杠。"""
+    if is_missing_marker(value):
+        return MISSING_BIN_LABEL
+    if not isinstance(value, str):
+        return str(value)
+    if not value:
+        return _EMPTY_LABEL
+    if not value.strip(" "):
+        return f"{len(value)} 个空格"
+
+    # 原文 missing 和 "missing" 也要能区分。只检查成对外引号，不解码值里的任何字符。
+    inner = value
+    while len(inner) >= 2 and inner[0] == inner[-1] == '"':
+        inner = inner[1:-1]
+    if inner in _RESERVED_LABELS or re.fullmatch(r"[1-9]\d* 个空格", inner) or (inner.strip(" ") and inner != inner.strip()):
+        return f'"{value}"'
+    return value
 
 
 def category_group_label(group: Sequence[Any], separator: str = ",") -> str:
-    """空白、保留字和含引号的类别以带引号的文本展示。"""
-    labels = []
-    for value in group:
-        if is_missing_marker(value):
-            labels.append(MISSING_BIN_LABEL)
-        elif isinstance(value, str) and (not value or value != value.strip() or value in _RESERVED_LABELS or any(c in value for c in ("'", '"', "\\", "\n", "\t", "\r"))):
-            labels.append(json.dumps(value, ensure_ascii=False))
-        else:
-            labels.append(str(value))
-    return separator.join(labels)
+    """按规则中的原始顺序拼接类别展示值。"""
+    return separator.join(_category_label(value) for value in group)
 
 
 def _normalize_scalar(value: Any) -> Any:
