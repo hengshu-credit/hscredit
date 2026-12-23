@@ -261,6 +261,9 @@ def lift_plot(
     save: Optional[str] = None,
     dpi: int = 240,
     sample_weight=None,
+    *,
+    min_n_bins: int = 2,
+    min_bin_size: Union[float, int] = 0.01,
     **kwargs,
 ) -> plt.Figure:
     """绘制Lift提升图.
@@ -276,6 +279,8 @@ def lift_plot(
     :type y_score: Union[pd.Series, np.ndarray]
     :param n_bins: 最大等频分箱数，默认10；同分样本放入同一箱，实际箱数可能更少。
     :type n_bins: int
+    :param min_n_bins: 最少分箱数，默认 2。
+    :param min_bin_size: 每箱最少样本，小于 1 按比例，达到 1 按件数。默认 0.01。
     :param sample_weight: 默认值为 ``None`` 。可选评估权重；样本深度仍按人数，箱内指标按权重统计
     :param ax: 默认值为 ``None`` 。matplotlib Axes对象
     :type ax: Optional[plt.Axes]
@@ -330,7 +335,7 @@ def lift_plot(
     from ..binning import QuantileBinning
     from ..metrics import compute_bin_stats
 
-    binner = QuantileBinning(max_n_bins=n_bins, force_numerical=True, n_jobs=1)
+    binner = QuantileBinning(min_n_bins=min_n_bins, max_n_bins=n_bins, min_bin_size=min_bin_size, force_numerical=True, n_jobs=1)
     codes = binner.fit_transform(pd.DataFrame({"风险分值": y_score}), y_true)["风险分值"].to_numpy()
     table = compute_bin_stats(
         codes,

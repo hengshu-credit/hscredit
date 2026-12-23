@@ -875,6 +875,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         self._reference_binners = {}
         self._reference_locks = {}
         self.kwargs = dict(kwargs)
+        if "binning_constraints" in self.kwargs:
+            constraints = self.kwargs["binning_constraints"]
+            if not isinstance(constraints, dict) or constraints.keys() - {"min_bin_size", "min_n_bins"}:
+                raise ValidationError("binning_constraints 必须是仅包含 min_bin_size、min_n_bins 的字典")
+            self.kwargs["binning_constraints"] = constraints.copy()
         # 特征的非缺失样本可能少于默认 PSI 箱占比，允许调用者显式配置，
         # 与评分 PSI 分开，保留既有报告的默认计算口径。
         feature_psi_params = self.kwargs.get("feature_psi_params", {})
@@ -1725,6 +1730,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         """单类标签复用同一数据集中可拟合标签的公共分箱，仍按自身标签统计。"""
         from .feature_analyzer import feature_bin_stats
 
+        parameters = {**self.kwargs.get("binning_constraints", {}), **parameters}
         targets = parameters["target"]
         if parameters.get("binner") is None and y_dict and not any(values.dropna().nunique() >= 2 for values in targets.y_map(data).values()):
             available = {name: values for name, values in y_dict.items() if pd.Series(values).dropna().nunique() >= 2}
@@ -3126,6 +3132,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                             save=p,
                             figsize=(12, 7),
                             sample_weight=self._metric_weight(ds_key),
+                            **self.kwargs.get("binning_constraints", {}),
                         )
                         _safe_close_figs()
                         model_figs.append(p)
@@ -3369,6 +3376,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                                 sample_weight=self._metric_weight(ds_key),
                                 save=path,
                                 figsize=(12, 7),
+                                **self.kwargs.get("binning_constraints", {}),
                             )
                             _safe_close_plot_result(figure)
                             model_figs.append(path)
@@ -5751,6 +5759,8 @@ def auto_model_report(
     ...                                  target_masks={'验证': valid_mask}, verbose=False)
     >>> graph_metrics = graph_report.get_metrics()
 
+    :param binning_constraints: 可通过 kwargs 设置评分和特征分箱的 min_bin_size 和 min_n_bins，
+        用于训练基准或各数据集独立拟合。省略时沿用分箱器默认值，不改变固定规则。
     :param feature_psi_params: 可通过 kwargs 传入特征 PSI 参数字典，如
         ``{"min_bin_size": 1}``；同时用于特征重要性表和逐字段稳定性表。
         默认空字典保留 psi 的默认口径，不影响评分 PSI。

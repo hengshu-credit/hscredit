@@ -58,6 +58,7 @@ def _fit_reference_binner(report, feature, method, max_n_bins, label, labels, se
         n_jobs=report.n_jobs,
         parallel_backend=report.parallel_backend,
         parallel_config=report.parallel_config,
+        **report.kwargs.get("binning_constraints", {}),
     )
     result = fitted[feature]
     report._reference_binners[key] = result

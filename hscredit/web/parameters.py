@@ -158,7 +158,11 @@ def library_options(config, scope):
 
 
 def model_report_options(config):
-    defaults = {"n_jobs": 1, "feature_psi_params": {"min_bin_size": config["min_bin_size"]}}
+    defaults = {
+        "n_jobs": 1,
+        "feature_psi_params": {"min_bin_size": config["min_bin_size"]},
+        "binning_constraints": {key: config[key] for key in ("min_bin_size", "min_n_bins") if key in config},
+    }
     return {**defaults, **library_options(config, "model_report")}
 
 
