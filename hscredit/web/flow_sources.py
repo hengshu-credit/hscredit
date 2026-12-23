@@ -11,7 +11,7 @@ import pandas as pd
 from fastapi import File, Form, HTTPException, Request, UploadFile
 from pydantic import Field
 
-from .demo import CONTEXT_COLUMNS, DEMO_TARGET, demo_frame
+from .demo import DEMO_TARGET, demo_frame
 from .downloads import DownloadOptions, fetch_content, process_file, processing_output, replay_request, saved_download
 from .storage import upload_stream
 
@@ -149,7 +149,7 @@ def load_datasets(key):
     """
     from hscredit.utils.datasets import germancredit, load_iris, load_titanic
 
-    loaders = {"hscredit_dataset": demo_frame, "germancredit": germancredit, "iris": load_iris, "titanic": load_titanic}
+    loaders = {"hscredit_dataset": demo_frame, "hscredit_full": lambda: demo_frame(full=True), "germancredit": germancredit, "iris": load_iris, "titanic": load_titanic}
     if key not in loaders:
         raise ValueError("未知内置数据集")
     return loaders[key]()
@@ -314,7 +314,7 @@ def install_flow_sources(app, workspace):
         return workspace.add_dataset(frame, name.strip() or Path(file.filename or "pickle").stem)
 
     @app.post("/api/flow/sources/builtin/{key}")
-    def builtin(key: Literal["hscredit_dataset", "germancredit", "iris", "titanic"]):
+    def builtin(key: Literal["hscredit_dataset", "hscredit_full", "germancredit", "iris", "titanic"]):
         """载入指定内置数据集并附带默认字段配置。
 
         **参数**
@@ -332,8 +332,11 @@ def install_flow_sources(app, workspace):
             asset = client.post("/api/flow/sources/builtin/germancredit").json()
         """
         frame = load_datasets(key)
-        if key == "hscredit_dataset":
-            defaults = {"default_target": DEMO_TARGET, "default_features": [c for c in frame if c not in CONTEXT_COLUMNS and c != DEMO_TARGET], "default_date": "授信时间", "default_amount": "loan_amt"}
-            return workspace.add_dataset(frame, "衡枢现金贷样例", defaults=defaults)
+        if key in {"hscredit_dataset", "hscredit_full"}:
+            from hscredit.utils.datasets import _hscredit_field_groups
+
+            _, overdue, features = _hscredit_field_groups(frame.columns.drop(DEMO_TARGET))
+            defaults = {"default_target": DEMO_TARGET, "default_features": features, "default_date": "授信时间", "default_amount": "loan_amt", "default_overdue": overdue}
+            return workspace.add_dataset(frame, "衡枢现金贷 · 全量字段" if key == "hscredit_full" else "衡枢现金贷样例", defaults=defaults)
         target = {"germancredit": "class", "titanic": "survived", "iris": "target"}[key]
         return workspace.add_dataset(frame, key, defaults={"default_target": target})

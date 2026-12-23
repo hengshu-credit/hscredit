@@ -35,6 +35,8 @@ test('页面读取服务端参数目录并隔离不同表单实例',()=>{
     features:{key:'features',default:[],limit:35},method:{key:'method',default:'abc',choices:[{value:'abc',label:'新增算法'}]}}}
   const specs=workflowSpecs(catalog,'model',[{name:'评分'}])
   assert.equal(specs[0].limit,35)
+  catalog.fields.features.workflow_limit=null
+  assert.equal(workflowSpecs(catalog,'model')[0].limit,null)
   assert.equal(specs[1].choices[0].label,'新增算法')
   workflowDefaults(catalog,'model').features.push('评分')
   assert.deepEqual(workflowDefaults(catalog,'model'),{features:[],method:'abc'})

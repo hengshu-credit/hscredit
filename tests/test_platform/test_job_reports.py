@@ -221,3 +221,45 @@ def test_wide_window_keeps_matrix_rows_occupied_only_in_other_columns(jobs):
     page = client.get(url + "/workbooks/report.xlsx", params={"page": 2, "first_col": 65}).json()
     assert page["data_rows"] == [51, 52, 53]
     assert [c["row"] for c in page["cells"]] == [51, 53]
+
+
+def test_condition_preview_uses_entire_rule_range_and_raw_numbers(jobs):
+    from openpyxl.formatting.rule import ColorScaleRule, DataBarRule
+
+    client, record = jobs
+    directory, url = record(["report.xlsx"])
+    book = Workbook()
+    sheet = book.active
+    sheet["A1"], sheet["A51"], sheet["A52"] = 0, 0.25, 1
+    sheet["A51"].number_format = "0%"
+    sheet["B1"], sheet["B51"], sheet["B52"] = 1, 2, 3
+    sheet["B53"] = 999
+    sheet["C1"], sheet["C51"], sheet["C52"], sheet["C53"] = 0, 2, 10, 999
+    sheet.conditional_formatting.add("C1 C51:C52", ColorScaleRule(start_type="min", start_color="000000", mid_type="percentile", mid_value=50, mid_color="FF0000", end_type="max", end_color="FFFFFF"))
+    sheet.conditional_formatting.add("A1:A52", ColorScaleRule(start_type="min", start_color="000000", end_type="max", end_color="FFFFFF"))
+    sheet.conditional_formatting.add("B1:B52", DataBarRule(start_type="min", end_type="max", color="336699"))
+    book.save(directory / "report.xlsx")
+    page = client.get(url + "/workbooks/report.xlsx?page=2").json()
+    cells = {(c["row"], c["col"]): c for c in page["cells"]}
+    assert cells[51, 1]["text"] == "25%"
+    assert cells[51, 1]["fill"] == "#404040"
+    assert cells[51, 2]["bar"] == {"from": 0, "to": 50, "color": "#336699"}
+    assert "bar" not in cells[53, 2]
+    assert cells[51, 3]["fill"] == "#ff0000"
+    assert cells[52, 3]["fill"] == "#ffffff"
+    assert "fill" not in cells[53, 3]
+
+
+def test_task_report_exports_and_previews_scale_and_centered_bars(jobs):
+    from hscredit.web.job_reports import write_result_workbook
+
+    client, record = jobs
+    directory, url = record(["report.xlsx"])
+    write_result_workbook(directory, {"tables": {"指标": [{"特征名": "甲", "IV": 0.01, "坏账改善": -0.5}, {"特征名": "乙", "IV": 0.12, "坏账改善": 1}]}})
+    page = client.get(url + "/workbooks/report.xlsx").json()
+    cells = {(c["row"], c["col"]): c for c in page["cells"]}
+    assert cells[2, 2]["fill"] != cells[3, 2]["fill"]
+    assert cells[2, 3]["bar"]["from"] == 25
+    assert cells[2, 3]["bar"]["to"] == cells[3, 3]["bar"]["from"] == 50
+    assert cells[3, 3]["bar"]["to"] == 100
+    assert cells[2, 3]["bar"]["color"] != cells[3, 3]["bar"]["color"]

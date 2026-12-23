@@ -30,7 +30,13 @@ const needsKey = computed(() => tunnel.auth !== 'password')
 const needsPassword = computed(() => tunnel.auth !== 'key')
 const canConnect = computed(() => connection.address.trim() && (engine.value !== 'maxcompute' || connection.database.trim()) &&
   (!useTunnel.value || (tunnel.host.trim() && tunnel.port && tunnel.username.trim() && (!needsKey.value || keyFile.value) && (!needsPassword.value || tunnel.password))))
-const canSubmit = computed(() => source.value === 'file' ? !!file.value : !!(canConnect.value && (props.dictionary||name.value.trim()) && sql.value.trim()))
+const trusted = ref(false), pickle = ref(false)
+watch(file, selected => {
+  trusted.value = false
+  if (!props.lockedSource && !props.dictionary && selected) pickle.value = /\.(pkl|pickle|dill|joblib|cloudpickle|bin)(\.(gz|gzip|bz2|xz|lz4|zst|zstd))?$/i.test(selected.name)
+})
+watch([open,source,pickle], () => {trusted.value=false})
+const canSubmit = computed(() => source.value === 'file' ? !!file.value && (!pickle.value || trusted.value) : !!(canConnect.value && (props.dictionary||name.value.trim()) && sql.value.trim()))
 defineExpose({canSubmit,busy,importing,submit})
 
 function resetTunnel(){
@@ -108,9 +114,14 @@ async function submit() {
       const body = new FormData()
       body.append('file',file.value)
       body.append('name',name.value)
-      body.append('encoding',encoding.value)
-      body.append('sheet',sheet.value)
-      dataset = await api('/datasets',{method:'POST',body})
+      if(pickle.value){
+        body.append('trusted',String(trusted.value))
+        dataset = await api('/flow/sources/pickle',{method:'POST',body})
+      }else{
+        body.append('encoding',encoding.value)
+        body.append('sheet',sheet.value)
+        dataset = await api('/datasets',{method:'POST',body})
+      }
     } else {
       const body = {...await connectionBody(), sql:sql.value}
       if(props.dictionary){
@@ -151,10 +162,15 @@ async function submit() {
           @keydown.space.prevent="!busy && fileInput.click()" @click="!busy && fileInput.click()"
           @dragover.prevent @drop.prevent="!busy && (file=$event.dataTransfer.files[0])">
           <el-icon><Upload/></el-icon><strong>{{file?.name || '点击选择或拖入文件'}}</strong>
-          <span>支持 CSV、XLSX、Parquet</span>
-          <input ref="fileInput" type="file" accept=".csv,.xlsx,.parquet" hidden @click.stop @change="file=$event.target.files[0]"/>
+          <span>支持 CSV、XLSX、Parquet{{!lockedSource && !dictionary?'、Pickle 二进制文件':''}}</span>
+          <input ref="fileInput" type="file" :accept="lockedSource||dictionary?'.csv,.xlsx,.parquet':undefined" hidden @click.stop @change="file=$event.target.files[0]"/>
         </div>
-        <div class="form-grid import-fields">
+        <el-checkbox v-if="!lockedSource && !dictionary" v-model="pickle">通过 load_pickle 读取二进制内容</el-checkbox>
+        <template v-if="pickle">
+          <p class="muted">反序列化可能执行代码，仅允许在平台本机导入可信文件。</p>
+          <el-checkbox v-model="trusted">我确认此文件来自可信来源</el-checkbox>
+        </template>
+        <div v-else class="form-grid import-fields">
           <el-form-item label="CSV 文件编码"><el-select v-model="encoding"><el-option label="UTF-8" value="utf-8-sig"/><el-option label="GB18030 / GBK" value="gb18030"/></el-select></el-form-item>
           <el-form-item label="Excel 工作表"><el-input v-model="sheet" placeholder="留空读取第一张表"/></el-form-item>
         </div>

@@ -132,7 +132,7 @@ async function submit() {
       <template v-else-if="job.kind==='explore'">
         <el-form-item v-for="(label,key) in {feature:'探索字段',other:'散点对照字段'}" :key="key" :label="label"><FieldSelect v-model="draft[key]" :fields="columns" :label="label" clearable/></el-form-item>
       </template>
-      <el-form-item v-else-if="!['ruleset','explain'].includes(job.kind)" label="分析特征" class="full-width"><FieldSelect v-model="draft.features" :fields="columns" label="分析特征" multiple :limit="job.kind==='third_party'?undefined:parameterCatalog.fields.features.limit"/></el-form-item>
+      <el-form-item v-else-if="!['ruleset','explain'].includes(job.kind)" label="分析特征" class="full-width"><FieldSelect v-model="draft.features" :fields="columns" label="分析特征" multiple :limit="job.kind==='third_party'?undefined:draft.workflow?parameterCatalog.fields.features.workflow_limit:parameterCatalog.fields.features.limit"/></el-form-item>
       <el-form-item v-if="['explore','interaction'].includes(job.kind)" label="分布格数"><el-input-number v-model="draft.bins" :min="2" :max="100"/></el-form-item>
       <OptionalParameters :context="parameterContext" v-if="Object.keys(groups).length" class="full-width" title="分析参数" :specs="groups.binning?workflowSpecs(parameterCatalog,'binning'):[]" :values="draft" :extensions="groups" v-model:overrides="draft.library_params" @change="(k,v)=>draft[k]=v"/>
       <el-form-item v-if="job.kind==='model'" label="CV 交叉验证"><CrossValidationSetting v-model="draft.cv"/></el-form-item>

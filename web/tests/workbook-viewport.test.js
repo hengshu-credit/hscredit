@@ -18,6 +18,18 @@ test('超出首个数据窗口的工作表会启用可滚动的完整列宽',asy
   }
 })
 
+test('长字段列加宽后，下一列和最后一列的跳转位置包含相同增量',async()=>{
+  const app=createSSRApp({async setup(){
+    const viewport=useWorkbookViewport(ref(null),async()=>{})
+    await viewport.showSheet({width:108,height:1,first_row:1,first_col:1,rows:[[]],columns:['A','B'],cells:[{col:2,colspan:1,text:'特征名',bold:true}],pictures:[]})
+    assert.equal(viewport.columnLeft(2),136)
+    assert.equal(viewport.columnLeft(3),472)
+    assert.equal(viewport.columnLeft(109),108*136+200)
+    return ()=>h('div')
+  }})
+  await renderToString(app)
+})
+
 test('滚动按可见列取数，直接拖到远端无需读中间列；页码按实际页高定位',()=>{
   assert.deepEqual(columnWindows(0,800,86),[1])
   assert.deepEqual(columnWindows(136*46,800,86),[37,49])

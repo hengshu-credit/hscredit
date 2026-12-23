@@ -605,7 +605,7 @@ class XGBoost(BaseRiskModel):
         # 保存结果
         self._best_iteration = getattr(self._model, "best_iteration", None)
         self._best_score = getattr(self._model, "best_score", None)
-        self._evals_result = getattr(self._model, "evals_result_", {})
+        self._evals_result = getattr(self._model, "evals_result_", None) or {}
         self._is_fitted = True
         self._fit_probability_scorecard(X, y, sample_weight=scorecard_sample_weight)
         from .._workflow import record_boosting_evaluation

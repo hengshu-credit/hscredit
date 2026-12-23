@@ -154,6 +154,8 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>clearInterval
       <ModelSelection shared-editor v-model:models="form.models" v-model:parameters="form.model_params" v-model:fit-parameters="form.model_fit_params" :catalog="models" :compare="compare"/>
       <OptionalParameters context="model" :specs="allSpecs" :values="settings" :extensions="groups" v-model:overrides="overrides" @change="setOption"/>
 
+    <p v-if="form.selector==='iv_batch'" class="muted">在训练样本上分批读取原始字段，按分箱 IV 筛选后再编码训练。预筛明细随模型报告一并导出。</p>
+    <p v-else-if="(form.features.length||dataset.default_features?.length||columns.length)>200" class="muted">当前选择将整表取数并训练。字段较多时，单模型直接训练可在「特征选择」中启用分批 IV 预筛以降低内存占用。</p>
     <p v-if="form.sample_key" class="muted">按 {{form.sample_key}} 隔离样本，内部留出和验证按组划分。</p>
     <p v-if="form.features.some(c=>targetConfig.sources.includes(c))" class="muted" role="status">已手动勾选标签来源字段，请确认预测时可取得这些字段。</p>
     <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份训练样本':dataset?.name}} · {{form.models.length}} 个模型</span><el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button><el-button v-if="job&&['排队中','运行中'].includes(job.status)" @click="stop">停止任务</el-button></div></el-form>

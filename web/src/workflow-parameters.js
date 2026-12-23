@@ -22,7 +22,7 @@ export function workflowSpecs(catalog, context, columns=[], searchSchema=null){
   const report = context==='model' ? {group:'评估报告'} : {}
   const controls={
     sample_key:{fields:columns,group:'训练与验证'},
-    features:{fields:columns,multi:true,hint:'留空使用推荐特征或全部非标签来源字段'},
+    features:{fields:columns,multi:true,limit:Object.hasOwn(catalog?.fields?.features||{},'workflow_limit')?catalog.fields.features.workflow_limit:catalog?.fields?.features?.limit,hint:'留空使用推荐特征或全部非标签来源字段'},
     date:{fields:columns.filter(c=>c.kind==='date'),...report},
     group:{fields:columns,...report}, amount:{fields:columns.filter(c=>c.kind==='numeric'),...report},
     freq:{when:d=>!!d.date,...report}, explain:report,

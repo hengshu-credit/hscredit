@@ -18,6 +18,8 @@ from openpyxl.packaging.relationship import get_dependents, get_rels_path
 from openpyxl.utils import get_column_letter, range_boundaries
 
 from hscredit.excel import ExcelWriter, dataframe2excel
+from hscredit.excel.writer import _metric_color_role, _report_color_styles
+from .workbook_formats import cell_format, sheet_formats, window_formats
 
 
 def scatter_rows(axes, points):
@@ -105,7 +107,10 @@ def _write_result_table(writer, ws, rows, headers=None):
             right_cols.append(position)
         else:
             left_cols.append(position)
-    dataframe2excel(frame, writer, sheet_name=ws, start_row=1, start_col=1, index=False, decimal=None, left_cols=left_cols, right_cols=right_cols, auto_width=True)
+    metrics = [frame.columns[i] for i in right_cols if _metric_color_role(frame.columns[i])]
+    ratios = [name for name in metrics if _metric_color_role(name) in {"missing", "share", "bad_share", "good_share", "risk", "good_rate", "hit_rate", "ks"}]
+    decimals = [name for name in metrics if _metric_color_role(name) in {"iv", "auc", "psi", "woe"}]
+    dataframe2excel(frame, writer, sheet_name=ws, start_row=1, start_col=1, index=False, decimal=None, left_cols=left_cols, right_cols=right_cols, auto_width=True, percent_cols=ratios, custom_cols=decimals, custom_format="0.0000", **_report_color_styles(metrics))
     # 任务结果中的公式样文本和 Excel 错误码均是原始字段值。
     for row in ws.iter_rows():
         for cell in row:
@@ -213,7 +218,7 @@ def cell_text(cell):
 def _sheet_layout(path, modified, size, part, bold_styles):
     """扫描一次不可变的报告工作表，记录章节位置、合并区域及内部链接。"""
     merges, links, headings, continuations = [], {}, [], {}
-    data_starts, data_ends = [], []
+    data_starts, data_ends, conditions = [], [], []
     header = None
     previous_row = 0
     with ZipFile(path) as archive, archive.open(part) as source:
@@ -256,6 +261,8 @@ def _sheet_layout(path, modified, size, part, bold_styles):
                 previous_row = row
                 if sheet_data is not None:
                     sheet_data.clear()
+            elif node.tag.endswith("}conditionalFormatting"):
+                conditions.append(node)
             elif node.tag.endswith("}mergeCell"):
                 merges.append(range_boundaries(node.attrib["ref"]))
             elif node.tag.endswith("}hyperlink"):
@@ -266,10 +273,12 @@ def _sheet_layout(path, modified, size, part, bold_styles):
                     if match:
                         name = (match[1] or match[2]).replace("''", "'")
                         links[node.attrib["ref"]] = (name, match[3].upper(), int(match[4]))
-    return merges, links, headings, continuations, data_starts, data_ends
+        formats = sheet_formats(archive, part, conditions)
+    return merges, links, headings, continuations, data_starts, data_ends, formats
 
 
-def _page_cells(ws, bounds, merges, links, sheets, heading_addresses):
+def _page_cells(ws, bounds, merges, links, sheets, heading_addresses, formats=()):
+    styles = window_formats(formats, bounds)
     left, top, right, bottom = bounds
     visible = [r for r in merges if r[0] <= right and r[2] >= left and r[1] <= bottom and r[3] >= top]
     anchors = {(r[1], r[0]): r for r in visible}
@@ -291,6 +300,8 @@ def _page_cells(ws, bounds, merges, links, sheets, heading_addresses):
                 rows[r - top][c - left] = value
             y, x = max(r, top), max(c, left)
             item = {"row": y, "col": x, "text": value, "numeric": cell.data_type == "n", "bold": bool(cell.font and cell.font.b), "heading": cell.coordinate in heading_addresses, "rowspan": min(bottom, extent[3]) - y + 1 if extent else 1, "colspan": min(right, extent[2]) - x + 1 if extent else 1}
+            if item["numeric"] and (r, c) in styles:
+                item.update(cell_format(cell.value, styles[r, c]))
             horizontal = cell.alignment.horizontal
             if horizontal in {"left", "center", "right"}:
                 item["align"] = horizontal
@@ -337,7 +348,7 @@ def workbook_page(path, sheet, page, column_page=1, *, first_col=None, column_co
         row_end = min(height, row_start + 49)
         stat = path.stat()
         bold_styles = frozenset(str(i) for i, style in enumerate(book._cell_styles) if book._fonts[style.fontId].b)
-        merges, links, headings, continuations, data_starts, data_ends = _sheet_layout(path, stat.st_mtime_ns, stat.st_size, ws._worksheet_path, bold_styles)
+        merges, links, headings, continuations, data_starts, data_ends, formats = _sheet_layout(path, stat.st_mtime_ns, stat.st_size, ws._worksheet_path, bold_styles)
         outline = []
         for address, label in headings if include_catalog else ():
             text = ws._shared_strings[label] if isinstance(label, int) else label
@@ -345,7 +356,7 @@ def workbook_page(path, sheet, page, column_page=1, *, first_col=None, column_co
             if text:
                 outline.append({"text": text, "row": row, "col": get_column_letter(col)})
         heading_addresses = {address for address, _ in headings}
-        rows, cells = _page_cells(ws, (col_start, row_start, col_end, row_end), merges, links, book.sheetnames, heading_addresses)
+        rows, cells = _page_cells(ws, (col_start, row_start, col_end, row_end), merges, links, book.sheetnames, heading_addresses, formats)
         context = None
         if row_start in continuations:
             top, bottom = continuations[row_start]

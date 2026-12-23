@@ -62,10 +62,10 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         if psi_dataset:
             bound = config["psi_dataset"]
             options["val_df"] = workspace.read_dataset(bound["id"], bound["revision"], columns=shared)
-        summary = explore_summary(data, targets, positive_labels, **options)
+        summary = explore_summary(data, targets, positive_labels, duplicates=metadata.get("duplicates"), **options)
         directory.mkdir(parents=True, exist_ok=True)
         # 每次写入使用独立临时文件，完成后才发布，停止任务不会留下半份缓存。
-        temporary = directory / f"{key}-{uuid4().hex}.tmp"
+        temporary = directory / f"{uuid4().hex}.tmp"
         try:
             temporary.write_text(json.dumps(summary, ensure_ascii=False, allow_nan=False), encoding="utf-8")
             # Windows 可能拒绝替换其他进程正在读取的缓存，本次任务仍使用已算出的摘要。

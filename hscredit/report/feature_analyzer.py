@@ -9,8 +9,10 @@ from hscredit.utils.arguments import analysis_inputs, binning_options
 
 from ..utils.targets import TargetInput, BoundTargets, bind_targets, reject_legacy_target_keywords
 
+import hashlib
 import logging
 import os
+import re
 import threading
 from copy import deepcopy
 from queue import Empty
@@ -56,6 +58,17 @@ _NESTED_BINNING_METHODS = frozenset({"genetic", "or_tools", "cp_sat"})
 def _validate_report_parallel(n_jobs, parallel_backend, parallel_config) -> None:
     validate_parallel_config(parallel_backend, parallel_config)
     resolve_n_jobs(n_jobs, task_count=1)
+
+
+def _figure_path(directory, stem):
+    """保留可读文件名，隔离路径分隔符、非法字符和截断后的同名字段。"""
+    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem)
+    # 为扩展名、摘要及 Windows 任务目录留出空间，兼顾按字节限制文件名的系统。
+    budget = max(16, min(180, 235 - len(os.path.abspath(directory))))
+    short = safe.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+    if short != stem:
+        short += "_" + hashlib.sha256(stem.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(directory, short + ".png")
 
 
 def _safe_close_plot_result(result) -> None:
@@ -3291,7 +3304,7 @@ def feature_efficiency_analysis(
     if output_dir is not None:
         os.makedirs(output_dir, exist_ok=True)
 
-        comparison_path = os.path.join(output_dir, f"feature_efficiency_comparison_{feature}{suffix}.png")
+        comparison_path = _figure_path(output_dir, f"feature_efficiency_comparison_{feature}{suffix}")
         # Only save comparison figure via output_dir if save parameter wasn't provided
         if save is None or save == "":
             if _save_fig is None:
@@ -3302,7 +3315,7 @@ def feature_efficiency_analysis(
             saved_paths["comparison"] = comparison_path
 
         for trend_name, trend_fig in trend_figures.items():
-            trend_path = os.path.join(output_dir, f"feature_efficiency_trend_{trend_name}_{feature}{suffix}.png")
+            trend_path = _figure_path(output_dir, f"feature_efficiency_trend_{trend_name}_{feature}{suffix}")
             if _save_fig is None:
                 from ..core.viz.utils import save_figure
 
@@ -3719,8 +3732,10 @@ def _auto_feature_analysis_impl(
 
     notify(12, f"正在计算变量综合统计（0/{total}）")
     valid = data[target].notna()
-    feature_summary = data.loc[valid, list(features)].summary(
-        y=data.loc[valid, target],
+    summary_data = data if valid.all() else data.loc[valid, list(dict.fromkeys([*features, target]))]
+    feature_summary = summary_data.summary(
+        features=list(features),
+        y=summary_data[target],
         n_jobs=n_jobs,
         parallel_backend=parallel_backend,
         parallel_config=parallel_config,
@@ -3939,14 +3954,14 @@ def _auto_feature_analysis_impl(
     if date is not None and date in data.columns:
         distribution_data = data
         if del_grey_enabled and overdue:
-            distribution_data = data.copy()
+            distribution_data = data.copy(deep=False)
             distribution_data[target] = target_y_map[target_label_names[0]]
         distribution_figure = distribution_plot(
             distribution_data,
             date=date,
             freq=freq,
             target=targets.single(),
-            save=os.path.join(output_dir, f"sample_time_distribution{suffix}.png"),
+            save=_figure_path(output_dir, f"sample_time_distribution{suffix}"),
             handle_missing_target=handle_missing_target,
         )
         _safe_close_plot_result(distribution_figure)
@@ -3961,7 +3976,7 @@ def _auto_feature_analysis_impl(
         )
         end_row, end_col = writer.insert_pic2sheet(
             worksheet,
-            os.path.join(output_dir, f"sample_time_distribution{suffix}.png"),
+            _figure_path(output_dir, f"sample_time_distribution{suffix}"),
             (end_row + 1, start_col),
             figsize=(720, 370),
         )
@@ -3981,7 +3996,7 @@ def _auto_feature_analysis_impl(
     feature_summary_start_row = end_row
     summary_section_title, _ = _next_section_title("变量综合统计")
     feature_summary_percent_cols = [column for column in feature_summary.columns if column in {"KS", "PSI"} or "占比" in str(column) or str(column).endswith("率")]
-    feature_summary_color_cols = [column for column in ("KS", "IV") if column in feature_summary.columns]
+    feature_summary_color_cols = [column for column in ("KS", "IV", "AUC", "缺失率", "PSI") if column in feature_summary.columns]
     end_row, end_col = dataframe2excel(
         feature_summary,
         writer,
@@ -3991,7 +4006,7 @@ def _auto_feature_analysis_impl(
         percent_cols=feature_summary_percent_cols,
         color_cols=feature_summary_color_cols,
         condition_color=condition_color,
-        right_cols=[0],
+        left_cols=[0],
     )
     feature_name_col = start_col + feature_summary.columns.get_loc("特征名")
     feature_summary_rows = {str(feat): feature_summary_start_row + 2 + feature_summary.columns.nlevels + position for position, feat in enumerate(feature_summary["特征名"])}
@@ -4007,7 +4022,7 @@ def _auto_feature_analysis_impl(
         corr_figure = corr_plot(
             corr_table,
             precomputed=True,
-            save=os.path.join(output_dir, f"auto_report_corr_plot{suffix}.png"),
+            save=_figure_path(output_dir, f"auto_report_corr_plot{suffix}"),
             annot=len(corr_table.columns) <= 10,
             fontsize=14 if len(corr_table.columns) <= 10 else 12,
         )
@@ -4020,7 +4035,7 @@ def _auto_feature_analysis_impl(
             color_cols=list(corr_table.columns),
             condition_color=condition_color,
             start_row=end_row,
-            figures=[os.path.join(output_dir, f"auto_report_corr_plot{suffix}.png")],
+            figures=[_figure_path(output_dir, f"auto_report_corr_plot{suffix}")],
             title=corr_section_title,
             figsize=(min(60 * len(corr_table.columns), 1080), min(55 * len(corr_table.columns), 950)),
             index=True,
@@ -4105,11 +4120,12 @@ def _auto_feature_analysis_impl(
                         plot_table,
                         desc=f"{feature_map.get(col, col)}",
                         figsize=(10, 5),
-                        save=os.path.join(output_dir, f"feature_bins_plot_{col}{suffix}.png"),
+                        save=_figure_path(output_dir, f"feature_bins_plot_{col}{suffix}"),
                     )
                     _safe_close_plot_result(bin_figure)
 
-                if temp[col].dtypes.name not in ["object", "str", "category"]:
+                has_ks = has_hist = False
+                if pd.api.types.is_numeric_dtype(temp[col]):
                     if "ks" in pictures:
                         plot_source = temp[[col, actual_target]].dropna().reset_index(drop=True)
                         has_ks = len(plot_source) > 0 and plot_source[col].nunique() > 1 and plot_source[actual_target].nunique() > 1
@@ -4120,12 +4136,13 @@ def _auto_feature_analysis_impl(
                                 score_direction=score_direction.get(col, "auto") if isinstance(score_direction, dict) else score_direction,
                                 figsize=(10, 5),
                                 title=f"{feature_map.get(col, col)}",
-                                save=os.path.join(output_dir, f"feature_ks_plot_{col}{suffix}.png"),
+                                save=_figure_path(output_dir, f"feature_ks_plot_{col}{suffix}"),
                             )
                             _safe_close_plot_result(ks_figure)
                     if "hist" in pictures:
                         plot_source = temp[[col, actual_target]].dropna().reset_index(drop=True)
-                        if len(plot_source) > 0:
+                        has_hist = len(plot_source) > 0
+                        if has_hist:
                             hist_figure = hist_plot(
                                 plot_source[col],
                                 y_true=plot_source[actual_target],
@@ -4134,7 +4151,7 @@ def _auto_feature_analysis_impl(
                                 bins=30,
                                 fontsize=14,
                                 labels={0: "好客户", 1: "坏客户"},
-                                save=os.path.join(output_dir, f"feature_hist_plot_{col}{suffix}.png"),
+                                save=_figure_path(output_dir, f"feature_hist_plot_{col}{suffix}"),
                             )
                             _safe_close_plot_result(hist_figure)
 
@@ -4171,22 +4188,22 @@ def _auto_feature_analysis_impl(
                 if "bin" in pictures:
                     end_row, end_col = writer.insert_pic2sheet(
                         worksheet,
-                        os.path.join(output_dir, f"feature_bins_plot_{col}{suffix}.png"),
+                        _figure_path(output_dir, f"feature_bins_plot_{col}{suffix}"),
                         (chart_row, start_col),
                         figsize=(600, 350),
                     )
-                if temp[col].dtypes.name not in ["object", "str", "category"] and temp[col].isnull().sum() != len(temp):
-                    if "ks" in pictures and has_ks:
+                if has_ks or has_hist:
+                    if has_ks:
                         end_row, end_col = writer.insert_pic2sheet(
                             worksheet,
-                            os.path.join(output_dir, f"feature_ks_plot_{col}{suffix}.png"),
+                            _figure_path(output_dir, f"feature_ks_plot_{col}{suffix}"),
                             (chart_row, end_col - 1),
                             figsize=(600, 350),
                         )
-                    if "hist" in pictures:
+                    if has_hist:
                         end_row, end_col = writer.insert_pic2sheet(
                             worksheet,
-                            os.path.join(output_dir, f"feature_hist_plot_{col}{suffix}.png"),
+                            _figure_path(output_dir, f"feature_hist_plot_{col}{suffix}"),
                             (chart_row, end_col - 1),
                             figsize=(600, 350),
                         )

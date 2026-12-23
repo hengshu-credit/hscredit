@@ -282,3 +282,41 @@ def test_download_and_builtin_frames(tmp_path):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+@pytest.mark.parametrize("wrapper", [bytes, bytearray, memoryview])
+def test_pickle_binary_content_and_compressed_name(wrapper):
+    import gzip
+    import pickle
+
+    from hscredit.utils.io import load_pickle
+    from hscredit.web.flow_sources import pickle_dataframe
+
+    frame = pd.DataFrame({"编号": ["001", "002"], "评分": [510.0, None]})
+    payload = pickle.dumps(frame)
+    pd.testing.assert_frame_equal(load_pickle(wrapper(payload)), frame)
+    pd.testing.assert_frame_equal(load_pickle(wrapper(payload), engine="pickle"), frame)
+    pd.testing.assert_frame_equal(pickle_dataframe(wrapper(gzip.compress(payload)), source_name="信用.pkl.gz"), frame)
+
+
+def test_full_builtin_keeps_order_and_outcomes_out_of_training(tmp_path, monkeypatch):
+    from hscredit.utils import datasets
+    from hscredit.web.flow import Acquisition
+
+    frame = pd.DataFrame({"放款编码": [1, 2, 3], "用户编码": ["甲", "乙", "丙"], "授信时间": [1, 2, 3], "loan_amt": [900, 750, 800], "DPD": [0, 35, 0], "MOB6": [30, 31, None], "MOB12": [1, 45, 1], "CURRENT_DPD": [0, 0, 1], "全量独有": [5, 2, 3]})
+
+    def loader(columns):
+        assert columns is None
+        return frame.copy()
+
+    monkeypatch.setattr(datasets, "hscredit_dataset", loader)
+    with TestClient(create_app(tmp_path)) as client:
+        key = Acquisition(builtin="hscredit_full").builtin
+        response = client.post("/api/flow/sources/builtin/" + key)
+        assert response.status_code == 200, response.text
+        meta = response.json()
+        assert meta["default_features"] == ["全量独有"]
+        saved = client.app.state.workspace.read_dataset(meta["id"])
+        pd.testing.assert_frame_equal(saved[list(frame)], frame)
+        assert saved[meta["default_target"]].iloc[:2].tolist() == [0, 1]
+        assert pd.isna(saved[meta["default_target"]].iloc[2])

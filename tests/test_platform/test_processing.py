@@ -224,3 +224,18 @@ def test_expression_complexity_is_bounded():
         node = function("abs", node)
     with pytest.raises(ValueError, match="嵌套"):
         compile_expression(node, {"x": "numeric"})
+
+
+def test_wide_processing_and_flow_preserve_all_columns():
+    from hscredit.web.flow import PairParams
+    from hscredit.web.flow_operators import concat_frames, merge_frames
+
+    names = [f"评分{i}" for i in range(2010)]
+    data = pd.DataFrame([range(len(names))], columns=names)
+    result, _, _ = process_frame(data, [{"mode": "add", "target": "新列", "expression": operation(field(names[-1]), "+", literal(1, "NUMBER"))}])
+    assert list(result) == [*names, "新列"]
+    assert result.at[0, "新列"] == len(names)
+    assert PairParams(features=names).features == names
+    joined = merge_frames(data, result[[names[0], "新列"]], on=names[0])
+    pd.testing.assert_frame_equal(result, joined)
+    pd.testing.assert_frame_equal(concat_frames(result, result), pd.concat([result, result], ignore_index=True))

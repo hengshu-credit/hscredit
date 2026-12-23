@@ -13,7 +13,7 @@ import pandas as pd
 
 from .cache import ReadCache
 
-# 仅用于加工和合并结果的规模检查，导入及快照读取不限制行列数。
+# 合并操作限制结果行数，本机 Python 加工另外限制输出宽度。
 MAX_DATASET_ROWS = 2_000_000
 MAX_DATASET_COLUMNS = 2000
 
@@ -153,7 +153,8 @@ class Workspace:
         """校验非空表和字段名，统一行号，供导入和来源重放共用。"""
         if not isinstance(frame, pd.DataFrame) or frame.empty or len(frame.columns) == 0:
             raise ValueError("数据集必须是非空 DataFrame")
-        frame = frame.reset_index(drop=True)
+        frame = frame.copy(deep=False)
+        frame.index = pd.RangeIndex(len(frame))
         frame.attrs.pop("_hs_rows", None)
         frame.attrs.pop("_hs_processing", None)
         frame.columns = frame.columns.map(str)
@@ -166,7 +167,10 @@ class Workspace:
         """校验数据并统一生成字段统计，导入和加工使用同一口径。"""
         frame = Workspace.normalize_frame(frame)
         columns = dataset_columns(frame, index_examples=index_examples)
-        return frame, {"rows": len(frame), "columns": columns, "missing_rate": float(frame.isna().mean().mean()), "duplicates": int(frame.duplicated().sum())}
+        # 已有唯一键时整行一定不重复，避免为宽表的每一列再分配整列编码。
+        unique = any(c["unique"] == len(frame) for c in columns)
+        missing = sum(c["missing"] for c in columns)
+        return frame, {"rows": len(frame), "columns": columns, "missing_rate": missing / frame.size, "duplicates": 0 if unique else int(frame.duplicated().sum())}
 
     @staticmethod
     def dataset_defaults(template, frame):
@@ -407,6 +411,10 @@ class Workspace:
     def read_dataset(self, identifier, revision=None, *, columns=None):
         # 版本文件不可变，读取快照后释放元数据锁再执行磁盘 I/O。
         metadata = self.dataset_version(identifier, revision, include_examples=False)
+        return self.read_snapshot_columns(metadata, columns)
+
+    def read_snapshot_columns(self, metadata, columns):
+        """同一任务分批投影已固定版本的字段，避免反复解析整份宽表元数据。"""
         if metadata.get("storage") == "indices":
             frame = self.subsets.read(metadata, columns)
         else:

@@ -29,15 +29,21 @@ def labeled_data(data, config, labels=None):
     features = config.get("features", [])
     validate_columns(data, features)
     validate_target_features(config)
+    return _bind_training_label(data, config, labels)
+
+
+def _bind_training_label(data, config, labels=None):
+    """在原始行索引上绑定标签，也适用于仅投影标签与分组列的预筛任务。"""
+    features = config.get("features", [])
     if labels is None:
         labels = label_map(data, config, evaluation=True)
     target, series = training_label(labels)
     # 派生标签同名字段可能已被用作特征，只在训练副本上绑定到空闲列。
     if target in features or config.get("label_mode") == "overdue" or isinstance(config.get("target"), dict):
-        while target in data:
+        while target in data or target in features:
             target = "_" + target
     valid = series.notna()
-    clean = data.loc[valid].copy()
+    clean = data.copy(deep=False) if valid.all() else data.loc[valid].copy()
     clean[target] = series.loc[valid].astype(int)
     return clean, features, target, int((~valid).sum())
 
@@ -52,7 +58,7 @@ def numeric_correlation(data):
     return {"columns": matrix.columns.tolist(), "values": json.loads(matrix.to_json(orient="values"))}
 
 
-def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, features=None, **options):
+def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, features=None, duplicates=None, **options):
     """计算仅依赖数据及标签配置的字段概况。"""
     config = dict(kind="explore", targets=targets or [], positive_labels=positive_labels or {}, **options)
     if config.get("label_mode") == "overdue":
@@ -79,7 +85,7 @@ def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, su
         table.columns = [f"{group} / {name}" for group, name in table.columns]
     else:
         columns = [{"key": str(name), "label": str(name)} for name in table.columns]
-    return {"summary": records(table), "summary_columns": columns, "rows": len(data), "duplicates": int(data.duplicated().sum())}
+    return {"summary": records(table), "summary_columns": columns, "rows": len(data), "duplicates": int(data.duplicated().sum()) if duplicates is None else duplicates}
 
 
 def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature_kind=None, top_n=30, outcomes=None):
@@ -265,6 +271,16 @@ def model_fit_options(params, data, train_index, *, pipeline=True):
     return options
 
 
+def training_partition(clean, target, config):
+    """预筛与最终训练在相同的有效标签行上划分，共用随机种子与分组规则。"""
+    from hscredit.core.model_selection import partition_frame
+
+    group = config.get("sample_key")
+    ratio = config["test_size"]
+    (_, dev), (_, test) = partition_frame(clean[[group or target]], ["训练", "测试"], ratios=[1 - ratio, ratio], method="group" if group else "random", group_col=group, stratify=None if group else target, random_state=config["random_state"])
+    return dev.index, test.index
+
+
 def train(data, config, directory, progress, extra_frames=None):
     from hscredit.utils import init_setting
     from . import flow_training
@@ -278,7 +294,7 @@ def train(data, config, directory, progress, extra_frames=None):
     labels = label_map(data, config, evaluation=True)
     primary_name = next(iter(labels))
     clean, features, target, dropped = labeled_data(data, config, labels)
-    X, y = clean[features].copy(), clean[target]
+    X, y = clean[features], clean[target]
     numeric = X.select_dtypes(include="number").columns.tolist()
     categorical = [c for c in features if c not in numeric]
     external = next(iter(extra_frames.items()), None) if config.get("test_dataset") else None
@@ -287,14 +303,9 @@ def train(data, config, directory, progress, extra_frames=None):
         X_train, y_train, X_test, y_test = X, y, evaluation[features], evaluation[test_target]
         test_rows = evaluation.index.to_numpy()
     elif config.get("use_holdout", True):
-        from hscredit.core.model_selection import partition_frame
-
-        group = config.get("sample_key")
-        ratio = config["test_size"]
-        # 与画布拆分共用按组及分层逻辑；仅在单列上确定行号。
-        (_, dev), (_, test) = partition_frame(clean[[group or target]], ["训练", "测试"], ratios=[1 - ratio, ratio], method="group" if group else "random", group_col=group, stratify=None if group else target, random_state=config["random_state"])
-        X_train, X_test, y_train, y_test = X.loc[dev.index], X.loc[test.index], y.loc[dev.index], y.loc[test.index]
-        test_rows = test.index.to_numpy()
+        dev, test = training_partition(clean, target, config)
+        X_train, X_test, y_train, y_test = X.loc[dev], X.loc[test], y.loc[dev], y.loc[test]
+        test_rows = test.to_numpy()
     else:
         X_train, y_train, X_test, y_test = X, y, X, y
         test_rows = clean.index.to_numpy()
@@ -443,7 +454,8 @@ def third_party(data, config, directory, progress):
         if len(labels) == 1 and not isinstance(config.get("target"), dict) and not config.get("include_target_features"):
             name, values = next(iter(labels.items()))
             dropped = int(values.isna().sum())
-            data = data.loc[values.notna()].assign(**{name: values.dropna().astype(int)})
+            data = data.loc[values.notna()] if dropped else data.copy(deep=False)
+            data[name] = values.dropna().astype(int)
             label = {"target": name}
         else:
             label = {"target": labels}

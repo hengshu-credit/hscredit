@@ -33,7 +33,7 @@ FIELDS = {
     "random_state": ("随机种子", "用于留出集、交叉验证与模型初始化"),
     "sample_key": ("样本隔离字段", "可选客户或订单编号。外部样本不得重复，模型内部留出和验证按该字段分组"),
     "features": ("字段选择", "默认不勾选直接用于定义标签的字段，仍可手动勾选"),
-    "selector": ("特征选择", "在每个训练折内按 IV 或缺失率筛选输入字段"),
+    "selector": ("特征选择", "分批 IV 在训练样本上按原始字段预筛，普通 IV 和缺失率筛选在各训练折内执行"),
     "cv": ("CV 交叉验证", "在训练样本内按折验证，按平均 AUC 选优"),
     "threshold": ("分类阈值", "用于预测明细、混淆矩阵和服务的分类结果"),
     "search": ("超参数搜索", "使用 ModelTuner 搜索候选值"),
@@ -96,7 +96,7 @@ MODEL_DESCRIPTIONS = {
     "RulesClassifier": "挖掘并组合风险规则，根据命中情况进行分类。",
 }
 MODEL_GROUPS = {"classical": "经典模型", "boosting": "提升模型", "net": "神经网络", "scorecard": "评分卡", "rules": "规则模型", "calibration": "概率校准"}
-CHOICES = {"freq": {"D": "日", "W": "周", "M": "月", "Q": "季度"}, "selector": {"none": "不筛选", "iv": "IV 信息量筛选", "null": "缺失率筛选"}, "pictures": {"bin": "分箱图", "ks": "KS 曲线", "hist": "分布直方图"}}
+CHOICES = {"freq": {"D": "日", "W": "周", "M": "月", "Q": "季度"}, "selector": {"none": "不筛选", "iv": "IV 信息量筛选", "iv_batch": "分批 IV 预筛（单模型直接训练）", "null": "缺失率筛选"}, "pictures": {"bin": "分箱图", "ks": "KS 曲线", "hist": "分布直方图"}}
 
 
 @lru_cache(maxsize=1)
@@ -111,8 +111,9 @@ def form_catalog(request_class):
             if attr in prop:
                 item[output] = prop[attr]
         if key == "features":
-            # 此项仅用于模型表单，三方测试的字段选择器独立于可选参数。
+            # 兼容旧版非工作流任务。工作台按任务类型单独指定字段选择范围。
             item["limit"] = JOB_FEATURE_LIMIT
+            item["workflow_limit"] = None
         if key in ("threshold", "pdo", "min_bin_size"):
             # 严格开区间转换为页面控件支持的最小步长。
             delta = {"threshold": 0.01, "pdo": 1, "min_bin_size": 0.000001}[key]

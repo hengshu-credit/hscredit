@@ -8,7 +8,7 @@ import pickle
 from contextlib import nullcontext
 from io import BufferedReader, BytesIO
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, BinaryIO, Optional, Union
 
 import joblib
 
@@ -53,7 +53,7 @@ def _open_file(file: Union[str, Path], mode: str = "rb", compression: Optional[s
 
 
 def load_pickle(
-    file: Union[str, Path],
+    file: Union[str, Path, BinaryIO, bytes, bytearray, memoryview],
     engine: str = "auto",
     compression: Optional[str] = None,
     *,
@@ -64,8 +64,8 @@ def load_pickle(
     支持多种序列化引擎（joblib/dill/cloudpickle/pickle）和压缩格式
     （gzip/bz2/xz/lz4/zstd）。支持根据文件扩展名自动检测。
 
-    :param file: pickle 文件路径或可定位的二进制文件对象
-    :type file: Union[str, Path]
+    :param file: 可信 pickle 的文件路径、可定位的二进制文件对象或二进制内容。反序列化可能执行代码。
+    :type file: Union[str, Path, BinaryIO, bytes, bytearray, memoryview]
     :param source_name: 默认值为 ``None`` 。文件对象的原始文件名，仅用于格式推断，不会重新打开该路径
     :type source_name: Optional[str]
     :param engine: 使用的序列化引擎，可选：
@@ -106,7 +106,10 @@ def load_pickle(
     >>> data = load_pickle('model.pkl', engine='cloudpickle')
     >>> data = load_pickle('model.pkl', compression='gzip')
     """
-    file_str = str(source_name if source_name is not None else file).lower()
+    if isinstance(file, (bytes, bytearray, memoryview)):
+        file = BytesIO(file)
+    name = getattr(file, "name", "") if hasattr(file, "read") else file
+    file_str = str(source_name if source_name is not None else name).lower()
 
     # 自动检测压缩格式
     comp = compression

@@ -281,7 +281,16 @@ function openProcessing(row){processingDataset.value=row;processingOpen.value=tr
 async function processingSaved(row){datasets.value=datasets.value.some(d=>d.id===row.id)?datasets.value.map(d=>d.id===row.id?row:d):[row,...datasets.value];datasetId.value=row.id;await refresh()}
 const uploadOpen=ref(false)
 const demoLoading=ref(false)
-async function importDemo(){demoLoading.value=true;await guard(async()=>{const d=await api('/datasets/demo',{method:'POST'});await refresh();datasetId.value=d.id;ElMessage.success(`已加载完整样例数据：${d.rows.toLocaleString()} 行`)});demoLoading.value=false}
+async function importDemo(full=false){
+  demoLoading.value=true
+  await guard(async()=>{
+    const d=await api(full?'/flow/sources/builtin/hscredit_full':'/datasets/demo',{method:'POST'})
+    await refresh()
+    datasetId.value=d.id
+    ElMessage.success(`已加载 ${d.rows.toLocaleString()} 行、${d.columns.length.toLocaleString()} 列（含衍生标签）`)
+  })
+  demoLoading.value=false
+}
 function datasetImported(dataset){
   datasets.value=[dataset,...datasets.value.filter(row=>row.id!==dataset.id)]
   selectPrimary(dataset.id)
@@ -358,7 +367,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
             <div class="panel-heading asset-heading">
               <div class="panel-heading-tools">
                 <h2>数据资产</h2>
-                <span class="muted">CSV / Excel / Parquet / 图 JSON / 数据库</span>
+                <span class="muted">CSV / Excel / Parquet / Pickle / 图 JSON / 数据库</span>
                 <el-popover v-if="selected?.note" v-model:visible="noteOpen" placement="bottom-end" :width="compact?280:420" trigger="click">
                   <div class="popover-scroll">{{selected.note}}</div>
                   <WindowResizeHandle/>
@@ -366,7 +375,13 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                 </el-popover>
               </div>
               <div class="asset-actions">
-                <el-button :loading="demoLoading" @click="importDemo">加载 hscredit 示例</el-button>
+                <el-dropdown :disabled="demoLoading" trigger="click" @command="mode=>importDemo(mode==='full')">
+                  <el-button :loading="demoLoading">加载 hscredit 数据集 ▾</el-button>
+                  <template #dropdown><el-dropdown-menu>
+                    <el-dropdown-item command="full">全量字段（8,516 列，原表约 7.16 GiB）</el-dropdown-item>
+                    <el-dropdown-item command="demo">演示字段（88 列）</el-dropdown-item>
+                  </el-dropdown-menu></template>
+                </el-dropdown>
                 <el-button type="primary" :icon="Upload" @click="uploadOpen=true">导入数据集</el-button>
               </div>
             </div>

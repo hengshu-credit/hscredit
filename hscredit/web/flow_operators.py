@@ -468,10 +468,10 @@ def concat_frames(left, right, *, join="outer"):
 
         stacked_data = flow.concat_frames(left=train, right=test, join='inner')
     """
-    from .storage import MAX_DATASET_COLUMNS, MAX_DATASET_ROWS
+    from .storage import MAX_DATASET_ROWS
 
     columns = concat_columns(left.columns, right.columns, join)
-    if len(left) + len(right) > MAX_DATASET_ROWS or len(columns) > MAX_DATASET_COLUMNS:
+    if len(left) + len(right) > MAX_DATASET_ROWS:
         raise ValueError("合并结果超过平台数据集大小上限")
     result = pd.concat([left.reindex(columns=columns), right.reindex(columns=columns)], ignore_index=True)
     meta = flow_fields.combined_context(left.attrs.get(flow_fields.META, {}), right.attrs.get(flow_fields.META, {}), columns)
@@ -618,14 +618,12 @@ def merge_frames(left, right, *, how="inner", on=None, left_on=None, right_on=No
         attributes = data[['用户编码', 'age_year']].drop_duplicates('用户编码')
         joined_data = flow.merge_frames(data[['用户编码', 'loan_amt']], attributes, on=['用户编码'], how='left')
     """
-    from .storage import MAX_DATASET_COLUMNS, MAX_DATASET_ROWS
+    from .storage import MAX_DATASET_ROWS
 
     if how not in {"inner", "left", "right", "outer"}:
         raise ValueError("请选择有效的横向关联方式")
     columns, left_names, right_names = merge_schema(left.columns, right.columns, on, left_on, right_on, suffixes)
     lhs, rhs = _merge_keys(on, left_on, right_on)
-    if len(columns) > MAX_DATASET_COLUMNS:
-        raise ValueError("合并结果超过平台字段数上限")
     # 多对多匹配可能远大于输入，先按键频数计算行数，再构造实际结果。
     if (len(left) + 1) * (len(right) + 1) > MAX_DATASET_ROWS:
 

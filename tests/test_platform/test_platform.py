@@ -432,7 +432,7 @@ def test_third_party_falls_back_per_feature_with_original_config(client, frame):
         assert orders[-1][str(("分箱详情", "样本总数"))] == len(frame)
         assert amounts[-1][str(("分箱详情", "样本总数"))] == frame["金额"].sum()
     response = client.get(f"/api/jobs/{job['id']}/files/report.xlsx")
-    cells = pd.read_excel(io.BytesIO(response.content), header=None).astype(str).to_numpy().ravel()
+    cells = pd.read_excel(io.BytesIO(response.content), header=None).fillna("").astype(str).to_numpy().ravel()
     assert any(cell.endswith("、分箱降级明细") for cell in cells)
     assert any("稀疏评分" in cell and "每箱最少 1 条" in cell for cell in cells)
 

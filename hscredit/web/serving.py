@@ -411,6 +411,9 @@ def install_serving(app, workspace, *, local_only, record_bodies, inference_only
         if request.source_job:
             job = workspace.get("jobs", request.source_job)
             fields = job["config"]["features"] if job["kind"] == "model" else None
+            if job["kind"] == "model" and job["config"].get("selector") == "iv_batch":
+                info = workspace.path("jobs", request.source_job) / "model_metadata.json"
+                fields = json.loads(info.read_text(encoding="utf-8"))["features"]
             if job["kind"] == "flow" and not hasattr(model, "rules"):
                 result_file = workspace.path("jobs", request.source_job) / "result.json"
                 result = json.loads(result_file.read_text(encoding="utf-8")) if result_file.is_file() else {}

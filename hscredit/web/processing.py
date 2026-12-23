@@ -219,8 +219,6 @@ def compile_rules(fields, rules):
         aliases[target] = temporary
         fields[target] = output_type
         plan.append({"target": target, "mode": mode, "expression": display, "type": output_type, "references": list(dict.fromkeys(referenced_fields(rule["expression"])))})
-    if len(fields) > 2000:
-        raise ValueError("加工后不能超过 2000 个字段")
     return fields, aliases, derivings, plan
 
 

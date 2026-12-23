@@ -7,11 +7,11 @@ CONTEXT_COLUMNS = {"用户编码", "授信时间", "loan_amt", "periods", "流�
 DEMO_TARGET = "MOB6大于30天"
 
 
-def demo_frame():
-    """读取统一样例列并衍生保留无效值的二分类标签。"""
+def demo_frame(*, full=False):
+    """读取全量字段或统一样例列并衍生保留无效值的二分类标签。"""
     from hscredit.utils.datasets import HSCREDIT_EXAMPLE_COLUMNS, hscredit_dataset
 
-    data = hscredit_dataset(columns=HSCREDIT_EXAMPLE_COLUMNS)
+    data = hscredit_dataset(columns=None if full else HSCREDIT_EXAMPLE_COLUMNS)
     overdue = pd.to_numeric(data["MOB6"], errors="coerce")
     valid = overdue.notna() & np.isfinite(overdue) & overdue.ge(0)
     data[DEMO_TARGET] = (overdue > 30).astype(float).where(valid)

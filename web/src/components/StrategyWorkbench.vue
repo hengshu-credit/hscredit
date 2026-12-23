@@ -147,7 +147,7 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>{request++;cl
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-form @submit.prevent label-position="top"><TargetConfig :config="targetConfig" :dataset="dataset" :training="mode!=='ruleset'"/><div class="form-grid">
       <el-form-item v-if="section==='tree'" label="树类型" required><el-select v-model="mode"><el-option value="binary" label="手工二叉树"/><el-option value="multiway" label="手工多叉树"/></el-select></el-form-item>
-      <el-form-item v-if="mode!=='ruleset'" label="分析字段" required><FieldSelect v-model="form.features" :fields="features.filter(c=>mode!=='binary'||c.kind==='numeric')" multiple :limit="mode==='single'?1:mode==='pair'?2:200" label="分析字段" :placeholder="mode==='single'?'选择 1 个字段':mode==='pair'?'选择 2 个字段':'选择一个或多个字段'"/></el-form-item>
+      <el-form-item v-if="mode!=='ruleset'" label="分析字段" required><FieldSelect v-model="form.features" :fields="features.filter(c=>mode!=='binary'||c.kind==='numeric')" multiple :limit="mode==='single'?1:mode==='pair'?2:undefined" label="分析字段" :placeholder="mode==='single'?'选择 1 个字段':mode==='pair'?'选择 2 个字段':'选择一个或多个字段'"/></el-form-item>
     </div><OptionalParameters :context="mode" :key="mode" :specs="specs" :values="form" :extensions="scopeOptions(catalog,mode)" v-model:overrides="form.library_params" @change="(key,value)=>form[key]=value"/>
 </el-form>
     <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="checkedEdits.map(row=>row.error)"/>

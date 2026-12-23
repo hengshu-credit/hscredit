@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref} from 'vue'
+import {computed,ref,watch} from 'vue'
 import DatasetImport from './DatasetImport.vue'
 import FilePickerButton from './FilePickerButton.vue'
 import FlowDownloadSource from './FlowDownloadSource.vue'
@@ -10,7 +10,8 @@ const emit=defineEmits(['loaded','created'])
 const open=ref(true), nested=ref(false), busy=ref(false), error=ref('')
 const builtin=ref(props.preset?.builtin||'hscredit_dataset'),file=ref(null),trusted=ref(false)
 const name=ref('')
-const choices={hscredit_dataset:'衡枢现金贷样例',germancredit:'德国信用数据',titanic:'泰坦尼克生存数据',iris:'鸢尾花数据'}
+watch(file,()=>{trusted.value=false})
+const choices={hscredit_full:'衡枢现金贷 · 全量字段（8,516 列）',hscredit_dataset:'衡枢现金贷 · 演示字段（88 列）',germancredit:'德国信用数据',titanic:'泰坦尼克生存数据',iris:'鸢尾花数据'}
 const ready=computed(()=>props.op==='load_pickle'?file.value&&trusted.value:builtin.value)
 const locked=computed(()=>props.op==='query_database'?'database':'file')
 const snapshotKey=d=>d.id+'/'+(d.revision||1)

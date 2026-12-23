@@ -112,7 +112,8 @@ net = [
     "tabpfn>=9.2; python_version >= '3.10'",
 ]
 graph = [
-    "torch>=2.1,<3",
+    # torch-geometric 2.8.1 导入池化模块仍依赖 torch.jit.script。
+    "torch>=2.1,<2.16",
     "torch-geometric>=2.5,<3",
 ]
 pmml = [

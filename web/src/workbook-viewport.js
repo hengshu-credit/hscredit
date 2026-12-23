@@ -49,6 +49,10 @@ export function useWorkbookViewport(pane, fetchWindow) {
   const count=computed(()=>Math.ceil((meta.value?.height||1)/ROWS))
   // 超过首个数据窗口就需要横向滚动轨道，否则后续列无法进入视口。
   const wide=computed(()=>(meta.value?.width||0)>(meta.value?.windowSpan||COLS))
+  // 只在首个窗口内扩展字段列，后续窗口仍按等宽列计算，滚动和链接定位共享偏移量。
+  const labelColumn=computed(()=>meta.value?.cells.find(c=>c.colspan===1 && (c.link && c.text.length>16 || c.bold && ['特征名','字段名','指标名称'].includes(c.text)))?.col)
+  const labelExtra=200
+  const columnLeft=col=>(col-1)*COLUMN_WIDTH+(col>labelColumn.value?labelExtra:0)
   const offsets=computed(()=>{
     const a=[0]
     for(let p=1;p<=count.value;p++) a.push(a[p-1]+(heights.get(p)??1000))
@@ -112,6 +116,10 @@ export function useWorkbookViewport(pane, fetchWindow) {
   function scroll(){
     if(!frame)frame=requestAnimationFrame(()=>{frame=0;sync()})
   }
+  function headerHeight(element){
+    if(!wide.value || !element.closest('td,tr:not(.report-table-header)'))return 0
+    return element.closest('table')?.querySelector('tr.report-table-header:not(.grouped-header)')?.offsetHeight||0
+  }
   function measure(paper,el){
     if(!meta.value||!el.offsetHeight||!el.isConnected)return
     const top=el.getBoundingClientRect().top
@@ -120,7 +128,7 @@ export function useWorkbookViewport(pane, fetchWindow) {
     for(let page=paper.first+1;page<=paper.last;page++){
       const firstRow=(page-1)*ROWS+1
       const next=elements.find(node=>Number(node.dataset.row)>=firstRow)
-      const boundary=next?Math.round(next.getBoundingClientRect().top-top):el.offsetHeight
+      const boundary=next?Math.round(next.getBoundingClientRect().top-top-headerHeight(next)):el.offsetHeight
       starts.push(Math.max(starts.at(-1),Math.min(boundary,el.offsetHeight)))
     }
     starts.push(el.offsetHeight)
@@ -130,7 +138,10 @@ export function useWorkbookViewport(pane, fetchWindow) {
     const delta=offsets.value[current-1]-oldTop
     if(delta && pane.value){pane.value.scrollTop+=delta;sync()}
   }
-  const windowsAt=left=>columnWindows(left,vw.value,meta.value?.width||1,meta.value?.windowSpan||COLS)
+  const windowsAt=left=>{
+    const extra=labelColumn.value?labelExtra:0
+    return columnWindows(Math.max(0,left-extra),vw.value+Math.max(0,extra-left),meta.value?.width||1,meta.value?.windowSpan||COLS)
+  }
   const windows=computed(()=>windowsAt(x.value))
   async function loadBand(p,cols,valid){
     const key=cols.join(',')
@@ -159,7 +170,7 @@ export function useWorkbookViewport(pane, fetchWindow) {
   async function goTo(page,col=null,row=null){
     if(!meta.value)return
     const token=++navigation, signal=controller.signal
-    const left=col===null?x.value:Math.min(Math.max(0,(col-1)*COLUMN_WIDTH),Math.max(0,meta.value.width*COLUMN_WIDTH-vw.value))
+    const left=col===null?x.value:Math.min(Math.max(0,columnLeft(col)),Math.max(0,columnLeft(meta.value.width+1)-vw.value))
     const cols=windowsAt(left)
     try{
       error.value=''
@@ -179,7 +190,7 @@ export function useWorkbookViewport(pane, fetchWindow) {
           const table=cell.closest('.report-table-scroll')
           table.scrollLeft+=cell.getBoundingClientRect().left-table.getBoundingClientRect().left
         }
-        if(target){pane.value.scrollTop+=target.getBoundingClientRect().top-pane.value.getBoundingClientRect().top;sync()}
+        if(target){pane.value.scrollTop+=target.getBoundingClientRect().top-pane.value.getBoundingClientRect().top-headerHeight(target);sync()}
       }
     }catch(e){if(token===navigation&&!signal.aborted)error.value=e.message}
   }
@@ -188,5 +199,5 @@ export function useWorkbookViewport(pane, fetchWindow) {
     if(el){observer=new ResizeObserver(scroll);observer.observe(el);sync()}
   },{flush:'post'})
   onBeforeUnmount(()=>{controller.abort();observer?.disconnect();cancelAnimationFrame(frame)})
-  return {meta,papers,offsets,wide,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll}
+  return {meta,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll}
 }

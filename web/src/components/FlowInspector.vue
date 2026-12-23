@@ -348,7 +348,7 @@ function applyCondition(){
         </template>
       </template>
       <template v-else-if="key==='suffixes'"><el-input v-for="(side,i) in ['左表后缀','右表后缀']" :key="side" :aria-label="side" :model-value="suffixes[i]" @update:model-value="v=>change(key,suffixes.map((s,j)=>i===j?v:s))"/></template>
-      <FieldSelect allow-manual v-else-if="key==='features'" :model-value="params[key]" :fields="columns.filter(c=>c.name!==params.target&&!c.labelField&&!c.labelSource&&!c.reportOnly)" multiple :limit="node.op==='feature_batch_report'?undefined:spec.selector_options?columns.length:200" :label="field.title" @update:model-value="v=>change(key,v)"/>
+      <FieldSelect allow-manual v-else-if="key==='features'" :model-value="params[key]" :fields="columns.filter(c=>c.name!==params.target&&!c.labelField&&!c.labelSource&&!c.reportOnly)" multiple :limit="field.maxItems" :label="field.title" @update:model-value="v=>change(key,v)"/>
       <FieldSelect allow-manual v-else-if="['time_col','group_col','stratify'].includes(key)" :model-value="params[key]" :fields="columns" :label="field.title" :clearable="key==='stratify'||['feature_batch_report','exploration_report'].includes(node.op)||!!spec.selector_options" @update:model-value="v=>change(key,v||'')"/>
       <FieldSelect v-else-if="node.op==='graph_report'&&['amount','date','group','weight_col'].includes(key)" allow-manual clearable
         :model-value="params[key]" :fields="graphTargetFields" :label="field.title" @update:model-value="v=>change(key,v||null)"/>

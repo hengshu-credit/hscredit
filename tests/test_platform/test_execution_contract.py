@@ -193,3 +193,44 @@ def test_grouped_holdout_and_threshold_reupload(env):
         rows = r.json()["data"]["predictions"]
         np.testing.assert_array_equal([v["prediction"] for v in rows], preds["预测标签"])
         np.testing.assert_allclose([v["probabilities"][1] for v in rows], preds["坏样本概率"])
+
+
+def test_workbench_wide_training_keeps_all_candidates_and_isolates_holdout(env, monkeypatch, tmp_path):
+    from hscredit.web.experiments import experiment
+    from hscredit.web.analysis import training_partition
+    from hscredit.core.selectors import IVSelector
+    from hscredit.web.parameters import binning_params
+
+    client, ws, _ = env
+    rng = np.random.default_rng(13)
+    names = ["target", *[f"信用{i}" for i in range(201)]]
+    data = pd.DataFrame(rng.normal(size=(200, len(names))), columns=names)
+    data["标签"] = np.arange(len(data)) % 2
+    data["客户"] = np.arange(len(data)) // 2
+    data["target"] = data["标签"] + rng.normal(size=len(data)) * 0.4
+    source = ws.add_dataset(data, "宽表", defaults={"default_features": names})
+    params = dict(kind="model", workflow=True, models=["logistic"], dataset_id=source["id"], target="标签", sample_key="客户", selector="iv_batch", selector_threshold=0.8)
+    monkeypatch.setattr(client.app.state.jobs, "enqueue", lambda _: None)
+    assert client.post("/api/jobs", json=dict(params, cv=3)).status_code == 400
+    submitted = client.post("/api/jobs", json=params)
+    assert submitted.status_code == 202, submitted.text
+    config = submitted.json()["config"]
+    assert config["features"] == names
+    train, test = training_partition(data, "标签", config)
+    assert not set(data.loc[train, "客户"]) & set(data.loc[test, "客户"])
+    expected = IVSelector(threshold=0.8, target=None, bin_params={**binning_params(config), "target": None}, n_jobs=1).fit(data.loc[train, names], data.loc[train, "标签"])
+    seen = []
+
+    def check_train(frame, effective, *args, **kwargs):
+        seen.extend(effective["features"])
+        assert set(frame) == set(seen) | {"标签", "客户"}
+        return {"tables": {}, "artifacts": [], "note": ""}
+
+    monkeypatch.setattr("hscredit.web.experiments.train", check_train)
+    result = experiment(ws, config, tmp_path, lambda *_: None)
+    assert "target" in seen and seen == expected.selected_features_
+    detail = pd.DataFrame(result["tables"]["训练集分批 IV 预筛"])
+    assert detail["特征名"].tolist() == names
+    np.testing.assert_allclose(detail["IV"], expected.scores_.reindex(names), atol=1e-9)
+    assert (detail["训练样本数"] == len(train)).all()
+    assert (tmp_path / "selection.xlsx").exists()

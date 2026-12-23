@@ -254,6 +254,14 @@ _HSCREDIT_ORDER_COLUMNS = frozenset(
 )
 
 
+def _hscredit_field_groups(columns):
+    """按现金贷数据字典拆分字段，保持原始顺序。"""
+    order = [c for c in columns if c in _HSCREDIT_ORDER_COLUMNS]
+    overdue = [c for c in columns if c in {"DPD", "CURRENT_DPD"} or re.fullmatch(r"MOB[1-9][0-9]*", c)]
+    excluded = set(order) | set(overdue)
+    return order, overdue, [c for c in columns if c not in excluded]
+
+
 def hscredit_dataset(
     split: bool = False,
     *,
@@ -316,10 +324,7 @@ def hscredit_dataset(
             data = pd.read_parquet(path, columns=columns, engine="pyarrow", filesystem=LocalFileSystem(), pre_buffer=False, use_threads=columns is None or len(columns) > 1)
     if not split:
         return data
-    order_columns = [column for column in data if column in _HSCREDIT_ORDER_COLUMNS]
-    overdue_columns = [column for column in data if column in {"DPD", "CURRENT_DPD"} or re.fullmatch(r"MOB[1-9][0-9]*", column)]
-    excluded = set(order_columns) | set(overdue_columns)
-    feature_columns = [column for column in data if column not in excluded]
+    order_columns, overdue_columns, feature_columns = _hscredit_field_groups(data.columns)
     return data[order_columns].copy(), data[overdue_columns].copy(), data[feature_columns].copy()
 
 

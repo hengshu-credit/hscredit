@@ -139,7 +139,7 @@ class JobRequest(TargetOptions):
     test_dataset: Optional[Dict[str, Any]] = None
     evaluation_targets: List[str] = Field(default_factory=list, max_items=10)
     use_holdout: bool = True
-    selector: Literal["none", "null", "iv"] = "none"
+    selector: Literal["none", "null", "iv", "iv_batch"] = "none"
     selector_threshold: float = Field(default=0.02, ge=0, le=1)
     scorecard: bool = False
     pdo: float = Field(default=20, gt=0)
@@ -195,7 +195,7 @@ class JobRequest(TargetOptions):
 
     @validator("features")
     def validate_feature_count(cls, features, values):
-        if values.get("kind") != "third_party" and len(features) > JOB_FEATURE_LIMIT:
+        if not values.get("workflow") and values.get("kind") != "third_party" and len(features) > JOB_FEATURE_LIMIT:
             raise ValueError(f"当前任务最多支持 {JOB_FEATURE_LIMIT} 个特征")
         return features
 
@@ -248,7 +248,9 @@ class BatchJobRequest(BaseModel):
 
 
 def validate_job(data, config, columns=None):
-    fields_available = data if columns is None else columns
+    fields_available = data if columns is None else set(columns)
+    if config.get("selector") == "iv_batch" and (not config.get("workflow") or config["kind"] != "model" or config["cv"] or config["search"] or len(config["models"]) != 1):
+        raise ValueError("分批 IV 预筛仅用于单模型直接训练。交叉验证、调参和模型对比请使用折内 IV 筛选，避免验证集参与预筛。")
     config["method"] = OptimalBinning.validate_method(config.get("method", "quantile"))
     validate_library_params(config)
     if config["kind"] == "interaction":
@@ -855,8 +857,6 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         if config.get("workflow") and config["kind"] == "model" and not config["features"]:
             excluded = set(source_columns(config))
             config["features"] = [c for c in source.get("default_features", columns) if c not in excluded]
-            if len(config["features"]) > JOB_FEATURE_LIMIT:
-                raise ValueError(f"默认特征超过 {JOB_FEATURE_LIMIT} 个，请添加字段选择参数")
         # 入队仅需标签值、规则试算和数值类型校验。其他字段只核对快照模式。
         fields = [c for c in source_columns(config) if c]
         sample_key = config.get("sample_key")

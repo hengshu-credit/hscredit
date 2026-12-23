@@ -47,7 +47,7 @@ def reference_bins(train, labels, params):
     numeric = train.select_dtypes(include="number")
     if numeric.empty:
         return {}
-    binner = OptimalBinning(**{"min_n_bins": 1, "min_bin_size": 1, "n_jobs": 1, **params}).fit(numeric, labels)
+    binner = OptimalBinning(**{"min_n_bins": 1, "min_bin_size": 1, "n_jobs": 1, **params, "target": None}).fit(numeric, labels)
     return {name: list(binner.splits_[name]) for name in numeric}
 
 

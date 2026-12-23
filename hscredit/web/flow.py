@@ -85,7 +85,7 @@ class SourceParams(ConfigModel):
     """
 
     target: str = Field("", title="目标字段")
-    features: List[str] = Field(default_factory=list, max_items=200, title="输入特征")
+    features: List[str] = Field(default_factory=list, title="输入特征")
     positive_label: Any = Field(1, title="坏样本取值")
 
 
@@ -194,7 +194,7 @@ class Acquisition(DownloadOptions, ConfigModel):
     """
 
     filename: str = ""
-    builtin: Literal["hscredit_dataset", "germancredit", "iris", "titanic"] = "hscredit_dataset"
+    builtin: Literal["hscredit_dataset", "hscredit_full", "germancredit", "iris", "titanic"] = "hscredit_dataset"
     format: Literal["auto", "csv", "xlsx", "parquet"] = "auto"
     encoding: Literal["utf-8-sig", "utf-8", "gb18030"] = "utf-8-sig"
     sheet: str = ""
@@ -1589,7 +1589,7 @@ class CustomFrameParams(CustomParams):
         CustomFrameParams(output_columns=["年龄","年龄平方"])
     """
 
-    output_columns: List[str] = Field(default_factory=list, max_items=2000, title="输出字段")
+    output_columns: List[str] = Field(default_factory=list, title="输出字段")
 
 
 class CustomSourceParams(CustomFrameParams):

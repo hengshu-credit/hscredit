@@ -94,3 +94,19 @@ def test_fallback_does_not_swallow_unrelated_parallel_errors(data, tmp_path, mon
     with pytest.raises(ReportGenerationError, match="无关并行错误"):
         report(data, tmp_path, binning_fallback=True)
     assert not (tmp_path / "报告.xlsx").exists()
+
+
+def test_feature_plots_keep_field_text_and_use_unique_flat_paths(data, tmp_path):
+    from openpyxl import load_workbook
+
+    fields = ["Principal / Loan Amount", "Principal \\ Loan Amount", "SEON." + "长字段" * 65 + ':?"*<>|']
+    frame = data.assign(**{name: data["正常"] * (i + 1) for i, name in enumerate(fields)})
+    result = report(frame, tmp_path, features=fields, amount="金额", pictures=["bin", "ks", "hist"], bin_params={"method": "quantile", "min_n_bins": 1, "min_bin_size": 1})
+    assert result.complete and result["变量综合统计"]["特征名"].tolist() == fields
+    assert len(list((tmp_path / "图表").glob("*.png"))) == 9
+    book = load_workbook(tmp_path / "报告.xlsx")
+    sheet = book.active
+    assert len(sheet._images) == 9
+    assert {cell.value for row in sheet for cell in row if cell.hyperlink and cell.value in fields} == set(fields)
+    assert any(rule.type == "colorScale" for cf in sheet.conditional_formatting for rule in cf.rules)
+    book.close()
