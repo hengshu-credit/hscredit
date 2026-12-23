@@ -39,6 +39,7 @@ from ._categorical import (
 from ._contracts import (
     HandleUnknown,
     MISSING_BIN,
+    MISSING_BIN_LABEL,
     SPECIAL_BIN,
     UNKNOWN_BIN,
     UserSplitsFixed,
@@ -2817,7 +2818,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
                 bin_labels = []
                 for bin_idx in unique_bins:
                     if bin_idx == -1:
-                        bin_labels.append("missing")
+                        bin_labels.append(MISSING_BIN_LABEL)
                     elif bin_idx == -2:
                         bin_labels.append("special")
                     elif bin_idx == -3:
@@ -2926,7 +2927,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
 
             for i in unique_bins:
                 if i == -1:  # 缺失值箱
-                    labels.append("missing")
+                    labels.append(MISSING_BIN_LABEL)
                 elif i == -2:  # 特殊值箱
                     labels.append("special")
                 elif i == -3:
@@ -2996,7 +2997,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
             if b in label_map:
                 return label_map[b]
             if b == -1:
-                return "missing"
+                return MISSING_BIN_LABEL
             if b == -2:
                 return "special"
             if b == -3:

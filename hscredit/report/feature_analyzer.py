@@ -27,7 +27,7 @@ from ..excel.writer import _report_color_styles
 from ..utils.overdue import make_overdue_target, overdue_label, validate_overdue_operator
 from ..core.binning import OptimalBinning, OptimalBinning2D
 from ..core.binning._categorical import category_group_label
-from ..core.binning._contracts import BinningConstraintViolation, parse_numerical_user_splits
+from ..core.binning._contracts import BinningConstraintViolation, MISSING_BIN_LABEL, parse_numerical_user_splits
 from ..core.binning.base import BaseBinning
 from ..core.eda._feature_summary import (
     _FeatureProgressReporter,
@@ -1574,7 +1574,7 @@ def _get_binner_bin_labels(
         if bin_int in label_map:
             labels.append(label_map[bin_int])
         elif bin_int == -1:
-            labels.append("missing")
+            labels.append(MISSING_BIN_LABEL)
         elif bin_int == -2:
             labels.append("special")
         else:
@@ -1595,7 +1595,7 @@ def _get_bin_labels(splits: Optional[np.ndarray], bins: np.ndarray) -> List[str]
         for current_bin in unique_bins:
             bin_value = int(current_bin)
             if bin_value == -1:
-                labels.append("missing")
+                labels.append(MISSING_BIN_LABEL)
             elif bin_value == -2:
                 labels.append("special")
             else:
@@ -1607,7 +1607,7 @@ def _get_bin_labels(splits: Optional[np.ndarray], bins: np.ndarray) -> List[str]
         for current_bin in unique_bins:
             bin_value = int(current_bin)
             if bin_value == -1:
-                labels.append("missing")
+                labels.append(MISSING_BIN_LABEL)
             elif bin_value == -2:
                 labels.append("special")
             elif 0 <= bin_value < len(splits):
@@ -1627,7 +1627,7 @@ def _get_bin_labels(splits: Optional[np.ndarray], bins: np.ndarray) -> List[str]
     for current_bin in unique_bins:
         bin_value = int(current_bin)
         if bin_value == -1:
-            labels.append("missing")
+            labels.append(MISSING_BIN_LABEL)
         elif bin_value == -2:
             labels.append("special")
         elif bin_value == 0:

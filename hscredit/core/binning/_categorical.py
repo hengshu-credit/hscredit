@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 import numpy as np
 import pandas as pd
 
-from ._contracts import HandleUnknown, MISSING_BIN, SPECIAL_BIN, UNKNOWN_BIN, is_missing_marker, validate_handle_unknown
+from ._contracts import HandleUnknown, MISSING_BIN, MISSING_BIN_LABEL, SPECIAL_BIN, UNKNOWN_BIN, is_missing_marker, validate_handle_unknown
 
 CategoryOrder = Optional[
     Union[
@@ -16,7 +16,7 @@ CategoryOrder = Optional[
 ]
 
 
-_RESERVED_LABELS = {"nan", "NaN", "np.nan", "None", "null", "missing", "unknown", "special", "合计"}
+_RESERVED_LABELS = {"nan", "NaN", "np.nan", "None", "null", MISSING_BIN_LABEL, "unknown", "special", "合计"}
 
 
 def category_group_label(group: Sequence[Any], separator: str = ",") -> str:
@@ -24,7 +24,7 @@ def category_group_label(group: Sequence[Any], separator: str = ",") -> str:
     labels = []
     for value in group:
         if is_missing_marker(value):
-            labels.append("nan")
+            labels.append(MISSING_BIN_LABEL)
         elif isinstance(value, str) and (not value or value != value.strip() or value in _RESERVED_LABELS or any(c in value for c in ("'", '"', "\\", "\n", "\t", "\r"))):
             labels.append(json.dumps(value, ensure_ascii=False))
         else:

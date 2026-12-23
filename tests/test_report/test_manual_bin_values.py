@@ -59,6 +59,27 @@ def test_combined_missing_and_empty_category_has_one_rule_and_label():
     np.testing.assert_array_equal(Rule(spec.to_expression()).predict(data), [True, True, False, False])
 
 
+def test_manual_missing_label_matches_numeric_and_preserves_literal_missing():
+    frame = pd.DataFrame(
+        {
+            "分数": [np.nan, 1, 2, 3, 4, 5, 6, 7],
+            "渠道": [None, "", " ", "'", '"', "missing", "nan", "np.nan"],
+            "标签": [1, 0, 1, 0, 1, 0, 1, 0],
+        }
+    )
+    rules = {"分数": [3], "渠道": [[np.nan], [""], [" "], ["'"], ['"'], ["missing"], ["nan"], ["np.nan"]]}
+    table, binners = feature_bin_stats(frame, ["分数", "渠道"], rules=rules, target="标签", margins=True, return_binner=True, n_jobs=1)
+    for name in rules:
+        part = table[table["指标名称"] == name].reset_index(drop=True)
+        assert part["分箱标签"].iloc[-2:].tolist() == ["missing", "合计"]
+        assert part["样本总数"].iloc[-2:].tolist() == [1, len(frame)]
+        assert binners[name].transform(frame[[name]], metric="bins").iloc[0, 0] == "missing"
+    labels = table.loc[table["指标名称"] == "渠道", "分箱标签"]
+    assert labels.is_unique
+    assert {'""', '" "', '"missing"', '"nan"', '"np.nan"'} <= set(labels)
+    assert "nan" not in set(labels)
+
+
 def test_manual_marker_must_be_unique_and_single_class_can_be_summarized():
     frame = pd.DataFrame({"评分": [np.nan, 1, 2], "标签": [0, 0, 0]})
     for invalid in ([None, 1, ""], [np.nan, 1, np.nan], [[None], [None, "A"]]):

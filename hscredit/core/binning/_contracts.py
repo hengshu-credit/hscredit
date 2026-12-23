@@ -7,6 +7,7 @@ import pandas as pd
 from ...exceptions import ValidationError
 
 MISSING_BIN = -1
+MISSING_BIN_LABEL = "missing"
 SPECIAL_BIN = -2
 UNKNOWN_BIN = -3
 
