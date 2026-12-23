@@ -129,9 +129,7 @@ const newReportForm=()=>({features:[],library_params:{},...workflowDefaults(cata
 const form=reactive(newReportForm())
 const availableFeatures=columns
 function selectAllFeatures(){
-  const {names,overflow}=addFields(form.features,availableFeatures.value.map(c=>c.name),200)
-  form.features=names
-  if(overflow)ElMessage.info('分析特征上限为 200 个，另有 '+overflow+' 个字段未加入。')
+  form.features=addFields(form.features,availableFeatures.value.map(c=>c.name)).names
 }
 watch(()=>reportTarget.sources.slice(),(names,old)=>{form.features=form.features.filter(c=>!names.includes(c)||old.includes(c))},{flush:'sync'})
 const summaryParams=ref({})
@@ -463,7 +461,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
               <el-form @submit.prevent label-position="top">
                 <TargetConfig :config="reportTarget" :dataset="selected"/>
                 <div class="form-grid">
-                  <el-form-item label="分析特征" class="full-width" required><div class="feature-field"><FieldSelect v-model="form.features" :fields="availableFeatures" multiple :limit="200" label="分析特征" placeholder="选择参与分析的字段"/><el-button @click="selectAllFeatures">全选</el-button><el-button @click="form.features=[]">清空</el-button></div><span class="form-help">已选择 {{form.features.length}} 个特征。标签来源默认不勾选，可手动选回。</span></el-form-item>
+                  <el-form-item label="分析特征" class="full-width" required><div class="feature-field"><FieldSelect v-model="form.features" :fields="availableFeatures" multiple label="分析特征" placeholder="选择参与分析的字段"/><el-button @click="selectAllFeatures">全选</el-button><el-button @click="form.features=[]">清空</el-button></div><span class="form-help">已选择 {{form.features.length}} 个特征。标签来源默认不勾选，可手动选回。</span></el-form-item>
                 </div>
                 <OptionalParameters context="third_party" :key="selected.id+':'+selected.revision" :specs="reportOptions" :extensions="scopeOptions(catalog.parameters,'third_party')" v-model:overrides="form.library_params" :values="form" @change="(k,v)=>form[k]=v"/>
                 <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份样本':selected.name}} · {{form.features.length}} 个特征</span><el-button type="primary" size="large" :loading="submitting" :disabled="!form.features.length||!!reportTarget.error" @click="submit">生成三方测试报告 <el-icon><ArrowRight/></el-icon></el-button></div>

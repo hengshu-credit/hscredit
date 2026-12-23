@@ -46,17 +46,15 @@ from .utils import (
 from ..._lazy import LazyModule
 from ..._compat import normalize_seaborn_inf
 from ...utils.parallel import ParallelWorkload, parallel_execute
+from ..metrics import compute_bin_stats
+from ..metrics._ranking import _binary_roc_statistics
+from ...exceptions import NotFittedError
 
 # 延迟加载 seaborn：仅在首次实际绘图（访问 sns 属性）时才导入，
 # 避免 import hscredit 时即触发 seaborn（及其 ipywidgets/IPython 依赖）的加载。
 sns = LazyModule("seaborn")
 
 logger = logging.getLogger(__name__)
-
-# 从统一metrics模块导入分箱统计计算
-from ..metrics import compute_bin_stats
-from ..metrics._ranking import _binary_roc_statistics
-from ...exceptions import NotFittedError
 
 
 def _is_feature_table(data):
@@ -890,7 +888,7 @@ def bin_plot(
         ax1.set_xticks(x_pos)
         # 分箱标签默认垂直展示，仅当标签非常长（阈值 18）时才按长度动态倾斜
         bin_labels = feature_table["_plot_bin_label"].tolist()
-        label_rotation, label_ha = _xtick_rotation_for_length(max((len(str(l)) for l in bin_labels), default=0), threshold=18)
+        label_rotation, label_ha = _xtick_rotation_for_length(max((len(str(label)) for label in bin_labels), default=0), threshold=18)
         ax1.set_xticklabels(bin_labels, rotation=label_rotation, ha=label_ha)
         if label_rotation != 90:
             for lbl in ax1.get_xticklabels():
@@ -1112,6 +1110,8 @@ def corr_plot(
     ax=None,
     figsize=(16, 8),
     dpi: int = 240,
+    *,
+    precomputed: bool = False,
     **kwargs,
 ):
     """特征相关性热力图.
@@ -1120,6 +1120,8 @@ def corr_plot(
     :type dpi: int
 
     :param data: 特征数据
+    :param precomputed: 默认 False。传入已计算的相关系数矩阵时设为 True，矩阵行列名称与顺序须一致。
+    :type precomputed: bool
     :param figsize: 默认值为 ``(16, 8)`` 。图像尺寸（创建新图时使用）
     :param fontsize: 默认值为 ``16`` 。字体大小
     :param mask: 默认值为 ``False`` 。是否只显示下三角
@@ -1139,10 +1141,12 @@ def corr_plot(
     >>> corr_plot(df[['score', 'age', 'income']])
     >>> corr_plot(df[num_cols], mask=True, annot=False)   # 只显示下三角、不标注数值
     """
-    if max_len is None:
-        corr = data.corr()
-    else:
-        corr = data.rename(columns={c: c if len(str(c)) <= max_len else f"{str(c)[:max_len]}..." for c in data.columns}).corr()
+    if precomputed and not data.index.equals(data.columns):
+        raise ValueError("预计算的相关系数矩阵必须具有相同的行列名称与顺序")
+    corr = data if precomputed else data.corr()
+    if max_len is not None:
+        labels = {c: f"{str(c)[:max_len]}..." for c in corr.columns if len(str(c)) > max_len}
+        corr = corr.rename(columns=labels, index=labels)
 
     corr_mask = np.zeros_like(corr, dtype=bool)
     corr_mask[np.triu_indices_from(corr_mask)] = True
@@ -1757,7 +1761,7 @@ def psi_plot(
         df_psi = df_psi.drop(columns=["_bin_idx"])
 
     if plot:
-        x = df_psi["分箱"].apply(lambda l: l if max_len is None or len(str(l)) < max_len else f"{str(l)[:max_len]}...")
+        x = df_psi["分箱"].apply(lambda label: label if max_len is None or len(str(label)) < max_len else f"{str(label)[:max_len]}...")
         x_indexes = np.arange(len(x))
         fig, ax1 = _create_subplots(figsize=figsize)
 

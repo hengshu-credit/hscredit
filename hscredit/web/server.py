@@ -16,9 +16,9 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, conint
+from pydantic import BaseModel, Field, conint, validator
 
-from .form_catalog import form_catalog
+from .form_catalog import JOB_FEATURE_LIMIT, form_catalog
 from .parameters import OptimalBinning, parameter_catalog, validate_library_params
 from .models import model_catalog
 from .targets import LabelDictionary, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
@@ -157,7 +157,7 @@ class JobRequest(TargetOptions):
     group: Optional[str] = None
     dataset_id: str
     dataset_revision: Optional[int] = Field(default=None, ge=1)
-    features: List[str] = Field(default_factory=list, max_items=200)
+    features: List[str] = Field(default_factory=list)
     feature: Optional[str] = None
     other: Optional[str] = None
     bins: int = Field(default=20, ge=2, le=100)
@@ -192,6 +192,12 @@ class JobRequest(TargetOptions):
     dropna: bool = False
     margins: bool = True
     long_format: bool = False
+
+    @validator("features")
+    def validate_feature_count(cls, features, values):
+        if values.get("kind") != "third_party" and len(features) > JOB_FEATURE_LIMIT:
+            raise ValueError(f"当前任务最多支持 {JOB_FEATURE_LIMIT} 个特征")
+        return features
 
 
 class RenameRequest(BaseModel):
@@ -849,8 +855,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         if config.get("workflow") and config["kind"] == "model" and not config["features"]:
             excluded = set(source_columns(config))
             config["features"] = [c for c in source.get("default_features", columns) if c not in excluded]
-            if len(config["features"]) > 200:
-                raise ValueError("默认特征超过 200 个，请添加字段选择参数")
+            if len(config["features"]) > JOB_FEATURE_LIMIT:
+                raise ValueError(f"默认特征超过 {JOB_FEATURE_LIMIT} 个，请添加字段选择参数")
         # 入队仅需标签值、规则试算和数值类型校验。其他字段只核对快照模式。
         fields = [c for c in source_columns(config) if c]
         sample_key = config.get("sample_key")
@@ -1034,6 +1040,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     def job(identifier: str):
         metadata = workspace.get("jobs", identifier)
         result = workspace.path("jobs", identifier) / "result.json"
+        if metadata["kind"] == "third_party" and metadata["status"] == "运行中":
+            try:
+                metadata["summary_preview"] = json.loads(result.with_name("summary-preview.json").read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                pass
         if metadata["status"] in {"成功", "失败"} and result.exists():
             metadata["result"] = json.loads(result.read_text(encoding="utf-8"))
             if legacy_report(metadata):

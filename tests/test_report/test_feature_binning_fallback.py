@@ -38,6 +38,24 @@ def test_fallback_is_opt_in_and_does_not_change_other_features(data, tmp_path):
             pd.testing.assert_frame_equal(result[f"{label}：{feature}"], expected)
 
 
+def test_report_progress_preserves_summary_and_binning_results(data, tmp_path):
+    features = [f"评分{i}" for i in range(19)]
+    frame = data.assign(**{name: data["正常"].shift(i) for i, name in enumerate(features)})
+    params = dict(features=features, bin_params={"method": "quantile", "min_bin_size": 1}, binning_fallback=True, n_jobs=2, parallel_backend="threading")
+    original = report(frame, tmp_path, **params)
+    updates = []
+    result = report(frame, tmp_path, **params, progress_callback=lambda *args: updates.append(args))
+    percentages = [percent for percent, _, _ in updates]
+    assert percentages == sorted(percentages) and percentages[-1] == 98
+    batches = [summary for _, _, summary in updates if summary is not None]
+    assert len(batches) > 1
+    pd.testing.assert_frame_equal(pd.concat(batches, ignore_index=True), original["变量综合统计"])
+    assert any("分箱（19/19）" in message for _, message, _ in updates)
+    assert any("分箱明细（19/19）" in message for _, message, _ in updates)
+    for section in original:
+        pd.testing.assert_frame_equal(result[section], original[section])
+
+
 def test_fallback_single_bin_keeps_reserved_bins_and_multiple_labels(data, tmp_path):
     # 两个不同取值无法覆盖三个必填坏率区间，逐级放宽后仍需单箱。
     data["稀疏"] = [0, 1, -999] + [np.nan] * 97

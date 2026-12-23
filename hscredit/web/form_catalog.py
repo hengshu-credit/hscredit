@@ -4,6 +4,7 @@ from functools import lru_cache
 
 from hscredit.core.binning import OptimalBinning
 
+JOB_FEATURE_LIMIT = 200
 BINNING = ("method", "min_n_bins", "max_n_bins", "min_bin_size")
 DIMENSIONS = ("date", "group", "freq", "amount")
 STRATEGY = (*DIMENSIONS, *BINNING, "sample_key")
@@ -109,6 +110,9 @@ def form_catalog(request_class):
         for attr, output in [("minimum", "min"), ("maximum", "max"), ("maxItems", "limit")]:
             if attr in prop:
                 item[output] = prop[attr]
+        if key == "features":
+            # 此项仅用于模型表单，三方测试的字段选择器独立于可选参数。
+            item["limit"] = JOB_FEATURE_LIMIT
         if key in ("threshold", "pdo", "min_bin_size"):
             # 严格开区间转换为页面控件支持的最小步长。
             delta = {"threshold": 0.01, "pdo": 1, "min_bin_size": 0.000001}[key]

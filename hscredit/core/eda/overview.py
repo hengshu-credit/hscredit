@@ -223,6 +223,7 @@ def feature_summary(
     method: str = "quantile",
     bin_params: Optional[Dict[str, Any]] = None,
     *,
+    batch_callback=None,
     fillna: Optional[float] = None,
     target: Optional[TargetInput] = None,
     overdue: Optional[Union[str, List[str], pd.Series, pd.DataFrame]] = None,
@@ -319,6 +320,7 @@ def feature_summary(
     :type parallel_config: Optional[Dict[str, Any]]
     :param show_progress: 默认值为 ``False`` 。是否显示已处理字段数、总字段数和当前处理字段
     :type show_progress: bool
+    :param batch_callback: 可选回调，接收按输入顺序完成的一批字段统计表，尚不包含后续模型重要性。
     :param method: IV、趋势和PSI共用的分箱方法，默认'quantile'（等频分箱）
     :type method: str
     :param bin_params: 默认值为 ``None`` 。传给OptimalBinning的扩展参数。外层 method、max_n_bins、
@@ -413,6 +415,13 @@ def feature_summary(
     labels, excluded = _summary_labels(df, y, target, overdue, dpds, del_grey, overdue_operator, handle_missing_target)
     features = [col for col in (df.columns if features is None else features) if col not in excluded and col in df]
     multi = len(labels) > 1
+    base_cols = ["特征名", "字段类型", "样本数", "缺失数", "缺失率"]
+    metrics = ["IV", "KS", "AUC", "趋势"]
+
+    def order_summary(table, importance=()):
+        first = [*base_cols, *importance, *(col for col in table if col in (*metrics, "PSI"))]
+        return table[first + [col for col in table if col not in first]]
+
     # 标签口径已解析，不再让配置字典中的同名项作用于底层分箱器。
     bin_params = {key: value for key, value in (bin_params or {}).items() if key not in {"del_grey", "overdue_operator", "handle_missing_target", "fillna"}}
 
@@ -435,6 +444,7 @@ def feature_summary(
         parallel_backend=parallel_backend,
         parallel_config=parallel_config,
         show_progress=show_progress,
+        batch_callback=(lambda batch: batch_callback(order_summary(batch))) if batch_callback is not None and not multi else batch_callback,
         method=method,
         bin_params=bin_params,
         fillna=fillna,
@@ -512,8 +522,6 @@ def feature_summary(
 
     # 将特征效果指标（特征重要性、KS、IV、PSI、趋势）调整到靠前位置
     # 基础统计列之后的合理位置：放在缺失率之后，唯一值数之前
-    base_cols = ["特征名", "字段类型", "样本数", "缺失数", "缺失率"]
-    metrics = ["IV", "KS", "AUC", "趋势"]
     importance = [col for col in results_df if isinstance(col, str) and col.endswith("重要性")]
     if multi:
         common = base_cols + importance
@@ -531,8 +539,7 @@ def feature_summary(
         groups["分布详情"] = results_df[distribution]
         results_df = pd.concat(groups, axis=1)
     else:
-        first = base_cols + importance + [col for col in results_df if col in (*metrics, "PSI")]
-        results_df = results_df[first + [col for col in results_df if col not in first]]
+        results_df = order_summary(results_df, importance)
 
     results_df.attrs["分析状态"] = report_result.status_table().to_dict("records")
     results_df.attrs["完整"] = report_result.complete
@@ -1306,8 +1313,6 @@ def feature_group_analysis(
     ...     sort_order='desc'
     ... )
     """
-    from ..metrics import iv as iv_metric, ks as ks_metric
-
     validate_dataframe(df)
 
     # 确定分析的特征

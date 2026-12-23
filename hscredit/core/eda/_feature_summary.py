@@ -968,6 +968,7 @@ def build_feature_summary_fields(
     method: str,
     bin_params: Optional[Dict[str, Any]],
     fillna: Optional[float] = None,
+    batch_callback=None,
 ) -> pd.DataFrame:
     """按字段批次并行计算全部字段级摘要指标。"""
     # 在任何全表 PSI 预处理前校验，避免非法参数触发无意义的大表扫描。
@@ -1009,7 +1010,12 @@ def build_feature_summary_fields(
         else:
             backend = "threads"
 
-    batches = list(_feature_batches(features, workers))
+    if batch_callback is None:
+        batches = list(_feature_batches(features, workers))
+    else:
+        # 所有批次复用上面基于完整字段集生成的 PSI 样本位置。
+        batch_size = min(16, max(1, 1_000_000 // max(1, len(df))))
+        batches = [list(features[i : i + batch_size]) for i in range(0, len(features), batch_size)]
     reporter = _FeatureProgressReporter(show_progress, len(features))
     manager = None
     event_queue = None
@@ -1057,6 +1063,9 @@ def build_feature_summary_fields(
         )
         execution_config = {"batch_size": 1}
         execution_config.update(dict(parallel_config or {}))
+        if batch_callback is not None:
+            execution_config["result_retention"] = "iterator"
+            execution_config.setdefault("max_inflight_tasks", max(1, workers))
         has_parallel_children = _binning_has_parallel_children(effective_binning_config)
         batch_results = parallel_execute(
             _run_feature_summary_batch,
@@ -1082,6 +1091,11 @@ def build_feature_summary_fields(
             ),
             has_parallel_children=has_parallel_children,
         )
+        results = []
+        for batch in batch_results:
+            results.extend(batch)
+            if batch_callback is not None:
+                batch_callback(pd.DataFrame(batch))
     finally:
         if event_queue is not None:
             event_queue.put(("stop", None))
@@ -1091,7 +1105,6 @@ def build_feature_summary_fields(
             manager.shutdown()
         reporter.close()
 
-    results = [result for batch in batch_results for result in batch]
     if not results:
         empty = pd.DataFrame(columns=["字段类型", "样本数", "缺失数", "缺失率"])
         empty.index.name = "特征名"

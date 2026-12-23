@@ -2,6 +2,7 @@
 
 import json
 import re
+from time import monotonic
 
 import numpy as np
 import pandas as pd
@@ -449,8 +450,32 @@ def third_party(data, config, directory, progress):
     for key in ("date", "amount"):
         if config[key]:
             validate_columns(data, [config[key]])
-    progress(15, "正在运行自动特征分析，生成分箱统计与图表")
-    result = feature_report(data, features=config["features"], config=config, labels=label, writer_params=library_options(config, "excel_writer"), save=str(directory / "report.xlsx"), output_dir=directory / "figures")
+    preview = []
+    preview_limit = min(2000, len(config["features"]))
+    last_update = 0
+    last_percent = 0
+
+    def report_progress(percent, message, summary):
+        nonlocal last_update, last_percent
+        now = monotonic()
+        publish = percent != last_percent or now - last_update >= 1
+        if summary is not None and len(preview) < preview_limit:
+            preview.extend(records(summary.head(preview_limit - len(preview))))
+            complete = len(preview) == preview_limit
+            publish = publish or complete or not (directory / "summary-preview.json").exists()
+            if publish:
+                # 预览仅供当前任务详情读取，不写入任务列表，也不提前发布工作簿。
+                try:
+                    write_json(directory / "summary-preview.json", {"rows": preview, "complete": complete})
+                except PermissionError:
+                    pass  # Windows 预览正在被读取，下次更新重试。
+        if publish:
+            progress(percent, message)
+            last_update, last_percent = now, percent
+
+    progress(7, "正在准备标签和特征数据")
+    result = feature_report(data, features=config["features"], config=config, labels=label, writer_params=library_options(config, "excel_writer"), save=str(directory / "report.xlsx"), output_dir=directory / "figures", progress_callback=report_progress)
+    progress(99, "正在登记报告图表与统计结果")
     tables = {n: records(t.head(2000)) for n, t in result.items() if isinstance(t, pd.DataFrame)}
     tables["章节状态"] = records(result.status_table())
     images = collect_report_images(directory)

@@ -13,7 +13,7 @@ from .storage import records
 
 class PreviewFilter(BaseModel):
     query: str = ""
-    columns: Optional[List[StrictStr]] = Field(default=None, min_items=1, max_items=2000)
+    columns: Optional[List[StrictStr]] = Field(default=None, min_items=1)
     filters: Dict[str, List[Optional[StrictStr]]] = Field(default_factory=dict)
 
 

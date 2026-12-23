@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from hscredit.excel import ExcelWriter, dataframe2excel
 
 from .database_import import DatabaseQueryRequest, query_dataframe
-from .storage import MAX_DATASET_COLUMNS, upload_stream
+from .storage import upload_stream
 
 DATABASE_LIMITS = (10_000, 80)
 HEADERS = ["字段名", "中文名称", "业务说明", "单位 / 取值"]
@@ -41,7 +41,7 @@ class DictionaryEntry(BaseModel):
 class DictionaryUpdate(BaseModel):
     expected_revision: int = Field(ge=1)
     expected_dictionary_revision: int = Field(ge=0)
-    entries: List[DictionaryEntry] = Field(max_items=MAX_DATASET_COLUMNS)
+    entries: List[DictionaryEntry]
 
     class Config:
         extra = "forbid"
@@ -50,7 +50,7 @@ class DictionaryUpdate(BaseModel):
 class DictionaryExport(BaseModel):
     revision: Optional[int] = Field(None, ge=1)
     template: bool = False
-    entries: Optional[List[DictionaryEntry]] = Field(None, max_items=MAX_DATASET_COLUMNS)
+    entries: Optional[List[DictionaryEntry]] = None
 
     class Config:
         extra = "forbid"

@@ -15,16 +15,16 @@ from __future__ import annotations
 使用方式:
     >>> import pandas as pd
     >>> import hscredit  # 自动注册所有扩展
-    >>> 
+    >>>
     >>> df = pd.DataFrame({...})
-    >>> 
+    >>>
     >>> # 数据摘要
     >>> summary = df.summary()
     >>> series_summary = df['age'].summary(y=df['target'])
-    >>> 
+    >>>
     >>> # 保存到Excel
     >>> df.save("report.xlsx", sheet_name="数据", title="统计表")
-    >>> 
+    >>>
     >>> # 美化展示分箱表
     >>> table.show(compact=True)
     >>>
@@ -43,9 +43,10 @@ from .._compat import map_styler, prepare_dependency
 from .arguments import binning_options
 from .targets import TargetInput
 
-logger = logging.getLogger(__name__)
 import numpy as np
 from typing import Optional, List, Dict, Any, Literal, Union, Tuple, Sequence, TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ..excel import ExcelWriter
@@ -83,6 +84,7 @@ def _summary_method(
     method: str = "quantile",
     bin_params: Optional[Dict[str, Any]] = None,
     *,
+    batch_callback=None,
     fillna: Optional[float] = None,
     target: Optional[TargetInput] = None,
     overdue: Optional[Union[str, List[str], pd.Series, pd.DataFrame]] = None,
@@ -121,6 +123,7 @@ def _summary_method(
     :param force_numeric: 强制标记为数值变量的列
     :param n_jobs: 并行工作数，-1为保守自动推断
     :param show_progress: 是否显示字段级处理进度
+    :param batch_callback: 可选回调，接收按输入顺序完成的一批字段统计表，尚不包含后续模型重要性。
     :param method: IV、趋势和PSI共用的分箱方法，默认'quantile'（等频分箱）
     :param bin_params: 传给OptimalBinning的完整参数；显式参数优先于配置，配置优先于默认值。
         user_splits字典按原DataFrame字段名配置
@@ -167,6 +170,7 @@ def _summary_method(
         parallel_backend=parallel_backend,
         parallel_config=parallel_config,
         show_progress=show_progress,
+        batch_callback=batch_callback,
         method=method,
         bin_params=bin_params,
         fillna=fillna,
@@ -422,7 +426,6 @@ def _dataframe_save(
     """
     from ..excel import ExcelWriter, dataframe2excel
     from ..excel.writer import _write_metric_formats
-    from openpyxl.worksheet.worksheet import Worksheet
     from openpyxl.utils import get_column_letter
 
     # 如果提供了worksheet，说明要使用已有的writer

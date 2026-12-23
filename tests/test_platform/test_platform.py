@@ -107,6 +107,32 @@ def test_preview_preserves_large_customer_identifiers(client, frame):
     assert stored["用户编码"].iloc[0] == 19859456400262761
 
 
+def test_import_and_preview_beyond_two_million_rows(client):
+    count = 2_000_001
+    content = pd.DataFrame({"序号": np.arange(count, dtype=np.int32)}).to_parquet(index=False)
+    response = client.post("/api/datasets", files={"file": ("明细.parquet", content)})
+    assert response.status_code == 200, response.text
+    dataset = response.json()
+    assert dataset["rows"] == count
+    last = client.get(f"/api/datasets/{dataset['id']}/preview", params={"page": count, "page_size": 1})
+    assert last.json() == {"total": count, "rows": [{"序号": count - 1}]}
+
+
+def test_wide_upload_preview_and_dictionary_keep_all_fields(client):
+    fields = [f"x{i}" for i in range(2001)]
+    dataset = upload(client, pd.DataFrame([range(len(fields))], columns=fields))
+    path = "/api/datasets/" + dataset["id"]
+    preview = client.post(path + "/preview", json={"columns": fields})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["rows"][0] == dict(zip(fields, range(len(fields))))
+    entries = [{"field": field, "name": f"变量{i}"} for i, field in enumerate(fields)]
+    saved = client.put(path + "/dictionary", json={"expected_revision": 1, "expected_dictionary_revision": 0, "entries": entries})
+    assert saved.status_code == 200 and saved.json()["dictionary"][-1]["field"] == fields[-1]
+    exported = client.post(path + "/dictionary/export", json={"entries": entries})
+    assert exported.status_code == 200
+    assert pd.read_excel(io.BytesIO(exported.content)).iloc[-1, 0] == fields[-1]
+
+
 def test_explore_preview_uses_selected_version_without_creating_job(client, frame, monkeypatch):
     ws = client.app.state.workspace
     identifier = ws.add_dataset(frame, "探索预览")["id"]
@@ -331,6 +357,40 @@ def test_model_search_holdout_and_export_prediction_semantics(client, frame, tmp
     assert np.isfinite(estimator.predict_proba(unseen)).all()
     assert client.get(f"/api/jobs/{job['id']}/files/model.joblib").status_code == 200
     assert client.get(f"/api/jobs/{job['id']}/files/metadata.json").status_code == 404
+
+
+def test_third_party_preview_is_only_visible_in_running_job_detail(client, frame, monkeypatch):
+    from hscredit.web.storage import write_json
+
+    workspace = client.app.state.workspace
+    identifier = upload(client, frame)["id"]
+    monkeypatch.setattr(client.app.state.jobs, "enqueue", lambda _: None)
+    job = client.post("/api/jobs", json=dict(kind="third_party", dataset_id=identifier, target="标签", features=["评分"], pictures=[])).json()
+    path = "/api/jobs/" + job["id"]
+    workspace.update("jobs", job["id"], status="运行中")
+    assert "summary_preview" not in client.get(path).json()
+    preview = {"rows": [{"特征名": "评分", "样本数": len(frame)}], "complete": True}
+    write_json(workspace.path("jobs", job["id"]) / "summary-preview.json", preview)
+    detail = client.get(path).json()
+    assert detail["summary_preview"] == preview and "result" not in detail
+    assert "summary_preview" not in client.get("/api/jobs").json()[0]
+    assert client.get(path + "/files/summary-preview.json").status_code == 404
+    workspace.update("jobs", job["id"], status="已停止")
+    assert "summary_preview" not in client.get(path).json()
+
+
+def test_third_party_accepts_more_than_200_features_in_single_and_batch_jobs(client, monkeypatch):
+    fields = [f"特征{i}" for i in range(238)]
+    frame = pd.DataFrame(np.arange(238 * 4).reshape(4, 238), columns=fields).assign(标签=[0, 1, 0, 1])
+    dataset = upload(client, frame)
+    config = dict(kind="third_party", dataset_id=dataset["id"], target="标签", features=fields, pictures=[])
+    monkeypatch.setattr(client.app.state.jobs, "enqueue", lambda _: None)
+    single = client.post("/api/jobs", json=config)
+    assert single.status_code == 202 and single.json()["config"]["features"] == fields
+    batch = client.post("/api/jobs/batch", json={"config": config, "datasets": [{"id": dataset["id"], "revision": 1}]})
+    assert batch.status_code == 202 and batch.json()["jobs"][0]["config"]["features"] == fields
+    assert client.post("/api/jobs", json={**config, "kind": "model"}).status_code == 422
+    assert client.post("/api/jobs", json={**config, "features": fields + [fields[-1]]}).status_code == 400
 
 
 @pytest.mark.parametrize("label_mode", ["target", "overdue"])

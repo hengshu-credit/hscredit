@@ -3,6 +3,44 @@ import assert from 'node:assert/strict'
 import {nextTick, ref, effectScope} from 'vue'
 import {useFieldPickerPages} from '../src/field-picker-pages.js'
 
+test('高窗口预载足够的字段，调整窗口和手动跳页后仍按原页大小选择', async () => {
+  const scope=effectScope()
+  const original=globalThis.ResizeObserver
+  let resize,disconnected=false
+  globalThis.ResizeObserver=class {
+    constructor(fn){resize=fn}
+    observe(){}
+    disconnect(){disconnected=true}
+  }
+  try {
+    const all=Array.from({length:89},(_,i)=>i+1)
+    const fields=ref(all)
+    const pages=scope.run(()=>useFieldPickerPages(fields))
+    pages.resize(20)
+    pages.list.value={clientHeight:1430,scrollTop:0,querySelector:()=>({offsetHeight:45,getBoundingClientRect:()=>({height:45})})}
+    await nextTick()
+    assert.equal(pages.rows.value.length,40)
+    assert.deepEqual(pages.currentRows.value,all.slice(0,20))
+    pages.resize(10)
+    await nextTick()
+    assert.equal(pages.rows.value.length,40)
+    pages.jump(3)
+    assert.deepEqual(pages.rows.value,all.slice(20,60))
+    pages.list.value.clientHeight=1880
+    resize()
+    assert.deepEqual(pages.rows.value,all.slice(20,70))
+    assert.deepEqual(pages.currentRows.value,all.slice(20,30))
+    fields.value=all.slice(0,6)
+    await nextTick()
+    assert.deepEqual(pages.rows.value,fields.value)
+  }finally{
+    scope.stop()
+    if(original)globalThis.ResizeObserver=original
+    else delete globalThis.ResizeObserver
+  }
+  assert.equal(disconnected,true)
+})
+
 test('滚动逐页接续且保留行序，页码跟随可见位置，手动跳页与筛选重新定位', async () => {
   const all = Array.from({length:43}, (_, i) => '字段'+(i+1))
   const fields = ref(all), scope = effectScope()

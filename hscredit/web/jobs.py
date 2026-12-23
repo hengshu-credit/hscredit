@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -192,6 +193,8 @@ class JobManager:
                 with self.condition:
                     self.workspace.update("jobs", identifier, status="失败", message=f"任务执行异常：{exc}", artifacts=[], finished_at=now())
             finally:
+                with suppress(OSError):
+                    (self.workspace.path("jobs", identifier) / "summary-preview.json").unlink(missing_ok=True)
                 with self.condition:
                     del self.processes[identifier]
                     self.stop_requested.discard(identifier)

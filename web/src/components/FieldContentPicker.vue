@@ -331,7 +331,7 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
           </el-select>
           <el-button :disabled="!hasFilters" @click="clearFilters">清除筛选</el-button>
         </div>
-        <div ref="list" class="picker-list" tabindex="0" aria-label="字段列表" :style="{'--batch-size':size}"
+        <div ref="list" class="picker-list" tabindex="0" aria-label="字段列表"
           @scroll.passive="scroll(); hideTransient()" @wheel.passive="wheel">
           <table aria-label="可选字段">
             <thead><tr>
@@ -422,8 +422,7 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
 .picker-manual{overflow:auto;padding:16px;min-width:0}.picker-manual>label{display:block;margin-bottom:8px;font-weight:600}.picker-manual .muted{margin:8px 0}
 .match-results>div{display:grid;grid-template-columns:minmax(100px,auto) minmax(0,1fr);align-items:start;gap:12px;padding:8px 0;border-top:1px solid var(--border);font-size:13px}
 .picker-warning{color:var(--warning)}.picker-list .field-spacer>td{padding:0;border:0}.picker-list tr.in-range{background:var(--table-hover);outline:1px solid var(--accent-text);outline-offset:-1px}.picker-list [data-field-row]{user-select:none}
-.picker-list{--picker-row-height:var(--table-row-height);min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable;
-  max-height:calc((var(--batch-size) + 1) * var(--picker-row-height) - 2px)}
+.picker-list{--picker-row-height:var(--table-row-height);min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable}
 .picker-list table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:13px;text-align:left;color:var(--text)}
 .picker-list th,.picker-list td{box-sizing:border-box;padding:4px 8px;height:var(--picker-row-height);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .picker-list th{position:sticky;top:0;z-index:1;border-top:2px solid var(--table-rule);background:var(--table-head);font-weight:600}

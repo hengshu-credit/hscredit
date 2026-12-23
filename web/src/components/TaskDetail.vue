@@ -15,8 +15,12 @@ const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boole
 const emit = defineEmits(['open','edit','stop','select','loaded'])
 const summary = computed(() => props.jobs.find(job => job.id === props.id))
 const detail = ref(null), error = ref(''), retry = ref(0), imageIndex = ref(0)
+const preview = computed(()=>detail.value?.id===props.id && summary.value?.status==='运行中' ? detail.value.summary_preview : null)
+// 仅在计算中的统计表有机会变化时读取详情，绘图阶段沿用已有预览。
+const previewUpdate = computed(()=>summary.value?.kind==='third_party' && summary.value.status==='运行中' ? summary.value.message : '')
 // 运行中的画布只轮询轻量状态，缩放位置和节点布局跟随提交时的快照。
-watch([() => props.id, () => summary.value?.kind==='flow'?'flow':summary.value?.status, retry], async ([id], _, onCleanup) => {
+watch([() => props.id, () => summary.value?.kind==='flow'?'flow':summary.value?.status, retry, previewUpdate], async ([id], _, onCleanup) => {
+  if(preview.value?.complete && !error.value)return
   const controller = new AbortController(), options = {signal:controller.signal}
   let timer
   onCleanup(() => {controller.abort();clearTimeout(timer)})
@@ -75,6 +79,11 @@ async function save(file) {
       <FlowRunCanvas v-if="job.kind==='flow'&&detail?.config?.flow_graph" :key="id" :graph="detail.config.flow_graph"
         :operators="operators" :status="job.status" :execution="job.flow_execution"/>
       <template v-if="job.status==='失败'"><div v-for="(rows,name) in job.result?.tables" :key="name"><h3>{{reportLabel(name)}}</h3><DataTable :rows="rows"/></div></template>
+    </section>
+    <section v-if="preview?.rows?.length" class="panel">
+      <div class="panel-heading"><h2>变量综合统计预览</h2><span class="muted">已显示 {{preview.rows.length}} / {{job.config.features.length}} 个字段</span></div>
+      <p class="muted">报告仍在生成，最多预览 2000 个字段。完成后可下载完整 Excel 报告。</p>
+      <DataTable :rows="preview.rows"/>
     </section>
     <section v-if="job.status==='成功'&&tuningTables.length" class="panel"><h2>超参数搜索结果</h2>
       <details v-for="[name,rows] in tuningTables" :key="name" :open="name.endsWith(' / 最佳参数')"><summary>{{reportLabel(name)}}</summary><DataTable :rows="rows"/></details>

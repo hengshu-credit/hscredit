@@ -71,13 +71,20 @@ def test_only_single_queries_reach_driver(source, sql):
     assert response.status_code == 400 and not state.cursors
 
 
-def test_driver_install_hint_and_limit_leave_no_dataset(source, monkeypatch):
+def test_database_import_preserves_more_than_2000_columns(source):
     client, state, body = source
-    from hscredit.web import database_import
-
-    monkeypatch.setattr(database_import, "MAX_DATASET_ROWS", 1)
+    state.columns = [f"字段{i}" for i in range(2001)]
+    state.rows = [tuple(range(len(state.columns)))]
     response = client.post("/api/datasets/database", json=body)
-    assert response.status_code == 400 and state.pool_closed and state.cursors[0].closed
+    assert response.status_code == 200, response.text
+    asset = response.json()
+    assert [col["name"] for col in asset["columns"]] == state.columns
+    assert client.app.state.workspace.read_dataset(asset["id"], columns=["字段2000"]).iloc[0, 0] == 2000
+    assert state.pool_closed and state.cursors[0].closed
+
+
+def test_driver_install_hint_leaves_no_dataset(source, monkeypatch):
+    client, _, body = source
 
     def missing_driver(self):
         raise DependencyError("缺少驱动")

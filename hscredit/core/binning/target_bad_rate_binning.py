@@ -8,7 +8,6 @@
 from typing import Union, List, Dict, Optional, Any, Tuple
 import numpy as np
 import pandas as pd
-import warnings
 
 from ...exceptions import NotFittedError
 from .base import BaseBinning
@@ -318,72 +317,37 @@ class TargetBadRateBinning(BaseBinning):
     def _fit_auto(self, X: pd.Series, y: pd.Series) -> List[float]:
         """自动模式：寻找使每箱间坏样本率差异最大的划分.
 
-        使用动态规划或贪心算法，在满足约束下最大化箱间差异。
+        使用累计坏样本数计算切点得分，按得分从高到低选择满足间距的切点。
         """
         x_vals = X.values
         y_vals = y.values
         n_samples = len(x_vals)
 
-        min_samples = self._get_min_samples(n_samples)
+        min_samples = max(1, self._get_min_samples(n_samples))
         n_bins = self.max_n_bins
+        if n_bins <= 1 or n_samples <= 2 * min_samples:
+            return []
 
-        # 排序
         sorted_idx = np.argsort(x_vals)
         x_sorted = x_vals[sorted_idx]
         y_sorted = y_vals[sorted_idx]
 
-        # 使用贪心算法找最优划分
-        # 目标：最大化相邻箱之间的坏样本率差异
+        # 一次累计坏样本数即可计算所有候选点两侧的坏率，避免每个切点重新扫描全列。
+        positions = np.arange(min_samples, n_samples - min_samples)
+        cumulative = np.cumsum(y_sorted, dtype=np.float64)
+        left_bad = cumulative[positions - 1]
+        differences = np.abs(left_bad / positions - (cumulative[-1] - left_bad) / (n_samples - positions))
 
-        splits = []
-
-        # 计算所有可能的切割点及其对应的坏样本率
-        candidates = []
-        for i in range(min_samples, n_samples - min_samples):
-            left_rate = y_sorted[:i].mean()
-            right_rate = y_sorted[i:].mean()
-            # 差异度量：相邻箱坏样本率的绝对差异
-            diff = abs(left_rate - right_rate)
-
-            # 检查最小样本数约束
-            left_count = i
-            right_count = n_samples - i
-            if left_count >= min_samples and right_count >= min_samples:
-                split_val = (x_sorted[i - 1] + x_sorted[i]) / 2
-                candidates.append((i, split_val, diff, left_rate, right_rate))
-
-        if not candidates:
-            return []
-
-        # 按差异排序，选择差异最大的切割点
-        candidates.sort(key=lambda x: x[2], reverse=True)
-
-        # 贪心选择切割点
+        # 稳定排序保持同分时优先采用靠左的切点，沿用原有的间距和重复值校验。
         selected_positions = []
-
-        for pos, split_val, diff, left_rate, right_rate in candidates:
-            if len(selected_positions) >= n_bins - 1:
-                break
-
-            # 检查与已选切割点的距离是否满足最小样本数
-            valid = True
-            for selected_pos in selected_positions:
-                if abs(pos - selected_pos) < min_samples:
-                    valid = False
-                    break
-
-            if valid:
+        for index in np.argsort(-differences, kind="stable"):
+            pos = int(positions[index])
+            if all(abs(pos - other) >= min_samples for other in selected_positions):
                 selected_positions.append(pos)
-                splits.append(split_val)
-
-        # 按位置排序
-        splits = [s for _, s in sorted(zip(selected_positions, splits))]
-
-        # 验证并调整分箱
-        if len(splits) > 0:
-            splits = self._validate_and_adjust_splits(x_sorted, y_sorted, splits, min_samples)
-
-        return sorted(splits)
+                if len(selected_positions) >= n_bins - 1:
+                    break
+        splits = [(x_sorted[pos - 1] + x_sorted[pos]) / 2 for pos in sorted(selected_positions)]
+        return sorted(self._validate_and_adjust_splits(x_sorted, y_sorted, splits, min_samples))
 
     def _validate_and_adjust_splits(self, x_sorted: np.ndarray, y_sorted: np.ndarray, splits: List[float], min_samples: int) -> List[float]:
         """验证并调整分箱，确保满足约束."""

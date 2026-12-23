@@ -23,6 +23,32 @@ from hscredit.core.metrics._binning import iv_for_splits, ks_for_splits
 from hscredit.exceptions import ParallelExecutionError
 
 
+@pytest.mark.parametrize("min_size", [1, 0.05, 0.5])
+def test_target_bad_rate_auto_matches_exhaustive_candidate_scores(min_size):
+    """逐切点计算两侧均值，核对累计计数加速前后的排序、间距、并列值和重复值。"""
+    rng = np.random.default_rng(23)
+    binner = TargetBadRateBinning(min_bin_size=min_size, max_n_bins=5)
+    for x, y in [
+        (np.arange(120), np.tile([0, 1], 60)),
+        (rng.integers(0, 13, size=120), rng.integers(0, 2, size=120)),
+        (rng.normal(size=120), np.zeros(120)),
+    ]:
+        order = np.argsort(x)
+        values, labels = x[order], y[order]
+        minimum = binner._get_min_samples(len(x))
+        candidates = range(minimum, len(x) - minimum)
+        ranked = sorted(candidates, key=lambda i: abs(labels[:i].mean() - labels[i:].mean()), reverse=True)
+        picked = []
+        for i in ranked:
+            if all(abs(i - j) >= minimum for j in picked):
+                picked.append(i)
+            if len(picked) == 4:
+                break
+        splits = [(values[i - 1] + values[i]) / 2 for i in sorted(picked)]
+        expected = binner._validate_and_adjust_splits(values, labels, splits, minimum)
+        assert binner._fit_auto(pd.Series(x), pd.Series(y)) == expected
+
+
 def population(bad_counts, counts=None):
     """按每种数值的原始好坏人数构造可手算样本。"""
     counts = [20] * len(bad_counts) if counts is None else counts

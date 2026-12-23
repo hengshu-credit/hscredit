@@ -87,6 +87,8 @@ def run(root, identifier):
             else:
                 from .analysis import strategy, third_party, train
 
+                if config["kind"] == "third_party":
+                    progress(3, f"正在读取数据快照，共 {len(config['features'])} 个分析字段")
                 data = workspace.read_dataset(config["dataset_id"], config.get("dataset_revision"), columns=selected_columns(config) or None)
                 result = {"strategy": strategy, "model": train, "third_party": third_party}[config["kind"]](data, config, directory, progress)
         if not any(file.endswith(".xlsx") for file in result["artifacts"]):

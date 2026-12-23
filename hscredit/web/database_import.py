@@ -9,7 +9,6 @@ from starlette.concurrency import run_in_threadpool
 from hscredit.database import Database, DatabaseConnectionError, DatabaseError, StreamState
 from hscredit.exceptions import DependencyError
 from .database_tunnel import SSHTunnel, database_route
-from .storage import MAX_DATASET_COLUMNS, MAX_DATASET_ROWS
 
 DatabaseType = Literal["mysql", "starrocks", "clickhouse", "hive", "impala", "oracle", "maxcompute"]
 
@@ -152,8 +151,6 @@ def _read_snapshot(db_type, sql, options, proxy, limits):
         for chunk in stream:
             if limits and (stream.rows_read > limits[0] or len(chunk.columns) > limits[1]):
                 raise ValueError(f"字典查询结果最多支持 {limits[0]} 行、{limits[1]} 列，请缩小查询范围")
-            if stream.rows_read > MAX_DATASET_ROWS or len(chunk.columns) > MAX_DATASET_COLUMNS:
-                raise ValueError("查询结果超过 200 万行或 2000 个字段，请缩小查询范围")
         if stream.state != StreamState.COMPLETED:
             raise ValueError("查询读取中断，请重新导入")
         return stream.to_dataframe()

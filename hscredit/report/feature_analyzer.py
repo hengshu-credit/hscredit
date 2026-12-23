@@ -3357,6 +3357,7 @@ def auto_feature_analysis(
     show_progress: bool = True,
     *,
     binning_fallback: bool = False,
+    progress_callback=None,
     long_format: Optional[bool] = None,
     overdue_operator: Optional[str] = None,
     mode: Optional[str] = None,
@@ -3418,6 +3419,8 @@ def auto_feature_analysis(
     :param binning_fallback: 默认 False。启用后，仅对约束无解的字段逐步放宽样本量、箱数、单调性和最低坏率限制，
         必要时改用单个普通箱。报告列出降级明细，其余错误仍由 mode 控制。
     :type binning_fallback: bool
+    :param progress_callback: 可选的进度回调，按顺序接收进度百分比、阶段说明和本批变量综合统计表。
+        非统计阶段第三个参数为 None。回调在主调线程运行，进度不代表报告已发布。
     :param long_format: 按标签逐行输出分箱表。省略时沿用 bin_params 的设置，默认使用宽表。
     :param bin_params: 默认值为 ``None`` 。分箱统计参数，支持 feature_bin_stats 的参数
     :param feature_map: 默认值为 ``None`` 。特征名称映射字典
@@ -3521,6 +3524,7 @@ def _auto_feature_analysis_impl(
     show_progress: bool = True,
     *,
     binning_fallback: bool = False,
+    progress_callback=None,
     long_format: Optional[bool] = None,
     overdue_operator: Optional[str] = None,
     _report_result=None,
@@ -3547,6 +3551,7 @@ def _auto_feature_analysis_impl(
     :param dropna: 是否剔除缺失值
     :param writer_params: Excel 写入器初始化参数
     :param binning_fallback: 是否对约束不可行的字段单独降级并记录实际处理方式。
+    :param progress_callback: 接收百分比、阶段说明和本批变量综合统计表的回调。
     :param long_format: 按标签逐行输出分箱表。省略时沿用 bin_params 的设置，默认使用宽表。
     :param bin_params: 分箱统计参数，支持 feature_bin_stats 的参数
     :param feature_map: 特征名称映射字典
@@ -3664,7 +3669,13 @@ def _auto_feature_analysis_impl(
             return_cols = [return_cols]
         return_cols = list(set(return_cols) - set(merge_columns))
 
+    def notify(percent, message, summary=None):
+        if progress_callback is not None:
+            progress_callback(percent, message, summary)
+
     # 纯计算阶段：任何任务失败时，不接触外部 writer，也不创建图片目录。
+    total = len(features)
+    notify(10, f"正在统计 {len(data):,} 行样本、{total} 个字段的标签分布")
     dataset_labels = ["整体样本"]
     sample_stats, sample_percent_cols = build_sample_stats_table(
         dataset_labels,
@@ -3699,18 +3710,28 @@ def _auto_feature_analysis_impl(
         )
 
     # 综合统计和单标签图形使用首个标签的有效样本；灰客户不能重新作为好客户参与 IV/KS。
-    summary_data = data.loc[data[target].notna()]
-    feature_summary = summary_data[features].summary(
-        y=summary_data[target],
+    summarized = 0
+
+    def summary_ready(batch):
+        nonlocal summarized
+        summarized += len(batch)
+        notify(12 + 23 * summarized // max(1, total), f"已计算变量综合统计（{summarized}/{total}）", batch)
+
+    notify(12, f"正在计算变量综合统计（0/{total}）")
+    valid = data[target].notna()
+    feature_summary = data.loc[valid, list(features)].summary(
+        y=data.loc[valid, target],
         n_jobs=n_jobs,
         parallel_backend=parallel_backend,
         parallel_config=parallel_config,
+        batch_callback=summary_ready if progress_callback is not None else None,
     )
     if "特征名" not in feature_summary.columns:
         index_name = feature_summary.index.name or "index"
         feature_summary = feature_summary.reset_index().rename(columns={index_name: "特征名"})
-    corr_data = data[features].select_dtypes(include="number") if corr else None
-    corr_table = corr_data.corr() if corr_data is not None else None
+    if corr:
+        notify(36, f"正在计算 {total} 个字段的相关性")
+    corr_table = data[list(features)].select_dtypes(include="number").corr() if corr else None
 
     use_amount = amount is not None and amount in data.columns
 
@@ -3759,12 +3780,15 @@ def _auto_feature_analysis_impl(
             )
             progress_monitor.start()
 
-        feature_results = parallel_execute(
+        notify(40, f"正在计算特征分箱（0/{total}）")
+        # 只在外层按窗口消费结果，分箱器内部仍使用原配置，不向子进程传递回调。
+        execution_config = {**(parallel_config or {}), "result_retention": "iterator"} if progress_callback is not None else parallel_config
+        results = parallel_execute(
             _auto_feature_progress_call,
             ((task, task_reporter, binning_fallback) for task in iter_feature_tasks()),
             n_jobs=n_jobs,
             parallel_backend=parallel_backend,
-            parallel_config=parallel_config,
+            parallel_config=execution_config,
             task_labels=list(features),
             default_backend="threading",
             has_parallel_children=has_parallel_children,
@@ -3786,6 +3810,10 @@ def _auto_feature_analysis_impl(
                 table_copies=2 if use_amount else 1,
             ),
         )
+        feature_results = []
+        for done, result in enumerate(results, 1):
+            feature_results.append(result)
+            notify(40 + 28 * done // total, f"已完成分箱（{done}/{total}） · {result['feature']}")
     finally:
         _cleanup_auto_feature_progress(
             progress_reporter,
@@ -3813,6 +3841,7 @@ def _auto_feature_analysis_impl(
                         _report_result.sections[section].reason = feature_result["fallback"]["降级处理"]
         _report_result.ensure_publishable()
         _report_result.current_section = "报告渲染"
+    notify(69, "正在写入样本分布与变量综合统计")
     writer, worksheet, save_path, owned = resolve_report_output(save, sheet, writer_params=writer_params)
     os.makedirs(output_dir, exist_ok=True)
 
@@ -3847,48 +3876,40 @@ def _auto_feature_analysis_impl(
             return 2
         return None
 
-    def _content_max_col(start_content_row: int, end_content_row: int) -> int:
-        if end_content_row < start_content_row:
-            return start_col
-        max_content_col = start_col
-        for row in worksheet.iter_rows(
-            min_row=start_content_row,
-            max_row=end_content_row,
-            min_col=start_col,
-            max_col=worksheet.max_column,
-        ):
-            for cell in row:
-                if cell.value is not None:
-                    max_content_col = max(max_content_col, cell.column)
-        for cell_range in worksheet.merged_cells.ranges:
-            if cell_range.max_row >= start_content_row and cell_range.min_row <= end_content_row and cell_range.max_col >= start_col:
-                max_content_col = max(max_content_col, cell_range.max_col)
-        return max_content_col
-
-    def _merge_title_row(row_idx: int, end_col: int) -> None:
-        for cell_range in list(worksheet.merged_cells.ranges):
-            if cell_range.min_row == row_idx and cell_range.max_row == row_idx and cell_range.min_col == start_col:
-                worksheet.unmerge_cells(str(cell_range))
-        if end_col > start_col:
-            worksheet.merge_cells(
-                start_row=row_idx,
-                start_column=start_col,
-                end_row=row_idx,
-                end_column=end_col,
-            )
-
     def _adjust_title_merges() -> None:
-        title_rows = [(row_cell.row, level) for row_cells in worksheet.iter_rows(min_col=start_col, max_col=start_col) for row_cell in row_cells for level in [_title_level(row_cell.row, row_cell.value)] if level is not None]
-        for idx, (title_row, level) in enumerate(title_rows):
-            if level == 0:
-                content_end_row = worksheet.max_row
-            else:
-                next_boundary = next(
-                    (next_row for next_row, next_level in title_rows[idx + 1 :] if next_level <= level),
-                    None,
-                )
-                content_end_row = next_boundary - 1 if next_boundary is not None else worksheet.max_row
-            _merge_title_row(title_row, _content_max_col(title_row + 1, content_end_row))
+        # 宽相关性矩阵和长图表区共用一张表。只扫描已写入的单元格，避免 iter_rows
+        # 按全表最大宽度补出大量空白单元格，以及每个字段都重新扫描整表。
+        widths = {}
+        titles = []
+        for (row, col), cell in worksheet._cells.items():
+            if col < start_col or cell.value is None:
+                continue
+            widths[row] = max(widths.get(row, start_col), col)
+            if col == start_col:
+                level = _title_level(row, cell.value)
+                if level is not None:
+                    titles.append((row, level))
+        existing = {}
+        for span in worksheet.merged_cells.ranges:
+            if span.min_row == span.max_row and span.min_col == start_col:
+                existing[span.min_row] = span
+            for row in range(span.min_row, span.max_row + 1):
+                widths[row] = max(widths.get(row, start_col), span.max_col)
+
+        # 逆序登记后续同级或上级标题，保持章节标题覆盖本节所有子表的宽度。
+        end = max(widths, default=start_row) + 1
+        boundaries = [end, end, end]
+        for row, level in sorted(titles, reverse=True):
+            stop = min(boundaries[: level + 1])
+            boundaries[level] = row
+            last_col = max((widths.get(index, start_col) for index in range(row + 1, stop)), default=start_col)
+            previous = existing.get(row)
+            if previous is not None:
+                if previous.max_col == last_col:
+                    continue
+                worksheet.unmerge_cells(str(previous))
+            if last_col > start_col:
+                worksheet.merge_cells(start_row=row, start_column=start_col, end_row=row, end_column=last_col)
 
     end_row, end_col = writer.insert_value2sheet(worksheet, (start_row, start_col), value="数据有效性分析报告", style="header_middle")
 
@@ -3982,11 +4003,13 @@ def _auto_feature_analysis_impl(
         end_row += 2
 
     if corr:
+        notify(70, "正在绘制相关性热力图")
         corr_figure = corr_plot(
-            corr_data,
+            corr_table,
+            precomputed=True,
             save=os.path.join(output_dir, f"auto_report_corr_plot{suffix}.png"),
-            annot=len(corr_data.columns) <= 10,
-            fontsize=14 if len(corr_data.columns) <= 10 else 12,
+            annot=len(corr_table.columns) <= 10,
+            fontsize=14 if len(corr_table.columns) <= 10 else 12,
         )
         _safe_close_plot_result(corr_figure)
         corr_section_title, _ = _next_section_title("数值类变量相关性")
@@ -3994,14 +4017,14 @@ def _auto_feature_analysis_impl(
             corr_table,
             writer,
             worksheet,
-            color_cols=list(corr_data.columns),
+            color_cols=list(corr_table.columns),
             condition_color=condition_color,
             start_row=end_row,
             figures=[os.path.join(output_dir, f"auto_report_corr_plot{suffix}.png")],
             title=corr_section_title,
-            figsize=(min(60 * len(corr_data.columns), 1080), min(55 * len(corr_data.columns), 950)),
+            figsize=(min(60 * len(corr_table.columns), 1080), min(55 * len(corr_table.columns), 950)),
             index=True,
-            custom_cols=list(corr_data.columns),
+            custom_cols=list(corr_table.columns),
             custom_format="0.00",
         )
         end_row += 2
@@ -4016,8 +4039,9 @@ def _auto_feature_analysis_impl(
     )
     feature_detail_number = 0
 
-    for feature_result in feature_results:
+    for position, feature_result in enumerate(feature_results):
         col = feature_result["feature"]
+        notify(71 + 25 * position // total, f"正在写入{'图表与' if pictures else ''}分箱明细（{position + 1}/{total}） · {col}")
         fallback = feature_result["fallback"]
         plot_feature = bool(pictures) and (fallback is None or fallback["普通箱数"] > 0)
         # 计算阶段只保留聚合表，不为每个字段常驻一份完整标签/金额明细。
@@ -4289,12 +4313,14 @@ def _auto_feature_analysis_impl(
                         start_col=amount_start_col,
                     )
 
+    notify(96, "正在整理报告目录和表格格式")
     _adjust_title_merges()
 
     if _report_result is not None:
         _report_result.success("报告渲染")
         _report_result.ensure_publishable()
     if save_path is not None:
+        notify(98, "正在保存 Excel 工作簿")
         if _report_result is not None:
             _report_result.current_section = "工作簿发布"
         save_report_workbook(writer, save_path, close=owned)

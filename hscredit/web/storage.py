@@ -13,6 +13,7 @@ import pandas as pd
 
 from .cache import ReadCache
 
+# 仅用于加工和合并结果的规模检查，导入及快照读取不限制行列数。
 MAX_DATASET_ROWS = 2_000_000
 MAX_DATASET_COLUMNS = 2000
 
@@ -149,12 +150,10 @@ class Workspace:
 
     @staticmethod
     def normalize_frame(frame):
-        """校验规模并统一字段名和行号，供导入和来源重放共用。"""
+        """校验非空表和字段名，统一行号，供导入和来源重放共用。"""
         if not isinstance(frame, pd.DataFrame) or frame.empty or len(frame.columns) == 0:
             raise ValueError("数据集必须是非空 DataFrame")
-        if len(frame) > MAX_DATASET_ROWS or len(frame.columns) > MAX_DATASET_COLUMNS:
-            raise ValueError("单个数据集最多支持 200 万行、2000 个字段")
-        frame = frame.copy().reset_index(drop=True)
+        frame = frame.reset_index(drop=True)
         frame.attrs.pop("_hs_rows", None)
         frame.attrs.pop("_hs_processing", None)
         frame.columns = frame.columns.map(str)
