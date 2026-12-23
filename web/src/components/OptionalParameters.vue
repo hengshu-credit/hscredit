@@ -6,6 +6,7 @@ import CrossValidationSetting from './CrossValidationSetting.vue'
 import CodeEditor from './CodeEditor.vue'
 import {availableParameters,parameterSections,formParameterValue,parameterRows,parameterText,parseParameterValue,parseRows,parameterDocument,readParameterDocument} from '../parameter-overrides'
 import {orderParameters,parameterGroup} from '../workflow-parameters'
+import {isSplitParameter,normalizeBinningJson} from '../binning-input'
 const props=defineProps({context:{type:String,required:true},specs:{type:Array,required:true},values:{type:Object,required:true},title:{type:String,default:'运行参数'},rowEditor:Boolean,extensions:{type:Object,default:()=>({})},overrides:{type:Object,default:()=>({})}})
 const emit=defineEmits(['change','apply','update:overrides'])
 const opened=ref(false), filter=ref(''), query=ref(''), draft=ref({}), rows=ref([])
@@ -16,6 +17,12 @@ const clone=v=>v==null?v:JSON.parse(JSON.stringify(v))
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const value=s=>props.values[s.key]===undefined?s.default:props.values[s.key]
 const display=v=>v===undefined?'由底层决定':JSON.stringify(v)
+const splitLabels={user_splits:'手工分箱',user_splits_x:'X 轴手工分箱',user_splits_y:'Y 轴手工分箱',user_splits_fixed:'固定手工切点或类别组'}
+const splitHelp='支持单、双引号。np.nan、None、null 表示缺失。类别分箱中，\'\' 和 "" 都表示空字符串，带引号的 "np.nan" 是普通文本。'
+function splitExample(key){
+  if(key==='user_splits')return '{"评分":[10,np.nan,20],"类别":[[null],[""],["A","B"]]}'
+  return key.startsWith('special_codes')?'[null, "", -999]':'[10, np.nan, 20]'
+}
 const sampler=computed(()=>{
   const row=rows.value.find(r=>r.scope==='tuner'&&r.name==='sampler')
   try{return row?parseParameterValue(row.text,row.name):'random'}catch{return 'random'}
@@ -33,7 +40,7 @@ const entries=computed(()=>{
       if(!Object.hasOwn(params,r.name))params[r.name]=group.custom?{}:{unavailable:true,description:'当前配置不使用此参数，请删除覆盖值或切回原方法'}
     }
     for(const [key,spec] of Object.entries(params)){
-      entries.push({...spec,id:scope+'.'+key,group:group.label,key,scope})
+      entries.push({label:splitLabels[key],...spec,id:scope+'.'+key,group:group.label,key,scope})
     }
   }
   return orderParameters(entries,props.context)
@@ -115,6 +122,7 @@ const snapshot=computed(()=>{
         if(parsed!==null&&!Number.isFinite(parsed))throw Error(s.label+' 需要数值或 null')
         values[s.key]=parsed
       }else if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error(s.label+' 需要 JSON 对象')
+      else values[s.key]=normalizeBinningJson(values[s.key])
     }
     return {values,overrides:parseRows(rows.value,props.extensions,values.method)}
   }catch(e){return {error:e.message}}
@@ -194,7 +202,8 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
       <el-select v-model="newName" aria-label="自定义参数名" :placeholder="section?.custom?'选择或输入参数名':'搜索并选择参数名'" filterable :allow-create="section?.custom" default-first-option @change="prefill">
         <el-option v-for="[key,s] in section?.params" :key="key" :value="key" :label="key"><span>{{key}}</span><span v-if="s.label&&s.label!==key" class="muted"> · {{s.label}}</span></el-option>
       </el-select>
-      <el-input v-model="newText" aria-label="自定义参数值" placeholder="参数值，如 false 或 auto" @input="addError=''" @keyup.enter="add"/>
+      <el-input v-if="isSplitParameter(newName)" v-model="newText" type="textarea" :autosize="{minRows:2,maxRows:6}" aria-label="自定义参数值" :placeholder="splitExample(newName)" @input="addError=''"/>
+      <el-input v-else v-model="newText" aria-label="自定义参数值" placeholder="参数值，如 false 或 auto" @input="addError=''" @keyup.enter="add"/>
       <el-button :disabled="!newName" @click="add">添加</el-button><el-button link @click="adding=false">取消添加</el-button>
       <small v-if="addError" role="alert">{{addError}}</small>
     </div>
@@ -215,6 +224,7 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
             <el-select v-else-if="s.choices" :model-value="selectedOverride(s)" :aria-label="s.group+' '+s.key" @change="v=>setOverride(s.scope,s.key,parameterText(v))">
               <el-option v-for="v in s.choices" :key="String(v)" :label="v===null?'默认':String(v)" :value="v"/>
             </el-select>
+            <el-input v-else-if="isSplitParameter(s.key)" type="textarea" :autosize="{minRows:2,maxRows:7}" :model-value="overridesById.get(s.id)?.text??''" :placeholder="splitExample(s.key)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
             <el-input v-else :model-value="overridesById.get(s.id)?.text??''" :placeholder="display(s.default)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
             <el-button v-if="overridesById.has(s.id)" link :aria-label="'删除 '+s.key+' 覆盖值'" @click="setOverride(s.scope,s.key,'')">删除</el-button>
           </div>
@@ -222,7 +232,7 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
           <CrossValidationSetting v-else-if="s.type==='cv'" v-model="draft[s.key]"/>
           <FieldSelect v-else-if="s.fields" v-model="draft[s.key]" :fields="s.fields" :multiple="s.multi" :limit="s.limit" :label="s.label" clearable/>
           <el-select v-else-if="s.choices" :class="{'scrollable-tags':s.multi}" v-model="draft[s.key]" :aria-label="s.label" :multiple="s.multi" filterable :allow-create="s.custom" default-first-option><el-option v-for="c in s.choices" :key="c.value" :value="c.value" :label="c.label"/></el-select>
-          <CodeEditor v-else-if="s.type==='json'" v-model="draft[s.key]" :label="s.label" :schema="s.schema" :rows="4"/>
+          <CodeEditor v-else-if="s.type==='json'" v-model="draft[s.key]" :label="s.label" :schema="s.schema" :rows="4" binning-input/>
           <el-input v-else-if="s.jsonValue" v-model="draft[s.key]" :aria-label="s.label"/>
           <el-switch v-else-if="typeof s.default==='boolean'" v-model="draft[s.key]" :aria-label="s.label"/>
           <el-input-number v-else-if="typeof s.default==='number'" :model-value="draft[s.key]" :aria-label="s.label" :controls="false" :min="s.min" :max="s.max" :step="s.step||1" :step-strictly="s.integer" @update:model-value="v=>draft[s.key]=v??s.default"/>
@@ -232,10 +242,12 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
       </table>
       <p v-if="!visible.length" class="params-empty">{{view==='modified'?'暂无已调整的参数':'没有匹配的参数'}}</p>
     </div>
-    <small v-if="visible.some(s=>s.scope&&!s.choices)||adding" class="params-note muted">文本可直接输入，数组和对象使用 JSON。清空覆盖值可恢复默认值。</small>
+    <small v-if="adding?isSplitParameter(newName):visible.some(s=>isSplitParameter(s.key))" class="params-note muted">{{splitHelp}}</small>
+    <small v-else-if="visible.some(s=>s.scope&&!s.choices)||adding" class="params-note muted">文本可直接输入，数组和对象使用 JSON。清空覆盖值可恢复默认值。</small>
     </template>
     <template v-else>
-      <CodeEditor v-model="jsonText" :label="title+' JSON'" :rows="15" resize="horizontal"/>
+      <CodeEditor v-model="jsonText" :label="title+' JSON'" :rows="15" resize="horizontal" binning-input/>
+      <small v-if="extensions.binning||extensions.pair_binning" class="params-note muted">手工分箱{{splitHelp}}</small>
       <small class="params-note muted">可直接填写参数名；同名参数用“用途.参数名”区分。删除参数可恢复默认值。</small>
     </template>
     <el-alert v-if="validation" :title="validation" type="error" :closable="false"/>

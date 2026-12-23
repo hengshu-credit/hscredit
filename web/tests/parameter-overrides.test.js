@@ -1,10 +1,49 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {parameterRows, parseRows, parameterDocument, readParameterDocument, parameterSections, formParameterValue, scopeOptions} from '../src/parameter-overrides.js'
+import {parameterRows, parseRows, parameterDocument, readParameterDocument, parameterSections, formParameterValue, scopeOptions, parseParameterValue, parseParameterJson} from '../src/parameter-overrides.js'
 import {orderParameters, workflowSpecs, taskParameterSpecs, taskParameterContext} from '../src/workflow-parameters.js'
 import {modelParameterSpecs} from '../src/model-options.js'
 
 const groups={binning:{params:{monotonic:{},missing_separate:{},user_splits:{},special_codes:{},cat_cutoff:{}},methods:{tree:{max_depth:{}}}}}
+
+test('手工分箱区分裸缺失标记、空文本、空白、引号与普通字符串',()=>{
+  const input = "{'评分':[10, np.nan, 20], '渠道':[[None], [''], [\" \"], [\"'\", '\"'], ['O\\'Neil', 'a\"b', 'C:\\\\tmp'], ['np.nan','null','None','空']]}"
+  const expected = {'评分':[10,null,20], '渠道':[[null],[''],[' '],["'",'"'],["O'Neil",'a"b','C:\\tmp'],['np.nan','null','None','空']]}
+  const rows=[{scope:'binning',name:'user_splits',text:input}]
+  const overrides=parseRows(rows,groups)
+  assert.deepEqual(overrides.binning.user_splits,expected)
+  const doc=parameterDocument([],{},overrides,groups)
+  assert.deepEqual(JSON.parse(JSON.stringify(doc)),{user_splits:expected})
+  for(const name of ['user_splits','binning.user_splits']){
+    const edited=readParameterDocument("{'"+name+"':"+input+"}",[],groups)
+    assert.deepEqual(edited.overrides,overrides)
+    assert.deepEqual(parseRows(parameterRows(edited.overrides),groups),overrides)
+  }
+  const config=parseParameterJson("{'library_params':{'binning':{'user_splits':"+input+"}}}")
+  assert.deepEqual(config.library_params.binning.user_splits,expected)
+})
+
+test('一维、二维和嵌套分箱配置保持空值位置，特殊值的空串不转为缺失',()=>{
+  for(const token of ['np.nan','None','NaN','nan','pd.NA','null','空',"''",'""']){
+    assert.deepEqual(parseParameterValue("{'分数':[0,"+token+",10]}",'user_splits'),{'分数':[0,null,10]})
+    assert.deepEqual(parseParameterValue('[0,'+token+',10]','user_splits_y'),[0,null,10])
+  }
+  assert.deepEqual(parseParameterValue("[[''], [np.nan], ['a']]","user_splits_x"),[[''],[null],['a']])
+  assert.deepEqual(parseParameterValue("['',np.nan,'np.nan']","special_codes"),['',null,'np.nan'])
+  assert.deepEqual(parseParameterValue("{'user_splits':{'分数':[10,np.nan]}}","bin_params"),{user_splits:{分数:[10,null]}})
+  assert.equal(parseParameterValue("O'Neil","title"),"O'Neil")
+  assert.equal(parseParameterValue("np.nan","title"),'np.nan')
+})
+
+test('手工分箱拒绝重复键、重复缺失、错误转义、空组和表达式',()=>{
+  for(const text of ["{'分数':[0],\"分数\":[1]}","{'分数':[np.nan,0,None]}","{'分数':[1,,3]}",
+    "{'分数':[1,np.nan()]}","{'分数':[Infinity]}","{'分数':[1+2]}","{'渠道':[['a'],[]]}",
+    "{'渠道':[['a\\q']]}","{'渠道':[['a]]}","{'渠道':[[null],[np.nan]]}","[1,2]"]){
+    assert.throws(()=>parseParameterValue(text,'user_splits'),text)
+  }
+  assert.throws(()=>parseParameterJson('{"other":np.nan,"user_splits":{"a":[np.nan]}}'))
+  assert.throws(()=>parseParameterValue("{'other':1}",'model_params'))
+})
 
 test('模型首屏优先当前模型的核心参数，同名报告参数保留在完整目录',()=>{
   const entries=[{id:'method',group:'评估报告'},{id:'cv'},{id:'model:C',group:'模型超参数'},{id:'features'},

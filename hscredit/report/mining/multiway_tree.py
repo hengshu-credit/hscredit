@@ -1026,7 +1026,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
     @staticmethod
     def _format_rule(path):
         expression = " & ".join(f"({spec.to_expression()})" for spec in path) or "True"
-        description = " 且 ".join(f"{spec.feature}: {spec.label(8)}" + (" 或缺失" if spec.include_missing else "") + (" 或未知类别" if spec.unknown else "") for spec in path) or "全部样本"
+        description = " 且 ".join(f"{spec.feature}: {spec.label(8)}" + (" 或未知类别" if spec.unknown else "") for spec in path) or "全部样本"
         return Rule(optimize_expr(expression), description=description)
 
     def get_rules(self, leaf_only=True):

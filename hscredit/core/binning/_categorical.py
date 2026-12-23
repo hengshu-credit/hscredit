@@ -1,5 +1,6 @@
 """类别变量分箱的类型安全排序与规则辅助函数。"""
 
+import json
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 import numpy as np
@@ -13,6 +14,22 @@ CategoryOrder = Optional[
         Callable[[str, pd.Series, pd.Series], Sequence[Any]],
     ]
 ]
+
+
+_RESERVED_LABELS = {"nan", "NaN", "np.nan", "None", "null", "missing", "unknown", "special", "合计"}
+
+
+def category_group_label(group: Sequence[Any], separator: str = ",") -> str:
+    """空白、保留字和含引号的类别以带引号的文本展示。"""
+    labels = []
+    for value in group:
+        if is_missing_marker(value):
+            labels.append("nan")
+        elif isinstance(value, str) and (not value or value != value.strip() or value in _RESERVED_LABELS or any(c in value for c in ("'", '"', "\\", "\n", "\t", "\r"))):
+            labels.append(json.dumps(value, ensure_ascii=False))
+        else:
+            labels.append(str(value))
+    return separator.join(labels)
 
 
 def _normalize_scalar(value: Any) -> Any:

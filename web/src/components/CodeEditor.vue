@@ -3,6 +3,7 @@ import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Brush,CopyDocument,MagicStick} from '@element-plus/icons-vue'
 import {api} from '../api'
+import {normalizeBinningJson} from '../binning-input'
 import {useFieldLabels} from '../use-field-labels'
 import {codeStyles,getCodeStyle,setCodeStyle,codeStyleEvent} from '../code-editor-style'
 
@@ -17,6 +18,7 @@ const props = defineProps({
   readOnly: Boolean,
   fill: Boolean,
   fixedSuggestions: Boolean,
+  binningInput: Boolean,
   pythonContext: Object,
   resize: {type:String, default:'vertical', validator:value=>['vertical','horizontal','both','none'].includes(value)},
   schema: Object,
@@ -77,6 +79,19 @@ function resizeKey(event){
 }
 let editor, runtime, focusRequested = false, syncing = false
 
+// 粘贴完整规则后再规范化，避免逐键改写打断输入或影响其他 JSON 编辑器。
+function normalizePastedRules(){
+  if(!editor||locked.value)return
+  const text=editor.getValue()
+  let json
+  try{
+    json=normalizeBinningJson(text)
+    if(json===text)return
+    JSON.parse(json)
+  }catch{return}
+  editor.executeEdits('binning-input',[{range:editor.getModel().getFullModelRange(),text:json}])
+}
+
 function focus() {
   focusRequested = true
   if (failed.value) fallback.value?.focus()
@@ -123,6 +138,10 @@ onMounted(async () => {
     contentHeight.value = editor.getContentHeight()
     editor.onDidContentSizeChange(event => { contentHeight.value = event.contentHeight })
     editor.onDidChangeModelContent(() => {if(!syncing&&!locked.value)emit('update:modelValue', editor.getValue())})
+    if(props.binningInput&&props.language==='json'){
+      editor.onDidPaste(normalizePastedRules)
+      editor.onDidBlurEditorText(normalizePastedRules)
+    }
     ready.value = true
     if (focusRequested) editor.focus()
   } catch (error) {

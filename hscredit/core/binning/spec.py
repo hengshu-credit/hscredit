@@ -215,10 +215,14 @@ class BinSpec:
             return "特殊值"
         if self.kind == "missing":
             return "缺失"
+        suffix = " 或缺失" if self.include_missing else ""
         if self.kind == "other":
-            return "其他"
+            return "其他" + suffix
         if self.kind == "categories":
-            return str(list(self.values))
+            if self.include_missing and not self.values:
+                return "缺失"
+            return str(list(self.values)) + suffix
         lower = "-inf" if self.lower is None else format(self.lower, f".{precision}g")
         upper = "+inf" if self.upper is None else format(self.upper, f".{precision}g")
-        return f"{'[' if self.closed_left else '('}{lower}, {upper}{']' if self.closed_right else ')'}"
+        interval = f"{'[' if self.closed_left else '('}{lower}, {upper}{']' if self.closed_right else ')'}"
+        return interval + suffix

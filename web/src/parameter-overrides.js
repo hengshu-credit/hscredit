@@ -1,5 +1,6 @@
 // 参数覆盖只保存用户添加的项，省略与显式 null 使用不同的表示。
 import {visit} from 'jsonc-parser'
+import {isSplitParameter, normalizeBinningJson, normalizeSplitParameter} from './binning-input.js'
 
 export function scopeOptions(catalog, context, config) {
   const scopes = catalog?.scopes?.[context] || []
@@ -55,12 +56,18 @@ function parseJson(text) {
 export function parseParameterValue(text, name) {
   const input = text.trim()
   if (!input) throw Error(`请填写 ${name} 的参数值`)
-  if (/^true$/i.test(input)) return true
-  if (/^false$/i.test(input)) return false
+  const split = isSplitParameter(name)
+  if (!split && /^true$/i.test(input)) return true
+  if (!split && /^false$/i.test(input)) return false
   if (input === 'None') return null
-  try { return parseJson(input) }
+  try {
+    if (split) return normalizeSplitParameter(name, parseParameterJson(input, name))
+    if (input.startsWith('{') || input.startsWith('[')) return parseParameterJson(input, name)
+    return parseJson(input)
+  }
   catch (error) {
     if (!(error instanceof SyntaxError)) throw error
+    if (split) throw Error(`${name} 请填写有效的分箱规则，缺失值可用 np.nan、None 或 null，文本须用单引号或双引号包裹`)
     if (['[', '{', '"'].includes(input[0])) throw Error(`${name} 需要有效的 JSON 值`)
     return input
   }
@@ -127,10 +134,9 @@ export function parameterDocument(specs, values, overrides, groups) {
   return Object.fromEntries(entries)
 }
 
-function readDocument(text) {
-  let doc
-  try { doc = parseJson(text) } catch { throw Error('请检查参数 JSON 的格式和数值范围') }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw Error('参数 JSON 需要是一个对象')
+export function parseParameterJson(input, name = '') {
+  const text = normalizeBinningJson(input, name)
+  const doc = parseJson(text)
   const objects = []
   visit(text, {
     onObjectBegin: () => objects.push(new Set()),
@@ -145,7 +151,12 @@ function readDocument(text) {
 }
 
 export function readParameterDocument(text, specs, groups) {
-  const doc = readDocument(text)
+  let doc
+  try { doc = parseParameterJson(text) } catch (e) {
+    if (e instanceof SyntaxError) throw Error('请检查参数 JSON 的格式和数值范围')
+    throw e
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw Error('参数 JSON 需要是一个对象')
   const byKey = new Map(specs.map(s => [specName(s), s]))
   const aliases = new Map(specs.filter(s => s.formScope).map(s => [s.formScope + '.' + (s.apiName || s.key), specName(s)]))
   const values = Object.fromEntries(specs.map(s => [s.key, s.default]))

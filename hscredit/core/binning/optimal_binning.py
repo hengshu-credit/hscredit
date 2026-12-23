@@ -240,7 +240,8 @@ class OptimalBinning(BaseBinning):
     :type monotonic: Union[bool, str]
     :param user_splits: 自定义规则字典或返回规则的可调用对象，默认 ``None`` 。数值规则为严格递增的
         有限内部切点（不含正负无穷）；类别规则为完整覆盖训练类别的嵌套列表。
-        缺失标记最多出现一次，可独立成箱或加入指定箱。
+        数值规则中 np.nan、None 或空字符串的位置指定缺失归属的普通箱。类别规则中 np.nan、None 代表缺失，
+        空字符串和空白字符串保留为独立类别。每个字段最多包含一个缺失标记。
 
     :type user_splits: Optional[Union[Dict[str, List], Callable]]
     :param user_splits_fixed: 固定用户节点，默认 ``None`` 表示不固定；可传全局布尔值或

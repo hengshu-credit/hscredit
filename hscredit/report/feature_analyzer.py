@@ -26,7 +26,8 @@ from ..excel.writer import _report_color_styles
 
 from ..utils.overdue import make_overdue_target, overdue_label, validate_overdue_operator
 from ..core.binning import OptimalBinning, OptimalBinning2D
-from ..core.binning._contracts import BinningConstraintViolation
+from ..core.binning._categorical import category_group_label
+from ..core.binning._contracts import BinningConstraintViolation, parse_numerical_user_splits
 from ..core.binning.base import BaseBinning
 from ..core.eda._feature_summary import (
     _FeatureProgressReporter,
@@ -1612,7 +1613,7 @@ def _get_bin_labels(splits: Optional[np.ndarray], bins: np.ndarray) -> List[str]
             elif 0 <= bin_value < len(splits):
                 group = splits[bin_value]
                 if isinstance(group, list):
-                    labels.append(",".join(str(item) for item in group))
+                    labels.append(category_group_label(group))
                 else:
                     labels.append(str(group))
             else:
@@ -1772,7 +1773,9 @@ def feature_bin_stats(
     :param dpds: 默认值为 ``None`` 。逾期阈值标量或非空序列，支持整数或小数；
         必须与 ``overdue`` 同时传入。按 ``overdue × dpds`` 组合生成标签。
     :type dpds: Optional[Union[int, float, List[Union[int, float]]]]
-    :param rules: 默认值为 ``None`` 。自定义分箱规则，支持 list（所有特征统一规则）或 dict（按特征名映射规则）
+    :param rules: 默认值为 ``None`` 。固定规则列表或按字段名映射的字典。数值缺失默认独立成箱。
+        指定 missing_separate=False 时，可用 np.nan、None 或空字符串指定缺失归属位置。
+        类别规则使用嵌套列表，空字符串和空白字符串保持原值，np.nan 或 None 表示缺失。
         对 rules 中未包含的特征，按 method 参数重新训练分箱器。
         优先级: binner > rules > method
 
@@ -2098,9 +2101,9 @@ def feature_bin_stats(
         feat_rule = None
         if current_binner is None and rules is not None:
             if isinstance(rules, dict) and feat in rules:
-                feat_rule = np.array(rules[feat])
-            elif isinstance(rules, list):
-                feat_rule = np.array(rules)
+                feat_rule = rules[feat]
+            elif isinstance(rules, (list, tuple, np.ndarray)):
+                feat_rule = rules
 
         # 3. 如果 binner 和 rules 都没覆盖，创建新的分箱器
         if current_binner is None and feat_rule is None:
@@ -2128,17 +2131,15 @@ def feature_bin_stats(
                     break
 
             if feat_rule is not None:
-                # 从规则生成分箱器
-                current_binner = OptimalBinning(method="quantile")
-                current_binner.splits_ = {feat: feat_rule}
-                current_binner.feature_types_ = {feat: "numerical"}
-                current_binner.n_bins_ = {feat: len(feat_rule) + 1}
-                current_binner._is_fitted = True
-
-                # 生成bin_table用于后续的transform
-                bins_tmp = np.digitize(train_data[feat].values, feat_rule, right=True)
-                temp_stats = compute_bin_stats(bins_tmp, y_train.values, target_type="binary")
-                current_binner.bin_tables_ = {feat: temp_stats}
+                # 固定规则沿用分箱器的缺失位置和类别分组语义。只计算统计，单类标签也可出表。
+                if isinstance(feat_rule, np.ndarray):
+                    feat_rule = feat_rule.tolist()
+                if missing_separate and isinstance(feat_rule, (list, tuple)) and not (feat_rule and isinstance(feat_rule[0], list)):
+                    # 报告的 rules 默认独立统计缺失，标记不能成为数值边界或改变普通箱计数。
+                    feat_rule, _ = parse_numerical_user_splits(feat, feat_rule)
+                current_binner = OptimalBinning(method="quantile", missing_separate=missing_separate, n_jobs=1)
+                current_binner.import_rules({feat: feat_rule})
+                current_binner._finalize_reserved_bins(train_data, y_train)
             else:
                 # 拟合分箱器
                 current_binner.fit(train_data[[feat]], y_train)

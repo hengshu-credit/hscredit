@@ -7,7 +7,7 @@ import CodeEditor from './CodeEditor.vue'
 import {modelParametersSchema,taskConfigSchema} from '../editor-context'
 import FieldSelect from './FieldSelect.vue'
 import SavedTaskTargets from './SavedTaskTargets.vue'
-import {scopeOptions} from '../parameter-overrides'
+import {parseParameterJson,scopeOptions} from '../parameter-overrides'
 import {taskParameterContext,taskParameterSpecs} from '../workflow-parameters'
 import OptionalParameters from './OptionalParameters.vue'
 import ModelSelection from './ModelSelection.vue'
@@ -37,7 +37,7 @@ const jsonBinding = ref(null)
 watch([advanced, json], ([opened, text]) => {
   if (!opened) { jsonBinding.value = null; return }
   let config
-  try { config = JSON.parse(text) } catch { return }
+  try { config = parseParameterJson(text) } catch { return }
   if (!config || typeof config !== 'object') return
   const binding = {dataset_id: config.dataset_id, dataset_revision: config.dataset_revision, models: Array.isArray(config.models) ? config.models : []}
   if (JSON.stringify(binding) !== JSON.stringify(jsonBinding.value)) jsonBinding.value = binding
@@ -85,7 +85,10 @@ function selectDataset(id) {
 }
 function readConfig() {
   let value
-  try { value = JSON.parse(json.value) } catch { throw Error('请检查 JSON 配置格式') }
+  try { value = parseParameterJson(json.value) } catch (e) {
+    if(e instanceof SyntaxError)throw Error('请检查 JSON 配置格式')
+    throw e
+  }
   if (value?.kind !== props.job.kind) throw Error('请保留原任务类型')
   return value
 }
@@ -124,7 +127,7 @@ async function submit() {
 <template>
   <el-dialog class="workspace-dialog" :model-value="true" title="重新配置并执行" width="min(720px, 94vw)" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @close="emit('close')">
     <div class="panel-heading"><span>{{taskName(job)}} · {{job.dataset_name}}</span><el-button link type="primary" @click="switchMode">{{advanced?'返回常用参数':'编辑完整配置'}}</el-button></div>
-    <CodeEditor v-if="advanced" v-model="json" label="完整任务配置" :schema="configSchema"
+    <CodeEditor v-if="advanced" v-model="json" label="完整任务配置" :schema="configSchema" binning-input
       :expression-context="job.kind==='ruleset' ? {fields:columns, embedded:true, ruleProperty:'selected_rules'} : undefined" :rows="8"/>
     <el-form @submit.prevent v-else label-position="top" class="form-grid">
       <el-form-item label="主样本" required><el-select :model-value="draft.dataset_id" filterable @change="selectDataset">

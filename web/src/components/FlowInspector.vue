@@ -14,6 +14,7 @@ import FlowSearchSpace from './FlowSearchSpace.vue'
 import FlowObjectEditor from './FlowObjectEditor.vue'
 import FlowLabelDefinition from './FlowLabelDefinition.vue'
 import {modelParameterSpecs} from '../model-options'
+import {parseParameterJson} from '../parameter-overrides'
 import {graphLabels,optionLabels,frameMethod,inputPorts,outputPorts,selectorInputType} from '../flow-graph'
 import {windowMessageBox} from '../window-message-box'
 import SplitCondition from './SplitCondition.vue'
@@ -97,7 +98,7 @@ function bindCustomSnapshot(id){
 }
 const json=ref(typeof props.node.params.params==='string'?props.node.params.params:JSON.stringify(props.node.params.params||{},null,2))
 watch(()=>props.node.params.params,v=>{
-  try{if(JSON.stringify(JSON.parse(json.value))===JSON.stringify(v))return}catch{}
+  try{if(JSON.stringify(parseParameterJson(json.value))===JSON.stringify(v))return}catch{}
   json.value=typeof v==='string'?v:JSON.stringify(v||{},null,2)
 })
 const modelInfo=computed(()=>spec.value.model_info||props.models?.[spec.value.fixed?.model||params.value.model])
@@ -153,7 +154,7 @@ function change(key,value){
 }
 function changeJson(text){
   json.value=text
-  try{const obj=JSON.parse(text);change('params',obj&&typeof obj==='object'&&!Array.isArray(obj)?obj:text)}
+  try{const obj=parseParameterJson(text);change('params',obj&&typeof obj==='object'&&!Array.isArray(obj)?obj:text)}
   catch{change('params',text)}
 }
 function show(key){
@@ -371,7 +372,7 @@ function applyCondition(){
       <template v-else-if="key==='params'">
         <OptionalParameters v-if="modelInfo" :key="params.model" row-editor context="estimator" :title="modelInfo.name+'参数'" :specs="modelSpecs" :values="modelValues"
           :extensions="{model:{label:'模型构造参数',params:modelInfo.extra_params}}" :overrides="modelExtras" @apply="applyModel"/>
-        <details><summary>参数 JSON</summary><CodeEditor :model-value="json" :label="field.title" @update:model-value="changeJson"/></details>
+        <details><summary>参数 JSON</summary><CodeEditor :model-value="json" :label="field.title" binning-input @update:model-value="changeJson"/></details>
       </template>
       <CodeEditor v-else-if="key==='expression'" :model-value="params[key]" language="expression" :expression-context="{fields:columns}"
         :label="field.title" :rows="3" @update:model-value="v=>change(key,v)"/>

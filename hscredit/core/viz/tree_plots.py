@@ -161,8 +161,6 @@ def _extract_tree_from_multiway(tree):
         nodes.append(node)
         for child, spec in zip(current.children, current.branches):
             label = spec.label(precision=5)
-            if spec.include_missing:
-                label += " 或缺失"
             if spec.unknown:
                 label += " 或未知类别"
             edges.append(dict(source=node_id, target=child, label=label, label_pos=0.72))

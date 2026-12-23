@@ -27,6 +27,7 @@ from ...utils.serialization import ArtifactSerializableMixin
 from ._categorical import (
     CategoryOrder,
     assign_category_groups,
+    category_group_label,
     encode_ordered_categories,
     is_missing_marker,
     normalize_user_groups,
@@ -134,7 +135,8 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
     :type cat_cutoff: Optional[Union[float, int]]
     :param user_splits: 自定义规则字典或返回规则的可调用对象，默认 ``None`` 。数值规则为严格递增的
         有限内部切点（不含正负无穷）；类别规则为完整覆盖训练类别的嵌套列表。
-        缺失标记最多出现一次，可独立成箱或加入指定箱。
+        数值规则中 np.nan、None 或空字符串的位置指定缺失归属的普通箱。类别规则中 np.nan、None 代表缺失，
+        空字符串和空白字符串保留为独立类别。每个字段最多包含一个缺失标记。
 
     :type user_splits: Optional[Union[Dict[str, List], Callable]]
     :param user_splits_fixed: 固定用户节点，默认 ``None`` 表示不固定；可传全局布尔值或
@@ -319,6 +321,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
         "_categorical_numeric_splits_",
         "_categorical_fit_context_",
         "_user_splits_fixed_masks_",
+        "_user_missing_bin_anchors_",
         "_user_missing_bin_targets_",
         "_missing_bin_targets_",
         "_woe_maps_",
@@ -510,6 +513,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
         self._categorical_fit_context_ = {}
         self._categorical_encoded_features_ = set()
         self._user_splits_fixed_masks_ = {}
+        self._user_missing_bin_anchors_ = {}
         self._user_missing_bin_targets_ = {}
         self._missing_bin_targets_ = {}
         self._woe_maps_ = {}
@@ -1299,6 +1303,10 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
 
         if feature_type == "numerical":
             splits, missing_bin = parse_numerical_user_splits(feature, rule_values)
+            if missing_bin is not None:
+                # 保留原区间的左端点。合并空箱或移除范围外切点后，原箱号可能已失效。
+                anchor = -np.inf if missing_bin == 0 else np.inf if missing_bin == len(splits) else splits[missing_bin - 1]
+                self._user_missing_bin_anchors_[feature] = anchor
             fixed_mask = self._resolve_feature_fixed_mask(feature, rule_values)
             retained_splits = []
             retained_fixed = []
@@ -1320,7 +1328,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
             if sum(bool(value) for value in fixed_mask) + 1 > self.max_n_bins:
                 record_constraint_violation(self, feature, f"特征 '{feature}' 的固定切分点数量无法满足 max_n_bins={self.max_n_bins}")
             if missing_bin is not None:
-                self._user_missing_bin_targets_[feature] = int(missing_bin)
+                self._user_missing_bin_targets_[feature] = int(np.searchsorted(splits, anchor, side="right"))
             self.splits_[feature] = splits
             self.n_bins_[feature] = len(splits) + 1
             bins = self._get_feature_bins(feature, x, splits)
@@ -2358,6 +2366,9 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
                 continue
             x = self._categorical_fit_context_.get(feature, X[feature])
             self._finalize_numerical_constraints(feature, x, y)
+            if feature in self._user_missing_bin_anchors_:
+                anchor = self._user_missing_bin_anchors_.pop(feature)
+                self._user_missing_bin_targets_[feature] = int(np.searchsorted(self.splits_[feature], anchor, side="right"))
             bins = self._assign_base_feature_bins(feature, x)
             bins = self._apply_reserved_bin_policy(feature, x, bins)
             bins = self._learn_missing_bin_target(feature, x, y, bins)
@@ -2814,9 +2825,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
                     elif 0 <= bin_idx < len(splits):
                         group = splits[bin_idx]
                         if isinstance(group, list):
-                            # 将np.nan转换为字符串"nan"
-                            group_str = [str(v) if not (isinstance(v, float) and np.isnan(v)) else "nan" for v in group]
-                            bin_labels.append(",".join(group_str))
+                            bin_labels.append(category_group_label(group))
                         else:
                             bin_labels.append(str(group))
                     else:
@@ -2920,6 +2929,8 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
                     labels.append("missing")
                 elif i == -2:  # 特殊值箱
                     labels.append("special")
+                elif i == -3:
+                    labels.append("unknown")
                 elif n_splits == 0:
                     # 没有切分点时，所有正常值在一个箱
                     labels.append("[-inf, +inf)")
@@ -2991,7 +3002,7 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
             if b == -3:
                 return "unknown"
             if self.feature_types_.get(feature) == "categorical" and 0 <= b < len(self._cat_bins_.get(feature, [])):
-                return ", ".join(str(value) for value in self._cat_bins_[feature][b])
+                return category_group_label(self._cat_bins_[feature][b], ", ")
             if fallback_list is not None and 0 <= b < len(fallback_list):
                 return fallback_list[b]
             return f"bin_{b}"
