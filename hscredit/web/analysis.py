@@ -235,15 +235,37 @@ class _LegacyFramePreprocessor(TransformerMixin, BaseEstimator):
         return pd.concat(parts, axis=1)
 
 
-def _model_preprocessor(numeric, categorical):
+def _boosting_names(names):
+    """仅对底层提升模型使用的编码列名做可逆转义，原始字段、类别及列顺序不变。"""
+
+    def escape(match):
+        return "".join(f"%{byte:02X}" for byte in match[0].encode("utf-8"))
+
+    return np.asarray([re.sub(r'[%\s\x00-\x1f\[\]{}":,<>\\]', escape, name) for name in names], dtype=object)
+
+
+class _BoostingPreprocessor(ColumnTransformer):
+    def get_feature_names_out(self, input_features=None):
+        return _boosting_names(super().get_feature_names_out(input_features))
+
+
+class _LegacyBoostingPreprocessor(_LegacyFramePreprocessor):
+    def transform(self, X):
+        frame = super().transform(X)
+        frame.columns = _boosting_names(frame.columns)
+        return frame
+
+
+def _model_preprocessor(numeric, categorical, *, escape_names=False):
     if not hasattr(ColumnTransformer, "set_output"):
-        return _LegacyFramePreprocessor(numeric, categorical)
+        return (_LegacyBoostingPreprocessor if escape_names else _LegacyFramePreprocessor)(numeric, categorical)
     transformers = []
     if numeric:
         transformers.append(("numeric", Pipeline([("imputer", SimpleImputer(strategy="median", keep_empty_features=True)), ("scale", StandardScaler())]), numeric))
     if categorical:
         transformers.append(("category", Pipeline([("imputer", SimpleImputer(strategy="most_frequent", keep_empty_features=True)), ("encode", OneHotEncoder(handle_unknown="ignore", sparse_output=False, max_categories=50))]), categorical))
-    return ColumnTransformer(transformers).set_output(transform="pandas")
+    cls = _BoostingPreprocessor if escape_names else ColumnTransformer
+    return cls(transformers).set_output(transform="pandas")
 
 
 def model_pipeline(key, params, numeric, categorical, seed):
@@ -255,7 +277,8 @@ def estimator_pipeline(estimator, native_input, numeric, categorical):
     if native_input:
         return Pipeline([("model", estimator)])
     normalize = FunctionTransformer(normalize_model_input, kw_args={"numeric": numeric, "categorical": categorical})
-    return Pipeline([("normalize", normalize), ("prepare", _model_preprocessor(numeric, categorical)), ("model", estimator)])
+    prepare = _model_preprocessor(numeric, categorical, escape_names=type(estimator).__name__ in {"LightGBM", "XGBoost"})
+    return Pipeline([("normalize", normalize), ("prepare", prepare), ("model", estimator)])
 
 
 def model_fit_options(params, data, train_index, *, pipeline=True):
@@ -317,6 +340,7 @@ def train(data, config, directory, progress, extra_frames=None):
     cv = folds
     validate_candidates = cv is not None or config["search"] or len(config["models"]) > 1
     validation_label = "交叉验证" if cv is not None else "训练内单次验证"
+    progress(3, f"正在拟合训练基准分箱，共 {len(features)} 个字段")
     reference_rules = reference_bins(X_train, y_train, binning_params(config))
     trials, curves, fitted, tables, visuals, scores, artifacts = [], {}, {}, {}, {}, {}, []
     if config.get("workflow"):
@@ -336,9 +360,11 @@ def train(data, config, directory, progress, extra_frames=None):
         test_source = evaluation if external else clean
         report_test = test_source.loc[X_test.index, report_fields]
     del labels
+    model_count = len(config["models"])
+    holdout_probabilities = {}
     for index, key in enumerate(config["models"]):
         name = catalog[key]["name"]
-        progress(5 + int(index / len(config["models"]) * 80), f"正在训练与评估{name}")
+        progress(5 + int(index / model_count * 30), f"训练模型 {index+1}/{model_count} · {name}")
         selector = None
         if config.get("selector", "none") != "none":
             from hscredit.core.selectors import NullSelector, IVSelector
@@ -364,9 +390,30 @@ def train(data, config, directory, progress, extra_frames=None):
                 trials.append({"模型": name, "试验编号": trial["编号"], "参数": json.dumps(trial["参数"], ensure_ascii=False), validation_label + "AUC": trial["得分"]})
         probabilities = positive_probability(estimator.predict_proba(X_test), estimator.classes_, positive_class=1)
         predictions = (probabilities >= config["threshold"]).astype(int)
+        holdout_probabilities[key] = probabilities
         fitted[key] = estimator
         pd.DataFrame({"原始行号": test_rows, "真实标签": y_test.to_numpy(), "坏样本概率": probabilities, "预测标签": predictions}).to_csv(directory / f"predictions_{key}.csv", index=False, encoding="utf-8-sig")
+        if config.get("workflow") and not config.get("scorecard"):
+            # 提前验证序列化。只有任务成功后才登记并发布全部制品。
+            export_model(estimator, directory / f"model_{key}.joblib", X_train, threshold=config["threshold"])
+
+    # 先完成所有候选模型的训练与预测，再逐个导出报告。共享数据只在本次任务内生效。
+    comparison_cache = {} if model_count > 1 else None
+    primary_stats = {}
+    for index, key in enumerate(config["models"]):
+        name = catalog[key]["name"]
+        estimator = fitted[key]
+        probabilities = holdout_probabilities[key]
+        predictions = (probabilities >= config["threshold"]).astype(int)
+
+        def report_progress(label_index, label_count, message):
+            percent = 35 + int(60 * (index + label_index / label_count) / model_count)
+            progress(percent, f"模型报告 {index+1}/{model_count} · {name} · {message}")
+
+        report_progress(0, 1, "计算指标与特征重要性")
         report = auto_model_report(estimator, X_train=report_train, y_train=y_train, X_test=report_test, y_test=y_test, features=features, rules=reference_rules, verbose=False, **model_report_options(config))
+        if comparison_cache is not None and config.get("workflow") and report.cache_policy == "full":
+            report._comparison_features = primary_stats
         tables[f"{name} / 评估指标"] = display_table(report.get_metrics())
         population = "独立测试集" if external else "留出集" if config.get("use_holdout", True) else "训练集"
         tables[f"{name} / {population}分箱"] = display_table(report.get_bin_table(dataset="test", max_n_bins=config["max_n_bins"], **library_options(config, "model_bins")))
@@ -414,15 +461,16 @@ def train(data, config, directory, progress, extra_frames=None):
 
                 fitted[key] = ProbabilityScoreCard(model=estimator, prefit=True, base_score=config["base_score"], pdo=config["pdo"], **library_options(config, "score_transform")).fit(X_train, y_train)
                 tables[f"{name} / 评分转换"] = display_table(pd.DataFrame({"坏样本概率": probabilities, "评分": fitted[key].predict_score(X_test)}))
-            extra = evaluate_model(fitted[key], key, X_train, y_train, report_frames, report_labels, config, directory, reference_rules)
+                export_model(fitted[key], directory / f"model_{key}.joblib", X_train, threshold=config["threshold"])
+            extra = evaluate_model(fitted[key], key, X_train, y_train, report_frames, report_labels, config, directory, reference_rules, comparison=comparison_cache, primary_report=report, progress=report_progress)
             tables.update(extra["tables"])
             artifacts.extend(extra["artifacts"])
             visuals[key]["images"].extend(extra["images"])
-            export_model(fitted[key], directory / f"model_{key}.joblib", X_train, threshold=config["threshold"])
             artifacts.append(f"model_{key}.joblib")
     best_key = max(scores, key=scores.get) if scores else config["models"][0]
     comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
     if comparison_mode:
+        progress(96, "正在生成模型对比报告")
         comparison = compare_models({catalog[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, X_test, y_test, save=str(directory / "comparison.xlsx"), n_jobs=1, **library_options(config, "comparison"))
         tables = {"模型对比": display_table(comparison), **tables}
         artifacts.append("comparison.xlsx")

@@ -65,40 +65,53 @@ def chapter_number(number):
 def fit_report_titles(worksheet):
     """标题固定在 B 列，按层级覆盖本节真实表格和图片宽度。"""
     headings = []
-    for row in worksheet.iter_rows(min_col=2, max_col=2):
-        cell = row[0]
+    right = {}
+    for (row, col), cell in worksheet._cells.items():
+        if cell.value is None:
+            continue
+        right[row] = max(right.get(row, 0), col)
+        if col != 2:
+            continue
         match = re.match(r"^([一二三四五六七八九十]+|\d+(?:\.\d+)*)、", str(cell.value or ""))
         if match:
             headings.append((cell.row, 0 if cell.row == 2 else match[1].count(".") + 1))
+    headings.sort()
+    heading_rows = {row for row, _ in headings}
+    old_titles = {}
+    merged = []
+    for area in worksheet.merged_cells.ranges:
+        if area.min_row in heading_rows:
+            if area.min_row == area.max_row and area.min_col == 2:
+                old_titles[area.min_row] = area
+        else:
+            merged.append(area)
+    for picture in worksheet._images:
+        if isinstance(picture.anchor, str):
+            pic_row, column = coordinate_to_tuple(picture.anchor)
+            width = picture.width
+        else:
+            pic_row, column = picture.anchor._from.row + 1, picture.anchor._from.col + 1
+            width = picture.anchor.ext.cx / 9525
+        while width > 0:
+            dim = worksheet.column_dimensions.get(get_column_letter(column))
+            if dim is None:
+                dim = max((d for d in worksheet.column_dimensions.values() if (d.min or 0) <= column <= (d.max or 0)), key=lambda d: d.min or 0, default=None)
+            width -= (dim.width if dim else worksheet.sheet_format.defaultColWidth or 13) * 7 + 5
+            column += 1
+        right[pic_row] = max(right.get(pic_row, 0), column - 1)
+    # 图片锚点可能在最后一行有值的单元格之后。
+    last_row = max(right, default=0)
     for index, (start, level) in enumerate(headings):
         stop = next((row for row, depth in headings[index + 1 :] if depth <= level), None)
-        last = max(
-            (cell.column for row in worksheet.iter_rows(min_row=start + 1, max_row=(stop - 1 if stop else worksheet.max_row)) for cell in row if cell.value is not None),
-            default=4,
-        )
-        for area in worksheet.merged_cells.ranges:
-            if area.min_row > start and (stop is None or area.max_row < stop) and area.min_row not in {r for r, _ in headings}:
+        last = max((right.get(row, 0) for row in range(start + 1, stop or last_row + 1)), default=0) or 4
+        for area in merged:
+            if area.min_row > start and (stop is None or area.max_row < stop):
                 last = max(last, area.max_col)
-        for picture in worksheet._images:
-            if isinstance(picture.anchor, str):
-                pic_row, column = coordinate_to_tuple(picture.anchor)
-                width = picture.width
-            else:
-                pic_row, column = picture.anchor._from.row + 1, picture.anchor._from.col + 1
-                width = picture.anchor.ext.cx / 9525
-            if pic_row <= start or (stop and pic_row >= stop):
+        existing = old_titles.get(start)
+        if existing is not None:
+            if existing.max_col == last:
                 continue
-            while width > 0:
-                dimensions = [d for d in worksheet.column_dimensions.values() if (d.min or 0) <= column <= (d.max or 0)]
-                dim = worksheet.column_dimensions.get(get_column_letter(column))
-                if dim is None and dimensions:
-                    dim = max(dimensions, key=lambda d: d.min or 0)
-                width -= (dim.width if dim else worksheet.sheet_format.defaultColWidth or 13) * 7 + 5
-                column += 1
-            last = max(last, column - 1)
-        for area in list(worksheet.merged_cells.ranges):
-            if area.min_row == area.max_row == start and area.min_col == 2:
-                worksheet.unmerge_cells(str(area))
+            worksheet.unmerge_cells(str(existing))
         if last > 2:
             worksheet.merge_cells(start_row=start, start_column=2, end_row=start, end_column=last)
 

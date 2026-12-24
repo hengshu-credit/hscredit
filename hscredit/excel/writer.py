@@ -443,26 +443,20 @@ class ExcelWriter:
 
         # 先按单列内容计宽，再按合并区域总宽度补足，避免标题全部压在首列。
         merged_anchors = self._horizontal_merge_anchors(worksheet)
-        widths = {}
-        for col_letter in col_letters:
-            col_idx = column_index_from_string(col_letter)
-            max_content_width = lower_width
-
-            # 遍历该列所有单元格，计算最大内容宽度
-            for row_idx in range(1, worksheet.max_row + 1):
-                cell = worksheet.cell(row=row_idx, column=col_idx)
-                if cell.value is not None and (row_idx, col_idx) not in merged_anchors:
-                    content_width = self._calculate_content_width(
-                        cell.value,
-                        min_width=min_width,
-                        max_width=max_width,
-                        extra_padding=extra_padding,
-                        number_format=cell.number_format,
-                    )
-                    max_content_width = max(max_content_width, content_width)
-
-            # 应用列宽限制
-            widths[col_idx] = min(max_content_width, max_width)
+        widths = {column_index_from_string(letter): min(lower_width, max_width) for letter in col_letters}
+        # openpyxl 按矩形遍历会创建空单元格。宽矩阵与大量窄表共存时只读已写入的稀疏单元格。
+        for position, cell in worksheet._cells.items():
+            col_idx = position[1]
+            if col_idx not in widths or widths[col_idx] >= max_width or cell.value is None or position in merged_anchors:
+                continue
+            content_width = self._calculate_content_width(
+                cell.value,
+                min_width=min_width,
+                max_width=max_width,
+                extra_padding=extra_padding,
+                number_format=cell.number_format,
+            )
+            widths[col_idx] = min(max(widths[col_idx], content_width), max_width)
 
         self._fit_merged_column_widths(worksheet, widths, max_width=max_width, extra_padding=extra_padding)
         for col_idx, width in widths.items():

@@ -60,17 +60,24 @@ class ReportBundle:
     def workbook(self, filename):
         """预览实际 Excel 工作表，包括原报告内嵌图片，保持报告章节顺序。"""
         from openpyxl import load_workbook
+        from contextlib import closing
+        from .job_reports import sheet_images
 
-        book = load_workbook(self.directory / filename, data_only=True)
-        for sheet in book:
-            rows = list(islice(sheet.values, 2000))
-            self.tables[f"报告预览 / {filename} / {sheet.title}"] = display_table(pd.DataFrame(rows).dropna(axis=1, how="all").rename(columns=lambda c: f"列{c + 1}"))
-            for img in sheet._images:
-                name = f"{self.prefix}report_image_{len(self.images)}.png"
-                (self.directory / name).write_bytes(img._data())
-                self.images.append({"title": f"报告预览 / {filename} / {sheet.title}", "file": name})
-                self.artifacts.append(name)
-        book.close()
+        with closing(load_workbook(self.directory / filename, read_only=True, data_only=True)) as book:
+            for sheet in book:
+                # 大表和大批内嵌图片由工作簿阅读器分页读取，避免复制数百万个空单元格和整套 PNG。
+                if (sheet.max_column or 0) * min(sheet.max_row or 0, 2000) > 100000:
+                    continue
+                images = sheet_images(book, sheet)
+                if len(images) > 200:
+                    continue
+                rows = list(islice(sheet.values, 2000))
+                self.tables[f"报告预览 / {filename} / {sheet.title}"] = display_table(pd.DataFrame(rows).dropna(axis=1, how="all").rename(columns=lambda c: f"列{c + 1}"))
+                for image, _ in images:
+                    name = f"{self.prefix}report_image_{len(self.images)}.png"
+                    (self.directory / name).write_bytes(book._archive.read(image))
+                    self.images.append({"title": f"报告预览 / {filename} / {sheet.title}", "file": name})
+                    self.artifacts.append(name)
         self.artifacts.append(filename)
 
     def result(self, **extra):

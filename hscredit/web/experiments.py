@@ -1,7 +1,16 @@
 """模型实验、独立样本评估与逐样本解释，统一委托模型和报告公共接口。"""
 
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+import gc
+import itertools
+import multiprocessing
+import os
+import warnings
+
 import joblib
 import pandas as pd
+import psutil
 
 from .analysis import _bind_training_label, train, training_partition
 from .parameters import library_options, model_excel_options, model_report_options
@@ -81,14 +90,73 @@ def explanation_inputs(model, frame):
     return model, frame
 
 
-def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directory, reference_rules):
+def _plot_worker_init():
+    """子进程只负责独立画布，复用平台字体与单线程数值计算预算。"""
+    import matplotlib as mpl
+    from threadpoolctl import threadpool_limits
+    from ._worker import _plot_font_settings
+
+    mpl.rcParams.update(_plot_font_settings())
+    threadpool_limits(limits=1)
+
+
+def _plot_feature(task):
+    from hscredit.report.model_report import _render_feature_plots
+    from hscredit.core.viz.utils import _threaded_agg_rendering
+
+    with warnings.catch_warnings(), _threaded_agg_rendering():
+        warnings.simplefilter("ignore", UserWarning)
+        result = _render_feature_plots(task)
+    # Agg 画布有循环引用，长批次中主动回收避免图像缓冲区积压。
+    gc.collect(1)
+    return result
+
+
+def _plot_batch(tasks, count, notify):
+    """只提交有限数量的单列任务，保持输入顺序，不复制模型或整张宽表。"""
+    budget = int(os.environ.get("HSCREDIT_PLATFORM_CPU_BUDGET", "1"))
+    available = psutil.virtual_memory().available
+    workers = max(1, min(budget, 6, available // (640 * 1024**2), count))
+    notify("绘图", 0, count)
+    if workers == 1:
+        for i, task in enumerate(tasks, 1):
+            yield _plot_feature(task)
+            if i % 10 == 0 or i == count:
+                notify("绘图", i, count)
+        return
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_plot_worker_init) as pool:
+        pending = deque(pool.submit(_plot_feature, task) for task in itertools.islice(tasks, workers * 2))
+        done = 0
+        while pending:
+            result = pending.popleft().result()
+            done += 1
+            task = next(tasks, None)
+            if task is not None:
+                pending.append(pool.submit(_plot_feature, task))
+            if done % 10 == 0 or done == count:
+                notify("绘图", done, count)
+            yield result
+
+
+def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directory, reference_rules, *, comparison=None, primary_report=None, progress=None):
     from hscredit.report import auto_model_report
     from hscredit.core.viz import plot_model_feature_importance
 
     bundle = ReportBundle(directory, prefix=key + "_")
     dimensions = [config[k] for k in ("amount", "date", "group") if config.get(k)]
     report_fields = list(dict.fromkeys([*config["features"], *dimensions]))
+    label_count = len(next(iter(mapped.values())))
+    explanations = {}
+    if primary_report is not None and primary_report.model is model and primary_report._auto_shap and primary_report._model_explanation_cache:
+        explanations[tuple(X_train.index)] = primary_report._model_explanation_cache
     for index, label in enumerate(next(iter(mapped.values()))):
+
+        def notify(stage, number=0, count=0):
+            if progress:
+                detail = f" {number}/{count}" if count else ""
+                progress(index, label_count, f"标签 {index + 1}/{label_count} · {label} · {stage}{detail}")
+
+        notify("评估")
         datasets = {}
         status_by_sample = {}
         for name, frame in frames.items():
@@ -106,17 +174,40 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
                 bundle.table(title, status_row)
             continue
         report = auto_model_report(model, datasets=datasets, features=config["features"], rules=reference_rules, verbose=False, **model_report_options(config))
+        # 作用域仅限本次 train() 的固定 frames、mapped 和配置。不同标签不可共享分箱/IV/KS。
+        shared = None
+        if comparison is not None and report.cache_policy == "full" and getattr(model, "binner", None) is None:
+            shared = comparison.setdefault((label, tuple(datasets)), {})
+            report._comparison_features = shared
+            report._feature_bin_table_cache.update(shared.get("tables", {}))
+            report._corr_cache = shared.get("corr")
+        # 自动全局解释只依赖当前模型和输入样本。图中的标签仍由当前报告逐行绑定。
+        first = next(iter(datasets))
+        train_key = tuple(datasets[first][0].index) if first == next(iter(frames)) else None
+        if report._auto_shap and train_key in explanations and report.cache_policy == "full":
+            report._model_explanation_cache = explanations[train_key]
+        report._feature_progress = notify
+        if len(config["features"]) >= 64 and "n_jobs" not in library_options(config, "model_report") and "HSCREDIT_PLATFORM_CPU_BUDGET" in os.environ:
+            report._render_feature_batch = lambda tasks, total: _plot_batch(tasks, total, notify)
         metrics = report.get_metrics()
         if len(frames) > 1:
-            comparison = metrics.reindex(columns=["统计项", *frames])
-            bundle.table(title, pd.concat([comparison, status_row], ignore_index=True))
+            comparison_table = metrics.reindex(columns=["统计项", *frames])
+            bundle.table(title, pd.concat([comparison_table, status_row], ignore_index=True))
         for name in datasets:
             bundle.table(f"{key} / {name} / {label} / 评估指标", metrics[["统计项", name]])
         filename = f"report_{key}.xlsx" if index == 0 else f"report_{key}_label_{index}.xlsx"
         status = report.to_excel(str(directory / filename), mode="strict", return_result=True, **model_excel_options(config))
         status.ensure_publishable()
+        if shared is not None:
+            shared["tables"] = report._feature_bin_table_cache
+            shared["corr"] = report._corr_cache
+        if train_key is not None and report._auto_shap and report._model_explanation_cache:
+            explanations[train_key] = report._model_explanation_cache
+        notify("登记工作簿")
         bundle.table(f"{key} / {label} / 报告状态", status.status_table())
         bundle.workbook(filename)
+        del report
+        gc.collect()
     if config.get("explain"):
         X = X_train.sample(min(200, len(X_train)), random_state=config["random_state"])
         try:

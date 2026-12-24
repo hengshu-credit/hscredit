@@ -743,13 +743,14 @@ class BaseBinning(ParallelizableMixin, ArtifactSerializableMixin, BaseEstimator,
             dtype=float,
         )
 
-        encoded = encode_ordered_categories(original, order, self.special_codes)
-        rates = []
-        counts = []
-        for code in range(len(order)):
-            mask = encoded == float(code)
-            counts.append(int(mask.sum()))
-            rates.append(float(y.loc[mask].mean()) if mask.any() else 0.0)
+        if len(splits) + 1 >= required:
+            return splits
+        encoded = encode_ordered_categories(original, order, self.special_codes).to_numpy()
+        valid = np.isfinite(encoded)
+        ids = encoded[valid].astype(np.intp)
+        counts = np.bincount(ids, minlength=len(order))
+        bad = np.bincount(ids, weights=y.to_numpy(dtype=float)[valid], minlength=len(order))
+        rates = bad / np.maximum(counts, 1)
 
         while len(splits) + 1 < required:
             assignments = np.digitize(codes, splits)

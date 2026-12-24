@@ -1793,10 +1793,11 @@ def psi_plot(
         ax2 = None
         if show_bad_rate:
             ax2 = ax1.twinx()
-            ax2.plot(x, df_psi[f"{labels[0]}坏样本率"], color=colors[0], label=f"{labels[0]}坏样本率", linestyle=(5, (10, 3)))
-            ax2.plot(x, df_psi[f"{labels[1]}坏样本率"], color=colors[1], label=f"{labels[1]}坏样本率", linestyle=(5, (10, 3)))
-            ax2.scatter(x, df_psi[f"{labels[0]}坏样本率"], marker=".")
-            ax2.scatter(x, df_psi[f"{labels[1]}坏样本率"], marker=".")
+            # 长类别标签截断后可能相同，曲线必须与柱状图按原始箱序对齐。
+            ax2.plot(x_indexes, df_psi[f"{labels[0]}坏样本率"], color=colors[0], label=f"{labels[0]}坏样本率", linestyle=(5, (10, 3)))
+            ax2.plot(x_indexes, df_psi[f"{labels[1]}坏样本率"], color=colors[1], label=f"{labels[1]}坏样本率", linestyle=(5, (10, 3)))
+            ax2.scatter(x_indexes, df_psi[f"{labels[0]}坏样本率"], marker=".")
+            ax2.scatter(x_indexes, df_psi[f"{labels[1]}坏样本率"], marker=".")
             ax2.set_ylabel("坏样本率")
             ax2.yaxis.set_major_formatter(PercentFormatter(1))
 

@@ -66,23 +66,45 @@ def typed_equal(left: Any, right: Any) -> bool:
     return isinstance(result, (bool, np.bool_)) and bool(result)
 
 
-def _contains_typed(values: Sequence[Any], candidate: Any) -> bool:
-    return any(typed_equal(value, candidate) for value in values)
+class _UnhashableCategory:
+    """仅对不可哈希类别回退到原有的逐项相等判断。"""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __hash__(self):
+        return 0
+
+    def __eq__(self, other):
+        return isinstance(other, _UnhashableCategory) and typed_equal(self.value, other.value)
 
 
-def _is_special(value: Any, special_codes: Optional[Sequence[Any]]) -> bool:
-    return bool(special_codes) and _contains_typed(special_codes, value)
+def _category_key(value):
+    """缺失共享一个键，其他值按原生类型区分，例如 True、1、1.0 分别编码。"""
+    if is_missing_marker(value):
+        return None
+    value = _normalize_scalar(value)
+    try:
+        hash(value)
+    except TypeError:
+        return _UnhashableCategory(value)
+    return type(value), value
+
+
+def _category_codes(values, mapping, default):
+    return np.fromiter((mapping.get(_category_key(v), default) for v in values.tolist()), dtype=np.intp, count=len(values))
 
 
 def unique_non_missing_typed(values: pd.Series, special_codes: Optional[Sequence[Any]] = None) -> List[Any]:
     """按首次出现顺序返回非缺失、非特殊的类型安全唯一类别。"""
     unique: List[Any] = []
+    seen = {_category_key(value) for value in special_codes or ()}
+    seen.add(None)
     for value in values.tolist():
-        if is_missing_marker(value) or _is_special(value, special_codes):
-            continue
-        value = _normalize_scalar(value)
-        if not _contains_typed(unique, value):
-            unique.append(value)
+        key = _category_key(value)
+        if key not in seen:
+            seen.add(key)
+            unique.append(_normalize_scalar(value))
     return unique
 
 
@@ -98,12 +120,19 @@ def _validate_supplied_order(feature: str, supplied: Sequence[Any], observed: Se
     if any(is_missing_marker(value) for value in ordered):
         raise ValueError(f"特征 '{feature}' 的 category_order 不能包含缺失值")
 
-    duplicates = [value for index, value in enumerate(ordered) if _contains_typed(ordered[:index], value)]
+    seen = set()
+    duplicates = []
+    for value in ordered:
+        key = _category_key(value)
+        if key in seen:
+            duplicates.append(value)
+        seen.add(key)
     if duplicates:
         raise ValueError(f"特征 '{feature}' 的 category_order 包含重复类别: {duplicates}")
 
-    missing = [value for value in observed if not _contains_typed(ordered, value)]
-    unknown = [value for value in ordered if not _contains_typed(observed, value)]
+    known = {_category_key(value) for value in observed}
+    missing = [value for value in observed if _category_key(value) not in seen]
+    unknown = [value for value in ordered if _category_key(value) not in known]
     if missing or unknown:
         raise ValueError(f"特征 '{feature}' 的 category_order 必须完整覆盖训练类别；" f"缺少类别: {missing}，未知类别: {unknown}")
     return ordered
@@ -129,14 +158,16 @@ def resolve_category_order(
             raise ValueError(f"特征 '{feature}' 的 category_order 必须返回类别序列")
         return _validate_supplied_order(feature, supplied, observed)
 
-    ranked = []
-    for first_seen, category in enumerate(observed):
-        mask = _typed_mask(x, category)
-        count = int(mask.sum())
-        bad_rate = float(y.loc[mask].mean()) if count else 0.0
-        ranked.append((bad_rate, first_seen, category))
-    ranked.sort(key=lambda item: (item[0], item[1]))
-    return [item[2] for item in ranked]
+    if not observed:
+        return []
+    codes = _category_codes(x, {_category_key(v): i for i, v in enumerate(observed)}, -1)
+    target = y if y.index.equals(x.index) else y.reindex(x.index)
+    valid = (codes >= 0) & target.notna().to_numpy()
+    counts = np.bincount(codes[valid], minlength=len(observed))
+    bad = np.bincount(codes[valid], weights=target.to_numpy(dtype=float, na_value=np.nan)[valid], minlength=len(observed))
+    rates = np.divide(bad, counts, out=np.full(len(observed), np.nan), where=counts > 0)
+    # 相同坏率保持首次出现顺序。按类别汇总一次，不再为每个取值重扫整列。
+    return [observed[i] for i in np.argsort(rates, kind="stable")]
 
 
 def encode_ordered_categories(
@@ -145,13 +176,12 @@ def encode_ordered_categories(
     special_codes: Optional[Sequence[Any]] = None,
 ) -> pd.Series:
     """将普通类别映射为连续浮点编码，缺失值和特殊值保留为 NaN。"""
-    encoded = pd.Series(np.nan, index=x.index, dtype=float, name=x.name)
-    for code, category in enumerate(ordered_categories):
-        encoded.loc[_typed_mask(x, category)] = float(code)
-    if special_codes:
-        for special in special_codes:
-            encoded.loc[_typed_mask(x, special)] = np.nan
-    return encoded
+    lookup = {_category_key(category): code for code, category in enumerate(ordered_categories)}
+    for special in special_codes or ():
+        lookup.pop(_category_key(special), None)
+    codes = _category_codes(x, lookup, -1).astype(float)
+    codes[codes < 0] = np.nan
+    return pd.Series(codes, index=x.index, name=x.name)
 
 
 def restore_category_groups(ordered_categories: Sequence[Any], numeric_splits: Sequence[float]) -> List[List[Any]]:
@@ -163,7 +193,8 @@ def restore_category_groups(ordered_categories: Sequence[Any], numeric_splits: S
     splits = splits[np.isfinite(splits)]
     splits = np.unique(np.sort(splits))
     bin_indices = np.digitize(np.arange(len(categories), dtype=float), splits)
-    return [[category for category, actual_bin in zip(categories, bin_indices) if actual_bin == expected_bin] for expected_bin in sorted(set(bin_indices.tolist()))]
+    boundaries = np.flatnonzero(np.diff(bin_indices)) + 1
+    return [categories[start:end] for start, end in zip([0, *boundaries], [*boundaries, len(categories)])]
 
 
 def assign_category_groups(
@@ -177,30 +208,15 @@ def assign_category_groups(
     """按类型安全规则应用类别组。"""
     unknown_policy = validate_handle_unknown(handle_unknown)
     unknown_bin = UNKNOWN_BIN if unknown_policy == "raise" else unknown_policy
-    bins = np.full(len(x), unknown_bin, dtype=int)
-    user_owned = np.zeros(len(x), dtype=bool)
-    missing_mask = x.map(is_missing_marker).to_numpy(dtype=bool)
+    lookup = {_category_key(v): SPECIAL_BIN for v in special_codes or ()}
+    lookup.setdefault(None, MISSING_BIN if missing_separate else unknown_bin)
+    # 用户显式分组覆盖特殊值与缺失值的默认归属。
     for bin_index, group in enumerate(groups):
         for category in group:
-            if is_missing_marker(category):
-                category_mask = missing_mask
-            else:
-                category_mask = _typed_mask(x, category).to_numpy(dtype=bool)
-            bins[category_mask] = bin_index
-            user_owned |= category_mask
-
-    special_owned = np.zeros(len(x), dtype=bool)
-    if special_codes:
-        for special in special_codes:
-            special_mask = _typed_mask(x, special).to_numpy(dtype=bool) & ~user_owned
-            bins[special_mask] = SPECIAL_BIN
-            special_owned |= special_mask
-
-    if missing_separate:
-        unresolved_missing = missing_mask & ~user_owned & ~special_owned
-        bins[unresolved_missing] = MISSING_BIN
+            lookup[_category_key(category)] = bin_index
+    bins = _category_codes(x, lookup, unknown_bin)
     if unknown_policy == "raise":
-        unresolved_unknown = (bins == UNKNOWN_BIN) & ~missing_mask & ~special_owned
+        unresolved_unknown = (bins == UNKNOWN_BIN) & x.notna().to_numpy()
         if unresolved_unknown.any():
             unknown_values = unique_non_missing_typed(x.loc[unresolved_unknown])
             raise ValueError(f"特征 '{feature}' 在 transform 中出现训练期未知类别: {unknown_values}")
@@ -220,6 +236,7 @@ def normalize_user_groups(
 
     normalized: List[List[Any]] = []
     ordinary_values: List[Any] = []
+    ordinary_keys = set()
     missing_seen = False
     for group_index, group in enumerate(groups):
         if isinstance(group, (str, bytes)) or not isinstance(group, Sequence) or len(group) == 0:
@@ -233,16 +250,19 @@ def normalize_user_groups(
                 normalized_group.append(np.nan)
                 continue
             value = _normalize_scalar(value)
-            if _contains_typed(ordinary_values, value):
+            key = _category_key(value)
+            if key in ordinary_keys:
                 raise ValueError(f"特征 '{feature}' 的类别 {value!r} 出现在多个自定义箱中")
+            ordinary_keys.add(key)
             ordinary_values.append(value)
             normalized_group.append(value)
         normalized.append(normalized_group)
 
     if observed is not None:
         observed_values = unique_non_missing_typed(observed, special_codes)
-        uncovered = [value for value in observed_values if not _contains_typed(ordinary_values, value)]
-        unknown = [value for value in ordinary_values if not _contains_typed(observed_values, value)]
+        observed_keys = {_category_key(value) for value in observed_values}
+        uncovered = [value for value in observed_values if _category_key(value) not in ordinary_keys]
+        unknown = [value for value in ordinary_values if _category_key(value) not in observed_keys]
         if uncovered or unknown:
             raise ValueError(f"特征 '{feature}' 的自定义分箱必须完整覆盖训练类别；" f"未覆盖类别: {uncovered}，规则外类别: {unknown}")
     return normalized

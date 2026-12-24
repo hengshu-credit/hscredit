@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from functools import wraps
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import cloudpickle
@@ -464,6 +465,104 @@ def _threaded_agg_rendering():
 
     with rendering_context():
         yield
+
+
+def _render_feature_plots(task):
+    """单字段绘图任务只传递原始列、标签和已算好的分箱表，不序列化模型或全宽数据。"""
+    from ..core.viz import bin_plot, ks_plot, psi_plot
+
+    feature, plot_datasets, output_dir, constraints = task
+    ds_keys = list(plot_datasets)
+    failures = []
+
+    def warn(message, *args):
+        failures.append((message, tuple(str(value) for value in args)))
+
+    group_paths: Dict[str, List[str]] = {}
+    group_tables: Dict[str, pd.DataFrame] = {}
+
+    bin_figs: List[str] = []
+    for ds_key, ds in plot_datasets.items():
+        path = str(output_dir / f"bin_{_plot_filename_part(feature)}_{_plot_filename_part(ds_key)}.png")
+        try:
+            table = ds.table
+            plot_data = table.iloc[:-1].reset_index(drop=True) if len(table) > 1 else table
+            figure = bin_plot(
+                plot_data,
+                desc=feature,
+                ending=f" {ds.label}",
+                save=path,
+                figsize=(12, 7),
+            )
+            _safe_close_plot_result(figure)
+            bin_figs.append(path)
+        except Exception as exc:
+            warn(
+                "生成特征分箱图失败 [特征=%s, 数据集=%s, 文件=%s]: %s",
+                feature,
+                ds.label,
+                path,
+                exc,
+            )
+    if bin_figs:
+        group_paths[f"feat_bin_{feature}"] = bin_figs
+
+    ks_figs: List[str] = []
+    for ds_key, ds in plot_datasets.items():
+        path = str(output_dir / f"ks_{_plot_filename_part(feature)}_{_plot_filename_part(ds_key)}.png")
+        try:
+            column = ds.X[feature].dropna()
+            is_categorical = column.dtype == "object" or isinstance(column.dtype, (pd.StringDtype, pd.CategoricalDtype)) or (column.dtype in ["int64", "float64"] and column.nunique() <= 10)
+            if is_categorical:
+                continue
+            target = ds.y.loc[column.index]
+            if target.nunique() < 2:
+                continue
+            figure = ks_plot(
+                column,
+                target,
+                title=f"{ds.label} {feature}",
+                save=path,
+                figsize=(12, 7),
+            )
+            _safe_close_plot_result(figure)
+            ks_figs.append(path)
+        except Exception as exc:
+            warn(
+                "生成特征 KS 图失败 [特征=%s, 数据集=%s, 文件=%s]: %s",
+                feature,
+                ds.label,
+                path,
+                exc,
+            )
+    if ks_figs:
+        group_paths[f"feat_hist_{feature}"] = ks_figs
+
+    if len(ds_keys) >= 2:
+        path = str(output_dir / f"psi_{_plot_filename_part(feature)}.png")
+        try:
+            train_ds = plot_datasets[ds_keys[0]]
+            test_ds = plot_datasets[ds_keys[1]]
+            train_values, test_values, psi_target = _feature_psi_inputs(train_ds, test_ds, feature)
+            psi_result = psi_plot(
+                train_values,
+                test_values,
+                y=psi_target,
+                desc=feature,
+                save=path,
+                result=True,
+                plot=True,
+                figsize=(15, 8),
+                max_len=35,
+                **constraints,
+            )
+            group_paths[f"feat_psi_{feature}"] = [path]
+            if isinstance(psi_result, pd.DataFrame):
+                group_tables[f"feat_psi_{feature}"] = psi_result
+        except Exception as exc:
+            warn("生成特征 PSI 图表失败 [特征=%s, 文件=%s]: %s", feature, path, exc)
+
+    return group_paths, group_tables, failures
 
 
 def _execute_plot_group(group):
@@ -2165,6 +2264,43 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         )
         return figure
 
+    def _feature_metrics(self, features):
+        """逐字段统计只由本标签的样本与字段决定，不包含模型贡献值。"""
+        train_ds = self._primary_dataset_view(self._train_key)
+        test_key = self._test_key
+        y_arr = train_ds.y.to_numpy()
+        metric_tasks = []
+        for feat in features:
+            train_values = train_ds.X[feat] if feat in train_ds.X.columns else pd.Series(dtype=float)
+            test_values = self._datasets[test_key].X[feat] if test_key is not None and feat in self._datasets[test_key].X.columns else None
+            metric_tasks.append((y_arr, train_values, test_values, self.kwargs.get("feature_psi_params", {})))
+        metric_values = parallel_execute(
+            _feature_metric_worker,
+            metric_tasks,
+            n_jobs=self.n_jobs,
+            parallel_backend=self.parallel_backend,
+            parallel_config=self.parallel_config,
+            task_labels=[f"特征指标:{feat}" for feat in features],
+            default_backend="threading",
+            workload=ParallelWorkload(
+                task_count=len(metric_tasks),
+                rows=len(train_ds.X),
+                columns=len(metric_tasks),
+                data_bytes=int(train_ds.X.memory_usage(deep=True).sum()),
+                cost_per_item=6.0,
+                capability="thread_safe",
+                releases_gil=True,
+                operation="模型报告字段IV KS PSI",
+                working_bytes_per_task=max(
+                    (int(task[1].memory_usage(deep=True)) * 2 + (len(task[0]) + (len(task[2]) if task[2] is not None else 0)) * 64 for task in metric_tasks),
+                    default=0,
+                ),
+                result_bytes_per_task=24,
+                output_rows_per_task=1,
+            ),
+        )
+        return pd.DataFrame(metric_values, columns=["IV", "KS", "PSI"], index=features)
+
     @report_model_current
     def get_feature_importance(self, top_n: Optional[int] = None) -> pd.DataFrame:
         """返回模型特征重要性及适用的统计指标。
@@ -2189,42 +2325,13 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 importance_df = pd.DataFrame(index=importances.index)
                 importance_df["特征重要性"] = importances.abs().values / total if total else importances.values
 
-                train_ds = self._primary_dataset_view(self._train_key)
-                test_key = self._test_key
-                y_arr = train_ds.y.to_numpy()
-                metric_tasks = []
-                for feat in importance_df.index:
-                    train_values = train_ds.X[feat] if feat in train_ds.X.columns else pd.Series(dtype=float)
-                    test_values = self._datasets[test_key].X[feat] if test_key is not None and feat in self._datasets[test_key].X.columns else None
-                    metric_tasks.append((y_arr, train_values, test_values, self.kwargs.get("feature_psi_params", {})))
-                metric_values = parallel_execute(
-                    _feature_metric_worker,
-                    metric_tasks,
-                    n_jobs=self.n_jobs,
-                    parallel_backend=self.parallel_backend,
-                    parallel_config=self.parallel_config,
-                    task_labels=[f"特征指标:{feat}" for feat in importance_df.index],
-                    default_backend="threading",
-                    workload=ParallelWorkload(
-                        task_count=len(metric_tasks),
-                        rows=len(train_ds.X),
-                        columns=len(metric_tasks),
-                        data_bytes=int(train_ds.X.memory_usage(deep=True).sum()),
-                        cost_per_item=6.0,
-                        capability="thread_safe",
-                        releases_gil=True,
-                        operation="模型报告字段IV KS PSI",
-                        working_bytes_per_task=max(
-                            (int(task[1].memory_usage(deep=True)) * 2 + (len(task[0]) + (len(task[2]) if task[2] is not None else 0)) * 64 for task in metric_tasks),
-                            default=0,
-                        ),
-                        result_bytes_per_task=24,
-                        output_rows_per_task=1,
-                    ),
-                )
-                importance_df["IV"] = [values[0] for values in metric_values]
-                importance_df["KS"] = [values[1] for values in metric_values]
-                importance_df["PSI"] = [values[2] for values in metric_values]
+                shared = getattr(self, "_comparison_features", None)
+                metrics = shared.get("metrics") if shared is not None else None
+                if metrics is None or not importance_df.index.isin(metrics.index).all():
+                    metrics = self._feature_metrics(importance_df.index)
+                    if shared is not None:
+                        shared["metrics"] = metrics
+                importance_df = importance_df.join(metrics, how="left")
                 importance_df.attrs["重要性来源"] = importances.name
                 self._importance_cache = importance_df.sort_values("特征重要性", ascending=False, kind="stable")
 
@@ -2361,6 +2468,29 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         if values is None:
             return pd.DataFrame()
         return pd.DataFrame({"分位点序号": np.arange(len(values)), "分位点概率": np.asarray(values)})
+
+    def _save_scorecard_weights(self, model, path):
+        """未计算推断统计时只画实际系数，不用零误差线代替未知的置信区间。"""
+        from ..core.viz import plot_weights
+        from ..core.viz.utils import _create_subplots, save_figure
+
+        if getattr(model, "statistics_status_", {}).get("状态") not in {"未执行", "不适用", "超出预算"}:
+            _safe_close_plot_result(plot_weights(model, save=path))
+            return
+        table = self._lr_coefficient_table(model, np.asarray(model.coef_))
+        values = table["系数"].to_numpy(dtype=float)
+        figure, axes = _create_subplots(figsize=(12, 6))
+        try:
+            positions = np.arange(1, len(values) + 1)
+            axes.axhline(0, color="#7c8796", linewidth=0.8)
+            axes.vlines(positions, 0, values, linewidth=1.2)
+            axes.scatter(positions, values, s=10)
+            axes.set_xlabel("系数序号（与下表顺序一致）")
+            axes.set_ylabel("系数")
+            axes.set_title("逻辑回归拟合系数（未计算置信区间）")
+            save_figure(figure, path)
+        finally:
+            _safe_close_plot_result(figure)
 
     def _scorecard_lr_summary(self) -> pd.DataFrame:
         """优先读取 LR summary，不支持时按系数构造统一表。"""
@@ -2941,6 +3071,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             return self._features_summary_cache.copy()
         importance = self.get_feature_importance()
         features = importance.index.tolist() if not importance.empty else self.feature_names
+        shared = getattr(self, "_comparison_features", None)
+        if shared is not None and "summary" in shared:
+            summary = shared["summary"]
+            if set(summary.index) == set(features):
+                self._features_summary_cache = summary.loc[features].copy()
+                return self._features_summary_cache.copy()
 
         target_col = "__report_target__"
         while target_col in features:
@@ -2966,6 +3102,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 parallel_config=self.parallel_config,
             )
             self._features_summary_cache = summary_result.copy()
+            if shared is not None and summary_result.index.is_unique:
+                shared["summary"] = self._features_summary_cache
             return summary_result
         except Exception as exc:
             self._report_warning("变量综合统计失败，已回退描述统计: %s", exc)
@@ -3168,7 +3306,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         if len(correlation_features) >= 2:
             p = str(output_dir / "feature_corr.png")
             try:
-                corr_plot(plot_datasets[self._train_key].X[correlation_features], annot=False, save=p)
+                corr_plot(self.get_features_corr(), precomputed=True, annot=False, save=p)
                 _safe_close_figs()
                 paths["feature_corr"] = [p]
             except Exception as exc:
@@ -3241,6 +3379,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                         test_vals,
                         y=psi_y,
                         desc=feat,
+                        max_len=35,
+                        **self.kwargs.get("binning_constraints", {}),
                         save=p,
                         result=True,
                         plot=True,
@@ -3259,10 +3399,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             if lr_model is not None:
                 p = str(output_dir / "plot_weights.png")
                 try:
-                    from ..core.viz import plot_weights as _pw
-
-                    figure = _pw(lr_model, save=p)
-                    _safe_close_plot_result(figure)
+                    self._save_scorecard_weights(lr_model, p)
                     paths["model_weights"] = [p]
                 except Exception as exc:
                     self._report_warning("生成评分卡权重图失败 [文件=%s]: %s", p, exc)
@@ -3429,7 +3566,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 group_paths: Dict[str, List[str]] = {}
                 path = str(output_dir / "feature_corr.png")
                 try:
-                    figure = corr_plot(plot_datasets[self._train_key].X[correlation_features], annot=False, save=path)
+                    figure = corr_plot(self.get_features_corr(), precomputed=True, annot=False, save=path)
                     _safe_close_plot_result(figure)
                     group_paths["feature_corr"] = [path]
                 except Exception as exc:
@@ -3439,100 +3576,27 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             add_plot_group("特征相关性图", render_corr_group)
 
         ds_keys = list(plot_datasets.keys())
-        for feature in top_features or self.feature_names:
+        shared = getattr(self, "_comparison_features", None)
+        cached_plots = shared.get("plots") if shared is not None else None
+        feature_names = top_features or self.feature_names
+        render_batch = getattr(self, "_render_feature_batch", None)
 
-            def render_feature_group(feature=feature):
-                group_paths: Dict[str, List[str]] = {}
-                group_tables: Dict[str, pd.DataFrame] = {}
+        def feature_inputs(feature):
+            columns = {}
+            for ds_key, ds in plot_datasets.items():
+                table = self.get_feature_bin_table(feature, ds_key, max_n_bins=max_n_bins, method=method, margins=True)
+                columns[ds_key] = SimpleNamespace(X={feature: ds.X[feature]}, y=ds.y, label=ds.label, table=table)
+            return feature, columns, output_dir, self.kwargs.get("binning_constraints", {})
 
-                bin_figs: List[str] = []
-                for ds_key, ds in plot_datasets.items():
-                    path = str(output_dir / f"bin_{_plot_filename_part(feature)}_{_plot_filename_part(ds_key)}.png")
-                    try:
-                        table = self.get_feature_bin_table(
-                            feature,
-                            ds_key,
-                            max_n_bins=max_n_bins,
-                            method=method,
-                            margins=True,
-                        )
-                        plot_data = table.iloc[:-1].reset_index(drop=True) if len(table) > 1 else table
-                        figure = bin_plot(
-                            plot_data,
-                            desc=feature,
-                            ending=f" {ds.label}",
-                            save=path,
-                            figsize=(12, 7),
-                        )
-                        _safe_close_plot_result(figure)
-                        bin_figs.append(path)
-                    except Exception as exc:
-                        self._report_warning(
-                            "生成特征分箱图失败 [特征=%s, 数据集=%s, 文件=%s]: %s",
-                            feature,
-                            ds.label,
-                            path,
-                            exc,
-                        )
-                if bin_figs:
-                    group_paths[f"feat_bin_{feature}"] = bin_figs
+        def collect(result):
+            files, frames, failures = result
+            for message, args in failures:
+                self._report_warning(message, *args)
+            return files, frames
 
-                ks_figs: List[str] = []
-                for ds_key, ds in plot_datasets.items():
-                    path = str(output_dir / f"ks_{_plot_filename_part(feature)}_{_plot_filename_part(ds_key)}.png")
-                    try:
-                        column = ds.X[feature].dropna()
-                        is_categorical = column.dtype == "object" or isinstance(column.dtype, (pd.StringDtype, pd.CategoricalDtype)) or (column.dtype in ["int64", "float64"] and column.nunique() <= 10)
-                        if is_categorical:
-                            continue
-                        target = ds.y.loc[column.index]
-                        if target.nunique() < 2:
-                            continue
-                        figure = ks_plot(
-                            column,
-                            target,
-                            title=f"{ds.label} {feature}",
-                            save=path,
-                            figsize=(12, 7),
-                        )
-                        _safe_close_plot_result(figure)
-                        ks_figs.append(path)
-                    except Exception as exc:
-                        self._report_warning(
-                            "生成特征 KS 图失败 [特征=%s, 数据集=%s, 文件=%s]: %s",
-                            feature,
-                            ds.label,
-                            path,
-                            exc,
-                        )
-                if ks_figs:
-                    group_paths[f"feat_hist_{feature}"] = ks_figs
-
-                if len(ds_keys) >= 2:
-                    path = str(output_dir / f"psi_{_plot_filename_part(feature)}.png")
-                    try:
-                        train_ds = plot_datasets[ds_keys[0]]
-                        test_ds = plot_datasets[ds_keys[1]]
-                        train_values, test_values, psi_target = _feature_psi_inputs(train_ds, test_ds, feature)
-                        psi_result = psi_plot(
-                            train_values,
-                            test_values,
-                            y=psi_target,
-                            desc=feature,
-                            save=path,
-                            result=True,
-                            plot=True,
-                            figsize=(15, 8),
-                        )
-                        group_paths[f"feat_psi_{feature}"] = [path]
-                        if isinstance(psi_result, pd.DataFrame):
-                            group_tables[f"feat_psi_{feature}"] = psi_result
-                    except Exception as exc:
-                        self._report_warning("生成特征 PSI 图表失败 [特征=%s, 文件=%s]: %s", feature, path, exc)
-
-                return group_paths, group_tables
-
-            add_plot_group(f"特征图表:{feature}", render_feature_group)
+        if cached_plots is None and render_batch is None:
+            for feature in feature_names:
+                add_plot_group(f"特征图表:{feature}", lambda feature=feature: collect(_render_feature_plots(feature_inputs(feature))))
 
         if self._is_scorecard_model():
 
@@ -3543,10 +3607,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 if lr_model is not None:
                     path = str(output_dir / "plot_weights.png")
                     try:
-                        from ..core.viz import plot_weights
-
-                        figure = plot_weights(lr_model, save=path)
-                        _safe_close_plot_result(figure)
+                        self._save_scorecard_weights(lr_model, path)
                         group_paths["model_weights"] = [path]
                     except Exception as exc:
                         self._report_warning("生成评分卡权重图失败 [文件=%s]: %s", path, exc)
@@ -3604,6 +3665,17 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         for group_paths, group_tables in rendered_groups:
             paths.update(group_paths)
             tables.update(group_tables)
+        if cached_plots is not None:
+            paths.update(cached_plots[0])
+            tables.update(cached_plots[1])
+        else:
+            if render_batch is not None:
+                for result in render_batch(map(feature_inputs, feature_names), len(feature_names)):
+                    files, frames = collect(result)
+                    paths.update(files)
+                    tables.update(frames)
+            if shared is not None and not getattr(self, "report_warnings_", None):
+                shared["plots"] = ({k: v for k, v in paths.items() if k.startswith("feat_")}, {k: v for k, v in tables.items() if k.startswith("feat_")})
         return paths, tables
 
     # ---------- 9. 模型摘要 ----------
@@ -3750,7 +3822,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             self._get_monthly_metrics(date)
             self._get_monthly_psi_matrix(date)
 
-        for feature in self._ranked_features():
+        features = self._ranked_features()
+        notify = getattr(self, "_feature_progress", None)
+        for number, feature in enumerate(features, 1):
+            if notify is not None and (number == 1 or number % 25 == 0 or number == len(features)):
+                notify("特征分箱", number, len(features))
             for dataset, ds in self._datasets.items():
                 try:
                     self.get_feature_bin_table(
@@ -4155,7 +4231,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     kwargs[option] = None
             worksheet = kwargs.get("sheet_name")
             worksheet_title = getattr(worksheet, "title", worksheet if isinstance(worksheet, str) else None)
-            if worksheet_title in {"2-模型性能", "3-入模变量分析"}:
+            if worksheet_title == "2-模型性能":
                 kwargs.setdefault("auto_width", True)
             kwargs["speed"] = "fast"
             return _dataframe2excel(*args, **kwargs)
@@ -4204,6 +4280,9 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
         if execution_result is not None:
             execution_result.current_section = "工作簿渲染"
+        notify = getattr(self, "_feature_progress", None)
+        if notify is not None:
+            notify("写入工作簿")
         writer = _writer if _writer is not None else ExcelWriter()
         basic_sheet = _sheet if _sheet is not None else writer.get_sheet_by_name("1-基本信息")
         from ._excel_layout import adjust_report_title_merges as _adjust_report_title_merges
@@ -4952,6 +5031,9 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 )
 
         # ============================================================
+        # 特征分箱和 PSI 表共用列。全部完成后只计算一次宽度，随后按最终列宽定位图片。
+        writer.adjust_columns_width(ws, start_col=2, end_col=ws.max_column)
+
         # 4-稳定性分析 Sheet
         # ============================================================
         ws = writer.get_sheet_by_name("4-稳定性分析")
@@ -5099,7 +5181,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 for dk in other_ds_keys:
                     if dk in self._datasets and feat in self._datasets[dk].X.columns:
                         try:
-                            psi_val = _psi_feat(base_ds.X[feat], self._datasets[dk].X[feat], **self.kwargs.get("feature_psi_params", {}))
+                            shared = getattr(self, "_comparison_features", None)
+                            cache = shared.setdefault("psi", {}) if shared is not None else {}
+                            if (dk, feat) not in cache:
+                                cache[dk, feat] = _psi_feat(base_ds.X[feat], self._datasets[dk].X[feat], **self.kwargs.get("feature_psi_params", {}))
+                            psi_val = cache[dk, feat]
                             row[f"PSI({self._datasets[dk].label})"] = psi_val
                             has_psi = True
                         except Exception as exc:
@@ -5576,7 +5662,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             "目录",
             basic_sheet.title,
             "2-模型性能",
-            "3-入模变量分析",
+            # 入模变量页在下方按图片实际位置统一合并，避免提前展开整张稀疏表。
             "4-稳定性分析",
             "5-模型参数",
             "6-模型部署需求",
