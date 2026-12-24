@@ -137,6 +137,55 @@ def test_historical_report_reuses_saved_result_without_dataset(jobs):
     assert client.get(url + "/files/history-report.xlsx").status_code == 404
 
 
+def test_report_bundle_keeps_original_column_levels_without_splitting_labels(tmp_path):
+    import pandas as pd
+    from hscredit.web.job_reports import write_result_workbook
+    from hscredit.web.workflows import ReportBundle
+
+    bundle = ReportBundle(tmp_path)
+    columns = pd.MultiIndex.from_tuples([("样本 / 近期", "逾期 / 15天"), ("样本 / 近期", "逾期 / 30天")])
+    bundle.table("分组统计", pd.DataFrame([[12, 7]], columns=columns))
+    bundle.table("普通表", pd.DataFrame([{"字段 / 名称": "原值"}]))
+    result = bundle.result()
+    assert result["tables"]["分组统计"] == [{"样本 / 近期 / 逾期 / 15天": 12, "样本 / 近期 / 逾期 / 30天": 7}]
+    assert result["table_headers"] == {"分组统计": {"样本 / 近期 / 逾期 / 15天": ["样本 / 近期", "逾期 / 15天"], "样本 / 近期 / 逾期 / 30天": ["样本 / 近期", "逾期 / 30天"]}}
+    book = load_workbook(write_result_workbook(tmp_path, result))
+    assert book.active["A1"].value == "样本 / 近期" and "A1:B1" in book.active.merged_cells
+    assert [c.value for c in book.active[2]] == ["逾期 / 15天", "逾期 / 30天"]
+    assert book["普通表"].freeze_panes == "A2"
+    book.close()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_strategy_bin_headers_match_in_download_and_preview(jobs, existing):
+    from hscredit.web.job_reports import write_result_workbook
+
+    client, record = jobs
+    row = {"分箱详情 / 分箱标签": "[20, 30)", "分箱详情 / 样本总数": 50, "首笔 / 15天 / 坏样本率": 0.2, "首笔 / 15天 / LIFT值": 1.4, "MOB1_30+ / 坏样本率": 0.1, "MOB1_30+ / LIFT值": 1.2}
+    result = {"strategy_mode": "single", "tables": {"训练集 / 年龄 / 单变量分箱表": [row], "普通表": [{"字段 / 名称": "原值", "字段 / 含义": "原文"}]}}
+    directory, url = record(["report.xlsx"], result)
+    if existing:
+        book = Workbook()
+        book.active.append(list(row))
+        book.active.append(list(row.values()))
+        path = directory / "report.xlsx"
+        book.save(path)
+        book.close()
+    else:
+        path = write_result_workbook(directory, result)
+    original = path.read_bytes()
+    page = client.get(url + "/workbooks/report.xlsx").json()
+    assert [(c["text"], c["colspan"]) for c in page["cells"] if c["row"] == 1] == [("分箱详情", 2), ("首笔 / 15天", 2), ("MOB1_30+", 2)]
+    assert page["rows"][1] == ["分箱标签", "样本总数", "坏样本率", "LIFT值", "坏样本率", "LIFT值"]
+    with BytesIO(client.get(url + "/files/report.xlsx").content) as stream:
+        book = load_workbook(stream)
+        assert book.active.freeze_panes == "A3"
+        assert [c.value for c in book.active[3]] == list(row.values())
+        assert book["普通表"]["A1"].value == "字段 / 名称" and book["普通表"].freeze_panes == "A2"
+        book.close()
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_explore_field_summary_keeps_grouped_headers_in_download_and_preview(jobs, existing):
     from hscredit.web.job_reports import write_result_workbook

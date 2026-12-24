@@ -1084,11 +1084,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             raise HTTPException(404, "该任务没有可下载的文件")
         if not path.is_file():
             raise HTTPException(404, "任务文件不存在")
-        if filename == "report.xlsx" and metadata.get("kind") == "explore":
-            from .job_reports import exploration_report_path
+        if filename == "report.xlsx" and metadata.get("kind") in {"explore", "strategy"}:
+            from .job_reports import grouped_report_path
 
             with report_lock:
-                return exploration_report_path(path)
+                return grouped_report_path(path, metadata["kind"])
         return path
 
     def workbook_path(identifier, filename):

@@ -133,12 +133,15 @@ def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature
     return result
 
 
-def display_table(table):
-    """展平报告表头供网页展示，不改变报告计算与 Excel 布局。"""
+def display_table(table, *, headers=None):
+    """保留原有 JSON 行键，另存报告的两级表头，避免从显示文本猜测分组。"""
     table = table.copy()
     if not isinstance(table.index, pd.RangeIndex):
         table = table.reset_index()
-    table.columns = [" / ".join(str(p) for p in col if str(p)) if isinstance(col, tuple) else str(col) for col in table.columns]
+    keys = [" / ".join(str(p) for p in col if str(p)) if isinstance(col, tuple) else str(col) for col in table.columns]
+    if headers is not None and table.columns.nlevels == 2:
+        headers.update({key: [str(group), str(label)] for key, (group, label) in zip(keys, table.columns)})
+    table.columns = keys
     return records(table.head(2000))
 
 
@@ -347,6 +350,7 @@ def train(data, config, directory, progress, extra_frames=None):
     progress(3, f"正在拟合训练基准分箱，共 {len(features)} 个字段")
     reference_rules = reference_bins(X_train, y_train, binning_params(config))
     trials, curves, fitted, tables, visuals, scores, artifacts = [], {}, {}, {}, {}, {}, []
+    table_headers = {}
     if config.get("workflow"):
         report_frames = {"训练集": data.loc[X_train.index]}
         if config.get("use_holdout", True) and not external:
@@ -470,6 +474,7 @@ def train(data, config, directory, progress, extra_frames=None):
                 export_model(fitted[key], directory / f"model_{key}.joblib", X_train, threshold=config["threshold"])
             extra = evaluate_model(fitted[key], key, X_train, y_train, report_frames, report_labels, config, directory, reference_rules, comparison=comparison_cache, primary_report=report, progress=report_progress)
             tables.update(extra["tables"])
+            table_headers.update(extra.get("table_headers", {}))
             artifacts.extend(extra["artifacts"])
             visuals[key]["images"].extend(extra["images"])
             artifacts.append(f"model_{key}.joblib")
@@ -478,7 +483,7 @@ def train(data, config, directory, progress, extra_frames=None):
     if comparison_mode:
         progress(96, "正在生成模型对比报告")
         comparison = compare_models({catalog[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, X_test, y_test, save=str(directory / "comparison.xlsx"), n_jobs=1, **library_options(config, "comparison"))
-        tables = {"模型对比": display_table(comparison), **tables}
+        tables = {"模型对比": display_table(comparison, headers=table_headers.setdefault("模型对比", {})), **tables}
         artifacts.append("comparison.xlsx")
     if validate_candidates:
         tables[validation_label + "与搜索"] = trials
@@ -493,7 +498,7 @@ def train(data, config, directory, progress, extra_frames=None):
         note += " 模型对比来自 compare_models。"
     if not config.get("use_holdout", True) and not external:
         note += " 本次未绑定测试集或划分留出集，测试位置展示训练样本内结果，不能视为独立验证。"
-    return {"tables": tables, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note}
+    return {"tables": tables, "table_headers": table_headers, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note}
 
 
 def third_party(data, config, directory, progress):

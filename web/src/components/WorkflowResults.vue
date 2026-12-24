@@ -73,7 +73,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
         <div class="panel-heading"><h3>跨样本指标</h3><el-select v-if="comparisons.length>1" v-model="comparisonName" aria-label="选择模型和评估标签" style="width:min(320px,100%)">
           <el-option v-for="([name]) in comparisons" :key="name" :value="name" :label="reportLabel(name.slice('跨样本指标 / '.length))"/>
         </el-select><span v-else class="muted">{{reportLabel(comparisonName.slice('跨样本指标 / '.length))}}</span></div>
-        <DataTable :rows="result.tables[comparisonName]||[]"/>
+        <DataTable :rows="result.tables[comparisonName]||[]" :report-headers="result.table_headers?.[comparisonName]"/>
       </section>
       <section v-if="selectable&&candidates.length">
         <h3>{{result.strategy_mode==='pair'?'二维分箱规则表':['binary','multiway'].includes(result.strategy_mode)?'树节点规则表':'单变量分箱规则表'}}</h3>
@@ -100,14 +100,14 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
       <section v-if="primaryTable">
         <div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>i.title==='树图'||i.title===dataset+' / 2D分箱图')" :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
         <h3>{{result.strategy_mode==='pair'?'合并分箱表':tableLabel(primaryTable)}}</h3>
-        <DataTable :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]"/>
+        <DataTable :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]" :report-headers="result.table_headers?.[primaryTable]"/>
         <template v-if="gridTable">
           <h3>逐格明细表 · 主标签</h3>
           <DataTable continuous :rows="gridTable" :format-value="binValue"/>
         </template>
       </section>
-      <section v-if="result.features?.length"><h3>各变量分箱与稳定性</h3><div :class="{'feature-pair':result.strategy_mode==='pair'}"><FeatureSection v-for="feature in result.features" :key="feature" :feature="feature" :job="job.id" :dataset="dataset" :tables="tables" :images="images"/></div></section>
-      <el-tabs><el-tab-pane v-if="relevantTables.length" label="评估表格" lazy><el-select v-model="tableName" filterable aria-label="选择评估表格"><el-option v-for="([name]) in relevantTables" :key="name" :label="tableLabel(name)" :value="name"/></el-select><DataTable :continuous="tableName.includes('分箱')" :rows="activeRows"/></el-tab-pane>
+      <section v-if="result.features?.length"><h3>各变量分箱与稳定性</h3><div :class="{'feature-pair':result.strategy_mode==='pair'}"><FeatureSection v-for="feature in result.features" :key="feature" :feature="feature" :job="job.id" :dataset="dataset" :tables="tables" :table-headers="result.table_headers" :images="images"/></div></section>
+      <el-tabs><el-tab-pane v-if="relevantTables.length" label="评估表格" lazy><el-select v-model="tableName" filterable aria-label="选择评估表格"><el-option v-for="([name]) in relevantTables" :key="name" :label="tableLabel(name)" :value="name"/></el-select><DataTable :continuous="tableName.includes('分箱')" :rows="activeRows" :report-headers="result.table_headers?.[tableName]"/></el-tab-pane>
         <el-tab-pane label="分布、趋势与解释图" lazy><div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>!i.title.startsWith('报告预览')&&matchesDataset(i.title))" :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div></el-tab-pane></el-tabs>
       <div v-if="downloads.length" class="download-bar"><el-button v-for="file in downloads" :key="file" @click="save(file)">下载 {{file}}</el-button></div>
     </template>

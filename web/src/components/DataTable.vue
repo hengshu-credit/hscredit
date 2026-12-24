@@ -6,7 +6,8 @@ import {pageSizes, useTablePagination} from '../table-pagination'
 import {isFieldReference,isTargetReference,filterColumns} from '../field-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {filterRows, summaryFields, useTableFilters,valueLabel} from '../table-filters'
-const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function})
+import {reportColumns,featureBinValue} from '../report-columns'
+const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function})
 const theme=inject('platformTheme',{table:'auto'})
 const {page, pageSize, pageRows} = useTablePagination()
 const search=ref(''),columnSearch=ref('')
@@ -14,9 +15,14 @@ const {aliases,fieldLabel,conditionLabel}=useFieldLabels()
 const {targetLabel,reportLabel}=inject('targetLabels',{targetLabel:conditionLabel,reportLabel:name=>name})
 const {drafts,conditions}=useTableFilters()
 const rawColumns=computed(()=>Object.keys(props.rows[0]||{}).map(name=>({name})))
-const searchColumns=computed(()=>!props.columnGroups.length&&(props.fieldHeaders||rawColumns.value.some(c=>!isFieldReference(c.name)&&aliases.value.has(c.name))))
+// 已配置的列和原始数据预览不走报告表头识别。
+const reportGroups=computed(()=>props.fieldHeaders||props.columnGroups.length?[]:reportColumns(props.rows,reportLabel,props.reportHeaders))
+const compactTable=computed(()=>props.compact||reportGroups.value.length>0)
+const binning=computed(()=>reportGroups.value.some(c=>c.key==='分箱详情'||c.key==='规则详情'))
+const searchColumns=computed(()=>!props.columnGroups.length&&!reportGroups.value.length&&(props.fieldHeaders||rawColumns.value.some(c=>!isFieldReference(c.name)&&aliases.value.has(c.name))))
 const columns=computed(()=>{
   if(props.columnGroups.length)return props.columnGroups
+  if(reportGroups.value.length)return reportGroups.value
   const shown=searchColumns.value?filterColumns(rawColumns.value,columnSearch.value,aliases.value):rawColumns.value
   return shown.map(({name})=>({key:name,label:props.fieldHeaders?fieldLabel(name):isFieldReference(name)?name:reportLabel(fieldLabel(name))}))
 })
@@ -30,7 +36,7 @@ const references=computed(()=>{
   return result
 })
 const alignColumn=key=>{
-  if(!props.compact)return undefined
+  if(!compactTable.value)return undefined
   return typeof props.rows.find(row=>row[key]!=null)?.[key]==='number'?'right':'left'
 }
 const fields=computed(()=>summaryFields(columns.value).map(c=>{
@@ -42,7 +48,12 @@ const filtered=computed(()=>{
   const term=search.value.trim().toLowerCase()
   if(!term)return subset
   const names=references.value
-  return subset.filter(row=>Object.entries(row).some(([key,v])=>String(names.get(key)?.(v)??v).toLowerCase().includes(term)))
+  const metrics=binning.value?new Map(columns.value.flatMap(c=>c.children||[c]).map(c=>[c.key,c])):null
+  return subset.filter(row=>Object.entries(row).some(([key,v])=>{
+    if(String(names.get(key)?.(v)??v).toLowerCase().includes(term))return true
+    // 分箱表既支持搜索原始数值，也支持表内显示的百分比和千分位。
+    return typeof v==='number'&&metrics?.has(key)&&String(format(v,metrics.get(key))).includes(term)
+  }))
 })
 watch(()=>props.rows,()=>{page.value=1;search.value='';columnSearch.value='';drafts.value=[]})
 watch([search,conditions],()=>page.value=1)
@@ -50,6 +61,7 @@ function format(v,col){
   const label=references.value.get(col.key)?.(v)
   if(label!=null&&label!==v)return label
   if(props.formatValue)return props.formatValue(col.label,v)
+  if(binning.value)return featureBinValue(col.label,v)
   if(v==null)return '—'
   if(typeof v==='number'&&!Number.isInteger(v))return Number(v.toPrecision(6))
   return typeof v==='object'?JSON.stringify(v):String(v)
@@ -57,19 +69,19 @@ function format(v,col){
 function columnWidth(c){
   if(c.minWidth)return c.minWidth
   if((searchColumns.value&&aliases.value.has(c.key))||(references.value.has(c.key)&&aliases.value.size))return 184
-  return props.compact&&!c.fixed?100:124
+  return compactTable.value&&!c.fixed?100:124
 }
 </script>
-<template><div class="data-table" :class="{'data-table-fill':fill,'data-table-compact':compact}">
+<template><div class="data-table" :class="{'data-table-fill':fill,'data-table-compact':compactTable}">
   <TableFilters v-if="fieldFilters" v-model="drafts" :fields="fields" :rows="rows" :has-search="!!search" @reset="search=''">
     <template #search><el-input v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容"/></template>
   </TableFilters>
   <div v-if="showTools" class="table-tools"><span class="muted" role="status">{{fieldFilters ? `显示 ${filtered.length} / ${rows.length} 个字段` : `共 ${filtered.length} 条`}}</span><el-input v-if="searchColumns" v-model="columnSearch" clearable aria-label="搜索表格字段" placeholder="搜索字段名或中文名称" style="width:220px"/><el-input v-if="!fieldFilters" v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容" style="width:240px"/></div>
   <p v-if="searchColumns&&!columns.length" role="status" class="muted">没有匹配的字段</p>
   <TableFrame v-else :fill="fill" :max-height="continuous||theme.table==='fixed'?height:''" v-slot="{tableSize}">
-    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compact" :scrollbar-always-on="compact||continuous"
-      :scrollbar-tabindex="compact?0:undefined" :empty-text="fieldFilters?'没有符合条件的字段':'暂无结果'" style="width:100%">
-      <template v-for="c in columns" :key="c.key||c.label">
+    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compactTable" :scrollbar-always-on="compactTable||continuous"
+      :scrollbar-tabindex="compactTable?0:undefined" :empty-text="fieldFilters?'没有符合条件的字段':'暂无结果'" style="width:100%">
+      <template v-for="c in columns" :key="c.children?'group:'+(c.key||c.label):'column:'+c.key">
         <el-table-column v-if="c.children" :label="c.label" align="center"><el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="columnWidth(child)" :align="alignColumn(child.key)" sortable show-overflow-tooltip><template #default="{row}">{{format(row[child.key],child)}}</template></el-table-column></el-table-column>
         <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="columnWidth(c)" sortable show-overflow-tooltip><template #default="{row}">{{format(row[c.key],c)}}</template></el-table-column>
       </template>
@@ -82,6 +94,13 @@ function columnWidth(c){
 .data-table-compact{--scroll-height:0px;--header-rows:1}
 .data-table-compact:has(.el-table--scrollable-x){--scroll-height:12px}
 .data-table-compact:has(.el-table--group){--header-rows:2}
+/* 当一组指标超过表格宽度时，让标题随视口移动，始终留在本组范围内。 */
+.data-table:has(.el-table--group){container-type:inline-size}
+.data-table :deep(thead.is-group th:not(.is-leaf)>.cell){white-space:normal;overflow-wrap:anywhere}
+.data-table :deep(.el-table--scrollable-x thead.is-group th:not(.is-leaf)){overflow:visible}
+.data-table :deep(.el-table--scrollable-x thead.is-group th:not(.is-leaf)>.cell){
+  position:sticky;left:0;right:0;width:max-content;max-width:min(100%,100cqi)
+}
 /* 高度手柄读取内容区的最小高度。缩到最小时也能看到表头、一行数据和横向滚动条。 */
 .data-table-compact :deep(.table-frame-content){
   min-height:calc(var(--header-rows) * var(--table-header-height) + var(--table-row-height) + var(--scroll-height) + 4px)

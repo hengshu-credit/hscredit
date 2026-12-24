@@ -39,13 +39,17 @@ class ReportBundle:
     def __init__(self, directory, prefix=""):
         self.prefix = prefix
         self.directory, self.tables, self.images, self.artifacts = directory, {}, [], []
+        self.table_headers = {}
 
     def table(self, title, value):
         if isinstance(value, dict):
             for name, table in value.items():
                 self.table(f"{title} / {name}", table)
         elif isinstance(value, pd.DataFrame):
-            self.tables[title] = display_table(value)
+            headers = {}
+            self.tables[title] = display_table(value, headers=headers)
+            if headers:
+                self.table_headers[title] = headers
             preview_table(title, self.tables[title])
 
     def plot(self, title, draw, *, dpi=110):
@@ -83,7 +87,7 @@ class ReportBundle:
         self.artifacts.append(filename)
 
     def result(self, **extra):
-        return {"tables": self.tables, "images": self.images, "artifacts": self.artifacts, **extra}
+        return {"tables": self.tables, "table_headers": self.table_headers, "images": self.images, "artifacts": self.artifacts, **extra}
 
 
 def rule_payload(rule):

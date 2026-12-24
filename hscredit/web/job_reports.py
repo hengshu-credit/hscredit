@@ -93,6 +93,19 @@ def _summary_headers(result):
     return {child["key"]: (_report_value(group["label"]), _report_value(child["label"])) for group in groups for child in group.get("children", [])}
 
 
+def _bin_headers(keys):
+    """还原策略分箱列。标签中可有分隔符，只有末段是指标名。"""
+    if not keys or not all(isinstance(key, str) for key in keys):
+        return {}
+    if any(key.startswith(("分箱详情 / ", "规则详情 / ")) for key in keys) and all(" / " in key for key in keys):
+        return {key: tuple(_report_value(key).rsplit(" / ", 1)) for key in keys}
+    if {"指标名称", "分箱标签", "样本总数"}.issubset(keys):
+        details = {"指标名称", "指标含义", "逾期标签", "分箱", "分箱标签", "样本总数", "样本占比"}
+        ordered = sorted(keys, key=lambda key: key not in details)
+        return {key: ("分箱详情" if key in details else "风险指标", _report_value(key)) for key in ordered}
+    return {}
+
+
 def _write_result_table(writer, ws, rows, headers=None):
     frame = pd.DataFrame([{key: _report_value(value) for key, value in row.items()} for row in rows], dtype=object)
     if headers and headers.keys() == set(frame.columns):
@@ -125,7 +138,13 @@ def write_result_workbook(directory, result, filename="report.xlsx"):
     with ExcelWriter().set_filename(str(destination)) as writer:
         for title, rows in result_tables(result):
             if rows:
-                headers = _summary_headers(result) if title == "字段概况" else None
+                headers = result.get("table_headers", {}).get(title)
+                if headers:
+                    headers = {key: (_report_value(group), _report_value(label)) for key, (group, label) in headers.items()}
+                elif title == "字段概况":
+                    headers = _summary_headers(result)
+                elif result.get("strategy_mode") and title.endswith((" / 单变量分箱表", " / 金额口径分箱表", " / 2D分箱表", " / 多变量分箱表")):
+                    headers = _bin_headers(rows[0].keys())
                 _write_result_table(writer, _report_sheet(writer, title), rows, headers)
         for picture in result.get("images", []):
             ws = _report_sheet(writer, picture["title"])
@@ -138,27 +157,35 @@ def write_result_workbook(directory, result, filename="report.xlsx"):
 
 
 @lru_cache(maxsize=64)
-def _flat_summary_keys(path, modified, size):
+def _flat_summary_keys(path, modified, size, kind):
     """只读取旧工作簿的首行，已分组的报告直接沿用原文件。"""
     with closing(load_workbook(path, read_only=True)) as book:
-        if "字段概况" in book:
+        if kind == "strategy":
+            keys = next(book.worksheets[0].values, ())
+            if _bin_headers(keys):
+                return keys
+        elif "字段概况" in book:
             keys = next(book["字段概况"].values, ())
             if any(isinstance(key, str) and " / " in key for key in keys):
                 return keys
     return ()
 
 
-def exploration_report_path(path):
-    """历史探索报告按已保存的分组生成副本，供预览和下载共同使用。"""
-    derived = path.with_name("grouped-explore-report.xlsx")
+def grouped_report_path(path, kind):
+    """仅对历史工作台生成的平面表头生成副本，供预览和下载共同使用。"""
+    derived = path.with_name(f"grouped-{kind}-report.xlsx")
     if derived.is_file():
         return derived
     stat = path.stat()
-    keys = _flat_summary_keys(path, stat.st_mtime_ns, stat.st_size)
+    keys = _flat_summary_keys(path, stat.st_mtime_ns, stat.st_size, kind)
     saved = path.with_name("result.json")
     if keys and saved.is_file():
         result = json.loads(saved.read_text(encoding="utf-8"))
-        if _summary_headers(result).keys() == set(keys) and result.get("tables", {}).get("字段概况"):
+        if kind == "strategy":
+            first = next(iter(result.get("tables", {}).values()), [])
+            if result.get("strategy_mode") in {"single", "pair"} and first and tuple(first[0]) == keys:
+                return write_result_workbook(path.parent, result, derived.name)
+        elif _summary_headers(result).keys() == set(keys) and result.get("tables", {}).get("字段概况"):
             return write_result_workbook(path.parent, result, derived.name)
     return path
 
