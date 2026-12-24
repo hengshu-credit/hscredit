@@ -14,6 +14,7 @@ from uuid import uuid4
 import psutil
 
 from .cache import ReadCache
+from .job_output import PREVIEW_FILE, SUMMARY_FILE
 from .storage import now, write_json
 
 ACTIVE_STATUSES = {"排队中", "运行中", "停止中"}
@@ -193,8 +194,9 @@ class JobManager:
                 with self.condition:
                     self.workspace.update("jobs", identifier, status="失败", message=f"任务执行异常：{exc}", artifacts=[], finished_at=now())
             finally:
-                with suppress(OSError):
-                    (self.workspace.path("jobs", identifier) / "summary-preview.json").unlink(missing_ok=True)
+                for name in (SUMMARY_FILE, PREVIEW_FILE):
+                    with suppress(OSError):
+                        (self.workspace.path("jobs", identifier) / name).unlink(missing_ok=True)
                 with self.condition:
                     del self.processes[identifier]
                     self.stop_requested.discard(identifier)

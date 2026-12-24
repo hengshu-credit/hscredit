@@ -35,6 +35,7 @@ from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
 from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager
+from .job_output import read_output, SUMMARY_FILE
 from .flow_field_preview import FramePortRequest, port_columns
 from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow_code, operator_catalog, plan_graph
 from .http_guard import install_guard
@@ -1031,9 +1032,14 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         return manager.stop(identifier)
 
     @app.get("/api/jobs/{identifier}/progress")
-    def job_progress(identifier: str):
-        metadata = workspace.get("jobs", identifier)
-        return {key: metadata[key] for key in ("id", "status", "progress", "message", "flow_execution") if key in metadata}
+    def job_progress(identifier: str, offset: Optional[int] = Query(None, ge=0), preview_version: str = ""):
+        # 活跃任务的最新快照已由调度器发布，避免每次轮询解析完整配置。
+        with workspace.lock:
+            metadata = manager.index.active.get(identifier) or workspace.get("jobs", identifier)
+        state = {key: metadata[key] for key in ("id", "status", "progress", "message", "flow_execution") if key in metadata}
+        if offset is not None:
+            state["output"] = read_output(workspace.path("jobs", identifier), metadata, offset, preview_version)
+        return state
 
     @app.get("/api/jobs/{identifier}")
     def job(identifier: str):
@@ -1041,7 +1047,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         result = workspace.path("jobs", identifier) / "result.json"
         if metadata["kind"] == "third_party" and metadata["status"] == "运行中":
             try:
-                metadata["summary_preview"] = json.loads(result.with_name("summary-preview.json").read_text(encoding="utf-8"))
+                metadata["summary_preview"] = json.loads(result.with_name(SUMMARY_FILE).read_text(encoding="utf-8"))
             except FileNotFoundError:
                 pass
         if metadata["status"] in {"成功", "失败"} and result.exists():

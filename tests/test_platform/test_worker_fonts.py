@@ -28,6 +28,12 @@ def test_light_worker_renders_chinese_bins_and_trends(tmp_path):
     assert process.returncode == 0, process.stderr
     outcome = json.loads((directory / "outcome.json").read_text(encoding="utf-8"))
     assert outcome["ok"], outcome.get("message")
+    assert "在训练集拟合分箱与策略" in process.stdout
+    preview = json.loads((directory / "stage-preview.json").read_text(encoding="utf-8"))
+    rows = outcome["result"]["tables"][preview["title"]]
+    assert preview["total"] == len(rows)
+    assert preview["rows"] == [dict(list(row.items())[:16]) for row in rows[:10]]
+    assert "stage-preview.json" not in outcome["result"]["artifacts"]
     assert "Glyph " not in process.stderr, process.stderr
     images = outcome["result"]["images"]
     assert any(item["title"].endswith(" / 分箱图") for item in images)

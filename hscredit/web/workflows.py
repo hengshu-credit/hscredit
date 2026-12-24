@@ -14,6 +14,7 @@ from .analysis import display_table, labeled_data
 from .parameters import binning_params, library_options
 from .targets import label_map
 from .storage import records, write_json
+from .job_output import preview_table
 
 
 def bound_frames(workspace, config):
@@ -45,6 +46,7 @@ class ReportBundle:
                 self.table(f"{title} / {name}", table)
         elif isinstance(value, pd.DataFrame):
             self.tables[title] = display_table(value)
+            preview_table(title, self.tables[title])
 
     def plot(self, title, draw, *, dpi=110):
         from matplotlib import pyplot as plt
@@ -272,6 +274,7 @@ def strategy_workflow(workspace, config, directory, progress):
         candidates = [rule_payload(r) for r in tree.get_rules()]
         leaves = {r["name"] for r in candidates}
         branches = [rule_payload(r) for r in tree.get_rules(leaf_only=False) if r.name not in leaves and r.expr != "True"]
+        preview_table("树模型候选规则", candidates)
         bundle.plot("树图", lambda: tree.plot(backend="matplotlib", **library_options(config, "tree_plot")))
         # 训练标签映射后，其他评估标签保留各自缺失值。
         mapped = {}
@@ -310,6 +313,7 @@ def strategy_workflow(workspace, config, directory, progress):
         progress(35 + int(55 * index / len(features)), f"评估 {feature} 的分箱、标签与稳定性")
         single_sections(bundle, frames, labels_by_dataset, config, binner, feature)
     # 候选规则在全部绑定数据上评估，页面选择时同时显示其命中报告。
+    progress(90, f"正在评估 {len(candidates) + len(branches)} 条候选规则")
     rule_fields = {}
     for index, item in enumerate([*candidates, *branches]):
         item["id"] = str(index)

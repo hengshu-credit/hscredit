@@ -7,6 +7,7 @@ import time
 
 import psutil
 
+from .job_output import preview_table, stage_previews
 from .storage import Workspace, records, write_json
 
 
@@ -35,10 +36,18 @@ def run(root, identifier):
 
     execution = {}
 
+    def log(message):
+        if __name__ == "__main__":
+            try:
+                print(f"[{time.strftime('%H:%M:%S')}] {message}")
+            except (OSError, ValueError):
+                pass
+
     def progress(percent, message):
+        log(f"{percent}%  {message}")
         try:
             write_json(directory / "progress.json", {"progress": percent, "message": message, **({"flow_execution": execution} if execution else {})})
-        except PermissionError:
+        except OSError:
             # Windows 在读取进度文件的极短窗口内可能拒绝替换；下次进度更新重试。
             pass
 
@@ -47,6 +56,7 @@ def run(root, identifier):
         from .execution import selected_columns
 
         with ExitStack() as stack:
+            stack.enter_context(stage_previews(directory, log))
             if config["kind"] != "interaction":
                 import matplotlib as mpl
                 from hscredit.core.viz.utils import _threaded_agg_rendering
@@ -64,7 +74,7 @@ def run(root, identifier):
                 progress(10, "正在计算数据探索结果")
                 keys = ("feature", "other", "axis_options", "bins", "targets", "positive_labels", "freq", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
                 axes = config.get("features") if config.get("workflow") else None
-                eda = explore_dataset(workspace, config["dataset_id"], revision=config.get("dataset_revision"), axes=axes, group=config.get("group"), **{k: config[k] for k in keys if k in config})
+                eda = explore_dataset(workspace, config["dataset_id"], revision=config.get("dataset_revision"), axes=axes, group=config.get("group"), progress=progress, **{k: config[k] for k in keys if k in config})
                 combined = eda.pop("interaction", None)
                 result = {"artifacts": [], "tables": {"字段概况": eda["summary"]}, "exploration": eda}
                 if combined is not None:
@@ -72,9 +82,13 @@ def run(root, identifier):
             elif config["kind"] == "interaction":
                 from .interactions import interactions
 
+                progress(10, "正在读取交互分析字段")
                 data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"], columns=selected_columns(config) or None)
                 kinds = {c["name"]: c["kind"] for c in workspace.dataset_version(config["dataset_id"], config["dataset_revision"], include_examples=False)["columns"]}
+                progress(35, "正在计算字段分布与交互统计")
                 result = {"artifacts": [], "interaction": interactions(data, config["features"], config["target"], config["bins"], config["freq"], kinds)}
+                first = result["interaction"]["distributions"][0]
+                preview_table(f"{first['feature']} / 分布", first["distribution"])
             elif config.get("workflow") and config["kind"] in {"strategy", "ruleset", "explain"}:
                 from .workflows import strategy_workflow, ruleset_workflow
                 from .experiments import sample_explanation
@@ -94,6 +108,7 @@ def run(root, identifier):
         if not any(file.endswith(".xlsx") for file in result["artifacts"]):
             from .job_reports import write_result_workbook
 
+            progress(97, "正在生成 Excel 报告")
             report = write_result_workbook(directory, result)
             result["artifacts"].append(report.name)
         outcome = {"ok": True, "result": result}
@@ -107,6 +122,8 @@ def run(root, identifier):
 
 
 if __name__ == "__main__":
+    # 仅调整独立工作进程，按行写入已有的 worker.log。
+    sys.stdout.reconfigure(line_buffering=True)
 
     def watch_parent():
         # 不阻塞读取标准输入，避免 Windows 数值库加载期间的 CRT 锁冲突。

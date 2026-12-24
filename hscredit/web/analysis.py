@@ -19,6 +19,7 @@ from .targets import label_map, overdue_options, source_columns, training_label,
 from .storage import records, write_json
 from .explore_time import time_distribution
 from .profiles import histogram_interval
+from .job_output import preview_table, SUMMARY_FILE
 
 
 from .parameters import binning_params, library_options, model_excel_options, model_report_options
@@ -170,11 +171,14 @@ def strategy(data, config, directory, progress):
     result = auto_feature_analysis(clean, features=features, target=target, bin_params=params, pictures=["bin"], save=str(directory / "report.xlsx"), output_dir=str(directory / "figures"), n_jobs=1, show_progress=False, mode="strict", return_result=True)
     result.ensure_publishable()
     tables, artifacts = report_tables(result), ["report.xlsx"]
+    if tables:
+        preview_table(*next(iter(tables.items())))
     if config["mining"]:
         progress(65, "正在挖掘规则并生成规则集分析")
         miner = SingleFeatureRuleMiner(**{"n_jobs": 1, **params}, target=target, features=features, min_lift=config["min_lift"], min_samples=config["min_samples"]).fit(clean)
         top = miner.get_top_rules(top_n=config["top_n"]).drop(columns=["规则报告"], errors="ignore")
         tables["规则明细"] = display_table(top)
+        preview_table("规则明细", tables["规则明细"])
         rules = miner.get_rules(top_n=config["top_n"])
         if rules:
             rule_table = ruleset_analysis(clean, rules, target=target, n_jobs=1)
@@ -388,6 +392,7 @@ def train(data, config, directory, progress, extra_frames=None):
             scores[key] = float(summary["最佳得分"])
             for trial in summary["试验"]:
                 trials.append({"模型": name, "试验编号": trial["编号"], "参数": json.dumps(trial["参数"], ensure_ascii=False), validation_label + "AUC": trial["得分"]})
+            preview_table(validation_label + "与搜索", trials)
         probabilities = positive_probability(estimator.predict_proba(X_test), estimator.classes_, positive_class=1)
         predictions = (probabilities >= config["threshold"]).astype(int)
         holdout_probabilities[key] = probabilities
@@ -415,6 +420,7 @@ def train(data, config, directory, progress, extra_frames=None):
         if comparison_cache is not None and config.get("workflow") and report.cache_policy == "full":
             report._comparison_features = primary_stats
         tables[f"{name} / 评估指标"] = display_table(report.get_metrics())
+        preview_table(f"{name} / 评估指标", tables[f"{name} / 评估指标"])
         population = "独立测试集" if external else "留出集" if config.get("use_holdout", True) else "训练集"
         tables[f"{name} / {population}分箱"] = display_table(report.get_bin_table(dataset="test", max_n_bins=config["max_n_bins"], **library_options(config, "model_bins")))
         importance = report.get_feature_importance(top_n=30)
@@ -522,11 +528,11 @@ def third_party(data, config, directory, progress):
         if summary is not None and len(preview) < preview_limit:
             preview.extend(records(summary.head(preview_limit - len(preview))))
             complete = len(preview) == preview_limit
-            publish = publish or complete or not (directory / "summary-preview.json").exists()
+            publish = publish or complete or not (directory / SUMMARY_FILE).exists()
             if publish:
                 # 预览仅供当前任务详情读取，不写入任务列表，也不提前发布工作簿。
                 try:
-                    write_json(directory / "summary-preview.json", {"rows": preview, "complete": complete})
+                    write_json(directory / SUMMARY_FILE, {"rows": preview, "complete": complete})
                 except PermissionError:
                     pass  # Windows 预览正在被读取，下次更新重试。
         if publish:

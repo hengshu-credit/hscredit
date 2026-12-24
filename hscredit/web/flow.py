@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ValidationError, conint, validator
 
 from . import flow_operators as ops
 from .downloads import DownloadOptions
+from .job_output import preview_table
 from .flow_algorithms import TRANSFORM_FAMILIES, algorithm_catalog, mining_options, native_transform, pretrain_options
 from .flow_graph_learning import GRAPH_LEARNERS, GRAPH_LEARNER_INPUTS, GRAPH_TASKS, graph_learners_for
 from .flow_regressors import regressor_catalog
@@ -3355,6 +3356,7 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
         if execution is not None:
             execution["current"] = original
         first_file = len(artifacts)
+        first_table = len(tables)
         label = node.title or OPERATORS[node.op][0]
         progress(int(95 * i / len(steps)), f"{variable} · {label}")
         try:
@@ -3413,6 +3415,9 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
             if not consumers[edge.source]:
                 del values[edge.source]
         del args, wire_args, value
+        if execution is not None and len(tables) > first_table:
+            title = next(reversed(tables))
+            preview_table(title, tables[title])
         if len(artifacts) > first_file:
             original, port = origins.get(node.id, (node.id, "out"))
             output = node_outputs.setdefault(original, {"files": [], "ports": {}})

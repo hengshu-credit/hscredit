@@ -11,6 +11,7 @@ from .parameters import validate_library_params
 from .analysis import explore_charts, explore_summary, numeric_correlation
 from .explore_time import exploration_offset
 from .exploration_binning import build_exploration_binning
+from .job_output import preview_table
 from .targets import iter_labels, preview_counts, source_columns, validate_columns
 
 
@@ -26,7 +27,7 @@ def bind_psi_dataset(workspace, source, binding, excluded):
     return {"id": comparison["id"], "revision": comparison.get("revision", 1)}, shared
 
 
-def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, library_params=None, axis_options=None):
+def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, library_params=None, axis_options=None, progress=None):
     """图表配置不参与摘要缓存键；版本固定后读取，避免新旧数据混用。"""
     exploration_offset(freq)
     if any(value is not None for value in (tag, operator, dpd)):
@@ -82,6 +83,9 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
             temporary.unlink(missing_ok=True)
     if summary_only:
         return summary
+    if progress:
+        preview_table("字段概况", summary["summary"])
+        progress(55, "字段概况已完成，正在计算分布与关联统计")
     if data is None:
         fields = None
         if axes:
@@ -94,6 +98,8 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         kinds = {c["name"]: c["kind"] for c in metadata["columns"]}
         charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options)
         charts["target_counts"] = list(preview_counts(data, dict(config, kind="explore")))
+        if progress:
+            progress(75, "正在生成分箱统计")
         binning = build_exploration_binning(
             data,
             axes,

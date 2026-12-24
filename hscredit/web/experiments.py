@@ -15,6 +15,7 @@ import psutil
 from .analysis import _bind_training_label, train, training_partition
 from .parameters import library_options, model_excel_options, model_report_options
 from .workflows import bound_frames, ReportBundle
+from .job_output import preview_table
 
 
 def experiment(workspace, config, directory, progress):
@@ -73,6 +74,7 @@ def screen_features(workspace, config, progress):
         selector = IVSelector(threshold=config["selector_threshold"], target=None, **opts).fit(values, y)
         chosen = set(selector.selected_features_)
         result.extend({"特征名": name, "训练样本数": len(y), "缺失率": float(values[name].isna().mean()), "IV": selector.scores_.get(name), "入选": name in chosen} for name in batch)
+        preview_table("训练集分批 IV 预筛", result)
     return pd.DataFrame(result)
 
 
@@ -233,4 +235,5 @@ def sample_explanation(workspace, config, directory, progress):
     for i, row in enumerate(config["sample_rows"]):
         progress(10 + int(i / len(config["sample_rows"]) * 80), f"解释第 {row + 1} 行样本")
         bundle.plot(f"第 {row + 1} 行预测解释", lambda: plot_model_sample_shap(predictor, samples.iloc[[i]], background, show=False, **{"background_size": min(50, len(background)), "dpi": 110, **library_options(config, "sample_shap")}), dpi=library_options(config, "sample_shap").get("dpi", 110))
+        preview_table("已生成的样本解释图", [{"图表": image["title"]} for image in bundle.images[-10:]])
     return bundle.result()
