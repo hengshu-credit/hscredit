@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {computed,provide,ref,watch} from 'vue'
 import FlowTreeEdits from './FlowTreeEdits.vue'
@@ -19,6 +20,7 @@ import {graphLabels,optionLabels,frameMethod,inputPorts,outputPorts,selectorInpu
 import {windowMessageBox} from '../window-message-box'
 import SplitCondition from './SplitCondition.vue'
 import {emptyCondition} from '../split-tree'
+const {datasetLabel}=useDatasetLabels()
 const props=defineProps({node:Object,catalog:Object,graph:Object,dataset:Object,models:Object,snapshots:Map,datasets:Array,preview:Boolean})
 const {fieldLabel:columnLabel}=useFieldLabels(undefined,()=>props.dataset)
 provide('fieldPickerDataset',computed(()=>props.dataset))
@@ -85,7 +87,7 @@ function setJoinMode(mode){
 }
 const upstream=slot=>props.graph.edges.filter(e=>e.target===props.node.id&&(e.target_port||'in')===slot).sort((a,b)=>(a.input_order||0)-(b.input_order||0)).map(e=>JSON.stringify([e.source,e.source_port||'out']))
 const candidates=computed(()=>props.graph.nodes.filter(n=>n.id!==props.node.id).flatMap(n=>{
-  const name=n.title||props.snapshots?.get(n.params.dataset_id+'/'+n.params.revision)?.name||props.catalog[n.op].label
+  const name=n.title||datasetLabel(props.snapshots?.get(n.params.dataset_id+'/'+n.params.revision))||props.catalog[n.op].label
   return outputPorts(n,props.catalog,props.graph).filter(p=>spec.value.inputs.includes(p.type)).map(p=>({
     type:p.type,key:JSON.stringify([n.id,p.id]),label:[name,p.label,n.id.slice(0,8)].filter(Boolean).join(' · ')}))
 }))
@@ -250,7 +252,7 @@ function applyCondition(){
     <section v-if="spec.custom" class="custom-function">
       <el-form-item v-if="node.op==='custom_source'" label="输入快照">
         <el-select :model-value="params.dataset_id" filterable aria-label="自定义取数输入快照" @change="bindCustomSnapshot">
-          <el-option v-for="d in datasets" :key="d.id" :label="d.name+' · v'+(d.revision||1)" :value="d.id"/>
+          <el-option v-for="d in datasets" :key="d.id" :label="datasetLabel(d)+' · v'+(d.revision||1)" :value="d.id"/>
         </el-select></el-form-item>
       <h4>函数与接线</h4><p>{{spec.wiring}}</p>
       <dl>

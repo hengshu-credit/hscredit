@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {computed,nextTick,onMounted,provide,ref,shallowRef,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Close,CopyDocument,Plus,Delete} from '@element-plus/icons-vue'
@@ -22,6 +23,7 @@ import FlowOperatorGuide from './FlowOperatorGuide.vue'
 import FlowInspector from './FlowInspector.vue'
 import WorkbookReport from './WorkbookReport.vue'
 import TaskDetail from './TaskDetail.vue'
+const {datasetLabel}=useDatasetLabels()
 const props=defineProps({datasets:Array,models:Object,jobs:Array,stopping:Array,restoreId:String,savedId:String,startNew:Boolean,resumeCanvas:Boolean})
 const emit=defineEmits(['created','stop','open'])
 const workspaceArea=ref(null)
@@ -101,7 +103,7 @@ watch(dictionaryInputs,(text,_,cleanup)=>{
 const legendCategories=computed(()=>[...new Set(Object.values(catalog.value||{}).map(categoryName))])
 const isSource=n=>catalog.value?.[n.op]?.data_source
 const snapshots=ref(new Map())
-const sourceNames=computed(()=>Object.fromEntries([...snapshots.value].map(([key,d])=>[key,d.name])))
+const sourceNames=computed(()=>Object.fromEntries([...snapshots.value].map(([key,d])=>[key,datasetLabel(d)])))
 const snapshotKey=p=>p.dataset_id+'/'+p.revision
 const sourceBindings=computed(()=>JSON.stringify((graph.value?.nodes||[]).filter(n=>(isSource(n)||n.op==='custom_source')&&n.params.dataset_id).map(n=>[n.params.dataset_id,n.params.revision])))
 watch(sourceBindings,async(text,_,cleanup)=>{
@@ -453,7 +455,7 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
       </el-radio-group>
       <div class="flow-file-actions">
         <el-select :model-value="hintSelection?.id" :disabled="!catalog" aria-label="字段提示数据集" title="未连接数据时使用此数据集的字段提示" clearable filterable placeholder="字段提示数据集（可选）" @change="id=>selectHint(id)">
-          <el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name+' · v'+(d.revision||1)"/>
+          <el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)+' · v'+(d.revision||1)"/>
         </el-select>
         <el-button type="primary" plain :disabled="!graph||submitting" :loading="saving" @click="saveCanvas()">保存</el-button>
         <el-button v-if="file" :disabled="saving||submitting" @click="saveCanvas(true)">另存为</el-button>
@@ -502,10 +504,10 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
                       </section>
                       <p v-if="preview&&catalog[node.op].unavailable" class="muted">{{catalog[node.op].unavailable}}</p>
                       <div v-if="isSource(node)" class="flow-source-info">
-                        <p v-if="node.params.dataset_id">{{nodeDataset?.name||'数据集快照'}} · v{{node.params.revision}}</p><p v-else class="muted">待配置数据来源</p>
+                        <p v-if="node.params.dataset_id">{{datasetLabel(nodeDataset)||'数据集快照'}} · v{{node.params.revision}}</p><p v-else class="muted">待配置数据来源</p>
                         <p v-if="nodeDataset?.graph" class="muted">{{nodeDataset.graph.nodes}} 个节点 · {{nodeDataset.graph.edges}} 条有向边 · {{nodeDataset.rows}} 个监督目标</p>
                         <p v-else-if="nodeDataset" class="muted">{{nodeDataset.rows}} 行 × {{nodeDataset.columns.length}} 列 · pandas DataFrame</p>
-                        <FlowSourceImport :key="node.id" :op="node.op" :datasets="datasets" :node-id="node.id" :bound-id="node.params.dataset_id" :bound-revision="node.params.revision" :bound-name="nodeDataset?.name" :preset="node.params.acquisition" @loaded="bindSource" @created="emit('created')"/>
+                        <FlowSourceImport :key="node.id" :op="node.op" :datasets="datasets" :node-id="node.id" :bound-id="node.params.dataset_id" :bound-revision="node.params.revision" :bound-name="datasetLabel(nodeDataset)" :preset="node.params.acquisition" @loaded="bindSource" @created="emit('created')"/>
                         <FlowOperatorGuide :node="node" :catalog="catalog" :graph="graph"/>
                         <FlowImplementation :source="catalog[node.op].implementation"/>
                       </div>

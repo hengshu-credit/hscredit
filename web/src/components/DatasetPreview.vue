@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import TableFrame from './TableFrame.vue'
 import WidePreview from './WidePreview.vue'
 import {wideThreshold} from '../preview-window'
@@ -13,6 +14,7 @@ import {pageSizes, useTablePagination} from '../table-pagination'
 import {filterColumns} from '../field-labels'
 import {useFieldLabels} from '../use-field-labels'
 
+const {datasetLabel}=useDatasetLabels()
 const props = defineProps({dataset: {type:Object, required:true}, themeKey:String})
 const theme = inject('platformTheme')
 const {aliases,fieldLabel}=useFieldLabels(undefined,()=>props.dataset)
@@ -84,7 +86,7 @@ watch([binding,projection,retry],async ([key,projected],_,onCleanup)=>{
 <template>
   <section class="panel" aria-label="数据预览">
     <div class="panel-heading">
-      <div><h2>{{dataset.name}} <span class="subtle">/ 数据预览 · 版本 {{revision}}</span></h2>
+      <div><h2>{{datasetLabel(dataset)}} <span class="subtle">/ 数据预览 · 版本 {{revision}}</span></h2>
         <p class="muted">{{dataset.rows.toLocaleString()}} 行 · {{fields.length}} 个字段 · {{dataset.duplicates}} 条重复行</p>
       </div>
       <div class="preview-actions"><el-input v-model="columnSearch" placeholder="搜索字段名或中文名称" aria-label="搜索预览字段" :prefix-icon="Search" clearable/><slot/></div>

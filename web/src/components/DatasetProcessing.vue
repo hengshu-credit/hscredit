@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import TableFrame from './TableFrame.vue'
 import CodeEditor from './CodeEditor.vue'
 import PythonProcessing from './PythonProcessing.vue'
@@ -13,6 +14,7 @@ import {emptyNode,fieldNode,literalNode,operationNode,replaceNode,fieldsBefore,d
 import FxNode from './FxNode.vue'
 import FieldContentPicker from './FieldContentPicker.vue'
 import DataTable from './DataTable.vue'
+const {datasetLabel}=useDatasetLabels()
 const props=defineProps({modelValue:Boolean,dataset:Object,catalog:Object})
 provide('fieldPickerDataset',computed(()=>props.dataset))
 const emit=defineEmits(['update:modelValue','saved'])
@@ -101,7 +103,7 @@ async function apply(){if(!canApply.value)return;saving.value=true;error.value='
 async function restore(version){try{await windowMessageBox.confirm(`将当前数据恢复为版本 ${version} 的内容，并保留全部历史版本。`,'恢复数据版本',{confirmButtonText:'恢复',cancelButtonText:'取消',type:'warning'})}catch{return}saving.value=true;try{const result=await api(`/datasets/${props.dataset.id}/processing/restore`,{method:'POST',body:JSON.stringify({revision:version,expected_revision:revision.value})});emit('saved',result);emit('update:modelValue',false);ElMessage.success('已恢复数据版本')}catch(e){error.value=e.message}finally{saving.value=false}}
 </script>
 <template><el-dialog :model-value="modelValue" title="字段加工" width="min(1320px, 96vw)" top="3vh" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" class="processing-dialog workspace-dialog" @update:model-value="emit('update:modelValue',$event)">
-  <div class="processing-dataset"><strong>{{dataset?.name}}</strong><el-tag effect="plain">版本 {{revision}}</el-tag><span>{{dataset?.rows.toLocaleString()}} 行 · {{dataset?.columns.length}} 个字段</span></div>
+  <div class="processing-dataset"><strong>{{datasetLabel(dataset)}}</strong><el-tag effect="plain">版本 {{revision}}</el-tag><span>{{dataset?.rows.toLocaleString()}} 行 · {{dataset?.columns.length}} 个字段</span></div>
   <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="error-alert"/>
   <el-tabs v-model="tab" :before-leave="()=>!saving&&!python?.previewing" @tab-change="error=''"><el-tab-pane label="ƒx 加工配置" name="editor"><div class="processing-layout">
     <aside class="processing-steps"><div class="processing-section-label">配置字段 <small>按顺序执行</small></div><button v-for="(rule,index) in rules" :key="rule._id" :class="{active:active===index}" @click="active=index"><span class="processing-step-number">{{index+1}}</span><div><strong>{{rule.target||'未命名字段'}}</strong><small>{{rule.mode==='add'?'新增字段':'更新字段'}}</small></div></button><el-button :disabled="rules.length>=30||saving||formulaParsing" @click="addRule">＋ 添加字段</el-button></aside>

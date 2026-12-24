@@ -57,7 +57,7 @@ function explorationKey(config){
   return JSON.stringify([summaryKey(config),config.library_params||{},config.feature||null,config.other||null,config.bins??20,config.freq||'M',config.workflow?config.features:null,config.group||null,...axes])
 }
 
-export function useExploration({config,api,refresh,onError,clearError,runDatasets}){
+export function useExploration({config,api,refresh,onError,clearError,runDatasets,jobDatasetLabel=job=>job.dataset_name}){
   const eda=ref(null),jobId=ref(''),applied=ref(null)
   const currentJob=ref(null)
   const currentJobs=ref([])
@@ -145,7 +145,7 @@ export function useExploration({config,api,refresh,onError,clearError,runDataset
         const job=await api(`/jobs/${id}`)
         if(rev!==revision)return
         const hasTargets = !!(job.config.targets?.length || job.config.overdue?.length && job.config.label_mode==='overdue' || job.config.target && typeof job.config.target==='object')
-        const result = {...job.result.exploration,interaction:job.result.interaction,job:{id:job.id,datasetId:job.dataset_id,revision:job.dataset_revision||1,name:job.dataset_name,hasTargets,config:job.config}}
+        const result = {...job.result.exploration,interaction:job.result.interaction,job:{id:job.id,datasetId:job.dataset_id,revision:job.dataset_revision||1,name:jobDatasetLabel(job),hasTargets,config:job.config}}
         const completedConfig = {...job.config,dataset_revision:job.dataset_revision||job.config.dataset_revision||1}
         // 仅图表变化时保留概况行及表头的引用，避免 DataTable 重置筛选和分页。
         const reuseSummary = eda.value && applied.value && summaryKey(applied.value) === summaryKey(completedConfig)

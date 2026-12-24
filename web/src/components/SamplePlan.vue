@@ -78,5 +78,5 @@ const percent=computed({get:()=>d.value.fraction == null ? null : Math.round(d.v
 .sample-plan .sample-help{margin:10px 0}
 .sample-plan .sample-error{color:var(--danger);margin-top:8px}
 .sample-plan .sample-overlap{color:var(--warning);font-size:13px;margin:8px 0}
-.sample-toolbar,.primary-picker{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.sample-toolbar{justify-content:space-between}.primary-picker>label{font-size:14px;font-weight:600}.primary-picker small{font-size:12px;color:var(--muted)}.primary-picker{flex:1 1 320px;min-width:0}.primary-picker :deep(.el-select){width:min(260px,100%)}.sample-plan .sample-help{margin:6px 0 0}
+.sample-toolbar,.primary-picker{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.sample-toolbar{justify-content:space-between}.primary-picker>label{font-size:14px;font-weight:600}.primary-picker small{font-size:12px;color:var(--muted)}.primary-picker{flex:1 1 320px;min-width:0}.primary-picker :deep(.el-select){width:min(400px,100%)}.sample-plan .sample-help{margin:6px 0 0}
 </style>

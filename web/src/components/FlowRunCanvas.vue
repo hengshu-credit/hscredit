@@ -5,7 +5,7 @@ import {api} from '../api'
 import {normalizeCanvas} from '../flow-graph'
 import {runningStatuses} from '../exploration'
 
-const props=defineProps({graph:Object, operators:Object, status:String, execution:Object})
+const props=defineProps({graph:Object, operators:Object, sourceNames:Object, status:String, execution:Object})
 const catalog=shallowRef(null), error=ref(''), retry=ref(0), board=ref()
 watch([()=>props.operators,retry],async ([operators],_,onCleanup)=>{
   if(operators){catalog.value=operators;return}
@@ -39,7 +39,7 @@ const nodeStates=computed(()=>{
     <header><h3>运行画布</h3><el-button v-if="snapshot" link @click="board?.fit()">适应画布</el-button></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button link @click="retry++">重新读取</el-button></el-alert>
     <div v-else class="run-surface">
-      <FlowCanvas v-if="snapshot" ref="board" :initial="snapshot" :catalog="catalog" :node-states="nodeStates"
+      <FlowCanvas v-if="snapshot" ref="board" :initial="snapshot" :catalog="catalog" :node-states="nodeStates" :source-names="sourceNames"
         :running="runningStatuses.includes(status)" read-only/>
       <span v-else class="muted" role="status">正在读取运行画布…</span>
     </div>

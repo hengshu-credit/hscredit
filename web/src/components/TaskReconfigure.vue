@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {computed, onScopeDispose, provide, ref, watch} from 'vue'
 import {api} from '../api'
 import {featureConsent,targetSources} from '../job-config'
@@ -14,6 +15,7 @@ import ModelSelection from './ModelSelection.vue'
 import {selectedModelParameters} from '../model-options'
 import {readDraft,writeDraft} from '../form-drafts'
 
+const {datasetLabel,jobDatasetLabel}=useDatasetLabels()
 const props = defineProps({job:Object, datasets:Array, parameterCatalog:Object, catalog:{type:Object,default:()=>({})}})
 const emit = defineEmits(['close','created'])
 let visible=true
@@ -126,13 +128,13 @@ async function submit() {
 </script>
 <template>
   <el-dialog class="workspace-dialog" :model-value="true" title="重新配置并执行" width="min(720px, 94vw)" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @close="emit('close')">
-    <div class="panel-heading"><span>{{taskName(job)}} · {{job.dataset_name}}</span><el-button link type="primary" @click="switchMode">{{advanced?'返回常用参数':'编辑完整配置'}}</el-button></div>
+    <div class="panel-heading"><span>{{taskName(job)}} · {{jobDatasetLabel(job)}}</span><el-button link type="primary" @click="switchMode">{{advanced?'返回常用参数':'编辑完整配置'}}</el-button></div>
     <CodeEditor v-if="advanced" v-model="json" label="完整任务配置" :schema="configSchema" binning-input
       :expression-context="job.kind==='ruleset' ? {fields:columns, embedded:true, ruleProperty:'selected_rules'} : undefined" :rows="8"/>
     <el-form @submit.prevent v-else label-position="top" class="form-grid">
       <el-form-item label="主样本" required><el-select :model-value="draft.dataset_id" filterable @change="selectDataset">
-        <el-option v-if="!current" :value="draft.dataset_id" :label="job.dataset_name+'（原数据集）'"/>
-        <el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name"/>
+        <el-option v-if="!current" :value="draft.dataset_id" :label="jobDatasetLabel(job)+'（原数据集）'"/>
+        <el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)"/>
       </el-select></el-form-item>
       <el-form-item label="数据版本" required><el-input-number v-model="draft.dataset_revision" :min="1" :max="current?.revision" :step="1" step-strictly/></el-form-item>
       <SavedTaskTargets v-if="source&&!['interaction','explain'].includes(job.kind)" class="full-width" :config="draft" :dataset="source" @apply="replaceLabels"/>

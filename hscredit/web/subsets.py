@@ -33,6 +33,30 @@ def output_slots(config):
     return slots
 
 
+def _group_names(item):
+    """按保存的分支位置还原组合划分的中间分组，不解析展示用路径文本。"""
+    info = item["splitting"]
+    config = info.get("config") or {}
+    node = config.get("tree")
+    if not node:
+        return []
+    slot = item.get("group_path")
+    if slot is None:
+        steps = output_slots(config).get(info.get("output_name", item["name"]), ())
+        slot = ["otherwise" if kind == "else" else index for kind, index in steps]
+    names = []
+    for index in slot[:-1]:
+        if node["type"] == "split":
+            label = node["config"]["parts"][index]["name"].strip()
+            node = node["children"][index]
+        elif index == "otherwise":
+            label, node = "其余样本", node["otherwise"]
+        else:
+            label, node = f"条件 {index + 1} 命中", node["rules"][index]["action"]
+        names.append(node.get("label") or label)
+    return names
+
+
 class SubsetStore:
     def __init__(self, workspace):
         self.workspace = workspace
@@ -46,6 +70,25 @@ class SubsetStore:
 
     def directory(self, root_id, generation):
         return self.workspace.path("datasets", root_id) / "splits" / generation
+
+    def display_path(self, item):
+        """按绑定的来源版本拼出样本路径，用于任务快照和校验提示。"""
+        names, seen = [], set()
+        while item["id"] not in seen:
+            seen.add(item["id"])
+            names.append(item["name"])
+            info = item.get("splitting") or {}
+            parent_id = info.get("source_dataset_id")
+            if not parent_id:
+                break
+            names.extend(reversed(_group_names(item)))
+            try:
+                item = self.workspace.dataset_version(parent_id, info.get("source_revision"), include_examples=False)
+            except (FileNotFoundError, ValueError):
+                if info.get("source_name"):
+                    names.append(info["source_name"])
+                break
+        return "/".join(reversed(names))
 
     def metadata(self, catalog, identifier, revision=None, *, include_examples=True):
         """没有索引版本时交还旧版 Parquet 读取流程。"""

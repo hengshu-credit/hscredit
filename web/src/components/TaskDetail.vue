@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {computed, defineAsyncComponent, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api, download} from '../api'
@@ -11,6 +12,7 @@ import DataTable from './DataTable.vue'
 import {useReportDataset,useTargetLabels} from '../use-field-labels'
 
 const FlowRunCanvas = defineAsyncComponent(()=>import('./FlowRunCanvas.vue'))
+const {jobDatasetLabel}=useDatasetLabels()
 const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean, operators:Object})
 const emit = defineEmits(['open','edit','stop','select','loaded'])
 const summary = computed(() => props.jobs.find(job => job.id === props.id))
@@ -56,7 +58,7 @@ watch([() => props.id, () => summary.value?.kind==='flow'?'flow':summary.value?.
 const job = computed(() => detail.value?.kind==='flow'||detail.value?.result ? detail.value : summary.value || detail.value)
 const files = computed(() => job.value?.artifacts || [])
 const fieldSource=useReportDataset(()=>job.value)
-const {reportLabel}=useTargetLabels(()=>job.value?.config,()=>fieldSource.value)
+const {reportLabel}=useTargetLabels(()=>job.value?.config,()=>fieldSource.value,()=>job.value)
 const tuningTables=computed(()=>job.value?.kind==='flow'?Object.entries(job.value.result?.tables||{}).filter(([name])=>name.endsWith(' / 最佳参数')||name.endsWith(' / 搜索试验')):[])
 const images = computed(() => [...(job.value?.result?.images || []), ...Object.values(job.value?.result?.visuals || {}).flatMap(v => v.images || [])])
 async function save(file) {
@@ -68,7 +70,7 @@ async function save(file) {
   <template v-if="job">
     <section class="panel">
       <div class="panel-heading"><div><h2>{{embedded?'本次任务结果':taskName(job)}} <el-tag :type="taskStatusType(job.status)">{{job.status}}</el-tag></h2>
-        <p class="muted">{{job.dataset_name}} · 版本 {{job.dataset_revision||1}} · {{new Date(job.created_at).toLocaleString()}}</p></div>
+        <p class="muted">{{jobDatasetLabel(job)}} · 版本 {{job.dataset_revision||1}} · {{new Date(job.created_at).toLocaleString()}}</p></div>
         <div><el-button v-if="runningStatuses.includes(job.status)" :loading="job.status==='停止中'||stopping.includes(id)" @click="emit('stop',job)">停止任务</el-button>
           <el-button v-if="embedded" @click="emit('open',job)">{{job.kind==='flow'?'查看报告':'任务详情'}}</el-button>
           <el-button v-else @click="emit('edit',job)">重新配置并执行</el-button></div>
@@ -77,7 +79,7 @@ async function save(file) {
       <el-progress v-if="runningStatuses.includes(job.status)" :percentage="job.progress"/>
       <p v-if="job.status!=='成功'||job.message!=='任务完成'" role="status">{{job.message}}</p>
       <FlowRunCanvas v-if="job.kind==='flow'&&detail?.config?.flow_graph" :key="id" :graph="detail.config.flow_graph"
-        :operators="operators" :status="job.status" :execution="job.flow_execution"/>
+        :operators="operators" :source-names="job.dataset_paths" :status="job.status" :execution="job.flow_execution"/>
       <template v-if="job.status==='失败'"><div v-for="(rows,name) in job.result?.tables" :key="name"><h3>{{reportLabel(name)}}</h3><DataTable :rows="rows"/></div></template>
     </section>
     <section v-if="preview?.rows?.length" class="panel">

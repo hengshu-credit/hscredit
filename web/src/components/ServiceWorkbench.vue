@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {computed, nextTick, onMounted, provide, reactive, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {ArrowRight, Folder} from '@element-plus/icons-vue'
@@ -13,6 +14,7 @@ import {readDraft,rememberForm} from '../form-drafts'
 import {api} from '../api'
 import {taskModule,taskModules,taskName} from '../task-center'
 
+const {datasetLabel,jobDatasetLabel}=useDatasetLabels()
 const props=defineProps({dataset:Object,datasets:Array,fromNode:Object})
 const fieldSource=ref()
 watch(()=>props.dataset?.id,(id,previous)=>{
@@ -37,7 +39,7 @@ const publishableJobs=computed(()=>jobs.value.filter(j=>j.status==='成功'&&art
 const selected=computed(()=>publishableJobs.value.find(j=>j.id===jobId.value))
 const jobsById=computed(()=>new Map(jobs.value.map(job=>[job.id,job])))
 const files=computed(()=>artifacts(selected.value))
-const jobLabel=job=>[taskName(job),job.dataset_name,new Date(job.created_at).toLocaleString('zh-CN'),job.id.slice(0,8)].join(' · ')
+const jobLabel=job=>[taskName(job),jobDatasetLabel(job),new Date(job.created_at).toLocaleString('zh-CN'),job.id.slice(0,8)].join(' · ')
 function fileLabel(f){
   if(f!=='model.joblib')return f
   return selected.value?.kind==='model'?'默认模型 · '+f:'规则集 · '+f
@@ -46,7 +48,7 @@ function sourceLabel(row){
   if(!row.source)return '手写规则集'
   if(row.source==='手工上传')return row.source
   const job=jobsById.value.get(row.source)
-  return job?taskName(job)+' · '+job.dataset_name:'任务 '+row.source.slice(0,8)
+  return job?taskName(job)+' · '+jobDatasetLabel(job):'任务 '+row.source.slice(0,8)
 }
 const collapsedGroups=reactive(new Set())
 function serviceGroup(row){
@@ -176,7 +178,7 @@ onMounted(async()=>{
         </el-form-item>
         <el-form-item label="文件来源"><el-checkbox v-model="trusted">我确认文件来自可信来源</el-checkbox><span class="form-help">pickle/joblib 反序列化可以执行代码，请仅导入您信任的模型。</span></el-form-item>
       </template>
-      <template v-if="source==='rules'"><el-form-item label="字段提示来源"><el-select v-model="fieldSource" clearable filterable placeholder="选择参考数据集"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name"/></el-select></el-form-item><el-form-item label="组合逻辑"><el-select v-if="!ruleDocument" v-model="logic"><el-option label="任一命中" value="or"/><el-option label="全部命中" value="and"/></el-select><span v-else>使用文件中的逻辑 · {{ruleDocument.logic==='and'?'全部命中':ruleDocument.logic==='or'?'任一命中':'请填写 logic'}}</span></el-form-item><el-form-item class="full-width" label="RuleSet 规则（完整规则集或规则数组）"><CodeEditor v-model="rulesText" :schema="ruleInputSchema" :expression-context="{fields:ruleFields, embedded:true}" label="RuleSet 规则" :rows="5"/></el-form-item></template>
+      <template v-if="source==='rules'"><el-form-item label="字段提示来源"><el-select v-model="fieldSource" clearable filterable placeholder="选择参考数据集"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)"/></el-select></el-form-item><el-form-item label="组合逻辑"><el-select v-if="!ruleDocument" v-model="logic"><el-option label="任一命中" value="or"/><el-option label="全部命中" value="and"/></el-select><span v-else>使用文件中的逻辑 · {{ruleDocument.logic==='and'?'全部命中':ruleDocument.logic==='or'?'任一命中':'请填写 logic'}}</span></el-form-item><el-form-item class="full-width" label="RuleSet 规则（完整规则集或规则数组）"><CodeEditor v-model="rulesText" :schema="ruleInputSchema" :expression-context="{fields:ruleFields, embedded:true}" label="RuleSet 规则" :rows="5"/></el-form-item></template>
     </div><div class="submit-bar"><p class="muted">共享部署请在「服务管理」中设置独立账密后上线。</p><el-button type="primary" :loading="busy" :disabled="!name.trim()||(source==='job'&&!files.includes(file))||(source==='upload'&&(!upload||!trusted))" @click="publish">发布服务</el-button></div></el-form>
     <WindowResizeHandle/>
   </el-dialog>

@@ -891,7 +891,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             available = {col["name"] for col in version["columns"]}
             missing = [col for col in selected_columns(config, training=False) if col not in available]
             if missing:
-                raise ValueError(f"数据集「{version['name']}」缺少字段：{'、'.join(missing)}")
+                raise ValueError(f"数据集「{workspace.subsets.display_path(version)}」缺少字段：{'、'.join(missing)}")
             try:
                 evaluation = workspace.read_dataset(binding["id"], binding["revision"], columns=list(dict.fromkeys([*source_columns(config), *([sample_key] if sample_key else [])])))
                 if sample_key:
@@ -906,7 +906,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 if config["kind"] == "model" and binding is config["test_dataset"]:
                     training_label(labels)
             except ValueError as exc:
-                raise ValueError(f"数据集「{version['name']}」：{exc}") from exc
+                raise ValueError(f"数据集「{workspace.subsets.display_path(version)}」：{exc}") from exc
         if config["kind"] == "explain":
             from .serving import job_model_path
 
@@ -951,7 +951,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                     metadata = prepare_job(config, source)
                 except ValueError as exc:
                     if batch:
-                        raise ValueError(f"数据集「{source['name']}」：{exc}") from exc
+                        raise ValueError(f"数据集「{workspace.subsets.display_path(source)}」：{exc}") from exc
                     raise
                 if batch:
                     metadata.update(batch_id=batch_id, batch_position=index)
@@ -969,8 +969,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 references.extend((b["id"], b.get("revision")) for b in [cfg.get("test_dataset"), cfg.get("psi_dataset"), *cfg.get("evaluation_datasets", [])] if b)
                 if job["kind"] == "flow":
                     references.extend((n["params"]["dataset_id"], n["params"].get("revision", 1)) for n in cfg["flow_graph"]["nodes"] if n["params"].get("dataset_id"))
+                paths = {}
                 for identifier, revision in set(references):
-                    workspace.dataset_version(identifier, revision, include_examples=False)
+                    item = workspace.dataset_version(identifier, revision, include_examples=False)
+                    paths[f"{identifier}/{item.get('revision', 1)}"] = workspace.subsets.display_path(item)
+                job["dataset_paths"] = paths
             if saved_flow is not None and workspace.get("flows", saved_flow["id"])["revision"] != saved_flow["revision"]:
                 raise HTTPException(409, "画布已更新，请核对最新版本后重新运行")
             # 全部样本通过校验并写完任务清单后，再唤醒工作进程。

@@ -3,6 +3,7 @@ import TableFrame from './components/TableFrame.vue'
 import {addFields} from './field-selection'
 import FieldSelect from "./components/FieldSelect.vue"
 import SamplePlan from './components/SamplePlan.vue'
+import {provideDatasetLabels} from './dataset-labels'
 import {useSamplePlan} from './sample-plan'
 import TargetConfig from './components/TargetConfig.vue'
 import {copyTargetDraft,useTargetConfig} from './target-config'
@@ -64,7 +65,8 @@ const strategyContext=ref('strategy')
 const sampleContext=computed(()=>page.value==='strategy'?strategyContext.value:page.value==='explore'?'summary':page.value)
 const datasetTree=computed(()=>datasetHierarchy(datasets.value))
 const assetTree=computed(()=>assetHierarchy(datasetTree.value))
-const samplePlan=useSamplePlan(datasets,datasetId,sampleContext,assetTree)
+const {datasetLabel,jobDatasetLabel}=provideDatasetLabels(assetTree)
+const samplePlan=useSamplePlan(datasets,datasetId,sampleContext,assetTree,datasetLabel)
 const runDatasets=computed(()=>samplePlan.runDatasets)
 const lastDataset=readDraft('primary-dataset')
 let explicitlyEmpty=lastDataset===''
@@ -157,11 +159,11 @@ const formatsFor=name=>fieldChoices(kindOf(name))
 const combinations=computed(()=>axes.value.flatMap((x,i)=>axes.value.slice(i+1).map(y=>({key:JSON.stringify([x,y]),name:fieldLabel(x)+' × '+fieldLabel(y),choices:pairChoices([kindOf(x),kindOf(y)])}))))
 const stoppingJobs=ref([])
 const exploreConfig=computed(()=>({dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1,workflow:true,axis_options:axisOptions.value,library_params:summaryParams.value,features:axes.value,feature:axes.value[0]||null,group:chartGroup.value||null,bins:histBins.value??20,freq:timeFreq.value||'M',...summaryTarget.payload,...(sampleContext.value==='summary'?samplePlan.payload:{})}))
-const {eda,loading:edaLoading,following:followingExplore,runningCurrentConfig,jobId:exploreJobId,trackingKey:exploreTrackingKey,currentJob:exploreJob,view:viewExploreJob,chartsCurrent,load:submitExplore,settle,reset:resetExplore}=useExploration({config:exploreConfig,runDatasets,api,refresh,clearError:()=>{error.value=''},onError:message=>{error.value=message;ElMessage.error(message)}})
+const {eda,loading:edaLoading,following:followingExplore,runningCurrentConfig,jobId:exploreJobId,trackingKey:exploreTrackingKey,currentJob:exploreJob,view:viewExploreJob,chartsCurrent,load:submitExplore,settle,reset:resetExplore}=useExploration({config:exploreConfig,runDatasets,jobDatasetLabel,api,refresh,clearError:()=>{error.value=''},onError:message=>{error.value=message;ElMessage.error(message)}})
 const previewRequest=computed(()=>{
   if(page.value!=='explore'||!selected.value||!axes.value.length)return null
   const {dataset_id,dataset_revision,features,group,bins,freq}=exploreConfig.value
-  return {path:`/datasets/${dataset_id}/explore-preview`,datasetId:dataset_id,name:selected.value.name,body:{revision:dataset_revision,features,group,bins,freq,axis_options:axisOptions.value,library_params:summaryParams.value,labels:summaryTarget.error?{}:summaryTarget.payload}}
+  return {path:`/datasets/${dataset_id}/explore-preview`,datasetId:dataset_id,name:datasetLabel(selected.value),body:{revision:dataset_revision,features,group,bins,freq,axis_options:axisOptions.value,library_params:summaryParams.value,labels:summaryTarget.error?{}:summaryTarget.payload}}
 })
 const completedView=computed(()=>chartsCurrent.value&&eda.value?.interaction?eda.value:null)
 const {view:fieldView,loading:previewLoading,error:previewError,retry:previewRetry}=useFieldPreview({request:previewRequest,completed:completedView,api})
@@ -270,7 +272,7 @@ async function copyAndSplit(row){
 }
 async function removeSplit(row){
   const {plan_id,plan_revision}=row.splitting
-  const names=datasets.value.filter(d=>d.splitting?.plan_id===plan_id).map(d=>d.name)
+  const names=datasets.value.filter(d=>d.splitting?.plan_id===plan_id).map(datasetLabel)
   try{
     await windowMessageBox.confirm(`移除该方案及 ${names.length} 个子集（${names.join('、')}）？`,'删除划分方案',{confirmButtonText:'删除方案',cancelButtonText:'取消',type:'warning'})
   }catch{return}
@@ -300,8 +302,8 @@ function datasetImported(dataset){
   selectPrimary(dataset.id)
   ElMessage.success(`已导入「${dataset.name}」，共 ${dataset.rows.toLocaleString()} 行`)
 }
-async function renameDataset(row){try{const {value}=await windowMessageBox.prompt('请输入数据集名称','重命名',{inputValue:row.name,inputValidator:v=>!!v.trim()||'名称不能为空',confirmButtonText:'保存',cancelButtonText:'取消'});await guard(async()=>{await api(`/datasets/${row.id}`,{method:'PATCH',body:JSON.stringify({name:value})});await refresh()})}catch{}}
-async function deleteDataset(row){try{await windowMessageBox.confirm(`删除「${row.name}」及其数据文件？已生成的报告会保留。`,'删除数据集',{type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'});await guard(async()=>{await api(`/datasets/${row.id}`,{method:'DELETE'});await refresh()})}catch{}}
+async function renameDataset(row){try{const {value}=await windowMessageBox.prompt(`当前数据集「${datasetLabel(row)}」`,'重命名',{inputValue:row.name,inputValidator:v=>!!v.trim()||'名称不能为空',confirmButtonText:'保存',cancelButtonText:'取消'});await guard(async()=>{await api(`/datasets/${row.id}`,{method:'PATCH',body:JSON.stringify({name:value})});await refresh()})}catch{}}
+async function deleteDataset(row){try{await windowMessageBox.confirm(`删除「${datasetLabel(row)}」及其数据文件？已生成的报告会保留。`,'删除数据集',{type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'});await guard(async()=>{await api(`/datasets/${row.id}`,{method:'DELETE'});await refresh()})}catch{}}
 const submitting=ref(false)
 const activeCount=computed(()=>jobs.value.filter(j=>runningStatuses.includes(j.status)).length)
 function registerJob(job){jobs.value=[job,...jobs.value.filter(j=>j.id!==job.id)]}
@@ -393,14 +395,14 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
             <TableFrame v-else :max-height="theme.table==='fixed'?420:''" v-slot="{tableSize}">
               <el-table v-bind="tableSize" ref="assetTable" :data="assetTree" default-expand-all :indent="24" stripe @row-click="clickAsset" @row-dblclick="toggleAssetBranch" row-key="id" :row-class-name="({row})=>row.id===datasetId?'current-row':''">
                 <el-table-column label="数据集名称" class-name="dataset-name-cell" min-width="240"><template #default="{row}">
-                  <span class="dataset-name" :class="{'dataset-group':row.isGroup||row.group_path}" :title="row.children.length?(row.isGroup?'双击展开或折叠':'单击预览，双击展开或折叠'):undefined"><el-icon><FolderOpened v-if="row.isGroup||row.group_path"/><Coin v-else/></el-icon>{{row.name}}<small v-if="row.kind==='graph'"> · 图</small></span>
+                  <span class="dataset-name" :class="{'dataset-group':row.isGroup||row.group_path}" :title="datasetLabel(row)+(row.children.length?' · 双击展开或折叠':'')"><el-icon><FolderOpened v-if="row.isGroup||row.group_path"/><Coin v-else/></el-icon><span>{{datasetLabel(row)}}</span><small v-if="row.kind==='graph'"> · 图</small></span>
                 </template></el-table-column>
                 <el-table-column prop="rows" label="样本量" width="96" sortable/>
                 <el-table-column label="字段数" width="80"><template #default="{row}"><template v-if="!row.isGroup&&row.kind!=='graph'">{{row.columns.length}}</template></template></el-table-column>
                 <el-table-column label="缺失比例" width="96"><template #default="{row}"><template v-if="!row.isGroup&&row.kind!=='graph'">{{(row.missing_rate*100).toFixed(2)}}%</template></template></el-table-column>
                 <el-table-column label="导入时间" min-width="160"><template #default="{row}"><template v-if="!row.isGroup">{{new Date(row.created_at).toLocaleString()}}</template></template></el-table-column>
                 <el-table-column label="数据字典" width="124"><template #default="{row}">
-                  <el-button v-if="!row.isGroup&&row.kind!=='graph'" link type="primary" :icon="Notebook" :aria-label="'编辑'+row.name+'的数据字典'" title="查看或导入数据字典" @click.stop="openDictionary(row)">{{row.dictionary?.length||0}} / {{row.columns.length}}</el-button>
+                  <el-button v-if="!row.isGroup&&row.kind!=='graph'" link type="primary" :icon="Notebook" :aria-label="'编辑'+datasetLabel(row)+'的数据字典'" title="查看或导入数据字典" @click.stop="openDictionary(row)">{{row.dictionary?.length||0}} / {{row.columns.length}}</el-button>
                 </template></el-table-column>
                 <el-table-column label="操作" width="244" :fixed="compact?undefined:'right'"><template #default="{row}">
                   <el-button v-if="row.kind!=='graph'&&(!row.isGroup||row.splitting)" link type="primary" :title="row.group_path?'编辑此分组，预览整体划分':row.parent_id?'修改所属划分方案':'配置或更新数据集划分'" @click.stop="editSplit(row)">{{splitLabel(row)}}</el-button>
@@ -416,7 +418,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
               </el-table>
             </TableFrame></section>
           <section v-if="selected?.graph" class="panel">
-            <h2>{{selected.name}}</h2>
+            <h2>{{datasetLabel(selected)}}</h2>
             <p>{{selected.graph.graph_type==='heterogeneous'?'异构图':'同构图'}} · {{selected.graph.nodes}} 个节点 · {{selected.graph.edges}} 条有向边 · {{selected.rows}} 个{{({node:'节点',edge:'边',subgraph:'子图',graph:'整图'})[selected.graph.task]}}标签</p>
             <el-button @click="navigate('flow/new?graph='+selected.id+'&revision='+selected.revision)">创建图建模流程</el-button>
           </section>
@@ -484,7 +486,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                   <el-form-item label="分析特征" class="full-width" required><div class="feature-field"><FieldSelect v-model="form.features" :fields="availableFeatures" multiple label="分析特征" placeholder="选择参与分析的字段"/><el-button @click="selectAllFeatures">全选</el-button><el-button @click="form.features=[]">清空</el-button></div><span class="form-help">已选择 {{form.features.length}} 个特征。标签来源默认不勾选，可手动选回。</span></el-form-item>
                 </div>
                 <OptionalParameters context="third_party" :key="selected.id+':'+selected.revision" :specs="reportOptions" :extensions="scopeOptions(catalog.parameters,'third_party')" v-model:overrides="form.library_params" :values="form" @change="(k,v)=>form[k]=v"/>
-                <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份样本':selected.name}} · {{form.features.length}} 个特征</span><el-button type="primary" size="large" :loading="submitting" :disabled="!form.features.length||!!reportTarget.error" @click="submit">生成三方测试报告 <el-icon><ArrowRight/></el-icon></el-button></div>
+                <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份样本':datasetLabel(selected)}} · {{form.features.length}} 个特征</span><el-button type="primary" size="large" :loading="submitting" :disabled="!form.features.length||!!reportTarget.error" @click="submit">生成三方测试报告 <el-icon><ArrowRight/></el-icon></el-button></div>
               </el-form>
             </section>
           </template>

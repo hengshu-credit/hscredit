@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import TableFrame from './TableFrame.vue'
 import {computed,ref,watch} from 'vue'
 import FeatureSection from './FeatureSection.vue'
@@ -9,6 +10,7 @@ import {download} from '../api'
 import {ElMessage} from 'element-plus'
 import {useFieldLabels,useReportDataset,useTargetLabels} from '../use-field-labels'
 import {binValue} from '../pair-binning'
+const {jobDatasetLabel}=useDatasetLabels()
 const props=defineProps({job:Object,selectable:Boolean})
 const emit=defineEmits(['select'])
 const chosen=ref([])
@@ -22,7 +24,7 @@ const candidates=computed(()=>[...(result.value.candidates||[]),...(result.value
 const dataset=ref(''),tableName=ref('')
 const fieldSource=useReportDataset(()=>props.job,()=>dataset.value)
 const {fieldLabel}=useFieldLabels(undefined,()=>fieldSource.value)
-const {reportLabel}=useTargetLabels(()=>props.job?.config,()=>fieldSource.value)
+const {reportLabel}=useTargetLabels(()=>props.job?.config,()=>fieldSource.value,()=>props.job)
 const tableLabel=title=>reportLabel(title.split(' / ').map(fieldLabel).join(' / '))
 const ruleField=ref('')
 const ruleFields=computed(()=>{
@@ -59,13 +61,13 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
 </script>
 <template>
   <section v-if="job" class="panel workflow-results">
-    <div class="panel-heading"><div><h2>分析结果</h2><span class="muted">{{job.dataset_name}} · 版本 {{job.dataset_revision||1}}</span></div><el-tag>{{job.status}}</el-tag></div>
+    <div class="panel-heading"><div><h2>分析结果</h2><span class="muted">{{jobDatasetLabel(job)}} · 版本 {{job.dataset_revision||1}}</span></div><el-tag>{{job.status}}</el-tag></div>
     <el-alert :title="job.message" :type="job.status==='失败'?'error':'info'" :closable="false"/>
     <el-progress v-if="['运行中','排队中','停止中'].includes(job.status)" :percentage="job.progress"/>
     <p v-if="result.best_model" class="muted">默认制品 model.joblib · {{result.visuals?.[result.best_model]?.name||result.best_model}}<template v-if="result.validation_scores?.[result.best_model]!=null"> · 验证 AUC {{result.validation_scores[result.best_model].toFixed(4)}}</template> · 分类阈值 {{job.config.threshold}}</p>
     <p v-if="result.note" class="muted">{{result.note}}</p>
     <template v-if="job.status==='成功'">
-      <div v-if="datasets.length>1" class="result-sample"><label>查看评估样本</label><el-select v-model="dataset" aria-label="查看评估样本"><el-option v-for="label in datasets" :key="label" :value="label"/></el-select></div>
+      <div v-if="datasets.length>1" class="result-sample"><label>查看评估样本</label><el-select v-model="dataset" aria-label="查看评估样本"><el-option v-for="label in datasets" :key="label" :value="label" :label="reportLabel(label)"/></el-select></div>
       <WorkbookReport :key="job.id" :job="job" :preferred-file="workbook" :field-source="fieldSource||null" foldable/>
       <section v-if="comparisons.length">
         <div class="panel-heading"><h3>跨样本指标</h3><el-select v-if="comparisons.length>1" v-model="comparisonName" aria-label="选择模型和评估标签" style="width:min(320px,100%)">

@@ -22,7 +22,7 @@ def bind_psi_dataset(workspace, source, binding, excluded):
     features = {c["name"] for c in source["columns"]}.difference(excluded)
     shared = [c["name"] for c in comparison["columns"] if c["name"] in features]
     if not shared:
-        raise ValueError(f"PSI 对照样本「{comparison['name']}」与分析样本没有可比较的同名特征")
+        raise ValueError(f"PSI 对照样本「{workspace.subsets.display_path(comparison)}」与分析样本没有可比较的同名特征")
     return {"id": comparison["id"], "revision": comparison.get("revision", 1)}, shared
 
 

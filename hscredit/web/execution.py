@@ -189,7 +189,7 @@ def check_disjoint(workspace, source, evaluation):
     right, b = sample_rows(workspace, evaluation)
     identical = source.get("row_set") and source["row_set"] == evaluation.get("row_set")
     if identical or (left == right and (a is None or b is None or np.intersect1d(a, b, assume_unique=True).size)):
-        raise ValueError(f"「{source['name']}」与「{evaluation['name']}」样本重叠，请使用互斥的训练、测试和评估分区")
+        raise ValueError(f"「{workspace.subsets.display_path(source)}」与「{workspace.subsets.display_path(evaluation)}」样本重叠，请使用互斥的训练、测试和评估分区")
 
 
 def check_frame_overlap(train, test):

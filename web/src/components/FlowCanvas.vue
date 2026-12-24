@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {nextTick,onBeforeUnmount,onMounted,reactive,ref,useId,watch} from 'vue'
 import LogicFlow,{RectNode,RectNodeModel,h} from '@logicflow/core'
 import '@logicflow/core/dist/index.css'
@@ -36,7 +37,11 @@ function graph(){
     ...(n.properties.title?{title:n.properties.title}:{}),...(n.properties.op==='combine_rules'?{rule_inputs:n.properties.rule_inputs||1}:{})})),
     edges:data.edges.map(businessEdge)}
 }
-function sourceName(params){return props.sourceNames?.[params.dataset_id+'/'+params.revision]||''}
+const {bindingLabel}=useDatasetLabels()
+function sourceName(params){
+  if(!params.dataset_id)return ''
+  return props.sourceNames?.[params.dataset_id+'/'+params.revision]||bindingLabel(null,{id:params.dataset_id,revision:params.revision},'')
+}
 function fitLabel(text,limit){return text.length>limit?text.slice(0,limit-1)+'…':text}
 function portsFor(n,g){
   return {inputs:inputPorts(n,props.catalog,g),outputs:outputPorts(n,props.catalog,g)}

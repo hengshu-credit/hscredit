@@ -71,6 +71,7 @@ def test_rename_and_repartition_keep_parent_and_child_names_distinct(tmp_path):
         assert ws.get("datasets", train["id"])["name"] == "训练"
         # 可以使用祖先的名称，也可以保留自己的原名。
         assert client.patch(url, json={"name": "一月"}).status_code == 200
+        assert ws.subsets.display_path(ws.get("datasets", child["id"])) == "一月/训练/一月"
         assert client.patch(f"/api/datasets/{train['id']}", json={"name": "训练"}).status_code == 200
 
 

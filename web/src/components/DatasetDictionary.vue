@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {ref,computed,watch,reactive,nextTick,markRaw} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from '../window-message-box'
@@ -9,6 +10,7 @@ import {Notebook,Search,DocumentCopy,Download,UploadFilled,EditPen,Coin,Document
 import TableFrame from './TableFrame.vue'
 import {defined,changed,labels,dictionaryExport,samples,contentKeys,checkMapping,mappingState,dictionaryRows,dictionaryEntries} from '../data-dictionary'
 
+const {datasetLabel}=useDatasetLabels()
 const props=defineProps({dataset:{type:Object,required:true}})
 const emit=defineEmits(['saved','close'])
 const original=dictionaryRows(props.dataset)
@@ -203,7 +205,7 @@ const activeTitle=computed(()=>tab.value==='db'?'查询结果':'来源数据')
     <template #header="{titleId,titleClass}">
       <div class="dict-header">
         <h2 :id="titleId" :class="titleClass"><el-icon><Notebook/></el-icon>数据字典</h2>
-        <span class="dict-context">{{dataset.name}}</span><el-tag size="small" effect="plain">版本 {{dataset.revision}}</el-tag>
+        <span class="dict-context">{{datasetLabel(dataset)}}</span><el-tag size="small" effect="plain">版本 {{dataset.revision}}</el-tag>
       </div>
     </template>
     <div ref="viewport" class="dict-content" :inert="saving">

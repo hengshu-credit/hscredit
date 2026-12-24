@@ -1,6 +1,7 @@
 import {computed,inject,provide,ref,shallowRef,watch} from 'vue'
 import {displayField,displayCondition,displayReportLabel,overdueLabels,fieldAliases,reportBinding} from './field-labels.js'
 import {api} from './api'
+import {useDatasetLabels} from './dataset-labels.js'
 
 // 由数据集、历史任务或流程节点就近提供字段上下文，不使用全局按列名合并的字典。
 export function useFieldLabels(fields, source) {
@@ -23,7 +24,8 @@ export function useFieldLabels(fields, source) {
 }
 
 // 子表与图表共用所属预览或任务的配置，切换标签时仍用服务端返回的标识。
-export function useTargetLabels(config,source){
+export function useTargetLabels(config,source,job){
+  const {reportDatasetLabel}=useDatasetLabels()
   const {aliases,conditionLabel}=useFieldLabels(undefined,source)
   const labels=computed(()=>overdueLabels(config(),aliases.value))
   const targetLabel=name=>{
@@ -31,7 +33,7 @@ export function useTargetLabels(config,source){
     if(target&&typeof target==='object')return name
     return labels.value.get(name)??conditionLabel(name)
   }
-  const reportLabel=text=>displayReportLabel(text,labels.value)
+  const reportLabel=text=>reportDatasetLabel(job?.(),displayReportLabel(text,labels.value))
   provide('targetLabels',{targetLabel,reportLabel})
   return {targetLabel,reportLabel}
 }

@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import TargetConfig from './TargetConfig.vue'
 import {copyTargetDraft,useTargetConfig} from '../target-config'
 import {datasetDraftKey,rememberForm} from '../form-drafts'
@@ -15,6 +16,7 @@ import {matchesJob,featureConsent} from '../job-config'
 import WorkflowResults from './WorkflowResults.vue'
 import BatchResultPicker from './BatchResultPicker.vue'
 import {submitDatasetRuns} from '../dataset-runs'
+const {datasetLabel}=useDatasetLabels()
 const props=defineProps({dataset:Object,datasets:Array,runDatasets:{type:Array,required:true},samplePlan:{type:Object,required:true},catalog:Object,compare:Boolean})
 const job=ref(null),error=ref(''),busy=ref(false),searchText=ref('{}'),explainJob=ref(null),sampleText=ref('1'),sampleDataset=ref(''),modelFile=ref('model.joblib')
 const sampleOverrides=ref({})
@@ -157,12 +159,12 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>clearInterval
     <p v-else-if="(form.features.length||dataset.default_features?.length||columns.length)>200" class="muted">当前选择将整表取数并训练。字段较多时，单模型直接训练可在「特征选择」中启用分批 IV 预筛以降低内存占用。</p>
     <p v-if="form.sample_key" class="muted">按 {{form.sample_key}} 隔离样本，内部留出和验证按组划分。</p>
     <p v-if="form.features.some(c=>targetConfig.sources.includes(c))" class="muted" role="status">已手动勾选标签来源字段，请确认预测时可取得这些字段。</p>
-    <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份训练样本':dataset?.name}} · {{form.models.length}} 个模型</span><el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button><el-button v-if="job&&['排队中','运行中'].includes(job.status)" @click="stop">停止任务</el-button></div></el-form>
+    <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份训练样本':datasetLabel(dataset)}} · {{form.models.length}} 个模型</span><el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button><el-button v-if="job&&['排队中','运行中'].includes(job.status)" @click="stop">停止任务</el-button></div></el-form>
   </section>
   <el-alert v-if="job&&!current" type="info" :closable="false" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。"/>
   <BatchResultPicker :job="job" @select="open"/>
   <WorkflowResults v-if="current" :job="job"/>
-  <section v-if="current&&job?.status==='成功'" class="panel"><h2>样本预测解释</h2><div class="form-grid"><label>模型文件<el-select v-model="modelFile"><el-option v-for="file in job.artifacts.filter(f=>f.startsWith('model')&&f.endsWith('.joblib'))" :key="file" :value="file"/></el-select></label><label>样本数据集<el-select v-model="sampleDataset"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name"/></el-select></label><label>样本行号（从1开始，最多10个）<el-input v-model="sampleText" placeholder="1,2,3"/></label><OptionalParameters context="explain" title="解释参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explain')" v-model:overrides="sampleOverrides"/><el-button @click="explain">分析样本 SHAP</el-button></div></section>
+  <section v-if="current&&job?.status==='成功'" class="panel"><h2>样本预测解释</h2><div class="form-grid"><label>模型文件<el-select v-model="modelFile"><el-option v-for="file in job.artifacts.filter(f=>f.startsWith('model')&&f.endsWith('.joblib'))" :key="file" :value="file"/></el-select></label><label>样本数据集<el-select v-model="sampleDataset"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)"/></el-select></label><label>样本行号（从1开始，最多10个）<el-input v-model="sampleText" placeholder="1,2,3"/></label><OptionalParameters context="explain" title="解释参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explain')" v-model:overrides="sampleOverrides"/><el-button @click="explain">分析样本 SHAP</el-button></div></section>
   <WorkflowResults :job="currentExplanation"/>
 </template>
 

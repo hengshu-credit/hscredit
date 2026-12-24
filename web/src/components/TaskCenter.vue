@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import TableFrame from './TableFrame.vue'
 import {computed, ref, watch, inject} from 'vue'
 import {ElMessage} from 'element-plus'
@@ -11,6 +12,7 @@ import {filterRows, useTableFilters} from '../table-filters'
 import {rememberForm} from '../form-drafts'
 import {pageSizes, useTablePagination} from '../table-pagination'
 
+const {jobDatasetLabel}=useDatasetLabels()
 const props = defineProps({module:String, id:String, jobs:Array, datasets:Array, parameterCatalog:Object, catalog:Object, stopping:Array})
 const emit = defineEmits(['stop','created'])
 const theme = inject('platformTheme')
@@ -19,7 +21,7 @@ const {page, pageSize, pageRows} = useTablePagination()
 const rows = computed(() => props.jobs.filter(job => taskModule(job) === props.module))
 const {drafts, conditions} = useTableFilters()
 const fields = [
-  {key:'status', label:'状态'}, {key:'dataset_name', label:'数据集'},
+  {key:'status', label:'状态'}, {key:'dataset_name', label:'数据集', read:jobDatasetLabel},
   {key:'task', label:'任务', read:taskName}, {key:'version', label:'数据版本', read:job => job.dataset_revision || 1},
   {key:'date', label:'提交日期', read:job => new Date(job.created_at).toLocaleDateString()},
 ]
@@ -53,7 +55,7 @@ function created(job) {
     <TableFrame :max-height="theme.table==='fixed'?520:undefined" v-slot="{tableSize}">
       <el-table v-bind="tableSize" :data="pageRows(filtered)" row-key="id" stripe :empty-text="rows.length?'没有符合条件的任务':'该模块还没有提交过任务'">
         <el-table-column label="任务" min-width="136"><template #default="{row}"><a :href="taskUrl(module,row.id)">{{taskName(row)}}</a></template></el-table-column>
-        <el-table-column label="数据集" min-width="142"><template #default="{row}">{{row.dataset_name}} · v{{row.dataset_revision||1}}</template></el-table-column>
+        <el-table-column label="数据集" min-width="200" show-overflow-tooltip><template #default="{row}">{{jobDatasetLabel(row)}} · v{{row.dataset_revision||1}}</template></el-table-column>
         <el-table-column label="提交时间" min-width="158"><template #default="{row}">{{new Date(row.created_at).toLocaleString()}}</template></el-table-column>
         <el-table-column label="状态" width="86"><template #default="{row}"><el-tag :type="taskStatusType(row.status)">{{row.status}}</el-tag></template></el-table-column>
         <el-table-column label="进度与结果" min-width="170"><template #default="{row}"><el-progress v-if="runningStatuses.includes(row.status)" :percentage="row.progress"/><span :title="row.message">{{row.message}}</span></template></el-table-column>

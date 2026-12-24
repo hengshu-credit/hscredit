@@ -1,8 +1,10 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {ref,watch} from 'vue'
 import {api} from '../api'
 import DataTable from './DataTable.vue'
 
+const {datasetLabel}=useDatasetLabels()
 const props=defineProps({dataset:{type:Object,required:true}})
 const result=ref(null),error=ref(''),retry=ref(0)
 watch([()=>props.dataset.id,()=>props.dataset.revision||1,retry],async ([id,revision],_,onCleanup)=>{
@@ -21,7 +23,7 @@ watch([()=>props.dataset.id,()=>props.dataset.revision||1,retry],async ([id,revi
 
 <template>
   <section class="panel" aria-label="字段概况" :aria-busy="!result&&!error">
-    <div class="panel-heading"><h2>字段概况</h2><span class="muted">{{dataset.name}} · 无标签</span></div>
+    <div class="panel-heading"><h2>字段概况</h2><span class="muted">{{datasetLabel(dataset)}} · 无标签</span></div>
     <DataTable v-if="result" field-filters :rows="result.summary" :column-groups="result.summary_columns"/>
     <div v-else-if="error" role="alert">{{error}} <el-button link type="primary" @click="retry++">重试</el-button></div>
     <p v-else class="muted" role="status">正在读取字段概况…</p>

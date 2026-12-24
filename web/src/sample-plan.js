@@ -10,7 +10,7 @@ export const sampleUses = {
   model: {primary:'训练样本', batch:'批量独立训练', help:'模型仅使用训练部分拟合，测试和其他评估样本共用该模型。'},
 }
 
-export function useSamplePlan(datasets, primaryId, context, tree) {
+export function useSamplePlan(datasets, primaryId, context, tree, datasetLabel = row => row.name) {
   const defaults = () => ({batch:[], evaluations:[], test:'', psi:'', testMode:'holdout', fraction:0.25})
   const drafts = new Map()
   const assets = computed(() => new Map(datasets.value.map(d => [d.id, d])))
@@ -75,7 +75,7 @@ export function useSamplePlan(datasets, primaryId, context, tree) {
       for (const id of evaluationIds) {
         const evaluation = assets.value.get(id)
         if (evaluation && (contains(train,evaluation) || contains(evaluation,train))) {
-          pairs.push('「'+train.name+'」与「'+evaluation.name+'」')
+          pairs.push('「'+datasetLabel(train)+'」与「'+datasetLabel(evaluation)+'」')
         }
       }
     }

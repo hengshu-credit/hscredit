@@ -189,6 +189,8 @@ def test_branch_statistics_analysis_and_repartition_use_bound_rows(setup):
     sibling = result["datasets"][0]
     groups = {tuple(d["group_path"]): d for d in client.get("/api/datasets").json() if "group_path" in d}
     parent, inner = groups[("otherwise",)], groups[("otherwise", "otherwise")]
+    assert ws.subsets.display_path(inner) == "源数据/其余样本/其余样本"
+    assert ws.subsets.display_path(result["datasets"][1]) == "源数据/其余样本/其余样本/训练"
     assert parent["rows"] == 160 and inner["rows"] == 150 and result["excluded_rows"] == 10
     assert client.post(f"/api/datasets/{parent['id']}/copy", json={"expected_revision": 1}).status_code == 400
     assert parent["missing_rate"] == pytest.approx(1 / (160 * len(frame.columns)))

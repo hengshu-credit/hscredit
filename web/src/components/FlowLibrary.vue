@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {computed, inject, onMounted, onScopeDispose, reactive, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Plus, Refresh, Search} from '@element-plus/icons-vue'
@@ -10,6 +11,7 @@ import {pageSizes, useTablePagination} from '../table-pagination'
 import {flowReportUrl, taskStatusType} from '../task-center'
 import {windowMessageBox} from '../window-message-box'
 
+const {datasetLabel}=useDatasetLabels()
 const props = defineProps({jobs: {type: Array, default: () => []}, datasets: {type: Array, default: () => []}, compact:Boolean, stopping:{type:Array,default:()=>[]}})
 const emit = defineEmits(['created','stop','open'])
 const reportLink=id=>flowReportUrl(id,location.hash)
@@ -21,7 +23,6 @@ const submittedId = defineModel('submittedId',{type:String,default:''})
 const defaultTimes = [new Date(2000,0,1), new Date(2000,0,1,23,59,59)]
 const {page, pageSize, pageRows} = useTablePagination()
 const jobsById = computed(() => new Map(props.jobs.map(job => [job.id, job])))
-const datasetNames = computed(() => new Map(props.datasets.map(item => [item.id,item.name])))
 const sourceIds = computed(() => [...new Set(flows.value.map(row => row.source?.id).filter(Boolean))])
 const versions = computed(() => [...new Set(flows.value.map(row => row.revision))].sort((a,b)=>a-b))
 const formatTime = value => value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
@@ -146,7 +147,7 @@ async function manage(row, action){
       </label>
       <label class="library-filter"><span>主数据集</span>
         <el-select v-model="draft.datasetId" clearable filterable placeholder="全部数据集" aria-label="主数据集">
-          <el-option v-for="id in sourceIds" :key="id" :value="id" :label="datasetNames.get(id)||id"/>
+          <el-option v-for="id in sourceIds" :key="id" :value="id" :label="datasetLabel(id)||id"/>
         </el-select>
       </label>
       <label class="library-filter"><span>画布版本</span>
@@ -177,7 +178,7 @@ async function manage(row, action){
         <el-table-column prop="node_count" label="节点数" width="72"/>
         <el-table-column prop="edge_count" label="连线数" width="72"/>
         <el-table-column prop="group_count" label="分组数" width="72"/>
-        <el-table-column label="主数据集" min-width="130" show-overflow-tooltip><template #default="{row}">{{datasetNames.get(row.source?.id)||row.source?.id||'—'}}</template></el-table-column>
+        <el-table-column label="主数据集" min-width="180" show-overflow-tooltip><template #default="{row}">{{datasetLabel(row.source?.id)||row.source?.id||'—'}}</template></el-table-column>
         <el-table-column label="数据版本" width="85"><template #default="{row}">{{row.source?'v'+row.source.revision:'—'}}</template></el-table-column>
         <el-table-column label="画布版本" width="85"><template #default="{row}">v{{row.revision}}</template></el-table-column>
         <el-table-column label="创建时间" min-width="154"><template #default="{row}">{{formatTime(row.created_at)}}</template></el-table-column>

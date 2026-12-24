@@ -103,6 +103,7 @@ def test_batch_uses_each_dataset_as_primary(assets, config, monkeypatch):
     jobs = response.json()["jobs"]
     assert queued == [j["id"] for j in jobs]
     assert [j["dataset_name"] for j in jobs] == ["全量", "开发", "留出"]
+    assert [j["dataset_paths"][j["dataset_id"] + "/1"] for j in jobs] == ["全量", "全量/开发", "全量/留出"]
     for job, asset in zip(jobs, datasets):
         assert job["config"]["dataset_id"] == asset["id"]
         assert job["config"]["evaluation_datasets"] == []

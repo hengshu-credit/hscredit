@@ -13,7 +13,7 @@ const props = defineProps({job:{type:Object,required:true}, foldable:Boolean, pr
 const ownSource=useReportDataset(()=>props.fieldSource!==undefined?null:props.job)
 const source=computed(()=>props.fieldSource||ownSource.value)
 const {aliases,fieldLabel}=useFieldLabels(undefined,()=>source.value)
-const {reportLabel}=useTargetLabels(()=>props.job.config,()=>source.value)
+const {reportLabel}=useTargetLabels(()=>props.job.config,()=>source.value,()=>props.job)
 const reportTitle=name=>reportLabel(fieldLabel(name))
 const options=computed(()=>(source.value?.columns||[]).map(c=>({value:c.name,label:fieldLabel(c.name)})))
 function cellStyle(cell){

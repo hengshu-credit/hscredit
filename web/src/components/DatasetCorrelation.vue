@@ -1,4 +1,5 @@
 <script setup>
+import {useDatasetLabels} from '../dataset-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {tooltipText} from '../chart-labels'
 import TableFrame from './TableFrame.vue'
@@ -9,6 +10,7 @@ import Chart from './Chart.vue'
 import FieldSelect from './FieldSelect.vue'
 const {fieldLabel}=useFieldLabels()
 
+const {datasetLabel}=useDatasetLabels()
 const props = defineProps({dataset:{type:Object,required:true}, themeKey:String})
 const theme = inject('platformTheme')
 // 刷新资产列表会替换元数据对象；相同字段顺序无需重置当前页。
@@ -112,7 +114,7 @@ const chart = computed(() => {
 <template>
   <section class="panel correlation-panel" aria-label="字段相关性">
     <div class="panel-heading">
-      <h2>字段相关性 <span class="subtle">/ {{dataset.name}}</span></h2>
+      <h2>字段相关性 <span class="subtle">/ {{datasetLabel(dataset)}}</span></h2>
       <el-popover placement="bottom-end" trigger="click" :width="280">
         <template #reference><el-button link :icon="InfoFilled">计算说明</el-button></template>
         <div class="popover-scroll">每对字段使用共同有效的样本。数值之间用 Pearson r，类别之间用 Cramér’s V，类别与数值之间用相关比 η。日期按时间先后、布尔值按 0/1 计算。常量或有效样本不足时，图中留空，表中显示「—」。</div>

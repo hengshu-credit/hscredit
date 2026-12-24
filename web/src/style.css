@@ -25,7 +25,8 @@ button:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3p
 td.dataset-name-cell .cell{display:flex;align-items:center}
 .dataset-name-cell .cell>:is(.el-table__expand-icon,.el-table__placeholder){display:grid;place-items:center;flex:none}
 .dataset-name{display:flex;align-items:center;min-width:0;gap:10px;font-weight:500}
-.dataset-name .el-icon{color:var(--el-color-primary)}
+.dataset-name .el-icon{flex:none;color:var(--el-color-primary)}
+.dataset-name>span{overflow-wrap:anywhere;white-space:normal}
 .dataset-group{cursor:pointer}.dataset-group .el-icon{color:var(--muted)}
 .el-pagination{justify-content:flex-end;margin-top:12px}
 .dataset-selector{display:flex;align-items:center;gap:15px;padding:18px 22px;flex-wrap:wrap}
