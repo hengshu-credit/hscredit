@@ -13,6 +13,7 @@ from ..skills_runtime.objects import ObjectRegistry
 from ..skills_runtime.registry import OperationRegistry
 from ..utils.overdue import make_overdue_target
 from .assistant_tools import table_snapshot, validate_features
+from .dictionary_labels import feature_map
 
 _SKILLS = {
     "hsbin": ("feature_bin_stats", "单个数值字段分箱，可选 method 和 bins，返回各箱坏率、WOE、IV 和 KS。"),
@@ -171,6 +172,8 @@ class AssistantSkills:
         except (OSError, ValueError):
             raise ValueError("读取指定版本的字段失败，请确认数据集仍然可用") from None
         # 统一使用内部别名，避免表达式解析器将含特殊字符的列名识别为运算。
+        names = feature_map(frame)
+        frame.attrs.pop("_hs_dictionary", None)
         frame.columns = [f"f{i}" for i in range(len(features))] + ["label"]
         if "dpd" in args:
             frame["label"] = make_overdue_target(frame["label"], int(args["dpd"]))
@@ -180,7 +183,7 @@ class AssistantSkills:
         if args["skill"] == "hsbin" and frame["label"].nunique() < 2:
             raise ValueError("分箱统计需要同时包含好坏样本")
         frame["label"] = frame["label"].astype(int)
-        return frame
+        return frame, names
 
     def call(self, name, arguments):
         """运行已登记的摘要操作，禁止外部制品、路径和运行环境参数。"""
@@ -192,13 +195,15 @@ class AssistantSkills:
         if name != "hscredit_run_skill":
             raise ValueError("技能工具不存在或参数不正确")
         parameters = _parameters(arguments)
-        frame = self._frame(arguments, parameters)
+        frame, names = self._frame(arguments, parameters)
+        features = arguments["features"]
+        if arguments["skill"] in {"hsbin", "hsrule"} and features[0] in names:
+            parameters["desc"] = names[features[0]]
         try:
             summary = _execute(frame, arguments, parameters)
         except Exception:
             # 库异常可能包含路径或原始样本值，不能回传至模型。
             raise ValueError("技能计算失败，请检查有效样本、字段类型和标签分布") from None
-        features = arguments["features"]
         result = {
             "技能": arguments["skill"],
             "操作": arguments["operation"],
@@ -207,6 +212,8 @@ class AssistantSkills:
             "目标": arguments["target"],
             "有效样本数": len(frame),
         }
+        if names:
+            result["字段含义"] = names
         if "dpd" in arguments:
             result["坏样本条件"] = f"{arguments['target']} > {arguments['dpd']}"
         if arguments["skill"] == "hsselect":

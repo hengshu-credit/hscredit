@@ -35,7 +35,7 @@ test('预览换参时立即清空旧图，只接受最新字段的响应，清�
   assert.ok(calls.every(call=>call.path.endsWith('/explore-preview')))
 })
 
-function setup(submitCheck=()=>{}){
+function setup(submitCheck=()=>{},runDatasets){
   const config=ref({dataset_id:'数据甲',dataset_revision:1,feature:'评分',other:null,bins:20,targets:[],positive_labels:{}})
   const requests=[],errors=[],jobs=new Map()
   const api=async(path,options)=>{
@@ -49,7 +49,7 @@ function setup(submitCheck=()=>{}){
     if(path.endsWith('/stop'))return {status:'已停止'}
     return jobs.get(path.split('/').at(-1))
   }
-  const state=useExploration({config,api,refresh:async()=>{},onError:message=>errors.push(message),clearError:()=>{}})
+  const state=useExploration({config,api,runDatasets,refresh:async()=>{},onError:message=>errors.push(message),clearError:()=>{}})
   const complete=()=>state.settle([{id:state.jobId.value,status:'成功'}])
   const submissions=()=>requests.filter(r=>r.path==='/jobs')
   return {config,requests,errors,jobs,state,complete,submissions}
@@ -80,6 +80,36 @@ test('恢复探索任务后仅重新读取结果，修改字段仍可运行新�
   config.value.feature='年龄'
   await state.load()
   assert.equal(submissions().length,2)
+})
+
+test('保存、更新及清空数据字典后不复用旧摘要或旧工作簿，提交参数仍使用原字段',async()=>{
+  const datasets=ref([{id:'数据甲',revision:1}])
+  const {state,complete,submissions,jobs}=setup(undefined,datasets)
+  await state.load();await complete()
+  const previous={id:state.jobId.value,status:'成功'}, original=state.trackingKey.value
+  for(const [index,name] of ['授信分','新版授信分',''].entries()){
+    const version=index+1
+    datasets.value[0].dictionary_revision=version
+    assert.equal(state.summaryCurrent.value,false)
+    assert.equal(state.chartsCurrent.value,false)
+    await state.load()
+    assert.equal(submissions().length,version+1)
+    const job=jobs.get(state.jobId.value)
+    assert.equal(job.config.feature,'评分')
+    assert.equal('dictionary_revision' in job.config,false)
+    job.result.exploration.dictionary_revision=version
+    if(name)job.result.exploration.summary[0]['中文名称']=name
+    await complete()
+    assert.equal(state.summaryCurrent.value,true)
+    assert.equal(state.chartsCurrent.value,true)
+    assert.equal(state.eda.value.summary[0]['中文名称'],name||undefined)
+    await state.load()
+    assert.equal(submissions().length,version+1)
+  }
+  state.reset()
+  await state.view(previous,original)
+  assert.equal(state.summaryCurrent.value,false)
+  assert.equal(state.chartsCurrent.value,false)
 })
 
 test('字典的首项和比较值参与概况缓存，服务端补齐空值仍能复用',async()=>{

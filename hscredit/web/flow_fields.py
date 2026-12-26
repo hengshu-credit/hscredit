@@ -6,6 +6,7 @@ import pandas as pd
 from hscredit.utils.overdue import overdue_label
 from hscredit.utils.data_contracts import validate_target
 from hscredit.core.models._contracts import validate_labels
+from .dictionary_labels import attach_dictionary, combined_dictionary
 from .targets import LabelLogicParams, label_map, source_columns
 
 META = "hscredit_flow_fields"
@@ -247,7 +248,7 @@ def preserve_context(out, frame):
             if name in frame and name not in out:
                 out[name] = frame[name]
         out.attrs[META] = meta
-    return out
+    return attach_dictionary(out, combined_dictionary(frame))
 
 
 def prediction_details(frame, values):
@@ -683,6 +684,7 @@ def field_set(data, *, mode="exclude", fields=(), date="", group="", amount="", 
         features.extend(c for c in meta["train_roles"] if c not in protected and c not in features)
         out = frame.loc[:, list(dict.fromkeys([*features, *(c for c in retained_columns(meta) if c in frame)]))].copy()
         out.attrs[META] = meta
+        attach_dictionary(out, combined_dictionary(frame))
         return out, features
 
     if isinstance(data, Samples):

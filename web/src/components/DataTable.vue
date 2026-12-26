@@ -29,7 +29,11 @@ const columns=computed(()=>{
 const references=computed(()=>{
   const result=new Map()
   if(props.fieldHeaders)return result
-  for(const c of columns.value.flatMap(col=>col.children||[col])){
+  const fields=columns.value.flatMap(col=>col.children||[col])
+  const named=fields.some(c=>c.label==='中文名称')
+  for(const c of fields){
+    // 字典已单列展示，保留原始字段，避免追加重复名称或混入新版字典。
+    if(named&&['特征名','字段名','字段'].includes(c.label))continue
     if(isFieldReference(c.key)||isFieldReference(c.label))result.set(c.key,fieldLabel)
     else if(isTargetReference(c.label))result.set(c.key,targetLabel)
   }

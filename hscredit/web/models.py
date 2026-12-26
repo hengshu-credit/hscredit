@@ -320,9 +320,10 @@ class MinedRulesClassifier(_ConfiguredClassifier):
     def fit(self, X, y):
         from hscredit.report.mining import SingleFeatureRuleMiner
         from hscredit.core.models import RulesClassifier
+        from .dictionary_labels import with_feature_map
 
         miner_params = {"method": "quantile", "min_n_bins": 1, "min_bin_size": 1, "min_samples": 1, "n_jobs": 1, **(getattr(self, "miner_params", None) or {})}
-        miner = SingleFeatureRuleMiner(min_lift=self.min_lift, **miner_params)
+        miner = SingleFeatureRuleMiner(min_lift=self.min_lift, **with_feature_map(miner_params, X))
         miner.fit(X, y)
         rules = miner.get_rules(top_n=self.top_n)
         if not rules:

@@ -12,6 +12,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from pydantic import Field
 
 from .demo import DEMO_TARGET, demo_frame
+from .dictionary_labels import attach_dictionary, dictionary_entries
 from .downloads import DownloadOptions, fetch_content, process_file, processing_output, replay_request, saved_download
 from .storage import upload_stream
 
@@ -236,7 +237,14 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
         result = pickle_dataframe(path) if source == "load_pickle" else read_table(path, path.name, encoding=encoding, sheet=sheet)
     else:
         raise ValueError("未知的取数方式：" + source)
-    return workspace.normalize_frame(result)
+    refreshed = workspace.normalize_frame(result)
+    # 回放也可脱离原工作空间取数，仅在绑定快照仍可用时复用其字段说明。
+    try:
+        metadata = workspace.dataset_version(dataset_id, revision, include_examples=False)
+    except (FileNotFoundError, ValueError):
+        return refreshed
+    entries = dictionary_entries(metadata, refreshed.columns)
+    return attach_dictionary(refreshed, {entry["field"]: entry for entry in entries})
 
 
 def install_flow_sources(app, workspace):

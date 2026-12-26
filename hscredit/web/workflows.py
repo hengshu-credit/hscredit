@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .deployment import export_model, rules_document
+from .dictionary_labels import bin_options, report_dictionary, rule_options, swap_options, with_feature_map
 from .execution import selected_columns, reject_shared_vectors, rule_fields
 from .analysis import display_table, labeled_data
 from .parameters import binning_params, library_options
@@ -107,14 +108,16 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
     for name, frame in frames.items():
         prefix = f"{name} / {feature}"
         targets = labels_by_dataset[name]
-        table = feature_bin_stats(frame, feature=feature, target=targets, binner=binner, n_jobs=1, **library_options(config, "bin_table"))
+        options = bin_options(library_options(config, "bin_table"), frame, [feature])
+        desc = options.get("desc")
+        table = feature_bin_stats(frame, feature=feature, target=targets, binner=binner, n_jobs=1, **options)
         bundle.table(f"{prefix} / 单变量分箱表", table)
         if config.get("amount"):
-            bundle.table(f"{prefix} / 金额口径分箱表", feature_bin_stats(frame, feature=feature, target=targets, binner=binner, amount=config["amount"], n_jobs=1, **library_options(config, "bin_table")))
-        single_table = feature_bin_stats(frame, feature=feature, target=next(iter(targets.values())), binner=binner, n_jobs=1, **library_options(config, "bin_table"))
-        bundle.configured_plot(f"{prefix} / 分箱图", config, "bin_plot", bin_plot, single_table)
+            bundle.table(f"{prefix} / 金额口径分箱表", feature_bin_stats(frame, feature=feature, target=targets, binner=binner, amount=config["amount"], n_jobs=1, **options))
+        single_table = feature_bin_stats(frame, feature=feature, target=next(iter(targets.values())), binner=binner, n_jobs=1, **options)
+        bundle.configured_plot(f"{prefix} / 分箱图", config, "bin_plot", bin_plot, single_table, desc=desc or "")
         if len(targets) > 1:
-            bundle.configured_plot(f"{prefix} / 多标签分箱图", config, "target_plot", bin_overdues_plot, bin_table=table, n_jobs=1)
+            bundle.configured_plot(f"{prefix} / 多标签分箱图", config, "target_plot", bin_overdues_plot, bin_table=table, n_jobs=1, title=f"{desc} 多标签分箱" if desc else None)
         for key, label in [("date", "时间趋势"), ("group", "分组趋势")]:
             if config.get(key):
                 # 每个标签独立计算；完整多标签时间/分组图放在同一字段面板下。
@@ -124,7 +127,7 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
                     while plot_target in {feature, config[key]}:
                         plot_target = "_" + plot_target
                     plotted[plot_target] = values
-                    bundle.configured_plot(f"{prefix} / {label}分箱图 / {target}", config, "trend_plot", bin_trend_plot, plotted, feature, plot_target, **{key: config[key]}, freq=config["freq"], rules=rules, n_jobs=1, bin_params={"min_bin_size": 1})
+                    bundle.configured_plot(f"{prefix} / {label}分箱图 / {target}", config, "trend_plot", bin_trend_plot, plotted, feature, plot_target, **{key: config[key]}, freq=config["freq"], rules=rules, n_jobs=1, bin_params={"min_bin_size": 1}, title=f"{desc} {label} · {target}" if desc else None)
 
                 if len(targets) > 1:
                     dimension = frame[config[key]]
@@ -132,8 +135,8 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
                         dimension = pd.to_datetime(dimension, errors="coerce", utc=True).dt.tz_localize(None).dt.to_period(config["freq"])
                     for group_name, subset in frame.groupby(dimension, sort=True, observed=True, dropna=False):
                         title = "多标签时间趋势分箱图" if key == "date" else "分组多标签分箱图"
-                        group_table = feature_bin_stats(subset, feature=feature, target={n: y.loc[subset.index] for n, y in targets.items()}, binner=binner, n_jobs=1, **library_options(config, "bin_table"))
-                        bundle.configured_plot(f"{prefix} / {title} / {group_name}", config, "target_plot", bin_overdues_plot, bin_table=group_table, n_jobs=1, title=f"{feature} · {group_name}")
+                        group_table = feature_bin_stats(subset, feature=feature, target={n: y.loc[subset.index] for n, y in targets.items()}, binner=binner, n_jobs=1, **options)
+                        bundle.configured_plot(f"{prefix} / {title} / {group_name}", config, "target_plot", bin_overdues_plot, bin_table=group_table, n_jobs=1, title=f"{desc or feature} · {group_name}")
 
 
 def apply_tree_edits(tree, training, mode, edits):
@@ -202,7 +205,7 @@ def fit_tree(training, features, target, *, mode, depth, minimum, seed, edits, o
     """预览、正式挖掘及画布使用同一拟合和手工编辑顺序。"""
     from hscredit.report.mining import ManualTreeExtractor, MultiwayTreeExtractor
 
-    settings = dict(target=target, features=features, max_depth=depth, min_samples_leaf=minimum, n_jobs=1, **(options or {}))
+    settings = dict(target=target, features=features, max_depth=depth, min_samples_leaf=minimum, n_jobs=1, **with_feature_map(options or {}, training, features))
     tree = ManualTreeExtractor(**settings, random_state=seed) if mode == "binary" else MultiwayTreeExtractor(**settings)
     tree.fit(training)
     apply_tree_edits(tree, training, mode, edits)
@@ -232,7 +235,14 @@ def strategy_preview(data, config):
     else:
         tree = _fit_tree(training, features, target, config)
         table = tree.get_rule_table(training, target=target, leaf_only=True, apply_rule_filter=False, round_digits=False)
-    columns = ["节点编号", "指标含义"] if mode in {"binary", "multiway"} else ["分箱", "分箱标签"]
+    if mode in {"single", "pair"}:
+        columns = ["分箱", "分箱标签"]
+        desc = bin_options(library_options(config, "bin_table"), data, features).get("desc")
+        if desc:
+            table = table.assign(指标含义=desc)
+            columns.append("指标含义")
+    else:
+        columns = ["节点编号", "指标含义", "入参字段", "字段含义"]
     columns += _PREVIEW_METRICS
     return {
         **extra,
@@ -267,7 +277,8 @@ def strategy_workflow(workspace, config, directory, progress):
         pair = _fit_pair(training, features, target, config)
         candidates = _pair_candidates(pair, training[features])
         for index, (name, frame) in enumerate(frames.items()):
-            table = feature_bin_stats_2d(frame, features=features, target=labels_by_dataset[name], binner=pair, n_jobs=1, **library_options(config, "bin_table"))
+            options = bin_options(library_options(config, "bin_table"), frame, features)
+            table = feature_bin_stats_2d(frame, features=features, target=labels_by_dataset[name], binner=pair, n_jobs=1, **options)
             bundle.table(f"{name} / 2D分箱表", table)
             primary = labels_by_dataset[name][primary_name].dropna()
             if primary.empty:
@@ -275,7 +286,8 @@ def strategy_workflow(workspace, config, directory, progress):
             view = pair if index == 0 else pair.evaluate_grid(frame.loc[primary.index, features], primary)
             # display_table 会截取前 2000 行，二维网格必须保留全部组合。
             bundle.tables[f"{name} / 2D分箱明细表"] = records(_pair_grid(view))
-            bundle.configured_plot(f"{name} / 2D分箱图", config, "pair_plot", bin_2d_plot, view)
+            desc = options.get("desc")
+            bundle.configured_plot(f"{name} / 2D分箱图", config, "pair_plot", bin_2d_plot, view, title=f"{desc} 二维交叉分箱分析" if desc else None)
         joblib.dump(pair, directory / "binner.joblib")
         bundle.artifacts.append("binner.joblib")
     else:
@@ -304,7 +316,9 @@ def strategy_workflow(workspace, config, directory, progress):
             values = labels_by_dataset[name]
             mapped[name] = frame.assign(**{column: values[label] for label, column in bindings.items()})
         labels = {label: (lambda frame, c=column: frame[c]) for label, column in bindings.items()}
-        bundle.table("树规则表", tree.report(mapped, target=labels, save=str(directory / "tree_report.xlsx"), date=config.get("date"), group=config.get("group"), amount=config.get("amount"), freq=config["freq"], methods=[config["method"]], bin_params=params, **library_options(config, "tree_report")))
+        source = report_dictionary(*frames.values(), overrides=tree.feature_map)
+        options = with_feature_map(library_options(config, "tree_report"), source, features)
+        bundle.table("树规则表", tree.report(mapped, target=labels, save=str(directory / "tree_report.xlsx"), date=config.get("date"), group=config.get("group"), amount=config.get("amount"), freq=config["freq"], methods=[config["method"]], bin_params=params, **options))
         bundle.workbook("tree_report.xlsx")
         for name, frame in frames.items():
             # 叶节点作为固定类别分箱，复用 feature_bin_stats 与 bin_plot。
@@ -330,7 +344,7 @@ def strategy_workflow(workspace, config, directory, progress):
         rule_fields[item["id"]] = list(rule.feature_names_in_)
         item["metrics"] = {}
         for name, frame in frames.items():
-            effect = rule.report(frame, target=labels_by_dataset[name], long_format=True)
+            effect = rule.report(frame, target=labels_by_dataset[name], long_format=True, **rule_options({}, frame, rule))
             bundle.table(f"候选规则 / {index + 1} / {name}", effect)
             primary = effect.loc[(effect["分箱"] == "命中") & (effect["逾期标签"] == primary_name), ["样本总数", "样本占比", "坏样本率", "LIFT值"]]
             if not primary.empty:
@@ -350,20 +364,22 @@ def ruleset_workflow(workspace, config, directory, progress):
     combined = reduce((lambda a, b: a & b) if config["rule_logic"] == "and" else (lambda a, b: a | b), rules)
     # 单条规则的 reduce 会返回原对象，不要覆盖用户命名。
     combined = Rule(combined.expr, name="组合规则")
+    features = rule_fields(config["selected_rules"])
     workbooks = {}
     for index, (name, frame) in enumerate(frames.items()):
         progress(10 + int(70 * index / len(frames)), f"正在评估 {name} 的规则集")
         target = label_map(frame, config, evaluation=True)
         for rule in rules:
-            bundle.table(f"{name} / 单规则 / {rule.name}", rule.report(frame, target=target, **library_options(config, "rule_report")))
-        bundle.table(f"{name} / 多规则组合效果", combined.report(frame, target=target, **library_options(config, "rule_report")))
+            bundle.table(f"{name} / 单规则 / {rule.name}", rule.report(frame, target=target, **rule_options(library_options(config, "rule_report"), frame, rule)))
+        bundle.table(f"{name} / 多规则组合效果", combined.report(frame, target=target, **rule_options(library_options(config, "rule_report"), frame, combined)))
         bundle.table(f"{name} / 顺序累积与增量效果", ruleset_analysis(frame, rules, target=target, n_jobs=1, amount=config.get("amount"), **library_options(config, "ruleset_analysis")))
         filename = f"swap_out_report_{index + 1}.xlsx"
         workbooks[name] = filename
-        swap_out_report(frame, rules if config["rule_logic"] == "or" else combined, target=target, save=str(directory / filename), date=config.get("date"), group=config.get("group"), amount=config.get("amount"), freq=config["freq"], methods=config["method"], bin_params={key: value for key, value in binning_params(config).items() if key != "method"}, n_jobs=1, **library_options(config, "swap_report"))
+        params = {key: value for key, value in binning_params(config).items() if key != "method"}
+        options = swap_options({"bin_params": params, **library_options(config, "swap_report")}, frame, features, targets=target)
+        swap_out_report(frame, rules if config["rule_logic"] == "or" else combined, target=target, save=str(directory / filename), date=config.get("date"), group=config.get("group"), amount=config.get("amount"), freq=config["freq"], methods=config["method"], n_jobs=1, **options)
         bundle.workbook(filename)
     model = rules_predictor(rules, config["rule_logic"], config.get("rule_name") or "规则集")
-    features = rule_fields(config["selected_rules"])
     export_model(model, directory / "model.joblib", next(iter(frames.values())), features=features)
     write_json(directory / "rules.json", rules_document(config["selected_rules"], config["rule_logic"], config.get("rule_name") or "规则集", frame=next(iter(frames.values()))))
     bundle.artifacts += ["model.joblib", "rules.json"]

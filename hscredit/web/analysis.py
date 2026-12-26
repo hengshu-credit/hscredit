@@ -14,6 +14,7 @@ from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardSc
 
 from hscredit.core.models._contracts import positive_probability
 from .deployment import export_model
+from .dictionary_labels import apply_summary_labels, feature_map, model_dictionary_options, report_dictionary, with_feature_map
 from .execution import feature_report, reference_bins, validate_target_features
 from .targets import label_map, overdue_options, source_columns, training_label, validate_columns
 from .storage import records, write_json
@@ -59,7 +60,7 @@ def numeric_correlation(data):
     return {"columns": matrix.columns.tolist(), "values": json.loads(matrix.to_json(orient="values"))}
 
 
-def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, features=None, duplicates=None, **options):
+def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, features=None, duplicates=None, include_dictionary=True, **options):
     """计算仅依赖数据及标签配置的字段概况。"""
     config = dict(kind="explore", targets=targets or [], positive_labels=positive_labels or {}, **options)
     if config.get("label_mode") == "overdue":
@@ -89,7 +90,8 @@ def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, su
         table.columns = [f"{group} / {name}" for group, name in table.columns]
     else:
         columns = [{"key": str(name), "label": str(name)} for name in table.columns]
-    return {"summary": records(table), "summary_columns": columns, "rows": len(data), "duplicates": int(data.duplicated().sum()) if duplicates is None else duplicates}
+    result = {"summary": records(table), "summary_columns": columns, "rows": len(data), "duplicates": int(data.duplicated().sum()) if duplicates is None else duplicates}
+    return apply_summary_labels(result, data) if include_dictionary else result
 
 
 def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature_kind=None, top_n=30, outcomes=None):
@@ -175,14 +177,15 @@ def strategy(data, config, directory, progress):
     clean, features, target, dropped = labeled_data(data, config)
     params = binning_params(config)
     progress(15, "正在生成 hscredit 分箱分析报告")
-    result = auto_feature_analysis(clean, features=features, target=target, bin_params=params, pictures=["bin"], save=str(directory / "report.xlsx"), output_dir=str(directory / "figures"), n_jobs=1, show_progress=False, mode="strict", return_result=True)
+    mapping = with_feature_map({}, data, features)
+    result = auto_feature_analysis(clean, features=features, target=target, bin_params=params, pictures=["bin"], save=str(directory / "report.xlsx"), output_dir=str(directory / "figures"), n_jobs=1, show_progress=False, mode="strict", return_result=True, **mapping)
     result.ensure_publishable()
     tables, artifacts = report_tables(result), ["report.xlsx"]
     if tables:
         preview_table(*next(iter(tables.items())))
     if config["mining"]:
         progress(65, "正在挖掘规则并生成规则集分析")
-        miner = SingleFeatureRuleMiner(**{"n_jobs": 1, **params}, target=target, features=features, min_lift=config["min_lift"], min_samples=config["min_samples"]).fit(clean)
+        miner = SingleFeatureRuleMiner(**{"n_jobs": 1, **params}, target=target, features=features, min_lift=config["min_lift"], min_samples=config["min_samples"], **mapping).fit(clean)
         top = miner.get_top_rules(top_n=config["top_n"]).drop(columns=["规则报告"], errors="ignore")
         tables["规则明细"] = display_table(top)
         preview_table("规则明细", tables["规则明细"])
@@ -379,6 +382,8 @@ def train(data, config, directory, progress, extra_frames=None):
     reference_rules = reference_bins(X_train, y_train, binning_params(config))
     trials, curves, fitted, tables, visuals, scores, artifacts = [], {}, {}, {}, {}, {}, []
     table_headers = {}
+    source = report_dictionary(data, *(extra_frames or {}).values())
+    names = feature_map(source, features, library_options(config, "model_excel").get("feature_map"))
     if config.get("workflow"):
         report_frames = {"训练集": data.loc[X_train.index]}
         if config.get("use_holdout", True) and not external:
@@ -387,7 +392,9 @@ def train(data, config, directory, progress, extra_frames=None):
         report_labels = {name: {key: y.loc[frame.index] for key, y in labels.items()} for name, frame in report_frames.items()}
         report_labels.update({name: label_map(frame, config, evaluation=True) for name, frame in (extra_frames or {}).items()})
         report_frames.update(extra_frames or {})
-        X_train.sample(min(50, len(X_train)), random_state=config["random_state"]).to_parquet(directory / "explanation_background.parquet")
+        background = X_train.sample(min(50, len(X_train)), random_state=config["random_state"])
+        background.attrs.pop("_hs_dictionary", None)
+        background.to_parquet(directory / "explanation_background.parquet")
     report_train, report_test = X_train, X_test
     dimensions = [config[k] for k in ("amount", "date", "group") if config.get(k)]
     if (dimensions or report_identifiers(config)) and not config.get("workflow"):
@@ -461,13 +468,17 @@ def train(data, config, directory, progress, extra_frames=None):
             transformed_test = estimator[:-1].transform(X_test)
             encoded_report = auto_model_report(estimator.steps[-1][1], X_train=transformed_train, y_train=y_train, X_test=transformed_test, y_test=y_test, verbose=False, **model_report_options(config))
             importance = encoded_report.get_feature_importance(top_n=30)
+        if names and not importance.empty:
+            importance = importance.copy(deep=False)
+            importance.insert(0, "中文名称", importance.index.map(names).fillna(""))
         tables[f"{name} / 特征重要性"] = display_table(importance)
         for section, table in report.get_training_process().items():
             if isinstance(table, pd.DataFrame) and not table.empty:
                 tables[f"{name} / {section}"] = display_table(table)
         if not config.get("workflow"):
             report._feature_progress = _report_callback(report_progress)
-            status = report.to_excel(str(directory / f"report_{key}.xlsx"), mode="strict", return_result=True, **model_excel_options(config))
+            options = model_dictionary_options(model_excel_options(config), data, features)
+            status = report.to_excel(str(directory / f"report_{key}.xlsx"), mode="strict", return_result=True, **options)
             status.ensure_publishable()
             report._feature_progress("登记工作簿")
             tables[f"{name} / 报告状态"] = records(status.status_table())

@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref,shallowRef,watch} from 'vue'
+import {computed,inject,ref,shallowRef,watch} from 'vue'
 import {api} from '../api'
 import {fieldSummaryTable} from '../exploration-chart'
 import {useTargetLabels} from '../use-field-labels'
@@ -7,6 +7,8 @@ import {profileValue} from '../column-profile'
 import DataTable from './DataTable.vue'
 
 const props=defineProps({view:{type:Object,required:true},psi:Object,parameters:Object})
+const dataset=inject('fieldPickerDataset',ref(null))
+const dictionaryVersion=computed(()=>dataset.value?.dictionary_revision||0)
 const fields=computed(()=>props.view.interaction.axes.map(axis=>axis.name))
 const targetNames=computed(()=>(props.view.interaction.target_counts||[]).map(row=>row['标签']))
 const response=shallowRef(null), loading=ref(false), error=ref(''), retry=ref(0)
@@ -14,14 +16,14 @@ const requestKey=computed(()=>{
   const p=props.view.preview
   if(!p)return ''
   return JSON.stringify([p.datasetId,{revision:p.body.revision,features:[...fields.value].sort(),labels:p.body.labels,
-    psi_dataset:props.psi||null,library_params:props.parameters||{}}])
+    psi_dataset:props.psi||null,library_params:props.parameters||{}},dictionaryVersion.value])
 })
 watch([requestKey,retry],async([key],_,cleanup)=>{
   error.value=''
   loading.value=false
   if(!key||key===response.value?.key)return
-  const [id,body]=JSON.parse(key)
-  const context={id,revision:body.revision,order:[...fields.value],labels:body.labels,names:targetNames.value}
+  const [id,body,version]=JSON.parse(key)
+  const context={id,revision:body.revision,version,order:[...fields.value],labels:body.labels,names:targetNames.value}
   const controller=new AbortController()
   cleanup(()=>controller.abort())
   loading.value=true
@@ -34,7 +36,7 @@ watch([requestKey,retry],async([key],_,cleanup)=>{
 const displayed=computed(()=>{
   if(props.view.job)return {data:props.view,order:fields.value,labels:props.view.job.config}
   const last=response.value,p=props.view.preview
-  if(!last||last.id!==p?.datasetId||last.revision!==p.body.revision)return null
+  if(!last||last.id!==p?.datasetId||last.revision!==p.body.revision||last.version!==dictionaryVersion.value)return null
   return last.key===requestKey.value?{...last,order:fields.value}:last
 })
 const {targetLabel,reportLabel}=useTargetLabels(()=>displayed.value?.labels||props.view.preview?.body.labels)

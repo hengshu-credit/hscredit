@@ -7,7 +7,7 @@ import DataTable from './DataTable.vue'
 const {datasetLabel}=useDatasetLabels()
 const props=defineProps({dataset:{type:Object,required:true}})
 const result=ref(null),error=ref(''),retry=ref(0)
-watch([()=>props.dataset.id,()=>props.dataset.revision||1,retry],async ([id,revision],_,onCleanup)=>{
+watch([()=>props.dataset.id,()=>props.dataset.revision||1,()=>props.dataset.dictionary_revision||0,retry],async ([id,revision],_,onCleanup)=>{
   const controller=new AbortController()
   onCleanup(()=>controller.abort())
   result.value=null

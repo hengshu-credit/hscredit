@@ -3726,10 +3726,16 @@ def _auto_feature_analysis_impl(
     # 综合统计和单标签图形使用首个标签的有效样本；灰客户不能重新作为好客户参与 IV/KS。
     summarized = 0
 
+    def named_summary(table):
+        if feature_map and "特征名" in table:
+            table = table.copy(deep=False)
+            table.insert(1, "中文名称", table["特征名"].map(feature_map).fillna(""))
+        return table
+
     def summary_ready(batch):
         nonlocal summarized
         summarized += len(batch)
-        notify(12 + 23 * summarized // max(1, total), f"已计算变量综合统计（{summarized}/{total}）", batch)
+        notify(12 + 23 * summarized // max(1, total), f"已计算变量综合统计（{summarized}/{total}）", named_summary(batch))
 
     notify(12, f"正在计算变量综合统计（0/{total}）")
     valid = data[target].notna()
@@ -3745,6 +3751,7 @@ def _auto_feature_analysis_impl(
     if "特征名" not in feature_summary.columns:
         index_name = feature_summary.index.name or "index"
         feature_summary = feature_summary.reset_index().rename(columns={index_name: "特征名"})
+    feature_summary = named_summary(feature_summary)
     if corr:
         notify(36, f"正在计算 {total} 个字段的相关性")
     corr_table = data[list(features)].select_dtypes(include="number").corr() if corr else None
@@ -3840,6 +3847,7 @@ def _auto_feature_analysis_impl(
         )
 
     fallback_table = pd.DataFrame([item["fallback"] for item in feature_results if item["fallback"]])
+    fallback_table = named_summary(fallback_table)
     if _report_result is not None:
         _report_result.success("输入与分箱计算")
         _report_result.success("样本总体分布", sample_stats)

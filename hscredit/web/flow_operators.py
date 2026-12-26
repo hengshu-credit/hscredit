@@ -10,6 +10,7 @@ import pandas as pd
 
 from hscredit.core.models._contracts import positive_probability
 from .deployment import export_model, rules_document
+from .dictionary_labels import attach_dictionary, combined_dictionary, model_dictionary_options, report_dictionary, rule_options, swap_options, with_feature_map
 from .execution import check_frame_overlap, reference_bins, rules_predictor
 from .flow_algorithms import native_transform
 from .analysis import display_table
@@ -137,6 +138,7 @@ class Rules:
     :param samples: 已绑定训练、评估分区及特征处理步骤的 Samples 对象。
     :param items: 在该样本上得到的候选规则列表。
     :param tree: 完整树输出关联的已拟合提取器，供跨样本节点报告复用。
+    :param feature_map: 规则挖掘节点显式指定的字段含义。
 
     **输出结果**
 
@@ -152,6 +154,7 @@ class Rules:
     samples: Samples
     items: list
     tree: object = None
+    feature_map: dict = None
 
 
 @dataclass
@@ -165,6 +168,7 @@ class Artifact:
     :param rules: 生成策略的原始规则序列。
     :param logic: 组合方式，or 表示任一命中，and 表示同时命中。
     :param tuning: 搜索配置或执行后的调参摘要，视调用位置而定。
+    :param feature_map: 合并各规则挖掘节点显式指定的字段含义。
 
     **输出结果**
 
@@ -182,6 +186,7 @@ class Artifact:
     rules: tuple = ()
     logic: str = "or"
     tuning: dict = None
+    feature_map: dict = None
 
     def prediction_frame(self, frame):
         """取出制品实际使用的原始输入字段，避免规则将评估标签记为推理字段。
@@ -477,7 +482,7 @@ def concat_frames(left, right, *, join="outer"):
     meta = flow_fields.combined_context(left.attrs.get(flow_fields.META, {}), right.attrs.get(flow_fields.META, {}), columns)
     if meta:
         result.attrs[flow_fields.META] = meta
-    return result
+    return attach_dictionary(result, combined_dictionary(left, right))
 
 
 def _merge_keys(on, left_on, right_on):
@@ -659,7 +664,7 @@ def merge_frames(left, right, *, how="inner", on=None, left_on=None, right_on=No
     meta = flow_fields.combined_context(left.attrs.get(flow_fields.META, {}), right.attrs.get(flow_fields.META, {}), columns, left_names, right_names)
     if meta:
         result.attrs[flow_fields.META] = meta
-    return result
+    return attach_dictionary(result, combined_dictionary(left, right, renames=(left_names, right_names)))
 
 
 def derive_feature(frame, *, field_name, expression):
@@ -722,6 +727,7 @@ def save_frames(value, directory, name):
         exported = frame.copy(deep=False)
         exported.attrs.pop("_hs_rows", None)
         exported.attrs.pop("_hs_processing", None)
+        exported.attrs.pop("_hs_dictionary", None)
         exported.to_parquet(Path(directory) / filename, index=frame.shape[1] == 0)
         files.append(filename)
     return files
@@ -1176,12 +1182,13 @@ def mine_rules(samples, *, method="quantile", max_bins=5, min_lift=1.0, min_samp
     from hscredit.report.mining import SingleFeatureRuleMiner
 
     settings = {"min_n_bins": 1, "min_bin_size": 1, "n_jobs": 1, **(options or {})}
+    settings = with_feature_map(settings, samples.train, samples.features)
     miner = SingleFeatureRuleMiner(method=method, max_n_bins=max_bins, min_lift=min_lift, min_samples=min_samples, **settings)
     miner.fit(samples.train[samples.features], samples.train[samples.target])
     rules = miner.get_rules(top_n=top_n)
     if not rules:
         raise ValueError("没有符合条件的规则，请调整最小 LIFT 或命中数")
-    return Rules(samples, rules)
+    return Rules(samples, rules, feature_map=(options or {}).get("feature_map"))
 
 
 def combine_rules(*groups, logic="or", name="组合策略", description=""):
@@ -1226,7 +1233,8 @@ def combine_rules(*groups, logic="or", name="组合策略", description=""):
         used_names.add(label)
         rules.append(Rule(rule.expr, name=label, description=rule.description, weight=rule.weight, n_jobs=1))
     rules = tuple(rules)
-    return Artifact(samples, rules_predictor(rules, logic, name, description), rules, logic)
+    meanings = {key: value for group in reversed(groups) for key, value in (group.feature_map or {}).items()}
+    return Artifact(samples, rules_predictor(rules, logic, name, description), rules, logic, feature_map=meanings)
 
 
 def define_rule(samples, *, name="业务规则", expression="", description=""):
@@ -1504,6 +1512,10 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
     if artifact.rules:
         rules = list(artifact.rules)
         combined = reduce((lambda a, b: a & b) if artifact.logic == "and" else (lambda a, b: a | b), rules)
+        bin_params = {"method": method, "max_n_bins": bins, "min_n_bins": 1, "min_bin_size": 1}
+        fields = list(combined.feature_names_in_)
+
+        dictionaries = {role: report_dictionary(frame, samples.train, overrides=artifact.feature_map) for role, frame in frames.items()}
         if extras:
             from hscredit.excel import ExcelWriter
             from .job_reports import _report_sheet
@@ -1517,18 +1529,20 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
                     sheet = _report_sheet(writer, role)
                     if sheet.title == "变量分箱":
                         sheet.title = "样本 · 变量分箱"
-                    swap_out_report(frame, rules if artifact.logic == "or" else combined, target=targets, save=writer, sheet=sheet, bin_params={"method": method, "max_n_bins": bins, "min_n_bins": 1, "min_bin_size": 1}, n_jobs=1, **sample_meta.get("roles", {}))
+                    options = swap_options({"bin_params": bin_params}, dictionaries[role], fields, targets=labels)
+                    swap_out_report(frame, rules if artifact.logic == "or" else combined, target=targets, save=writer, sheet=sheet, n_jobs=1, **options, **sample_meta.get("roles", {}))
                     entry = {"评估样本": role, "工作表": sheet.title, "标签": "、".join(labels)}
                     if "变量分箱" in writer.workbook.sheetnames:
                         detail_sheet = writer.workbook["变量分箱"]
                         detail_sheet.title = f"分箱明细 {i}"
                         entry["变量分箱"] = detail_sheet.title
                     tables["报告目录"].append(entry)
-                    tables[role + " / 组合命中"] = display_table(combined.report(frame, target=targets))
+                    tables[role + " / 组合命中"] = display_table(combined.report(frame, target=targets, **rule_options({}, dictionaries[role], combined)))
                     tables[role + " / 规则累积"] = display_table(ruleset_analysis(frame, rules, target=targets, n_jobs=1))
             return tables
-        swap_out_report(samples.test, rules if artifact.logic == "or" else combined, target=target, save=path, bin_params={"method": method, "max_n_bins": bins, "min_n_bins": 1, "min_bin_size": 1}, n_jobs=1, **meta.get("roles", {}))
-        tables = {role + " / 组合命中": display_table(combined.report(frame, target=samples.target)) for role, frame in frames.items()}
+        options = swap_options({"bin_params": bin_params}, dictionaries["评估集"], fields, targets=names)
+        swap_out_report(samples.test, rules if artifact.logic == "or" else combined, target=target, save=path, n_jobs=1, **options, **meta.get("roles", {}))
+        tables = {role + " / 组合命中": display_table(combined.report(frame, target=samples.target, **rule_options({}, dictionaries[role], combined))) for role, frame in frames.items()}
         tables["评估集 / 规则累积"] = display_table(ruleset_analysis(samples.test, rules, target=samples.target, n_jobs=1))
         return add_group_summary(tables, path, frames, meta, samples.target)
     train_x = samples.train[samples.features]
@@ -1547,7 +1561,9 @@ def evaluate_report(artifact, directory, name, *, bins=5, method="quantile", dat
         target = {col: (lambda frame, c=col: frame[c]) for col in labels} if len(labels) > 1 else labels[0]
         report = auto_model_report(model, datasets=group, target=target, features=samples.features, rules=rules, method=method, max_n_bins=bins, verbose=False, n_jobs=1)
         filename = f"report_{name}.xlsx" if i == 1 else f"report_{name}_labels_{i}.xlsx"
-        report.to_excel(str(directory / filename), method=method, max_n_bins=bins, mode="strict", return_result=True, **dict(dimensions)).ensure_publishable()
+        source = report_dictionary(*group.values(), samples.train)
+        options = model_dictionary_options(dict(dimensions), source, samples.features, frame=next(iter(group.values())))
+        report.to_excel(str(directory / filename), method=method, max_n_bins=bins, mode="strict", return_result=True, **options).ensure_publishable()
         group_tables = {"跨样本评估指标": display_table(report.get_metrics())}
         if len(labels) > 1:
             from hscredit.report._model_protocol import display_label

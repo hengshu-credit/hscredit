@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from .parameters import validate_library_params
 from .analysis import explore_charts, explore_summary, numeric_correlation
+from .dictionary_labels import apply_summary_labels, feature_map
 from .explore_time import exploration_offset
 from .exploration_binning import build_exploration_binning
 from .job_output import preview_table
@@ -66,12 +67,15 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
     try:
         summary = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, PermissionError, json.JSONDecodeError):
-        data = workspace.read_dataset(identifier, version)
+        data = workspace.read_snapshot_columns(metadata, None)
         if progress:
             progress(15, f"已读取 {len(data):,} 行、{len(data.columns)} 列，正在计算字段概况")
         if psi_dataset:
             bound = config["psi_dataset"]
             options["val_df"] = workspace.read_dataset(bound["id"], bound["revision"], columns=shared)
+        # 只缓存统计结果。编辑字典不会改变数据版本，也无需重算整张宽表。
+        if metadata.get("dictionary"):
+            options["include_dictionary"] = False
         summary = explore_summary(data, targets, positive_labels, duplicates=metadata.get("duplicates"), **options)
         directory.mkdir(parents=True, exist_ok=True)
         # 每次写入使用独立临时文件，完成后才发布，停止任务不会留下半份缓存。
@@ -83,8 +87,12 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
                 temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+    summary = apply_summary_labels(summary, metadata)
     if summary_only:
         return summary
+    if metadata.get("dictionary_revision"):
+        # 记录实际取用的字典版本，页面恢复历史任务时据此判断概况和报告能否复用。
+        summary["dictionary_revision"] = metadata["dictionary_revision"]
     if progress:
         preview_table("字段概况", summary["summary"])
         action = "已复用" if data is None else "已计算"
@@ -93,7 +101,7 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         fields = None
         if axes:
             fields = list(dict.fromkeys(c for c in [*axes, group, *_trend_fields(library_params), *source_columns(dict(config, kind="explore"))] if c))
-        data = workspace.read_dataset(identifier, version, columns=fields)
+        data = workspace.read_snapshot_columns(metadata, fields)
     if axes:
         from .interactions import interactions
 
@@ -112,7 +120,8 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         )
         return {**summary, "other": other, **charts["distributions"][0], "interaction": charts, "binning": binning}
     kind = next((c["kind"] for c in metadata["columns"] if c["name"] == feature), None)
-    return {**summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data)}
+    names = feature_map(data, [feature, other])
+    return {**summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data), **({"feature_map": names} if names else {})}
 
 
 def selected_field_summary(workspace, identifier, revision, features, labels, psi_dataset=None, library_params=None):
@@ -135,11 +144,11 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
             reference = workspace.read_dataset(bound["id"], bound["revision"], columns=common)
         else:
             raise ValueError("PSI 对照样本缺少所选分析字段")
-    result = explore_summary(data, **labels, val_df=reference, summary_params=params, features=predictors) if predictors else None
+    result = explore_summary(data, **labels, val_df=reference, summary_params=params, features=predictors, include_dictionary=False) if predictors else None
     # 标签源也可以放在分析轴上。只为这些字段补基础统计，监督效果列保持空值。
     target_axes = [f for f in features if f in sources]
     if target_axes:
-        basic = explore_summary(data[target_axes])
+        basic = explore_summary(data[target_axes], include_dictionary=False)
         if result is None:
             result = basic
         else:
@@ -150,7 +159,8 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
                 elif col["label"] in {"统计详情", "分布详情"}:
                     mapping.update({c["label"]: c["key"] for c in col["children"]})
             result["summary"].extend({key: row.get(metric) for metric, key in mapping.items() if metric not in {"IV", "KS", "AUC", "趋势", "PSI"} and not metric.endswith("重要性")} for row in basic["summary"])
-    return {"summary": result["summary"], "summary_columns": result["summary_columns"]}
+    # 合并完普通特征和标签源后统一补齐字典列，避免只给标签源配置字典时丢失说明。
+    return apply_summary_labels({"summary": result["summary"], "summary_columns": result["summary_columns"]}, source)
 
 
 def _trend_fields(library_params):

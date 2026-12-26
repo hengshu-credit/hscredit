@@ -271,11 +271,14 @@ def tree_report_excel(
     """
     from ...excel import ExcelWriter
     from ...utils.parallel import parallel_execute
-    from .base import _mining_workload
+    from .base import _mining_workload, resolve_feature_map
     from ._rule_filter import filter_rule_tables
 
     from .._parameters import resolve_report_output, save_report_workbook
 
+    # 图形、训练规则及分箱页共用本次展示映射，避免覆盖已拟合树的默认设置。
+    tree = copy(tree)
+    tree.feature_map = resolve_feature_map(tree.feature_map, feature_map)
     writer, worksheet, save_path, owned = resolve_report_output(save, sheet, default="组合策略汇总", max_length=24)
     dataframe2excel = _write_report_table
     sheet = worksheet.title
@@ -306,14 +309,14 @@ def tree_report_excel(
             if date not in frame:
                 raise ValueError(f"数据集 {name} 缺少日期字段 {date}")
             date_values.append(date_groups(frame[date], freq))
-        tasks.append((tree, prepared, bound, feature_map, overdue_operator, kwargs))
+        tasks.append((tree, prepared, bound, tree.feature_map, overdue_operator, kwargs))
     if tree._data is not None:
         if amount and amount not in tree._data:
             raise ValueError(f"模型未保留训练集金额字段 {amount}，请使用包含该字段的训练数据重新 fit")
         training_kwargs = {"round_digits": False}
         if amount is not None:
             training_kwargs["amount"] = amount
-        tasks.append((tree, tree._data, None, None, ">", training_kwargs))
+        tasks.append((tree, tree._data, None, tree.feature_map, ">", training_kwargs))
     evaluated = list(
         parallel_execute(
             _tree_evaluation_worker,
@@ -414,7 +417,7 @@ def tree_report_excel(
                 date_values,
                 amount,
                 False,
-                feature_map,
+                tree.feature_map,
                 overdue_operator,
                 kwargs,
                 group,
@@ -948,6 +951,7 @@ def _write_feature_binning(
                 features=features,
                 methods=methods,
                 bin_params=bin_params,
+                desc=tree.feature_map,
                 target=bound,
                 del_grey=del_grey,
                 overdue_operator=operator,
@@ -997,6 +1001,9 @@ def _write_feature_binning(
     summary = summary.loc[order.index].reset_index(drop=True)
     labels = [column[1] for column in summary if column[0] == "坏样本率"]
     summary = summary[metadata + [column for column in summary if column[0] == "分箱详情" and column not in metadata] + [(metric, label) for metric in ["KS", "AUC", "LIFT值", "指标IV值", "坏样本数", "坏样本率"] for label in labels if (metric, label) in summary]]
+    if tree.feature_map:
+        summary.insert(2, ("分箱详情", "指标含义"), summary[("分箱详情", "指标名称")].map(tree.feature_map).fillna(""))
+        metadata_names.insert(2, "指标含义")
 
     def write_filter_table(table, row, col, title=None):
         wide = isinstance(table.columns, pd.MultiIndex)

@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from . import flow_fields
+from .dictionary_labels import feature_map, report_dictionary
 from .job_reports import _report_sheet, write_result_workbook
 from .storage import records
 
@@ -215,6 +216,7 @@ def comparison_report(*inputs, directory, name, input_names=()):
     """
     from hscredit.core.metrics.classification import auc, ks
     from hscredit.core.models._contracts import positive_probability
+    from hscredit.report.mining.base import format_feature_context
     from .flow_operators import Rules
 
     named = list(zip(_input_names(inputs, input_names), inputs))
@@ -227,6 +229,9 @@ def comparison_report(*inputs, directory, name, input_names=()):
         labels = _labels(frame)
         for title, artifact in artifacts:
             rules = artifact.items if isinstance(artifact, Rules) else artifact.rules
+            if rules:
+                source = report_dictionary(frame, artifact.samples.train, overrides=artifact.feature_map)
+                meanings = feature_map(source, artifact.samples.features)
             if not isinstance(artifact, Rules):
                 X = artifact.prediction_frame(frame)
                 probability = np.asarray(positive_probability(artifact.model.predict_proba(X), getattr(artifact.model, "classes_", None), positive_class=1))
@@ -276,6 +281,7 @@ def comparison_report(*inputs, directory, name, input_names=()):
                             **base,
                             "规则名称": rule.name,
                             "执行表达式": rule.expr,
+                            **({"字段含义": format_feature_context(rule.feature_names_in_, meanings)[1]} if meanings else {}),
                             "命中样本数": len(selected),
                             "顺序新增命中数": int(incremental.sum()),
                             "顺序累计命中数": int(accumulated.sum()),
@@ -286,15 +292,22 @@ def comparison_report(*inputs, directory, name, input_names=()):
                         }
                     )
     tables = {key: rows for key, rows in [("模型与策略对比", metrics), ("逐规则评估", effects), ("规则组合效果", combined_rows)] if rows}
+    # 页面从首行读取表头，只有后续样本有字典时也需保留含义列。
+    if any("字段含义" in row for row in effects):
+        for row in effects:
+            row.setdefault("字段含义", "")
     tree_rows = []
     for title, obj in artifacts:
         if isinstance(obj, Rules) and obj.tree is not None:
             groups = {}
             for sample, frame in frames:
-                groups.setdefault(tuple(_labels(frame)), {})[sample] = frame
-            for labels, named_frames in groups.items():
+                source = report_dictionary(frame, obj.samples.train)
+                meanings = feature_map(source, obj.samples.features)
+                groups.setdefault((tuple(_labels(frame)), tuple(meanings.items())), {})[sample] = frame
+            has_dictionary = any(meanings for _, meanings in groups)
+            for (labels, meanings), named_frames in groups.items():
                 targets = {label: (lambda df, col=label: df[col]) for label in labels}
-                reports = obj.tree.report(named_frames, target=targets, long_format=True, apply_rule_filter=False)
+                reports = obj.tree.report(named_frames, target=targets, long_format=True, apply_rule_filter=False, feature_map=dict(meanings) if has_dictionary else None)
                 for sample, table in reports.items():
                     tree_rows.extend({**row, "评估对象": title, "评估样本": sample} for row in records(table))
     if tree_rows:

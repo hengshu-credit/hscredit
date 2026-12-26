@@ -1,4 +1,4 @@
-// 探索结果独立于页面生命周期；字段概况只随数据版本、标签及坏样本取值失效。
+// 探索结果独立于页面生命周期；同一数据版本的报告也要区分展示字典。
 import {computed,ref,shallowRef,watch} from 'vue'
 import {submitDatasetRuns} from './dataset-runs.js'
 
@@ -64,18 +64,21 @@ export function useExploration({config,api,refresh,onError,clearError,runDataset
   const pending = shallowRef(null), following = ref(false)
   const loading = computed(() => !!pending.value || following.value)
   const sources=computed(()=>runDatasets?.value??[{id:config.value.dataset_id,revision:config.value.dataset_revision||1}])
-  const bindings=computed(()=>sources.value.map(d=>({id:d.id,revision:d.revision||1})))
+  const bindings=computed(()=>sources.value.map(d=>({id:d.id,revision:d.revision||1,...(d.dictionary_revision?{dictionary_revision:d.dictionary_revision}:{})})))
   const runKey=computed(()=>JSON.stringify([explorationKey(config.value),bindings.value]))
   const requested=ref('')
   const runningCurrentConfig=computed(()=>pending.value?.key===runKey.value || (following.value && requested.value===runKey.value))
+  const displaySource=computed(()=>sources.value.find(d=>d.id===applied.value?.dataset_id))
   const displayConfig=computed(()=>{
-    const source=sources.value.find(d=>d.id===applied.value?.dataset_id)
+    const source=displaySource.value
     return source?{...config.value,dataset_id:source.id,dataset_revision:source.revision||1}:config.value
   })
-  const summaryCurrent=computed(()=>!!eda.value&&!!applied.value&&summaryKey(applied.value)===summaryKey(displayConfig.value))
+  const summaryCurrent=computed(()=>!!eda.value&&!!applied.value
+    && (eda.value.dictionary_revision||0)===(displaySource.value?.dictionary_revision||0)
+    && summaryKey(applied.value)===summaryKey(displayConfig.value))
   const summaryLoading = computed(() => loading.value && !summaryCurrent.value
     && (pending.value?.summary ?? (currentJob.value?.config && summaryKey(currentJob.value.config))) === summaryKey(displayConfig.value))
-  const chartsCurrent=computed(()=>!!eda.value&&!!applied.value&&explorationKey(applied.value)===explorationKey(displayConfig.value))
+  const chartsCurrent=computed(()=>summaryCurrent.value&&explorationKey(applied.value)===explorationKey(displayConfig.value))
   let revision=0,settled='',lastRun=''
 
   function reset(){
@@ -148,7 +151,8 @@ export function useExploration({config,api,refresh,onError,clearError,runDataset
         const result = {...job.result.exploration,interaction:job.result.interaction,job:{id:job.id,datasetId:job.dataset_id,revision:job.dataset_revision||1,name:jobDatasetLabel(job),hasTargets,config:job.config}}
         const completedConfig = {...job.config,dataset_revision:job.dataset_revision||job.config.dataset_revision||1}
         // 仅图表变化时保留概况行及表头的引用，避免 DataTable 重置筛选和分页。
-        const reuseSummary = eda.value && applied.value && summaryKey(applied.value) === summaryKey(completedConfig)
+        const reuseSummary = eda.value && applied.value && (eda.value.dictionary_revision||0)===(result.dictionary_revision||0)
+          && summaryKey(applied.value) === summaryKey(completedConfig)
         eda.value = reuseSummary
           ? {...result, summary: eda.value.summary, summary_columns: eda.value.summary_columns}
           : result

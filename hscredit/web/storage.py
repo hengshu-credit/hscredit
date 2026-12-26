@@ -157,6 +157,7 @@ class Workspace:
         frame.index = pd.RangeIndex(len(frame))
         frame.attrs.pop("_hs_rows", None)
         frame.attrs.pop("_hs_processing", None)
+        frame.attrs.pop("_hs_dictionary", None)
         frame.columns = frame.columns.map(str)
         if not frame.columns.is_unique or any(not x.strip() for x in frame.columns):
             raise ValueError("字段名称必须非空且唯一")
@@ -418,13 +419,15 @@ class Workspace:
 
     def read_snapshot_columns(self, metadata, columns):
         """同一任务分批投影已固定版本的字段，避免反复解析整份宽表元数据。"""
+        from .dictionary_labels import attach_dictionary
+
         if metadata.get("storage") == "indices":
             frame = self.subsets.read(metadata, columns)
         else:
             frame = pd.read_parquet(self.data_path(metadata), columns=columns)
         if metadata.get("inference_steps"):
             frame.attrs["_hs_processing"] = {"rules": metadata["inference_steps"], "types": metadata.get("input_types", {})}
-        return frame
+        return attach_dictionary(frame, {e["field"]: e for e in metadata.get("dictionary", [])})
 
     def read_flow_frame(self, identifier, revision, *, columns=None):
         from .execution import sample_rows

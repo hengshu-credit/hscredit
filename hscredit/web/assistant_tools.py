@@ -10,6 +10,7 @@ from jsonschema import Draft202012Validator
 from hscredit.core.binning import OptimalBinning
 from hscredit.exceptions import HSCreditError
 
+from .dictionary_labels import feature_map
 from .form_catalog import JOB_FEATURE_LIMIT, METHOD_NAMES
 from .models import model_catalog
 from .storage import records
@@ -127,7 +128,7 @@ def validate_features(metadata, features, target):
 
 
 def _fields(metadata, query="", page=1, page_size=20):
-    aliases = {entry["field"]: entry["name"] for entry in metadata.get("dictionary", [])}
+    aliases = feature_map(metadata)
     query = query.casefold()
     start = (int(page) - 1) * int(page_size)
     types = {"numeric": "数值", "category": "类别", "date": "日期"}
@@ -316,8 +317,13 @@ class AssistantTools:
             raise ValueError("投影超过 500 万个单元格，请使用平台后台任务")
         data = self.workspace.read_snapshot_columns(meta, [target, *features])
         if name == "hscredit_target":
-            return next(preview_counts(data, labels))
-        return _binning(data, labels, features[0], arguments.get("method", "quantile"), arguments.get("bins", 5))
+            result = next(preview_counts(data, labels))
+        else:
+            result = _binning(data, labels, features[0], arguments.get("method", "quantile"), arguments.get("bins", 5))
+        names = feature_map(data)
+        if names:
+            result["字段含义"] = names
+        return result
 
     def _job(self, job_id):
         try:

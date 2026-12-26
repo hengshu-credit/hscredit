@@ -20,6 +20,8 @@ import re
 import os
 import copy
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from numbers import Real
 import posixpath
 import shutil
@@ -50,6 +52,17 @@ from ..utils.colors import CONDITIONAL_BLUE, METRIC_ACCENT_COLORS, PRIMARY_COLOR
 
 # hscredit 可视化主题配色（与 core.viz 保持一致）：主题蓝 / 坏样本红 / 提升橙
 HSCREDIT_CHART_COLORS = [color.lstrip("#") for color in PRIMARY_COLORS]
+_literal_strings = ContextVar("hscredit_excel_literal_strings", default=False)
+
+
+@contextmanager
+def literal_strings():
+    """平台上传的字段说明和样本值一律按文本处理，独立使用写入器时保留原有公式支持。"""
+    token = _literal_strings.set(True)
+    try:
+        yield
+    finally:
+        _literal_strings.reset(token)
 
 
 class ExcelWriter:
@@ -864,6 +877,8 @@ class ExcelWriter:
 
     def _set_number_stored_as_text_cell(self, worksheet: Worksheet, cell: Cell, value: Any) -> None:
         """保留数字样字符串的文本语义，并记录需关闭 Excel 错误提示的单元格。"""
+        if cell.data_type in {"f", "e"} and _literal_strings.get():
+            cell.data_type = "s"
         ignored_cells = self._number_stored_as_text_cells.setdefault(worksheet, set())
         if self.is_numeric_like_string(value):
             cell.number_format = "@"

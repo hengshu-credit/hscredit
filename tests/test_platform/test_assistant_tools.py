@@ -75,6 +75,7 @@ def test_counts_and_bins_use_only_pinned_columns(tools, monkeypatch):
 
 def test_categorical_bins_hide_sample_values(tools):
     result = tools.call("hscredit_binning", {"target": "FPD", "feature": "渠道"})
+    assert result["字段含义"] == {"渠道": "业务入口"}
     assert "原始类别" not in json.dumps(result, ensure_ascii=False, allow_nan=False)
     assert sum(row["样本总数"] for row in result["分箱统计"]) == 40
 

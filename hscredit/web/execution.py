@@ -59,9 +59,10 @@ def reference_bins(train, labels, params):
 def feature_report(data, *, features, config, labels, save, output_dir, **options):
     """单任务和多表工作簿共享同一分箱参数、报告参数和完整性检查。"""
     from hscredit.report import auto_feature_analysis
+    from .dictionary_labels import with_feature_map
     from .parameters import binning_params, library_options
 
-    report = {"binning_fallback": True, **library_options(config, "feature_report")}
+    report = with_feature_map({"binning_fallback": True, **library_options(config, "feature_report"), **options}, data, features)
     result = auto_feature_analysis(
         data,
         features=features,
@@ -82,7 +83,6 @@ def feature_report(data, *, features, config, labels, save, output_dir, **option
         mode="strict",
         return_result=True,
         **report,
-        **options,
     )
     result.ensure_publishable()
     return result

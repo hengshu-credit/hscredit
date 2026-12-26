@@ -8,6 +8,7 @@ from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 
 from hscredit.core import selectors
+from .dictionary_labels import feature_map
 from .flow_operators import Samples, fit_transforms, output_frames, save_frames
 from .parameters import parameter_specs
 from .targets import validate_columns
@@ -187,6 +188,7 @@ class Selection:
 
     :param out: 已转换的结果表或筛选结果。
     :param fitted: 已拟合的变换步骤或筛选器。
+    :param meanings: 筛选前的字段含义，包含最终被剔除的特征。
 
     **输出结果**
 
@@ -201,6 +203,7 @@ class Selection:
 
     out: object
     fitted: object
+    meanings: dict = None
 
 
 @dataclass
@@ -372,16 +375,17 @@ def fit_selector(data, reference=None, *, method, target="", features=None, opti
     if paired:
         stage = SelectorStage(method, options, target, original_reference, features, len(prefix))
         lineage = dict(search_origin=data.search_origin or data, search_steps=(*(data.search_steps or data.fitted_steps), *data.steps, stage))
+    meanings = feature_map(train, features)
     if prefix:
         out = replace(data, steps=(), fitted_steps=(*prefix, selector), **lineage)
-        return Selection(out, PipelineSelection(features, target, prefix, selector))
+        return Selection(out, PipelineSelection(features, target, prefix, selector), meanings)
     out = preserve_context(selector.transform(train), train)
     if paired:
         report_train = data.report_train
         if report_train is not None:
             report_train = preserve_context(selector.transform(report_train), report_train)
         out = Samples(out, preserve_context(selector.transform(data.test), data.test), list(selector.selected_features_), target, report_train=report_train, **lineage)
-    return Selection(out, selector)
+    return Selection(out, selector, meanings)
 
 
 def apply_selection(fitted, data):
@@ -427,6 +431,8 @@ def save_selection(result, directory, name, terminal=False):
     """
     selector = result.fitted.selector if isinstance(result.fitted, PipelineSelection) else result.fitted
     summary, details = selector.report()
+    if result.meanings and "特征" in details:
+        details.insert(details.columns.get_loc("特征") + 1, "字段含义", details["特征"].map(result.meanings).fillna(""))
     filename = f"selection_{name}.csv"
     details.to_csv(directory / filename, index=False, encoding="utf-8-sig")
     files = [filename]

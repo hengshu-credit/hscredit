@@ -82,6 +82,21 @@ def test_bins_use_overdue_rule_and_ignore_only_missing_targets(skills):
     assert rows[0]["坏样本率"] == pytest.approx(15 / 20)
 
 
+def test_skill_reports_use_only_projected_dictionary_names(skills):
+    entries = [
+        {"field": "评分", "name": "申请评分", "description": "不要输出明细"},
+        {"field": "FPD", "name": "首期表现"},
+        {"field": "MOB1", "name": "未选用"},
+    ]
+    skills.workspace.save_dictionary(skills.dataset_id, entries, expected_revision=1, expected_dictionary_revision=0)
+    for result in (
+        run(skills, "hsbin", "feature_bin_stats"),
+        run(skills, "hsrule", "rule_report", operator=">", threshold=2),
+        run(skills, "hsselect", "selector_fit", selector="NullSelector"),
+    ):
+        assert result["字段含义"] == {"评分": "申请评分", "FPD": "首期表现"}
+
+
 def test_column_names_are_never_part_of_executable_rule_text(skills):
     column = "评分 + 1"
     frame = pd.DataFrame({column: [0, 1, 2, 3], "评分": [9, 9, 9, 9], "FPD": [0, 1, 0, 1]})

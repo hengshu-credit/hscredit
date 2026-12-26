@@ -180,7 +180,9 @@ def _extract_tree_from_mte(mte) -> Dict[str, Any]:
     n_samples = ti.n_node_samples
     values = ti.value
     impurity = ti.impurity
-    feat_names = ti.feature_names or []
+    # 仅对绘图副本使用业务名称，保留树结构中的原字段用于生成规则和预测。
+    feature_map = getattr(mte, "feature_map", None) or {}
+    feat_names = [feature_map.get(name, name) for name in ti.feature_names or []]
     n_classes = _normalize_n_classes(getattr(ti, "n_classes", 2))
     # 全部样本总数 = 根节点(node 0)样本数；样本占比 = 节点样本数 / 根节点样本数，
     # 故根节点占比为 100%，同层子节点占比之和为 100%。

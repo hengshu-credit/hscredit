@@ -55,9 +55,11 @@ def run(root, identifier):
         budget = os.environ.get("HSCREDIT_PLATFORM_CPU_BUDGET")
         progress(0, "正在初始化计算环境" + (f" · CPU 预算 {budget} 核" if budget else ""))
         from contextlib import ExitStack
+        from hscredit.excel.writer import literal_strings
         from .execution import selected_columns
 
         with ExitStack() as stack:
+            stack.enter_context(literal_strings())
             stack.enter_context(stage_previews(directory, log))
             if config["kind"] not in {"interaction", "explore"}:
                 import matplotlib as mpl

@@ -475,6 +475,7 @@ def _render_feature_plots(task):
 
     feature, plot_datasets, output_dir, constraints = task
     ds_keys = list(plot_datasets)
+    display_name = getattr(plot_datasets[ds_keys[0]], "display_name", feature)
     failures = []
 
     def warn(message, *args):
@@ -491,7 +492,7 @@ def _render_feature_plots(task):
             plot_data = table.iloc[:-1].reset_index(drop=True) if len(table) > 1 else table
             figure = bin_plot(
                 plot_data,
-                desc=feature,
+                desc=display_name,
                 ending=f" {ds.label}",
                 save=path,
                 figsize=(12, 7),
@@ -523,7 +524,7 @@ def _render_feature_plots(task):
             figure = ks_plot(
                 column,
                 target,
-                title=f"{ds.label} {feature}",
+                title=f"{ds.label} {display_name}",
                 save=path,
                 figsize=(12, 7),
             )
@@ -550,7 +551,7 @@ def _render_feature_plots(task):
                 train_values,
                 test_values,
                 y=psi_target,
-                desc=feature,
+                desc=display_name,
                 save=path,
                 result=True,
                 plot=True,
@@ -3476,6 +3477,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         amount: Optional[str] = None,
         show_lift: bool = True,
         feature_contribution_label_max_features: Optional[int] = 10,
+        feature_map: Optional[Dict[str, str]] = None,
     ) -> Tuple[Dict[str, List[str]], Dict[str, pd.DataFrame]]:
         """使用线程并行导出全部图表，并按原报告顺序汇总结果."""
         from ..core.viz import bin_plot, corr_plot, hist_plot, ks_plot, lift_plot, psi_plot
@@ -3613,7 +3615,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             columns = {}
             for ds_key, ds in plot_datasets.items():
                 table = self.get_feature_bin_table(feature, ds_key, max_n_bins=max_n_bins, method=method, margins=True)
-                columns[ds_key] = SimpleNamespace(X={feature: ds.X[feature]}, y=ds.y, label=ds.label, table=table)
+                columns[ds_key] = SimpleNamespace(X={feature: ds.X[feature]}, y=ds.y, label=ds.label, table=table, display_name=(feature_map or {}).get(feature, feature))
             return feature, columns, output_dir, self.kwargs.get("binning_constraints", {})
 
         def collect(result):
@@ -4295,6 +4297,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 warnings.simplefilter("ignore")
                 plot_paths, psi_tables = self._export_plots(
                     plot_dir,
+                    feature_map=feature_map,
                     max_n_bins=max_n_bins,
                     method=method,
                     amount=amount,
@@ -4880,6 +4883,9 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 features_summary = features_summary.drop(columns=["特征重要性", "特征重要性%", "累积特征重要性%"], errors="ignore")
                 for position, name in enumerate(("特征重要性", "特征重要性%", "累积特征重要性%"), 1):
                     features_summary.insert(position, name, features_summary["特征名"].map(contribution[name]))
+            if feature_map:
+                features_summary = features_summary.copy(deep=False)
+                features_summary.insert(1, "中文名称", features_summary["特征名"].map(feature_map).fillna(""))
             features_summary_start_row = end_row + 1
             end_row, _ = dataframe2excel(
                 features_summary,
@@ -4934,10 +4940,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
         for i, feat in enumerate(feature_list):
             feature_title_row = end_row + 2
+            meaning = (feature_map or {}).get(feat)
+            display_name = f"{feat}（{meaning}）" if meaning and meaning != feat else feat
             end_row, _ = writer.insert_value2sheet(
                 ws,
                 (feature_title_row, 2),
-                value=f"{effectiveness_section}.{i + 1}、{feat} 有效性分析",
+                value=f"{effectiveness_section}.{i + 1}、{display_name} 有效性分析",
                 style="header_middle",
                 align={"horizontal": "left"},
             )

@@ -43,9 +43,15 @@ def scatter_rows(axes, points):
 def result_tables(result):
     """从任务已发布的结果取数，兼容早期只保存 JSON 的任务。"""
     yield from result.get("tables", {}).items()
+    names = result.get("interaction", {}).get("feature_map") or result.get("exploration", {}).get("feature_map", {})
+
+    def display_name(field):
+        alias = names.get(field)
+        return f"{field}（{alias}）" if alias and alias != field else field
+
     if "exploration" in result:
         eda = result["exploration"]
-        yield "探索概况", [{"字段": eda.get("feature"), "样本数": eda.get("rows"), "有效数": eda.get("valid"), "缺失数": eda.get("missing"), "无效数": eda.get("invalid"), "分布说明": eda.get("distribution_note")}]
+        yield "探索概况", [{"字段": display_name(eda.get("feature")), "样本数": eda.get("rows"), "有效数": eda.get("valid"), "缺失数": eda.get("missing"), "无效数": eda.get("invalid"), "分布说明": eda.get("distribution_note")}]
         yield "样本分布", eda.get("distribution", [])
         if "correlation" in eda:
             matrix = eda["correlation"]
@@ -54,13 +60,16 @@ def result_tables(result):
                 label = "_" + label
             yield "相关性矩阵", [{label: name, **dict(zip(matrix["columns"], row))} for name, row in zip(matrix.get("columns", []), matrix.get("values", []))]
         if eda.get("scatter"):
-            yield "散点样本", [dict(zip([eda["feature"], eda["other"]], point)) for point in eda["scatter"]]
+            headers = [display_name(eda["feature"]), display_name(eda["other"])]
+            yield "散点样本", [dict(zip(headers, point)) for point in eda["scatter"]]
     if "interaction" in result:
         data = result["interaction"]
         yield "交互概况", [{"样本数": data["total"], "共同有效样本数": data["valid"], "抽样行数": data["sampled"], "统计说明": data["note"]}]
+        if names:
+            yield "交互字段说明", [{"字段名": field, "中文名称": alias} for field, alias in names.items()]
         for dist in data["distributions"]:
-            yield dist["feature"] + "分布", dist["distribution"]
-        axes = data["axes"]
+            yield display_name(dist["feature"]) + "分布", dist["distribution"]
+        axes = [{**axis, "name": display_name(axis["name"])} for axis in data["axes"]]
         for pair in data["pairs"]:
             pair_axes = [axes[i] for i in pair["indices"]]
             x, y = [axis["name"] for axis in pair_axes]

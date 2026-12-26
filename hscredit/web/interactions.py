@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from .analysis import explore_charts, validate_columns
+from .dictionary_labels import feature_map
 from .explore_time import exploration_offset
 from .storage import records
 
@@ -165,4 +166,9 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         density = cell.dropna().groupby([a, b, "label"], observed=True, sort=False).size().reset_index(name="样本数").rename(columns={a: "x", b: "y", "label": "标签"})
         pair_valid, pair_points = scatter(encoded.iloc[:, [a, b]]) if len(features) == 3 else (valid_count, points)
         pairs.append({"indices": [a, b], "valid": pair_valid, "points": pair_points, "order": order, "density": records(density), **_pair_summary(axes, encoded, a, b, groups, freq)})
-    return {"axes": axes, "distributions": distributions, "pairs": pairs, "points": points, "target": target, "total": len(data), "valid": valid_count, "sampled": len(points), "note": "单变量和二维密度使用全量样本；散点固定种子最多抽取 3000 行。离散类别默认保留前 30 类及其余，类别坐标不表示数值距离。自由文本按字符数分析，日期轴使用 UTC。"}
+    result = {"axes": axes, "distributions": distributions, "pairs": pairs, "points": points, "target": target, "total": len(data), "valid": valid_count, "sampled": len(points), "note": "单变量和二维密度使用全量样本；散点固定种子最多抽取 3000 行。离散类别默认保留前 30 类及其余，类别坐标不表示数值距离。自由文本按字符数分析，日期轴使用 UTC。"}
+    # 轴和透视表按原字段名定位；导出工作簿时使用本次分析绑定的名称。
+    names = feature_map(data, [*features, *([target] if target else [])])
+    if names:
+        result["feature_map"] = names
+    return result

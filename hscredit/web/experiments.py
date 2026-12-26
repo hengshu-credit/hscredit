@@ -13,6 +13,7 @@ import pandas as pd
 import psutil
 
 from .analysis import _bind_training_label, _report_callback, train, training_partition
+from .dictionary_labels import feature_map, model_dictionary_options, report_dictionary
 from .parameters import library_options, model_excel_options, model_report_options, report_identifiers
 from .workflows import bound_frames, ReportBundle
 from .job_output import preview_table
@@ -57,6 +58,7 @@ def screen_features(workspace, config, progress):
         rows, _ = training_partition(clean, target, config)
     y = clean.loc[rows, target]
     features = config["features"]
+    names = feature_map(meta, features)
     settings = {"bin_params": binning_params(config), "n_jobs": 1, **library_options(config, "selector")}
     # 已单独传入 y，名为 target 的普通字段仍须参与分箱。
     if settings["bin_params"] is not None:
@@ -73,7 +75,7 @@ def screen_features(workspace, config, progress):
                 opts[key] = [name for name in names if name in batch]
         selector = IVSelector(threshold=config["selector_threshold"], target=None, **opts).fit(values, y)
         chosen = set(selector.selected_features_)
-        result.extend({"特征名": name, "训练样本数": len(y), "缺失率": float(values[name].isna().mean()), "IV": selector.scores_.get(name), "入选": name in chosen} for name in batch)
+        result.extend({"特征名": name, **({"中文名称": names.get(name, "")} if names else {}), "训练样本数": len(y), "缺失率": float(values[name].isna().mean()), "IV": selector.scores_.get(name), "入选": name in chosen} for name in batch)
         preview_table("训练集分批 IV 预筛", result)
     return pd.DataFrame(result)
 
@@ -149,6 +151,8 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
     report_fields = list(dict.fromkeys([*config["features"], *dimensions]))
     training_fields = list(dict.fromkeys([*report_fields, *report_identifiers(config)]))
     label_count = len(next(iter(mapped.values())))
+    source = report_dictionary(*frames.values())
+    excel_options = model_dictionary_options(model_excel_options(config), source, config["features"], frame=X_train)
     explanations = {}
     if primary_report is not None and primary_report.model is model and primary_report._auto_shap and primary_report._model_explanation_cache:
         explanations[tuple(X_train.index)] = primary_report._model_explanation_cache
@@ -196,7 +200,7 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
         for name in datasets:
             bundle.table(f"{key} / {name} / {label} / 评估指标", metrics[["统计项", name]])
         filename = f"report_{key}.xlsx" if index == 0 else f"report_{key}_label_{index}.xlsx"
-        status = report.to_excel(str(directory / filename), mode="strict", return_result=True, **model_excel_options(config))
+        status = report.to_excel(str(directory / filename), mode="strict", return_result=True, **excel_options)
         status.ensure_publishable()
         if shared is not None:
             shared["tables"] = report._feature_bin_table_cache
