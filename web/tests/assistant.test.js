@@ -211,7 +211,7 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
     useEffect:callback=>{effect=callback},
     useRef:()=>({current:{}}),
   }
-  const slots={inject:(_,register)=>register(),register:(spec,render)=>{
+  const slots={inject:(name,register)=>{if(name==='conversation.input.left')register()},register:(spec,render)=>{
     assert.equal(spec.name,'conversation.input.left')
     slot=render
   }}
@@ -253,4 +253,56 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
   assert.ok(sent.every(e=>e.target===origin))
   dispose()
   assert.equal(listener,null)
+})
+
+test('原生输入提示和新会话示例使用原生插槽，选项仅写入草稿，保留选中文本且不自动发送',()=>{
+  const source=readFileSync(new URL('../../hscredit/resources/assistant/plugin/client.js',import.meta.url),'utf8')
+  const entries=new Map(),inserted=[]
+  let saved=0,opened=false,phase='plain',accepted=true
+  const react={
+    createElement:(tag,props,...children)=>({tag,props,children}),
+    useState:()=>[opened,value=>{opened=value}],
+  }
+  const slots={
+    inject:(name,register)=>{register();assert.ok(entries.has(name))},
+    register:(spec,render)=>entries.set(spec.name,{spec,render}),
+  }
+  const primitives={Menu:'原生菜单',IconChevronDownOutlineRegular:'下拉'}
+  const host={parent:{},__ModuleLoader__:{load:plugin=>plugin.factory(name=>name==='react'?react:primitives).apply({slots})}}
+  runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
+  assert.deepEqual([...entries.keys()].sort(),['conversation.hero.options','conversation.input.left','conversation.input.placeholder'])
+  const hint=entries.get('conversation.input.placeholder')
+  assert.equal(hint.spec.select({}),null)
+  assert.ok(hint.spec.select({sessionId:'新会话'}))
+  assert.match(hint.render(),/HSCredit.*演示.*分箱/)
+  const inputActions={
+    captureInsertion:()=>({start:1,end:3,draftRev:7}),
+    insertText:(text,span)=>{inserted.push([text,{...span}]);return accepted},
+    persistDraft:()=>saved++,
+    submit:()=>assert.fail('示例不能直接发送'),
+  }
+  const menu=()=>entries.get('conversation.hero.options').render({inputActions,useInput:select=>select({phase})})
+  assert.equal(menu().tag,'原生菜单')
+  assert.equal(menu().props.anchor.props['aria-label'],'示例提问')
+  menu().props.anchor.props.onClick()
+  assert.equal(menu().props.open,true)
+  assert.equal(inserted.length,0)
+  const rows=menu().props.items.filter(row=>!row.type)
+  assert.deepEqual(Array.from(rows,row=>row.id),['concept','web','python','flow'])
+  for(const row of rows){
+    menu().props.onSelect(row.id)
+    assert.equal(menu().props.open,false)
+    assert.deepEqual(inserted.at(-1),['\n'+row.prompt,{start:3,end:3,draftRev:7}])
+  }
+  assert.equal(saved,4)
+  phase='sending'
+  assert.equal(menu().props.anchor.props.disabled,true)
+  menu().props.onSelect('web')
+  phase='plain'
+  menu().props.onSelect('未知选项')
+  assert.equal(inserted.length,4)
+  accepted=false
+  menu().props.onSelect('flow')
+  assert.equal(inserted.length,5)
+  assert.equal(saved,4)
 })

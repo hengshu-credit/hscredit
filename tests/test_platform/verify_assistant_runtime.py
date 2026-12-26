@@ -152,29 +152,35 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
         assert [n["op"] for n in stored["graph"]["nodes"]] == ["pandas_frame", "label_definition", "field_set", "split_stratified", "LogisticRegression", "evaluate_report"]
 
 
-def _native_prompt(client, question):
+def _native_prompt(client, question, *, binding=None, preset=None):
     """使用原生 Web 与浏览器一致的会话接口，独立验证其预设、技能与 MCP 连接。"""
-    response = client.post("/api/assistant/web", json={})
+    response = client.post("/api/assistant/web", json=binding or {})
     assert response.status_code == 200
     url = response.json()["url"]
     with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
         assert browser.get(url).status_code == 200
 
-        def rpc(method, request):
+        def rpc(method, **args):
             message = {
                 "type": "client-request",
                 "rpcId": str(uuid4()),
                 "method": method,
-                "payload": {"args": {"request": request}},
+                "payload": {"args": args},
             }
             result = browser.post("/api/" + method, json=message).json()["result"]
             assert result["ok"]
             return result["value"]
 
-        session = rpc("session/create", {})
+        roster = rpc("agentPresets/list")["presets"]
+        session = rpc("session/create", request={})
+        assert session["agentPreset"] == "standard"
+        if preset:
+            # 首轮发送前切换现有空会话。接口以 agentId 接收该会话的 sessionId。
+            assert rpc("agentPresets/select", agentId=session["sessionId"], agentPreset=preset) == preset
+            assert rpc("agentPresets/composed", agentId=session["sessionId"]) == preset
         receipt = rpc(
             "session/prompt",
-            {
+            request={
                 "sessionId": session["sessionId"],
                 "requestId": str(uuid4()),
                 "mode": "queue",
@@ -182,6 +188,35 @@ def _native_prompt(client, question):
             },
         )
         assert receipt["accepted"]
+        return roster
+
+
+def test_native_switch_to_explain_limits_tools_even_with_a_table(tmp_path, monkeypatch):
+    """已选表格时仍能切换到只读讲解，模型在首轮及收到指南后都不能调用数据工具。"""
+    with _mock_model(monkeypatch, guide=True) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            table = pd.DataFrame({"评分": [1, 2, 3], "FPD": [0, 1, 0], "客户": ["不要传给模型"] * 3})
+            dataset = client.app.state.workspace.add_dataset(table, "验证")
+            binding = {"dataset_id": dataset["id"], "revision": 1}
+            roster = _native_prompt(client, "分箱是什么，为什么要做？", binding=binding, preset="hs-explain")
+            assert [(item["id"], item["name"]) for item in roster] == [
+                ("standard", "综合助手"),
+                ("hs-explain", "概念答疑"),
+                ("hs-web", "Web 操作"),
+                ("hs-python", "Python 演示"),
+                ("hs-analysis", "数据分析"),
+                ("hs-flow", "流程画布"),
+            ]
+            assert all(item["description"] and not item.get("broken") for item in roster)
+            assert answered.wait(30), "模型没有收到概念答疑的指南回执"
+            assert len(requests) == 2
+            for _, _, body in requests:
+                assert {tool["function"]["name"] for tool in body["tools"]} == {"mcp__hscredit__hscredit_guide"}
+                system = next(message["content"] for message in body["messages"] if message["role"] == "system")
+                assert "概念答疑" in system and "不读取业务数据" in system
+                assert "不要传给模型" not in str(body)
+            receipt = next(message for message in requests[1][2]["messages"] if message["role"] == "tool")
+            assert "分箱" in json.loads(receipt["content"])["主题"][0]["是什么"]
 
 
 @pytest.mark.parametrize("profile", ["sdk", "native"])
@@ -194,7 +229,8 @@ def test_guide_context_and_mcp_without_dataset(tmp_path, monkeypatch, profile):
                 old = tmp_path / "assistant/general/home/hscredit-skills/hsflow/SKILL.md"
                 old.parent.mkdir(parents=True)
                 old.write_text("---\nname: hsflow\ndescription: 旧版画布执行指引\n---\n", encoding="utf-8")
-                _native_prompt(client, question)
+                roster = _native_prompt(client, question)
+                assert {item["id"] for item in roster} == {"standard", "hs-explain", "hs-web", "hs-python", "hs-flow"}
             else:
                 payload = {"messages": [{"role": "user", "content": question}]}
                 response = client.post("/api/assistant/chat", json=payload)

@@ -151,3 +151,40 @@ def test_native_and_sdk_advertise_only_their_actual_handlers(bound, graph):
     if not bound:
         assert names == {"hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"}
         assert tools.execute("hscredit_flow_run", {})["error"]
+
+
+@pytest.mark.parametrize("kind", ["general", "table", "graph"])
+def test_native_modes_limit_tools_and_context_by_snapshot(kind):
+    snapshot = {}
+    if kind == "table":
+        snapshot = {"revision": 3, "rows": 150, "columns": ["样本字段名"]}
+    if kind == "graph":
+        snapshot = {"kind": "graph", "revision": 3, "graph": {"graph_type": "homogeneous", "task": "node"}}
+    definitions = assistant._definitions(kind == "graph", bool(snapshot))
+    available = {tool["name"] for tool in definitions}
+    modes = assistant._presets(snapshot, definitions)
+    by_id = {mode["id"]: mode for mode in modes}
+    assert len(by_id) == len(modes) == (6 if kind == "table" else 5)
+    assert modes[0]["id"] == "standard" and set(modes[0]["tools"]) == available
+    for mode in modes:
+        assert mode["name"] and mode["description"]
+        assert set(mode["tools"]) <= available
+        assert "样本字段名" not in mode["instruction"]
+        if mode["id"] != "standard":
+            assert mode["name"] in mode["instruction"]
+            assert "hscredit_submit_job" not in mode["tools"]
+    guide = {"hscredit_guide"}
+    catalog = guide | {"hscredit_flow_catalog", "hscredit_flow_operator"}
+    for key in ("hs-explain", "hs-python", "hs-web"):
+        assert set(by_id[key]["tools"]) == (catalog if key == "hs-web" else guide)
+        assert "版本 3" not in by_id[key]["instruction"]
+    assert ("hs-analysis" in by_id) == (kind == "table")
+    if kind == "table":
+        assert set(by_id["hs-analysis"]["tools"]) == guide | {"hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_skills", "hscredit_run_skill"}
+    flow = set(by_id["hs-flow"]["tools"])
+    assert catalog <= flow
+    assert ("hscredit_flow_save" in flow) == bool(snapshot)
+    assert ("hscredit_flow_run" in flow) == bool(snapshot)
+    assert ("hscredit_fields" in flow) == (kind == "table")
+    if kind == "graph":
+        assert "图数据版本 3" in by_id["hs-flow"]["instruction"]

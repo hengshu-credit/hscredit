@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
 
 export async function startWeb({input, bridge, provider, send, lines, pending, runtime, stringify}) {
-  const {root, model, tools, instruction, skills} = input
+  const {root, model, tools, presets, skills} = input
   const home = join(root, 'home')
   const workspace = join(root, 'work')
   const patch = join(home, 'hscredit.patch.yml')
@@ -24,19 +24,29 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
     const guide = '---\n' + stringify({name, description}) + '---\n' + description + '\n' + body + '\n'
     await writeFile(join(folder, 'SKILL.md'), guide)
   }
-  const plugins = [
-    {id: 'persona', name: '@deepseek-ai/dsh-persona', config: {prefix: instruction, complete: true, includeRuntimeContext: false}},
-    {id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native',
-      config: {allow: ['skill', ...tools.map(t => 'mcp__hscredit__' + t.name)]}},
-    {id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: {customSkillDirs: [skillRoot]}},
-    {id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill'}
-  ]
+  // 每个原生模式独立挂载指引和工具白名单。综合模式保留全部内嵌技能与旧会话。
+  const [standard, ...specialists] = presets.map(({id, name, description, instruction, tools: allowed}, index) => {
+    const allow = allowed.map(tool => 'mcp__hscredit__' + tool)
+    const plugins = [
+      {id: 'persona', name: '@deepseek-ai/dsh-persona', config: {prefix: instruction, complete: true, includeRuntimeContext: false}},
+      {id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native', config: {allow}}
+    ]
+    if (id === 'standard') {
+      allow.unshift('skill')
+      plugins.push(
+        {id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: {customSkillDirs: [skillRoot]}},
+        {id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill'}
+      )
+    }
+    const config = {id, name, description, order: index + 1, plugins}
+    return {id: 'preset-' + id, name: '@deepseek-ai/dsh-agent-preset', config}
+  })
   const rows = [
     ...['preset-chat', 'preset-ptc', 'preset-minimal', 'preset-cordis', 'session-log-deepseek',
       'session-title-llm', 'open-in-app', 'ui-open-in-app', 'cua-runtime', 'ui-cua'].map(id => ({id, disabled: true})),
-    {id: 'preset-standard', config: {id: 'standard', order: 1, plugins}},
+    {id: standard.id, config: standard.config},
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
-    {insert: [bridge, {
+    {insert: [bridge, ...specialists, {
       id: 'dsh-hscredit-context', name: 'dsh-hscredit-context',
       config: {guide: input.guide, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}
     }]}
