@@ -201,6 +201,12 @@ class JobRequest(TargetOptions):
         return features
 
 
+class ParameterCheckRequest(JobRequest):
+    """编辑时复用任务参数约束，无须指定或读取数据集。"""
+
+    dataset_id: str = ""
+
+
 class RenameRequest(BaseModel):
     name: str = Field(min_length=1, max_length=150)
 
@@ -253,7 +259,7 @@ def validate_job(data, config, columns=None):
     if config.get("selector") == "iv_batch" and (not config.get("workflow") or config["kind"] != "model" or config["cv"] or config["search"] or len(config["models"]) != 1):
         raise ValueError("分批 IV 预筛仅用于单模型直接训练。交叉验证、调参和模型对比请使用折内 IV 筛选，避免验证集参与预筛。")
     config["method"] = OptimalBinning.validate_method(config.get("method", "quantile"))
-    validate_library_params(config)
+    validate_library_params(config, columns=fields_available)
     if config["kind"] == "interaction":
         validate_columns(fields_available, config["features"])
         if len(config["features"]) > 3:
@@ -323,6 +329,14 @@ def validate_job(data, config, columns=None):
         label_map(data, config, evaluation=config["kind"] == "ruleset")
     else:
         training_label(label_map(data, config, evaluation=True))
+    for key in ("date", "amount", "group"):
+        if config[key]:
+            validate_columns(fields_available, [config[key]])
+    _validate_model_options(config, fields_available, len(data))
+
+
+def _validate_model_options(config, fields_available=None, row_count=None):
+    """表单预检和任务提交共用参数校验，样本字段及长度在提交时核对。"""
     if len(config["models"]) != len(set(config["models"])):
         raise ValueError("模型列表不能重复")
     for key in config["models"]:
@@ -330,9 +344,6 @@ def validate_job(data, config, columns=None):
             raise ValueError(f"未知模型：{key}")
         if config["kind"] == "model" and not MODEL_CATALOG[key]["available"]:
             raise ValueError(f"{MODEL_CATALOG[key]['name']}：{MODEL_CATALOG[key]['reason']}")
-    for key in ("date", "amount", "group"):
-        if config[key]:
-            validate_columns(fields_available, [config[key]])
     for model, params in config.get("model_fit_params", {}).items():
         if config["kind"] != "model" or model not in config["models"]:
             raise ValueError(f"拟合参数未绑定到所选模型：{model}")
@@ -342,12 +353,16 @@ def validate_job(data, config, columns=None):
         for key in params.keys() & {"sample_weight", "base_margin", "init_score", "baseline"}:
             value = params[key]
             if isinstance(value, str):
-                validate_columns(fields_available, [value])
-            elif value is not None and (not isinstance(value, list) or len(value) != len(data)):
+                if fields_available is not None:
+                    validate_columns(fields_available, [value])
+            elif value is not None and (not isinstance(value, list) or (row_count is not None and len(value) != row_count)):
                 raise ValueError(f"{model} 的 {key} 需要字段名或与原样本等长的数组")
     for model, params in config["model_params"].items():
-        if model not in config["models"] or params.keys() - (MODEL_CATALOG[model]["params"].keys() | MODEL_CATALOG[model]["extra_params"].keys()):
-            raise ValueError(f"{model} 的模型参数不在支持范围内：{', '.join(params)}")
+        if model not in config["models"]:
+            raise ValueError(f"构造参数未绑定到所选模型：{model}")
+        unknown = params.keys() - (MODEL_CATALOG[model]["params"].keys() | MODEL_CATALOG[model]["extra_params"].keys())
+        if unknown:
+            raise ValueError(f"{model} 的模型参数不在支持范围内：{'、'.join(sorted(unknown))}")
         for key, value in params.items():
             _validate_model_value(model, key, value)
     for model, space in config["search_spaces"].items():
@@ -362,6 +377,7 @@ def validate_job(data, config, columns=None):
 
 def _validate_model_value(model, key, value, entry=None):
     entry = entry or MODEL_CATALOG[model]
+    key = entry.get("parameter_aliases", {}).get(key, key)
     if key in entry["extra_params"]:
         # 可选参数常有联合类型，具体值交给当前版本的底层估计器校验。
         if key == "class_weight" and isinstance(value, dict) and not set(value) <= {"0", "1"}:
@@ -381,12 +397,14 @@ def _validate_model_value(model, key, value, entry=None):
         if not isinstance(value, str) or len(value) > 200:
             raise ValueError(f"模型参数 {key} 必须为有效字符串")
         return
-    limits = {"C": (0.000001, 1000000), "max_iter": (10, 10000), "n_estimators": (1, 1000), "max_depth": (1, 30), "min_samples_leaf": (1, 100000), "learning_rate": (0.000001, 1), "max_epochs": (1, 1000), "batch_size": (2, 8192), "calib_ratio": (0.05, 0.5)}
+    limits = {"C": (0, 1000000), "max_iter": (1, 10000), "n_estimators": (1, 1000), "max_depth": (1, 30), "min_samples_leaf": (1, 100000), "learning_rate": (0, 1), "max_epochs": (1, 1000), "batch_size": (2, 8192), "calib_ratio": (0.05, 0.5)}
     if isinstance(default, bool):
         if not isinstance(value, bool):
             raise ValueError(f"模型参数 {key} 必须为布尔值")
         return
     low, high = limits.get(key, (-float("inf"), float("inf")))
+    if key in {"C", "learning_rate"} and isinstance(value, (int, float)) and value <= 0:
+        raise ValueError(f"模型参数 {key} 必须大于 0")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
         raise ValueError(f"模型参数 {key} 必须在 {low} 到 {high} 之间")
     if isinstance(default, int) and not isinstance(value, int):
@@ -480,6 +498,17 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     @app.get("/api/catalog")
     def catalog(connection: Request):
         return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True}, "max_upload_mb": None, "processing": {"functions": FUNCTIONS, "operators": OPERATORS, "python": python_available(connection, local_only)}}
+
+    @app.post("/api/parameters/validate")
+    def validate_parameters(request: ParameterCheckRequest):
+        config = request.dict()
+        config["method"] = OptimalBinning.validate_method(config["method"])
+        if config["min_n_bins"] > config["max_n_bins"]:
+            raise ValueError("最小分箱数不能大于最大分箱数")
+        validate_library_params(config)
+        if config["model_params"] or config["model_fit_params"] or config["search_spaces"]:
+            _validate_model_options(config)
+        return {"valid": True}
 
     @app.get("/api/datasets")
     def datasets():

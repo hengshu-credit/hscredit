@@ -63,6 +63,11 @@ class ReportBundle:
         self.images.append({"title": title, "file": filename})
         self.artifacts.append(filename)
 
+    def configured_plot(self, caption, config, scope, draw, *args, **defaults):
+        """图形函数负责构图，导出时沿用同一组参数的分辨率。"""
+        options = {**defaults, **library_options(config, scope)}
+        self.plot(caption, lambda: draw(*args, **options), dpi=options.get("dpi", 110))
+
     def workbook(self, filename):
         """预览实际 Excel 工作表，包括原报告内嵌图片，保持报告章节顺序。"""
         from openpyxl import load_workbook
@@ -107,9 +112,9 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
         if config.get("amount"):
             bundle.table(f"{prefix} / 金额口径分箱表", feature_bin_stats(frame, feature=feature, target=targets, binner=binner, amount=config["amount"], n_jobs=1, **library_options(config, "bin_table")))
         single_table = feature_bin_stats(frame, feature=feature, target=next(iter(targets.values())), binner=binner, n_jobs=1, **library_options(config, "bin_table"))
-        bundle.plot(f"{prefix} / 分箱图", lambda: bin_plot(single_table, **library_options(config, "bin_plot")))
+        bundle.configured_plot(f"{prefix} / 分箱图", config, "bin_plot", bin_plot, single_table)
         if len(targets) > 1:
-            bundle.plot(f"{prefix} / 多标签分箱图", lambda: bin_overdues_plot(bin_table=table, n_jobs=1, **library_options(config, "target_plot")))
+            bundle.configured_plot(f"{prefix} / 多标签分箱图", config, "target_plot", bin_overdues_plot, bin_table=table, n_jobs=1)
         for key, label in [("date", "时间趋势"), ("group", "分组趋势")]:
             if config.get(key):
                 # 每个标签独立计算；完整多标签时间/分组图放在同一字段面板下。
@@ -119,7 +124,7 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
                     while plot_target in {feature, config[key]}:
                         plot_target = "_" + plot_target
                     plotted[plot_target] = values
-                    bundle.plot(f"{prefix} / {label}分箱图 / {target}", lambda: bin_trend_plot(plotted, feature, plot_target, **{key: config[key]}, freq=config["freq"], rules=rules, n_jobs=1, bin_params={"min_bin_size": 1}, **library_options(config, "trend_plot")))
+                    bundle.configured_plot(f"{prefix} / {label}分箱图 / {target}", config, "trend_plot", bin_trend_plot, plotted, feature, plot_target, **{key: config[key]}, freq=config["freq"], rules=rules, n_jobs=1, bin_params={"min_bin_size": 1})
 
                 if len(targets) > 1:
                     dimension = frame[config[key]]
@@ -128,7 +133,7 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
                     for group_name, subset in frame.groupby(dimension, sort=True, observed=True, dropna=False):
                         title = "多标签时间趋势分箱图" if key == "date" else "分组多标签分箱图"
                         group_table = feature_bin_stats(subset, feature=feature, target={n: y.loc[subset.index] for n, y in targets.items()}, binner=binner, n_jobs=1, **library_options(config, "bin_table"))
-                        bundle.plot(f"{prefix} / {title} / {group_name}", lambda: bin_overdues_plot(bin_table=group_table, n_jobs=1, **{"title": f"{feature} · {group_name}", **library_options(config, "target_plot")}))
+                        bundle.configured_plot(f"{prefix} / {title} / {group_name}", config, "target_plot", bin_overdues_plot, bin_table=group_table, n_jobs=1, title=f"{feature} · {group_name}")
 
 
 def apply_tree_edits(tree, training, mode, edits):
@@ -270,7 +275,7 @@ def strategy_workflow(workspace, config, directory, progress):
             view = pair if index == 0 else pair.evaluate_grid(frame.loc[primary.index, features], primary)
             # display_table 会截取前 2000 行，二维网格必须保留全部组合。
             bundle.tables[f"{name} / 2D分箱明细表"] = records(_pair_grid(view))
-            bundle.plot(f"{name} / 2D分箱图", lambda: bin_2d_plot(view, **library_options(config, "pair_plot")))
+            bundle.configured_plot(f"{name} / 2D分箱图", config, "pair_plot", bin_2d_plot, view)
         joblib.dump(pair, directory / "binner.joblib")
         bundle.artifacts.append("binner.joblib")
     else:
@@ -279,7 +284,7 @@ def strategy_workflow(workspace, config, directory, progress):
         leaves = {r["name"] for r in candidates}
         branches = [rule_payload(r) for r in tree.get_rules(leaf_only=False) if r.name not in leaves and r.expr != "True"]
         preview_table("树模型候选规则", candidates)
-        bundle.plot("树图", lambda: tree.plot(backend="matplotlib", **library_options(config, "tree_plot")))
+        bundle.configured_plot("树图", config, "tree_plot", tree.plot, backend="matplotlib")
         # 训练标签映射后，其他评估标签保留各自缺失值。
         mapped = {}
         leaf_rules = tree.get_rules()
@@ -310,7 +315,7 @@ def strategy_workflow(workspace, config, directory, progress):
             table = feature_bin_stats(plotted, feature="树叶节点", target=labels_by_dataset[name], binner=node_binner, n_jobs=1, **library_options(config, "bin_table"))
             bundle.table(f"{name} / 多变量分箱表", table)
             primary = feature_bin_stats(plotted, feature="树叶节点", target=next(iter(labels_by_dataset[name].values())), binner=node_binner, n_jobs=1, **library_options(config, "bin_table"))
-            bundle.plot(f"{name} / 多变量分箱图", lambda: bin_plot(primary, **library_options(config, "bin_plot")))
+            bundle.configured_plot(f"{name} / 多变量分箱图", config, "bin_plot", bin_plot, primary)
         joblib.dump(tree, directory / "tree.joblib")
         bundle.artifacts.append("tree.joblib")
     for index, feature in enumerate(features):

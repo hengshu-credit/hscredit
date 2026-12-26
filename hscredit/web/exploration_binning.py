@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from hscredit.core.binning import OptimalBinning, OptimalBinning2D
+from hscredit.core.eda._feature_summary import _binning_config_for_feature
 
 from .storage import records
 from .targets import iter_labels
@@ -54,16 +55,16 @@ def _options(library_params: Optional[Dict[str, Dict[str, Any]]], summary: Dict[
     library_params = library_params or {}
     trend = dict(library_params.get("trend_plot", {}))
     pair = dict(library_params.get("pair_binning", {}))
-    method = summary.get("method", "quantile")
-    max_n_bins = int(summary.get("max_n_bins", 5) or 5)
-    min_bin_size = summary.get("min_bin_size", 0.02)
+    # 与 DataFrame.summary 一致。显式顶层选项优先于嵌套分箱参数。
+    bins = {"method": "quantile", "max_n_bins": 10, "min_bin_size": 0.01, "random_state": 42, **(summary.get("bin_params") or {})}
+    bins.update({key: summary[key] for key in ("method", "max_n_bins", "min_bin_size", "random_state") if key in summary})
     trend_options = {key: trend[key] for key in _TREND_OPTIONS if key in trend}
-    pair.setdefault("method", method)
-    pair.setdefault("max_n_bins", max_n_bins)
-    pair.setdefault("min_bin_size", min_bin_size)
+    for key in ("method", "max_n_bins", "min_bin_size", "random_state"):
+        pair.setdefault(key, bins[key])
     # 交互预览已经由任务队列或请求线程调用，不再嵌套开启并行 worker。
     pair["n_jobs"] = 1
-    return method, max_n_bins, min_bin_size, trend_options, pair
+    bins["n_jobs"] = 1
+    return bins, trend_options, pair
 
 
 def _trend_stats(
@@ -74,9 +75,7 @@ def _trend_stats(
     group: Optional[str],
     date: Optional[str],
     freq: str,
-    method: str,
-    max_n_bins: int,
-    min_bin_size: float,
+    bin_options: Dict[str, Any],
     trend_options: Dict[str, Any],
 ):
     """调用核心趋势统计准备器并只返回浏览器需要的面板数据。"""
@@ -89,6 +88,8 @@ def _trend_stats(
         columns.append(group)
     if date:
         columns.append(date)
+    if trend_options.get("sort_by"):
+        columns.append(trend_options["sort_by"])
     columns = list(dict.fromkeys(columns))
     missing = [column for column in columns if column not in data]
     if missing:
@@ -99,12 +100,10 @@ def _trend_stats(
         "group": group,
         "date": date,
         "freq": freq,
-        "method": method,
-        "max_n_bins": max_n_bins,
-        "min_bin_size": min_bin_size,
-        "n_jobs": 1,
+        **_binning_config_for_feature(bin_options, feature),
         **trend_options,
     }
+    options.pop("verbose", None)  # 趋势图统计器内部已固定 verbose=False。
     try:
         prepared = _prepare_bin_trend_panels(frame, feature, _TARGET_COLUMN, **options)
     except (TypeError, ValueError, KeyError) as exc:
@@ -120,9 +119,7 @@ def _one_dimensional_tables(
     features: Iterable[str],
     labels: List[tuple[str, pd.Series]],
     *,
-    method: str,
-    max_n_bins: int,
-    min_bin_size: float,
+    bin_options: Dict[str, Any],
 ):
     """生成每个字段和每个标签的一维分箱表。"""
     result = []
@@ -133,13 +130,7 @@ def _one_dimensional_tables(
             frame[_TARGET_COLUMN] = target.reindex(frame.index)
             try:
                 valid = frame[_TARGET_COLUMN].notna()
-                binner = OptimalBinning(
-                    method=method,
-                    max_n_bins=max_n_bins,
-                    min_bin_size=min_bin_size,
-                    n_jobs=1,
-                    verbose=False,
-                )
+                binner = OptimalBinning(**_binning_config_for_feature(bin_options, feature))
                 binner.fit(frame.loc[valid, [feature]], frame.loc[valid, _TARGET_COLUMN])
                 table = binner.get_bin_table(feature)
                 item["labels"].append({"name": label_name, "rows": _rows(table)})
@@ -231,7 +222,7 @@ def build_exploration_binning(
     configured_group = summary.get("group") or None
     trend_group = group or configured_group
     effective_freq = summary.get("freq") or freq
-    method, max_n_bins, min_bin_size, trend_options, pair_options = _options(library_params, summary)
+    bin_options, trend_options, pair_options = _options(library_params, summary)
     labels = _label_items(label_source if label_source is not None else data, label_config)
     if label_source is not None:
         labels = [(name, values.reindex(data.index)) for name, values in labels]
@@ -250,9 +241,7 @@ def build_exploration_binning(
                     group=trend_group,
                     date=date,
                     freq=effective_freq,
-                    method=method,
-                    max_n_bins=max_n_bins,
-                    min_bin_size=min_bin_size,
+                    bin_options=bin_options,
                     trend_options=trend_options,
                 )
                 labels_for_feature.append({"name": label_name, "panels": panels or [], **({"error": error} if error else {})})
@@ -264,9 +253,7 @@ def build_exploration_binning(
             data,
             features,
             labels,
-            method=method,
-            max_n_bins=max_n_bins,
-            min_bin_size=min_bin_size,
+            bin_options=bin_options,
         )
 
     two_d = _two_dimensional_tables(data, features, labels, pair_options) if len(features) == 2 else []

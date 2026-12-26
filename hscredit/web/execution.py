@@ -20,10 +20,15 @@ def selected_columns(config, *, training=True):
     fields = [*config.get("features", []), *source_columns(config)]
     if config.get("kind") == "ruleset":
         fields.extend(rule_fields(config["selected_rules"]))
+        fields.extend(config.get("library_params", {}).get("swap_report", {}).get("features") or [])
     fields.extend(config.get(k) for k in ("date", "amount", "group", "sample_key"))
+    if config.get("kind") == "strategy":
+        fields.append(config.get("library_params", {}).get("trend_plot", {}).get("sort_by"))
     if training:
         from hscredit.core.models._contracts import SAMPLE_PARAMETER_NAMES
+        from .parameters import report_identifiers
 
+        fields.extend(report_identifiers(config))
         for params in config.get("model_fit_params", {}).values():
             fields.extend(params[k] for k in SAMPLE_PARAMETER_NAMES & params.keys() if isinstance(params[k], str))
     return list(dict.fromkeys(c for c in fields if c))

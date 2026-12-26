@@ -9,7 +9,7 @@ from hscredit.core.models._contracts import FeatureSchema
 from hscredit.core.models._workflow import ModelWorkflowMixin
 from .analysis import estimator_pipeline
 from .flow_regressors import REGRESSORS, make_regressor
-from .models import make_model
+from .models import canonical_model_params, make_model
 
 
 def transform_training(X, y, pending, fitted=()):
@@ -222,7 +222,9 @@ class _FoldModel(ModelWorkflowMixin, BaseEstimator):
             fitted = estimator.fit(X_train, y_train)
         """
         config = dict(self.recipe)
-        config["settings"] = {**config["settings"], **self.candidates}
+        # 固定参数与搜索候选先分别解析别名，避免固定 eta 覆盖本轮候选 learning_rate。
+        model = config["model"]
+        config["settings"] = {**canonical_model_params(model, config["settings"]), **canonical_model_params(model, self.candidates)}
         self.model_ = fit_estimator(X, y, **config, fit_params=fit_params)
         return self
 
@@ -395,7 +397,7 @@ def train(X, y, *, recipe, fit_params, tuning):
         "指标": metric if isinstance(metric, str) else tuning["metric"],
         "优化方向": tuner.study_.direction.name.lower(),
         "验证方式": "单次留出" if tuning["cv"] is None else "交叉验证",
-        **({"验证集比例": tuning.get("validation_fraction", 0.2)} if tuning["cv"] is None else {"折数": tuning["cv"]}),
+        **({"验证集比例": options["validation_fraction"]} if tuning["cv"] is None else {"折数": tuning["cv"]}),
         "采样方法": tuning.get("hub_package") if tuning["sampler"] == "hub" else tuning["sampler"],
         "最佳参数": {k: tuner.best_params_[k] for k in dims},
         "最佳得分": tuner.best_score_,

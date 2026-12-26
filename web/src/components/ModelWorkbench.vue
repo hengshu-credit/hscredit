@@ -9,7 +9,7 @@ import {api} from '../api'
 import OptionalParameters from './OptionalParameters.vue'
 import {modelParametersSchema} from '../editor-context'
 import {scopeOptions} from '../parameter-overrides'
-import {modelParameterSpecs,selectedModelParameters} from '../model-options'
+import {modelParameterSpecs,selectedModelParameters,modelParameterGroups} from '../model-options'
 import ModelSelection from './ModelSelection.vue'
 import {workflowDefaults,workflowSpecs,running,useWorkflowOutput} from '../workflow-parameters'
 import {matchesJob,featureConsent} from '../job-config'
@@ -56,12 +56,7 @@ const allSpecs=computed(()=>[...specs.value,...constructorSpecs.value])
 const settings=computed(()=>({...form,search_spaces:searchText.value,...Object.fromEntries(constructorSpecs.value.map(s=>[s.key,Object.hasOwn(form.model_params[selectedKey.value]||{},s.apiName)?form.model_params[selectedKey.value][s.apiName]:s.default]))}))
 const groups=computed(()=>{
   const groups=scopeOptions(props.catalog.parameters,'model',{workflow:true,model_mode:props.compare?'compare':'experiment'})
-  if(!props.compare){
-    if(selectedModel.value){
-      groups.model={label:'模型构造参数',params:selectedModel.value.extra_params}
-      if(Object.keys(selectedModel.value.fit_params||{}).length)groups.fit={label:'模型拟合参数',params:selectedModel.value.fit_params}
-    }
-  }
+  if(!props.compare&&selectedModel.value)Object.assign(groups,modelParameterGroups(selectedKey.value,selectedModel.value))
   return groups
 })
 const overrides=computed({
@@ -79,7 +74,8 @@ const overrides=computed({
     if(!props.compare&&selectedModel.value){
       const basic=Object.fromEntries(Object.entries(form.model_params[selectedKey.value]||{}).filter(([key])=>Object.hasOwn(selectedModel.value.params,key)))
       form.model_params[selectedKey.value]={...basic,...model}
-      form.model_fit_params[selectedKey.value]=fit||{}
+      if(Object.keys(fit||{}).length)form.model_fit_params[selectedKey.value]=fit
+      else delete form.model_fit_params[selectedKey.value]
     }
   },
 })

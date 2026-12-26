@@ -40,6 +40,56 @@ _DEFAULTS = {
 CHOICES = {"kernel": ["rbf", "linear", "poly", "sigmoid"], "device": ["cpu", "auto", "cuda"], "method": ["platt", "isotonic", "beta", "histogram"]}
 
 
+def _native_estimator(cls, name):
+    """按当前安装版本读取包装器实际调用的估计器，避免把仅属于其他版本的参数交给 fit。"""
+    if name in {"RandomForest", "ExtraTrees", "DecisionTreeClassifier", "GradientBoosting", "SVM"}:
+        return cls().estimator_class
+    module = importlib.import_module(cls.__module__)
+    if name == "NGBoost":
+        return getattr(module, "NGBClassifier", None)
+    backends = {"XGBoost": ("xgb", "XGBClassifier"), "LightGBM": ("lgb", "LGBMClassifier"), "CatBoost": ("cb", "CatBoostClassifier")}
+    if name in backends:
+        library, class_name = backends[name]
+        return getattr(getattr(module, library, None), class_name, None)
+
+
+def _model_aliases(cls, name):
+    """沿用模型处理原生同义参数的映射，排除任务类型与并发控制别名。"""
+    aliases = {alias: key for key, names in getattr(cls, "_parameter_aliases", {}).items() if key not in {"n_jobs", "objective", "loss_function", "random_seed"} for alias in names}
+    if name == "CatBoost":
+        aliases["eta"] = "learning_rate"
+    return aliases
+
+
+def canonical_model_params(model, params):
+    """在同一层配置中将原生别名转回包装器的参数名，保留显式别名对表单默认值的覆盖。"""
+    aliases = _model_aliases(model, model.__name__) if isinstance(model, type) else model_catalog().get(model, {}).get("parameter_aliases", {})
+    settings = dict(params)
+    for alias, canonical in aliases.items():
+        if alias in settings:
+            settings[canonical] = settings.pop(alias)
+    return settings
+
+
+def _lightgbm_options():
+    """从本机 LightGBM 的原生注册表读取可用训练选项及别名，不导入数据、网络或文件控制参数。"""
+    from lightgbm import basic
+
+    registry = getattr(getattr(basic, "_ConfigAliases", None), "_get_all_param_aliases", None)
+    if registry is None:
+        return {}
+    parameters = registry()
+    training = """
+        cat_smooth cat_l2 max_cat_to_onehot min_data_per_group max_bin_by_feature feature_pre_filter
+        use_missing zero_as_missing boost_from_average is_unbalance interaction_constraints monotone_penalty
+        pos_bagging_fraction neg_bagging_fraction max_delta_step min_gain_to_split min_sum_hessian_in_leaf
+        extra_seed data_random_seed enable_bundle linear_lambda data_sample_strategy top_rate other_rate
+        use_quantized_grad num_grad_quant_bins stochastic_rounding quant_train_renew_leaf feature_contri
+        drop_rate drop_seed skip_drop max_drop uniform_drop xgboost_dart_mode verbosity
+    """.split()
+    return {key: {"description": f"当前 LightGBM 原生训练参数 {canonical}"} for canonical in training if canonical in parameters for key in parameters[canonical]}
+
+
 def _extra_model_params(cls, name, defaults):
     """合并包装类与实际原生估计器的构造参数；只提交用户选择的覆盖项。"""
     if cls is None:
@@ -66,13 +116,18 @@ def _extra_model_params(cls, name, defaults):
         "callbacks",
     }
     extra = {}
-    if name in {"RandomForest", "ExtraTrees", "DecisionTreeClassifier", "GradientBoosting", "SVM"}:
-        native = cls().estimator_class
-        extra.update(parameter_specs(native, exclude=exclude | {"init"}))
+    backend = _native_estimator(cls, name)
+    if backend is not None:
+        # 这些包装器经 **kwargs 把基类训练历史等配置传给 BaseRiskModel。
+        from hscredit.core.models.base import BaseRiskModel
+
+        extra.update(parameter_specs(BaseRiskModel, include={"history_policy", "max_history", "weight_type", "eval_metric"}))
+        if name == "LightGBM":
+            extra.update(_lightgbm_options())
     # 部分提升库仅通过 **kwargs 声明原生选项；这些名称没有包装器默认值。
     native_options = {
         "XGBoost": "booster grow_policy max_leaves max_bin rate_drop skip_drop sample_type normalize_type one_drop max_cached_hist_node colsample_bynode sampling_method max_cat_to_onehot monotone_constraints interaction_constraints device",
-        "LightGBM": "max_bin bagging_freq bagging_fraction bagging_seed feature_fraction feature_fraction_seed path_smooth linear_tree deterministic force_col_wise force_row_wise subsample_freq feature_fraction_bynode min_data_in_bin extra_trees max_cat_threshold monotone_constraints monotone_constraints_method",
+        "LightGBM": "max_bin bagging_freq bagging_fraction bagging_seed feature_fraction feature_fraction_seed path_smooth linear_tree deterministic force_col_wise force_row_wise subsample_freq feature_fraction_bynode min_data_in_bin extra_trees max_cat_threshold monotone_constraints monotone_constraints_method cat_smooth cat_l2 verbosity",
         "CatBoost": "bootstrap_type subsample rsm leaf_estimation_iterations leaf_estimation_method random_score_type one_hot_max_size auto_class_weights class_weights task_type",
         "TabPFN": "balance_probabilities softmax_temperature average_before_softmax ignore_pretraining_limits",
     }
@@ -82,15 +137,20 @@ def _extra_model_params(cls, name, defaults):
     if name in {"ScoreCard", "RoundScoreCard"}:
         extra["clip"] = {"default": True, "description": "按配置的分数上下限裁剪评分"}
         extra["bin_params"] = {"default": {}, "description": "训练折内 OptimalBinning 的参数，如 method、special_codes、user_splits"}
-    module = importlib.import_module(cls.__module__)
-    native_api = {"XGBoost": ("xgb", "XGBModel"), "LightGBM": ("lgb", "LGBMClassifier"), "CatBoost": ("cb", "CatBoostClassifier")}
-    if name in native_api:
-        library, class_name = native_api[name]
-        backend = getattr(getattr(module, library, None), class_name, None)
-        if backend:
-            # 数据/文件路径、回调与类别编码由平台工作流绑定。
-            managed = {"missing", "input_borders", "output_borders", "train_dir", "snapshot_file", "save_snapshot", "snapshot_interval", "callback", "classes_count", "class_names", "target_border", "loss_function", "custom_loss", "silent", "random_seed", "thread_count", "nthread", "use_label_encoder", "validate_parameters", "importance_type", "num_parallel_tree", "feature_types"}
-            extra.update(parameter_specs(backend, exclude=exclude | managed))
+    if backend is not None:
+        # 数据、文件路径、回调与类别编码由平台工作流绑定。
+        managed = set("""
+            init Base Score Dist missing input_borders output_borders train_dir snapshot_file save_snapshot
+            snapshot_interval callback classes_count class_names target_border loss_function custom_loss silent
+            random_seed thread_count nthread use_label_encoder validate_parameters importance_type num_parallel_tree feature_types
+        """.split())
+        if name == "XGBoost":
+            from xgboost import XGBModel
+
+            extra.update(parameter_specs(XGBModel, exclude=exclude | managed))
+        extra.update(parameter_specs(backend, exclude=exclude | managed))
+        for alias, key in _model_aliases(cls, name).items():
+            extra[alias] = {"description": f"{key} 的原生别名，显式填写时覆盖默认值"}
     extra.update(parameter_specs(cls, exclude=exclude))
     if "n_jobs" in extra:
         extra["n_jobs"]["default"] = 1
@@ -100,18 +160,30 @@ def _extra_model_params(cls, name, defaults):
 
 
 def _fit_parameter_specs(cls, name):
-    if cls is None or name in {"ScoreCard", "RoundScoreCard", "RulesClassifier"}:
+    if cls is None or name == "RulesClassifier":
         return {}
     allowed = {"sample_weight", "eval_metric", "cat_features", "finetune", "finetune_params"}
     specs = parameter_specs(cls.fit, include=allowed)
     if any(p.kind == p.VAR_KEYWORD for p in inspect.signature(cls.fit).parameters.values()):
         extras = {
             "XGBoost": ["base_margin", "early_stopping_rounds", "verbose", "eval_metric"],
-            "LightGBM": ["init_score", "early_stopping_rounds", "eval_metric"],
+            "LightGBM": ["init_score", "early_stopping_rounds", "eval_metric", "verbose"],
             "CatBoost": ["baseline", "verbose", "eval_metric"],
+            "NGBoost": ["early_stopping_rounds", "eval_metric"],
         }
-        if name in {"RandomForest", "ExtraTrees", "DecisionTreeClassifier", "SVM", "GradientBoosting"}:
-            specs.update(parameter_specs(cls().estimator_class.fit, include={"check_input"}))
+        backend = _native_estimator(cls, name)
+        if backend is not None:
+            # 验证集和预处理后的字段由工作流管理，续训文件与回调对象不接受来自表单的值。
+            managed = set("""
+                self X y Y X_val Y_val val_sample_weight eval_set eval_names eval_sample_weight eval_class_weight
+                eval_init_score sample_weight_eval_set base_margin_eval_set init_model xgb_model callbacks monitor
+                train_loss_monitor val_loss_monitor feature_name categorical_feature column_description graph
+                text_features embedding_features plot plot_file save_snapshot snapshot_file snapshot_interval log_cout log_cerr
+            """.split())
+            if name == "CatBoost":
+                # 包装器按构造参数决定是否划出早停验证集。
+                managed.add("early_stopping_rounds")
+            specs.update(parameter_specs(backend.fit, exclude=managed))
             specs["eval_metric"] = {"description": "训练过程使用的评估指标"}
         for key in extras.get(name, []):
             specs[key] = {"description": "传给当前提升模型 fit 的关键字参数"}
@@ -171,6 +243,7 @@ def model_catalog():
             "parameter_specs": {key: MODEL_PARAMETERS[key] for key in params if key in MODEL_PARAMETERS},
             "params": params,
             "extra_params": _extra_model_params(cls, name, params),
+            "parameter_aliases": _model_aliases(cls, name),
             "fit_params": _fit_parameter_specs(cls, name),
             "search": search,
             "choices": {k: CHOICES[k] for k in params if k in CHOICES},
@@ -207,14 +280,14 @@ class RawScoreCard(_ConfiguredClassifier):
         self.options = options
         self.rounded, self.pdo, self.base_score = rounded, pdo, base_score
 
-    def fit(self, X, y):
+    def fit(self, X, y, sample_weight=None, eval_metric=None):
         from hscredit.core.binning import OptimalBinning
         from hscredit.core.models import ScoreCard, RoundScoreCard
 
         cls = RoundScoreCard if self.rounded else ScoreCard
         bin_options = {"method": "quantile", "min_n_bins": 1, "min_bin_size": 1, "n_jobs": 1, **(getattr(self, "bin_params", None) or {})}
         self.model_ = cls(pdo=self.pdo, base_score=self.base_score, binner=OptimalBinning(**bin_options), **{"calculate_stats": True, **getattr(self, "options", {})})
-        self.model_.fit(X, y, input_type="raw")
+        self.model_.fit(X, y, input_type="raw", sample_weight=sample_weight, eval_metric=eval_metric)
         self.classes_ = np.array([0, 1])
         self.feature_names_in_ = np.asarray(X.columns)
         return self
@@ -286,7 +359,7 @@ def make_model(key, params, seed):
     if not entry["available"]:
         raise ValueError(entry["reason"])
     name = entry["class_name"]
-    settings = {**entry["params"], **{k: model_setting(k, v) for k, v in params.items()}}
+    settings = {**entry["params"], **{k: model_setting(k, v) for k, v in canonical_model_params(key, params).items()}}
     if name in {"ScoreCard", "RoundScoreCard"}:
         return RawScoreCard(rounded=name == "RoundScoreCard", **settings), True
     if name == "RulesClassifier":

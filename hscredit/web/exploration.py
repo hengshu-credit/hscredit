@@ -92,8 +92,7 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
     if data is None:
         fields = None
         if axes:
-            params = (library_params or {}).get("summary", {})
-            fields = list(dict.fromkeys(c for c in [*axes, group, params.get("group"), params.get("date"), *source_columns(dict(config, kind="explore"))] if c))
+            fields = list(dict.fromkeys(c for c in [*axes, group, *_trend_fields(library_params), *source_columns(dict(config, kind="explore"))] if c))
         data = workspace.read_dataset(identifier, version, columns=fields)
     if axes:
         from .interactions import interactions
@@ -154,18 +153,24 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
     return {"summary": result["summary"], "summary_columns": result["summary_columns"]}
 
 
+def _trend_fields(library_params):
+    """首次读取、命中缓存和切换历史标签都投影同一组趋势辅助列。"""
+    options = library_params or {}
+    summary = options.get("summary", {})
+    return [name for name in (summary.get("date"), summary.get("group"), options.get("trend_plot", {}).get("sort_by")) if name]
+
+
 def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None, library_params=None):
     """仅从指定版本读取当前预览所需的列。"""
     from .interactions import interaction_axes, interactions
     from .pivot import frame_pivot, pivot_fields
 
     exploration_offset(freq)
+    validate_library_params({"kind": "explore", "library_params": library_params or {}})
     metadata = workspace.dataset_version(identifier, revision, include_examples=False)
     kinds = {item["name"]: item["kind"] for item in metadata["columns"]}
     validate_columns(kinds, features + ([group] if group else []))
-    summary_params = (library_params or {}).get("summary", {})
-    trend_fields = [summary_params.get("date"), summary_params.get("group")]
-    fields = list(dict.fromkeys([*features, *([group] if group else []), *[field for field in trend_fields if field], *source_columns(labels)]))
+    fields = list(dict.fromkeys([*features, *([group] if group else []), *_trend_fields(library_params), *source_columns(labels)]))
     validate_columns(kinds, fields)
     data = workspace.read_dataset(identifier, revision, columns=fields)
     label_source = data
@@ -222,8 +227,7 @@ def explore_target_view(workspace, job, name=None, population="valid"):
     fields = list(source_columns(config))
     axes = [axis["name"] for axis in chart["axes"]]
     group = chart.get("target")
-    summary_params = (config.get("library_params") or {}).get("summary", {})
-    fields.extend(field for field in (summary_params.get("date"), summary_params.get("group")) if field)
+    fields.extend(_trend_fields(config.get("library_params")))
     if name is None and "target_counts" in chart:
         return chart["target_counts"]
     # 保留一个分析轴也能为只由标签向量定义的旧任务恢复原样本索引。

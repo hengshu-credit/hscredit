@@ -32,9 +32,9 @@ FIELDS = {
     "min_samples": ("规则最少样本", "规则至少命中的样本数"),
     "top_n": ("最多规则数", "保留排名靠前的规则数量"),
     "method": ("分箱方法", "在拟合样本上确定数值特征的分箱边界"),
-    "min_n_bins": ("最少分箱数", "允许低变异字段只保留一个箱"),
+    "min_n_bins": ("最少分箱数", "一维分箱允许的最少箱数。设为 1 时，低变异字段可只保留一个箱"),
     "max_n_bins": ("最多分箱数", "限制单个数值字段的分箱粒度"),
-    "min_bin_size": ("每箱最少样本", "小于 1 时为比例，达到 1 时按样本数计算"),
+    "min_bin_size": ("每箱最少样本", "小于 1 时按样本比例计算，例如 0.05 表示 5%。从 1 起按样本数计算"),
     "date": ("时间字段", "按期查看分布和稳定性"),
     "group": ("分组字段", "按渠道等业务分组查看表现"),
     "amount": ("金额字段", "增加金额口径报告"),
@@ -55,11 +55,11 @@ FIELDS = {
     "search_spaces": ("搜索空间", "按模型指定候选值，空对象使用推荐空间"),
     "base_score": ("基准分", "概率评分转换的基准分"),
     "pdo": ("赔率翻倍分差 PDO", "每次赔率翻倍对应的分数变化"),
-    "pictures": ("报告图表", "选择 Excel 中包含的图表"),
+    "pictures": ("报告图表", "可多选，清空后不生成所列图表"),
     "corr": ("特征相关性", "展示相关系数"),
-    "dropna": ("剔除特征缺失", "计算时移除特征缺失行"),
+    "dropna": ("剔除特征缺失", "逐个特征分析时，仅剔除当前特征缺失的样本"),
     "margins": ("分箱合计行", "在分箱表末尾显示合计"),
-    "long_format": ("长表输出", "按标签分行展示"),
+    "long_format": ("长表输出", "开启后各标签按行排列，关闭时多标签的统计结果按列展开"),
 }
 
 METHOD_NAMES = {"quantile": "等频", "uniform": "等距", "tree": "决策树", "chi": "卡方", "mdlp": "MDLP", "best_iv": "最优 IV", "best_ks": "最优 KS", "best_lift": "最优 LIFT", "or_tools": "运筹优化", "cp_sat": "约束规划", "cart": "CART 决策树", "kmeans": "K 均值聚类", "monotonic": "单调分箱", "genetic": "遗传算法", "smooth": "平滑分箱", "kernel_density": "核密度", "target_bad_rate": "目标坏样本率"}
@@ -117,6 +117,10 @@ def form_catalog(request_class):
     fields = {}
     for key, (label, description) in FIELDS.items():
         prop = schema["properties"][key]
+        # Pydantic 2 用 anyOf 描述可空类型，折数等约束位于非空分支。
+        non_null = [branch for branch in prop.get("anyOf", ()) if branch.get("type") != "null"]
+        if len(non_null) == 1:
+            prop = non_null[0]
         item = dict(key=key, label=label, description=description, default=getattr(defaults, key))
         if prop.get("type") == "integer":
             item["integer"] = True
@@ -127,13 +131,10 @@ def form_catalog(request_class):
             # 兼容旧版非工作流任务。工作台按任务类型单独指定字段选择范围。
             item["limit"] = JOB_FEATURE_LIMIT
             item["workflow_limit"] = None
-        if key in ("threshold", "pdo", "min_bin_size"):
-            # 严格开区间转换为页面控件支持的最小步长。
-            delta = {"threshold": 0.01, "pdo": 1, "min_bin_size": 0.000001}[key]
-            if "exclusiveMinimum" in prop:
-                item["min"] = prop["exclusiveMinimum"] + delta
-            if "exclusiveMaximum" in prop:
-                item["max"] = prop["exclusiveMaximum"] - delta
+        # 步长只影响控件增减，不能收窄接口接受的开区间。
+        for attr, bound, exclusive in [("exclusiveMinimum", "min", "exclusiveMin"), ("exclusiveMaximum", "max", "exclusiveMax")]:
+            if attr in prop:
+                item[bound] = item[exclusive] = prop[attr]
         if key == "method":
             item["choices"] = [dict(value=v, label=f"{METHOD_NAMES.get(v, v)}（{v}）") for v in OptimalBinning.VALID_METHODS]
         if key in CHOICES:

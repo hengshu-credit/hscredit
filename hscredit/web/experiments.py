@@ -13,7 +13,7 @@ import pandas as pd
 import psutil
 
 from .analysis import _bind_training_label, _report_callback, train, training_partition
-from .parameters import library_options, model_excel_options, model_report_options
+from .parameters import library_options, model_excel_options, model_report_options, report_identifiers
 from .workflows import bound_frames, ReportBundle
 from .job_output import preview_table
 
@@ -147,6 +147,7 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
     bundle = ReportBundle(directory, prefix=key + "_")
     dimensions = [config[k] for k in ("amount", "date", "group") if config.get(k)]
     report_fields = list(dict.fromkeys([*config["features"], *dimensions]))
+    training_fields = list(dict.fromkeys([*report_fields, *report_identifiers(config)]))
     label_count = len(next(iter(mapped.values())))
     explanations = {}
     if primary_report is not None and primary_report.model is model and primary_report._auto_shap and primary_report._model_explanation_cache:
@@ -163,7 +164,8 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
                 bundle.table(f"{key} / {name} / {label}", pd.DataFrame([{"状态": "标签不足两个类别，无法计算 AUC/KS", "有效样本": len(values)}]))
                 status_by_sample[name] = f"有效样本 {len(values)} 行，类别不足两类"
                 continue
-            datasets[name] = (frame.loc[values.index, report_fields], values)
+            fields = training_fields if name == next(iter(frames)) else report_fields
+            datasets[name] = (frame.loc[values.index, fields], values)
             status_by_sample[name] = "已评估"
         title = f"跨样本指标 / {key} / {label}"
         status_row = pd.DataFrame([{"统计项": "评估状态", **status_by_sample}])

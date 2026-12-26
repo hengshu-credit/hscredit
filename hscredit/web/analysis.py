@@ -22,8 +22,8 @@ from .profiles import histogram_interval
 from .job_output import preview_table, SUMMARY_FILE
 
 
-from .parameters import binning_params, library_options, model_excel_options, model_report_options
-from .models import make_model, model_catalog, model_setting
+from .parameters import binning_params, library_options, model_excel_options, model_report_options, report_identifiers
+from .models import canonical_model_params, make_model, model_catalog, model_setting
 
 
 def labeled_data(data, config, labels=None):
@@ -73,7 +73,10 @@ def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, su
         raise ValueError("请至少保留一个非标签字段用于字段概况")
     summary_options = {"features": features, "n_jobs": 1, "show_progress": False, **(summary_params or {})}
     if summary_options.get("model_params"):
-        summary_options["model_params"] = {key: model_setting(key, v) for key, v in summary_options["model_params"].items()}
+        model = summary_options.get("model_type")
+        model = "random_forest" if model in ("rf", "randomforest") else model
+        settings = canonical_model_params(model, summary_options["model_params"])
+        summary_options["model_params"] = {key: model_setting(key, v) for key, v in settings.items()}
     if val_df is not None:
         if not any(col in val_df for col in features):
             raise ValueError("PSI 对照样本缺少可比较的特征字段")
@@ -387,9 +390,9 @@ def train(data, config, directory, progress, extra_frames=None):
         X_train.sample(min(50, len(X_train)), random_state=config["random_state"]).to_parquet(directory / "explanation_background.parquet")
     report_train, report_test = X_train, X_test
     dimensions = [config[k] for k in ("amount", "date", "group") if config.get(k)]
-    if dimensions and not config.get("workflow"):
+    if (dimensions or report_identifiers(config)) and not config.get("workflow"):
         report_fields = list(dict.fromkeys([*features, *dimensions]))
-        report_train = clean.loc[X_train.index, report_fields]
+        report_train = clean.loc[X_train.index, list(dict.fromkeys([*report_fields, *report_identifiers(config)]))]
         test_source = evaluation if external else clean
         report_test = test_source.loc[X_test.index, report_fields]
     del labels
@@ -470,20 +473,21 @@ def train(data, config, directory, progress, extra_frames=None):
             tables[f"{name} / 报告状态"] = records(status.status_table())
         visuals[key] = {"name": name, "images": [], "importance": tables[f"{name} / 特征重要性"], "bins": tables[f"{name} / {population}分箱"]}
         plots = [
-            ("ROC", lambda: roc_plot(y_test, probabilities, title=f"{name} · {population} ROC", label=name, score_direction="higher_risk", **{"figsize": (8, 5), **library_options(config, "roc")})),
-            ("KS", lambda: ks_plot(probabilities, y_test, title=f"{name} · {population} KS", score_direction="higher_risk", **{"figsize": (8, 5), "curve": "ks", **library_options(config, "ks")})),
-            ("LIFT", lambda: lift_plot(y_test, probabilities, title=f"{name} · {population} LIFT", **{"figsize": (8, 5), **model_report_options(config)["binning_constraints"], **library_options(config, "lift")})),
-            ("混淆矩阵", lambda: confusion_matrix_plot(y_test, predictions, title=f"{name} · 混淆矩阵", **{"figsize": (8, 5), **library_options(config, "confusion")})),
+            ("ROC", "roc", roc_plot, (y_test, probabilities), {"title": f"{name} · {population} ROC", "label": name, "score_direction": "higher_risk"}),
+            ("KS", "ks", ks_plot, (probabilities, y_test), {"title": f"{name} · {population} KS", "score_direction": "higher_risk", "curve": "ks"}),
+            ("LIFT", "lift", lift_plot, (y_test, probabilities), {"title": f"{name} · {population} LIFT", **model_report_options(config)["binning_constraints"]}),
+            ("混淆矩阵", "confusion", confusion_matrix_plot, (y_test, predictions), {"title": f"{name} · 混淆矩阵"}),
         ]
-        for label, draw in plots:
-            fig = draw()
+        for label, scope, draw, args, defaults in plots:
+            options = {"figsize": (8, 5), **defaults, **library_options(config, scope)}
+            fig = draw(*args, **options)
             if not hasattr(fig, "savefig"):
                 fig = fig.figure if hasattr(fig, "figure") else plt.gcf()
             if label == "ROC":
                 line = fig.axes[0].lines[-1]
                 curves[key] = {"fpr": np.asarray(line.get_xdata()).tolist(), "tpr": np.asarray(line.get_ydata()).tolist()}
             filename = f"plot_{key}_{len(visuals[key]['images'])}.png"
-            fig.savefig(directory / filename, dpi=110, bbox_inches="tight")
+            fig.savefig(directory / filename, dpi=options.get("dpi", 110), bbox_inches="tight")
             plt.close(fig)
             visuals[key]["images"].append({"title": label, "file": filename})
             artifacts.append(filename)

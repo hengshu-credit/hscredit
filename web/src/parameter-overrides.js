@@ -7,6 +7,7 @@ export function scopeOptions(catalog, context, config) {
   const groups = Object.fromEntries(scopes.map(key => [key, catalog.groups[key]]))
   for (const [key, fields] of Object.entries(catalog?.scope_fields?.[context] || {})) {
     const group = groups[key]
+    if (!fields.length) { delete groups[key]; continue }
     groups[key] = {...group, params: Object.fromEntries(Object.entries(group.params).filter(([name]) => fields.includes(name)))}
   }
   if (context === 'model' && config) {
@@ -21,6 +22,14 @@ export function scopeOptions(catalog, context, config) {
 
 export function availableParameters(group, method, sampler='random') {
   return {...group?.methods?.[method], ...group?.variants?.[sampler], ...group?.params}
+}
+
+export function acceptsParameter(group, params, name) {
+  if (!group || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || ['constructor','prototype'].includes(name)) return false
+  if (Object.hasOwn(params,name)) return true
+  // 切换算法后，原算法专属参数不能被重新解释为通用的自定义参数。
+  return !!group.custom && ![...Object.values(group.methods||{}),...Object.values(group.variants||{})]
+    .some(options=>Object.hasOwn(options,name))
 }
 
 // 添加入口与表格使用同一批条目。表单字段借用对应接口的用途，但不写入底层覆盖值。
@@ -44,6 +53,24 @@ export function parameterSections(entries, groups) {
 export function parameterRows(values) {
   return Object.entries(values || {}).flatMap(([scope, params]) =>
     Object.entries(params).map(([name, value]) => ({scope, name, text: parameterText(value)})))
+}
+
+export function findParameters(entries,query,pins) {
+  const term=query.trim().toLowerCase()
+  if(!term&&!pins.length)return entries
+  const words=term.split(/\s+/)
+  const ranked=[]
+  for(const s of entries){
+    const name=s.apiName||s.key
+    const fields=[s.id,name,s.label,s.formScope&&s.formScope+'.'+name].filter(Boolean).map(v=>v.toLowerCase())
+    const title=fields.join(' ')
+    const text=[title,s.group,s.description].join(' ').toLowerCase()
+    if(!words.every(word=>text.includes(word)))continue
+    const score=!term||fields.includes(term)?0:fields.some(v=>v.startsWith(term))?1:words.every(word=>title.includes(word))?2:3
+    const pin=pins.indexOf(s.id)
+    ranked.push({s,score,pin:pin<0?pins.length:pin})
+  }
+  return ranked.sort((a,b)=>a.score-b.score||a.pin-b.pin).map(hit=>hit.s)
 }
 
 function parseJson(text) {
@@ -97,8 +124,8 @@ export function parseRows(rows, groups, method) {
   for (const {scope, name, text} of rows) {
     const group = Object.hasOwn(groups, scope) && groups[scope]
     const params = availableParameters(group, method, sampler)
-    if (!group || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || (!group.custom && !Object.hasOwn(params, name))) {
-      throw Error(name ? `当前配置不支持参数 ${name}` : '请选择或输入参数名')
+    if (!acceptsParameter(group,params,name)) {
+      throw Error(name ? `${group?.label||scope} 当前配置不支持参数 ${name}` : '请选择或输入参数名')
     }
     const values = result[scope] ||= Object.create(null)
     if (Object.hasOwn(values, name)) throw Error(`参数 ${name} 重复`)
@@ -150,6 +177,93 @@ export function parseParameterJson(input, name = '') {
   return doc
 }
 
+function objectEntries(value, label) {
+  if (!value || typeof value!=='object' || Array.isArray(value)) throw Error(label+' 需要 JSON 对象')
+  return Object.entries(value)
+}
+
+// 按用途局部合并，不重置未粘贴的参数。先解析表单字段，再按更新后的算法验证全部覆盖值。
+export function mergeParameterPatch(scope,patch,specs,groups,current) {
+  const entries=objectEntries(patch,'批量参数')
+  if(!entries.length)throw Error('请至少填写一个参数')
+  const values={...current.values}
+  const rows=parameterRows(current.overrides)
+  const fields=new Map(specs.filter(s=>s.formScope===scope || (scope.startsWith('$')&&!s.formScope)).map(s=>[s.apiName||s.key,s]))
+  const changed=[]
+  for (const [name,value] of entries){
+    const s=fields.get(name)
+    if(s){
+      validateFormValue(s,value)
+      values[s.key]=s.type==='json'?JSON.stringify(value,null,2):value
+      changed.push(s)
+    }else{
+      const row=rows.find(r=>r.scope===scope&&r.name===name)
+      if(row)row.text=parameterText(value)
+      else rows.push({scope,name,text:parameterText(value)})
+    }
+  }
+  for(const s of changed)if(s.when&&!s.when(values))throw Error(s.requires)
+  return {values, overrides:parseRows(rows,groups,values.method)}
+}
+
+// 预检沿用提交时的参数路径，样本和训练数据不随表单发送。
+export function parameterCheckRequest(context,specs,groups,{values,overrides},current={}) {
+  const modelKey=groups.model?.modelKey
+  const strategy=['single','pair','binary','multiway','legacy_strategy'].includes(context)
+  if(context==='feature-selector'||(context==='estimator'&&!modelKey))return null
+  const kind=strategy?'strategy':context==='estimator'?'model':context
+  const {model,fit,...library_params}=overrides
+  const body={kind,library_params,workflow:current.workflow??(context!=='legacy_strategy')}
+  if(strategy&&context!=='legacy_strategy')body.strategy_mode=context
+  if(kind==='model')body.model_mode=groups.comparison?'compare':'experiment'
+  const basic={}
+  for(const s of specs){
+    if(s.formScope==='model')basic[s.apiName||s.key]=values[s.key]
+    else if(s.key==='search_spaces'){
+      if(values.search)body.search_spaces=JSON.parse(values[s.key])
+    }else if(s.key!=='features')body[s.key]=values[s.key]
+  }
+  if(modelKey){
+    body.models=[modelKey]
+    body.model_params={[modelKey]:{...basic,...model}}
+    if(fit)body.model_fit_params={[modelKey]:fit}
+  }else if(kind==='model'&&current.models?.length)body.models=current.models
+  return body
+}
+
+export function parameterSchema(specs,groups,method,sampler){
+  const names=parameterNames(specs,groups,method,sampler)
+  const properties=Object.create(null)
+  function add(name,id,spec,label){
+    const key=names.get(name)?.length===1?name:id
+    const item={description:[label,spec.description].filter(Boolean).join(' · ')||id}
+    if(Object.hasOwn(spec,'default'))item.default=spec.type==='json'?JSON.parse(spec.default):spec.default
+    if(spec.choices&&!spec.multi&&!spec.custom)item.enum=spec.choices.map(c=>c&&typeof c==='object'?c.value:c)
+    properties[key]=item
+  }
+  for(const s of specs)add(s.apiName||s.key,specName(s),s,s.label)
+  for(const [scope,group] of Object.entries(groups)){
+    for(const [name,spec] of Object.entries(availableParameters(group,method,sampler)))add(name,scope+'.'+name,spec,group.label)
+  }
+  return {type:'object',properties}
+}
+
+function documentEntries(doc,groups,byKey) {
+  const entries=[]
+  const expand=(scope,params)=>{
+    if(!Object.hasOwn(groups,scope))throw Error('当前配置不支持参数用途 '+scope)
+    for(const [name,value] of objectEntries(params,scope))entries.push([scope+'.'+name,value])
+  }
+  for(const [name,value] of Object.entries(doc)){
+    if(name==='library_params'){
+      for(const [scope,params] of objectEntries(value,name))expand(scope,params)
+    }else if(Object.hasOwn(groups,name)&&!byKey.has(name)&&value&&typeof value==='object'&&!Array.isArray(value)){
+      expand(name,value)
+    }else entries.push([name,value])
+  }
+  return entries
+}
+
 export function readParameterDocument(text, specs, groups) {
   let doc
   try { doc = parseParameterJson(text) } catch (e) {
@@ -160,15 +274,22 @@ export function readParameterDocument(text, specs, groups) {
   const byKey = new Map(specs.map(s => [specName(s), s]))
   const aliases = new Map(specs.filter(s => s.formScope).map(s => [s.formScope + '.' + (s.apiName || s.key), specName(s)]))
   const values = Object.fromEntries(specs.map(s => [s.key, s.default]))
-  const names = parameterNames(specs, groups, doc.method ?? doc['binning.method'] ?? values.method, doc['tuner.sampler'] ?? doc.sampler)
+  const entries=documentEntries(doc,groups,byKey)
+  const flat=Object.fromEntries(entries)
+  const names = parameterNames(specs, groups, flat.method ?? flat['binning.method'] ?? values.method, flat['tuner.sampler'] ?? flat.sampler)
+  const customScopes=Object.keys(groups).filter(key=>groups[key].custom)
   const rows = []
   const seen = new Set()
-  for (const [name, value] of Object.entries(doc)) {
+  for (const [name, value] of entries) {
     const candidates = names.get(name)
     let key = aliases.get(name) || name
     if (!byKey.has(name) && candidates) {
       if (candidates.length > 1) throw Error(`${name} 有多个用途，请使用 ${candidates.join(' 或 ')}`)
       key = candidates[0]
+    }
+    if(!byKey.has(key)&&!key.includes('.')&&!candidates){
+      if(customScopes.length!==1)throw Error(`请为参数 ${name} 指定用途，写成“用途.参数名”`)
+      key=customScopes[0]+'.'+name
     }
     if (seen.has(key)) throw Error(`参数 ${key} 重复`)
     seen.add(key)
@@ -185,7 +306,7 @@ export function readParameterDocument(text, specs, groups) {
   return {values, overrides: parseRows(rows, groups, values.method)}
 }
 
-function validateFormValue(s, value) {
+export function validateFormValue(s, value) {
   if (s.type === 'cv') {
     if (value !== null && (!Number.isInteger(value) || value < 2 || value > 10)) throw Error('交叉验证折数须为 2 至 10 的整数，关闭时填 null')
     return
@@ -202,6 +323,8 @@ function validateFormValue(s, value) {
     if (s.limit && items.length > s.limit) throw Error(`${s.label} 最多可选 ${s.limit} 项`)
   } else if (s.jsonValue || typeof s.default === 'number') {
     if (s.integer && !Number.isInteger(value)) throw Error(`${s.label} 需要整数`)
-    if (typeof value !== 'number' || value < s.min || value > s.max) throw Error(`${s.label} 需要有效范围内的数值`)
+    if (!Number.isFinite(value) || value < s.min || value > s.max) throw Error(`${s.label} 需要有效范围内的数值`)
+    if (s.exclusiveMin!=null && value<=s.exclusiveMin) throw Error(`${s.label} 必须大于 ${s.exclusiveMin}`)
+    if (s.exclusiveMax!=null && value>=s.exclusiveMax) throw Error(`${s.label} 必须小于 ${s.exclusiveMax}`)
   } else if (typeof value !== typeof s.default) throw Error(`${s.label} 的参数类型有误`)
 }

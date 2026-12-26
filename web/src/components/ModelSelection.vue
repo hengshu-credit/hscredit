@@ -1,17 +1,12 @@
 <script setup>
 import TableFrame from './TableFrame.vue'
 import {computed} from 'vue'
-import {modelDescription,modelOptions,modelParameterSpecs,selectedModelParameters} from '../model-options'
+import {modelDescription,modelOptions,modelParameterSpecs,selectedModelParameters,modelParameterGroups,editedModelParameters} from '../model-options'
 import OptionalParameters from './OptionalParameters.vue'
 
 const props=defineProps({models:{type:Array,required:true},parameters:{type:Object,default:()=>({})},fitParameters:{type:Object,default:()=>({})},catalog:{type:Object,required:true},compare:Boolean,sharedEditor:Boolean})
 const extraValues=row=>({model:Object.fromEntries(Object.entries(row.params).filter(([key])=>!row.specs.some(s=>s.key===key))),fit:props.fitParameters[row.key]||{}})
-function extraGroup(row){
-  const model=props.catalog[row.key]
-  const groups={model:{label:'模型构造参数',params:model?.extra_params||{}}}
-  if(Object.keys(model?.fit_params||{}).length)groups.fit={label:'模型拟合参数',params:model.fit_params}
-  return groups
-}
+const extraGroup=row=>modelParameterGroups(row.key,props.catalog[row.key])
 const emit=defineEmits(['update:models','update:parameters','update:fitParameters'])
 const options=computed(()=>modelOptions(props.catalog))
 const pickerProps=computed(()=>({multiple:props.compare,emitPath:false}))
@@ -23,13 +18,20 @@ const rows=computed(()=>{
   const effective=selectedModelParameters(props.models,props.catalog,props.parameters)
   return props.models.map(key=>{
     const model=props.catalog[key]
+    const fit=props.fitParameters[key]||{}
     return {key,name:model?.name||key,className:model?.class_name||key,description:model?modelDescription(model):'',
-      params:effective[key],json:JSON.stringify(effective[key]),specs:modelParameterSpecs(model)}
+      params:effective[key],json:JSON.stringify(Object.keys(fit).length?{model:effective[key],fit}:effective[key]),specs:modelParameterSpecs(model)}
   })
 })
 function applyModel(key,values,extra){
-  emit('update:parameters',{...props.parameters,[key]:{...values,...extra.model}})
-  emit('update:fitParameters',{...props.fitParameters,[key]:extra.fit||{}})
+  const options=props.compare?{...values,...extra.model}:editedModelParameters(props.catalog[key].params,props.parameters[key]||{},values,extra.model)
+  const params={...props.parameters}, fit={...props.fitParameters}
+  if(Object.keys(options).length)params[key]=options
+  else delete params[key]
+  if(Object.keys(extra.fit||{}).length)fit[key]=extra.fit
+  else delete fit[key]
+  emit('update:parameters',params)
+  emit('update:fitParameters',fit)
 }
 </script>
 <template>
