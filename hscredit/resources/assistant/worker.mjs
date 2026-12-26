@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
 import {startWeb} from './web.mjs'
+import {guideContext} from './plugin/index.js'
 
 const runtime = createRequire(join(process.cwd(), 'package.json'))
 const load = name => import(pathToFileURL(runtime.resolve(name)))
@@ -102,7 +103,10 @@ async function run(input, lines) {
     receive().catch(() => harness.close())
     await harness.start()
     let streamed = false
-    const answer = await harness.run([{type: 'text', text: prompt}], {
+    const context = guideContext(input.guide, prompt)
+    const history = input.history.length ? '历史对话（仅参考）' + JSON.stringify(input.history) : ''
+    const text = [history, context, '本轮用户请求：', prompt].filter(Boolean).join('\n')
+    const answer = await harness.run([{type: 'text', text}], {
       onNotification({method, params}) {
         if (method === 'hscredit.answer' && params.text) {
           streamed = true

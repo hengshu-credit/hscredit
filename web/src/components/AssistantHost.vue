@@ -12,14 +12,15 @@ import AssistantNative from './AssistantNative.vue'
 import AssistantPanel from './AssistantPanel.vue'
 import AssistantWorkspaceTools from './AssistantWorkspaceTools.vue'
 import AssistantFlows from './AssistantFlows.vue'
+import AssistantGuide from './AssistantGuide.vue'
 
 const props=defineProps({
-  modelValue:Boolean,full:Boolean,source:String,initialized:Boolean,sidebarWidth:Number,
+  modelValue:Boolean,full:Boolean,source:String,modelTab:String,initialized:Boolean,sidebarWidth:Number,
   dataset:Object,datasets:Array,models:Object,
 })
 const emit=defineEmits(['update:modelValue','select','manage','space'])
 const native=ref(null),local=ref(null),engine=ref('native'),session=ref('')
-const sideFlows=ref(false)
+const view=ref('chat')
 const picking=ref(false),writing=ref(false),loading=ref(false),loadError=ref(''),config=ref(null)
 const visible=computed(()=>(props.full||props.modelValue)&&!picking.value)
 const showNative=computed(()=>visible.value&&engine.value==='native'&&props.initialized)
@@ -29,7 +30,7 @@ const bound=computed(()=>!!props.dataset?.id)
 const savedCanvas=computed(()=>sourceCanvas(props.source))
 const binding=computed(()=>JSON.stringify([props.dataset?.id,props.dataset?.revision]))
 watch(binding,()=>{session.value=''})
-const canQuote=computed(()=>!busy.value&&(engine.value==='native'?!!session.value:bound.value&&config.value?.ready))
+const canQuote=computed(()=>!busy.value&&(engine.value==='native'?!!session.value:config.value?.ready))
 const toolConfig=computed(()=>config.value&&{...config.value,ready:!!session.value||config.value.ready})
 const viewport=ref(document.documentElement.clientWidth)
 const available=computed(()=>viewport.value-props.sidebarWidth)
@@ -71,10 +72,16 @@ function manage(){close();emit('manage')}
 // 侧栏与工作台共享实例。窄屏上工具区覆盖会话，选中内容后自动收起。
 function measure(){viewport.value=document.documentElement.clientWidth}
 function revealChat(){
-  sideFlows.value=false
+  view.value='chat'
   if(overlay.value)toolsOpen.value=false
 }
-watch([()=>props.modelValue,()=>props.full],()=>{sideFlows.value=false})
+function toggleGuide(){
+  view.value=view.value==='guide'?'chat':'guide'
+  if(overlay.value)toolsOpen.value=false
+}
+watch([()=>props.modelValue,()=>props.full],()=>{
+  if(view.value==='flows'||!visible.value)view.value='chat'
+})
 async function suggest(text){
   revealChat()
   const key=binding.value,expected=session.value
@@ -238,9 +245,10 @@ onBeforeUnmount(()=>{
       </el-select>
       <el-button v-else link type="primary" @click="manage">前往数据管理</el-button>
       <div class="engine" role="group" aria-label="助手界面">
-        <button type="button" :aria-pressed="!sideFlows&&engine==='native'" :disabled="busy" @click="sideFlows=false;engine='native'">Harness Web</button>
-        <button type="button" :aria-pressed="!sideFlows&&engine==='local'" :disabled="busy" @click="openLocal()">本地工具</button>
-        <button v-if="!full" type="button" :aria-pressed="sideFlows" @click="sideFlows=!sideFlows">流程画布</button>
+        <button type="button" :aria-pressed="view==='chat'&&engine==='native'" :disabled="busy" @click="revealChat();engine='native'">Harness Web</button>
+        <button type="button" :aria-pressed="view==='chat'&&engine==='local'" :disabled="busy" @click="openLocal()">本地工具</button>
+        <button v-if="!full" type="button" :aria-pressed="view==='flows'" @click="view=view==='flows'?'chat':'flows'">流程画布</button>
+        <button type="button" :aria-pressed="view==='guide'" @click="toggleGuide">使用指南</button>
       </div>
       <div class="quotes">
         <el-button link :icon="Aim" :disabled="!canQuote" title="点选或框选业务界面内容" @click="capture('pick')">点选</el-button>
@@ -253,13 +261,14 @@ onBeforeUnmount(()=>{
     </div>
     <p v-if="loadError" class="problem" role="alert">{{loadError}} <el-button link @click="load">重试</el-button></p>
     <div class="assistant-content">
-      <div v-show="!sideFlows" class="assistant-conversation">
+      <div v-show="view==='chat'" class="assistant-conversation">
         <AssistantNative v-show="engine==='native'" ref="native" :visible="showNative" :full="full" :dataset="dataset"
           @fallback="openLocal()" @ready="session=$event" @pick="capture('pick',$event)" @page="capture('page',$event)" @toggle="toggle"/>
-        <AssistantPanel v-show="engine==='local'" ref="local" :visible="visible&&engine==='local'" :sidebar-tools="full&&toolsOpen&&!overlay"
-          :dataset="dataset" :models="models" :config="config" :loading="loading" @refresh="load" @open="close" @manage="manage"/>
+        <AssistantPanel v-show="engine==='local'" ref="local" :visible="visible&&view==='chat'&&engine==='local'" :sidebar-tools="full&&toolsOpen&&!overlay"
+          :dataset="dataset" :models="models" :config="config" :loading="loading" @refresh="load" @open="close" @manage="manage" @guide="toggleGuide"/>
       </div>
-      <AssistantFlows v-if="sideFlows&&visible" :dataset="dataset" :busy="busy" :ready="toolConfig?.ready" @suggest="suggest" @open="close"/>
+      <AssistantFlows v-if="view==='flows'&&visible" :dataset="dataset" :busy="busy" :ready="toolConfig?.ready" @suggest="suggest" @open="close"/>
+      <AssistantGuide v-if="view==='guide'&&visible" :source="source" :model-tab="modelTab" :busy="busy" :ready="toolConfig?.ready" @suggest="suggest" @back="revealChat"/>
       <AssistantWorkspaceTools v-if="full&&toolsOpen" id="assistant-workspace-tools" :dataset="dataset" :config="toolConfig" :busy="busy"
         @quick="openLocal('quick',$event)" @query="openLocal('query',$event)" @suggest="suggest" @open="close"/>
     </div>
@@ -281,7 +290,7 @@ onBeforeUnmount(()=>{
 .host-actions .el-button{margin:0;font-size:var(--font-caption)}
 .assistant-dataset{flex:1 1 180px;min-width:0}
 .assistant-side .assistant-dataset{flex-basis:100%}
-.engine{gap:0;border:1px solid var(--border)}
+.engine{gap:0;border:1px solid var(--border);min-width:0}
 .engine button{background:var(--surface);color:var(--text);border:0;padding:5px 9px;font-size:var(--font-caption)}
 .engine button+button{border-left:1px solid var(--border)}
 .engine button:enabled:hover,.engine button[aria-pressed=true]{color:var(--accent-text);background:var(--accent-soft)}
@@ -303,5 +312,9 @@ onBeforeUnmount(()=>{
   .host-actions{gap:6px;padding:8px}
   .engine button{padding:5px 6px}
   .quotes{margin-left:auto}
+}
+@container (max-width:350px){
+  .engine{width:100%}
+  .engine button{flex:auto;padding:5px 2px;overflow-wrap:anywhere}
 }
 </style>

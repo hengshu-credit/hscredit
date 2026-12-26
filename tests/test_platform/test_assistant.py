@@ -1,6 +1,8 @@
 """风控助手的鉴权、快照绑定和流式工具协议。"""
 
+import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pandas as pd
@@ -30,6 +32,24 @@ def _events(response):
     assert response.headers["content-type"].startswith("application/x-ndjson")
     assert response.headers["cache-control"] == "no-store"
     return [json.loads(line) for line in response.iter_lines()]
+
+
+def test_assistant_starts_after_an_event_loop_has_closed(tmp_path):
+    """在无默认事件循环的线程构建应用，信号量随服务实例初始化。"""
+
+    def build():
+        asyncio.run(asyncio.sleep(0))
+        return create_app(tmp_path)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        app = pool.submit(build).result()
+    assert not hasattr(app.state, "assistant_slots")
+    with TestClient(app) as client:
+        slots = app.state.assistant_slots
+        assert not slots.locked()
+        tool = {"name": "hscredit_guide", "arguments": {}}
+        assert not _events(client.post(_CHAT, json={"tool": tool}))[1]["error"]
+        assert not slots.locked()
 
 
 def test_local_tools_without_node_or_key_and_http_guard(platform, monkeypatch):

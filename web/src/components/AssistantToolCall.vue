@@ -5,11 +5,12 @@ import {taskName,taskStatusType} from '../task-center'
 import {assistantJobUrl,canvasUrl,flowTools} from '../assistant-flow'
 import {featureBinValue} from '../report-columns'
 import DataTable from './DataTable.vue'
+import AssistantGuideTopic from './AssistantGuideTopic.vue'
 
 const props=defineProps({call:Object,local:Boolean,waiting:Boolean})
 const emit=defineEmits(['open'])
 const jobs=inject('platformJobs')
-const title={hscredit_fields:'查询字段',hscredit_target:'标签分布',hscredit_binning:'分箱统计',
+const title={hscredit_guide:'查询使用指南',hscredit_fields:'查询字段',hscredit_target:'标签分布',hscredit_binning:'分箱统计',
   hscredit_submit_job:'提交任务',hscredit_job:'查询任务',hscredit_skills:'查询技能',hscredit_run_skill:'调用技能'}
 const expanded=ref(props.local)
 const finished=computed(()=>'result' in props.call)
@@ -43,6 +44,15 @@ const columns=value=>[...new Set(value.flatMap(row=>Object.keys(row)))].map(key=
           </a>
         </div>
         <details v-else-if="key==='graph'"><summary>画布节点与连线</summary><pre>{{JSON.stringify(value,null,2)}}</pre></details>
+        <template v-else-if="call.name==='hscredit_guide'&&key==='主题'&&table(value)">
+          <AssistantGuideTopic v-for="item in value" :key="item.名称" :page="item.页面" :topic="{title:item.名称,what:item.是什么,
+            why:item.为什么,steps:item.怎么做,demo:item.演示,api:item.Python接口,python:item.Python示例}"/>
+        </template>
+        <div v-else-if="call.name==='hscredit_guide'&&key==='接口'&&value">
+          <strong>{{value.名称}}</strong>
+          <pre v-if="value.签名">{{value.签名}}</pre>
+          <p>{{value.说明}}</p>
+        </div>
         <DataTable v-else-if="table(value)" :rows="value" :column-groups="columns(value)" :show-tools="false" :format-value="featureBinValue" compact continuous :height="240"/>
         <div v-else class="result-item"><span>{{key}}</span><strong>{{Array.isArray(value)?value.join('、')||'—':featureBinValue(key,value)}}</strong></div>
       </template>
@@ -71,6 +81,7 @@ const columns=value=>[...new Set(value.flatMap(row=>Object.keys(row)))].map(key=
 .tool-call .failed{color:var(--danger)}
 .tool-call .complete{color:var(--success)}
 .tool-result{padding:8px 10px;overflow-wrap:anywhere}
+.guide-topic{padding-block:10px;border-top:1px solid var(--line-soft)}
 .result-item{justify-content:space-between;align-items:flex-start;padding:4px 0}
 .result-item span{flex:none;color:var(--muted)}
 summary{color:var(--muted);cursor:pointer}

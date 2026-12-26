@@ -8,7 +8,7 @@ import AssistantQuick from './AssistantQuick.vue'
 import AssistantToolCall from './AssistantToolCall.vue'
 
 const props=defineProps({visible:Boolean,sidebarTools:Boolean,dataset:Object,models:Object,config:Object,loading:Boolean})
-const emit=defineEmits(['open','manage','refresh'])
+const emit=defineEmits(['open','manage','refresh','guide'])
 const {choices,active,current,create,remove,busy,send,cancel,storageError}=useAssistant(()=>props.dataset,assistantChat,inject('refreshTaskList'))
 const log=ref(null),writer=ref(null),mode=ref('')
 const bound=computed(()=>!!props.dataset?.id)
@@ -21,6 +21,17 @@ const examples=[
   flowExamples(false).find(item=>item.kind==='compare').prompt,
 ]
 const graphExamples=flowExamples(true).map(item=>item.prompt)
+const guideExamples=[
+  'HSCredit 和 Web 平台分别能做什么？第一次使用从哪里开始？',
+  '为什么要做分箱？请演示怎样查看每箱的坏样本率，不运行任务。',
+  '请用一小段 Python 示例说明如何计算 KS 和 AUC，解释这两个指标的区别。',
+]
+const prompts=computed(()=>!bound.value?guideExamples:graph.value?graphExamples:examples)
+const privacy=computed(()=>{
+  if(!bound.value)return '对话和查询结果会发送给配置的模型。'
+  if(!props.config?.ready)return '快捷工具仅在本地运行。'
+  return '对话、工具返回的字段名和汇总会发送给配置的模型。快捷工具仅在本地运行。'
+})
 function scroll(force=false){
   const box=log.value
   if(!box||(!force&&box.scrollHeight-box.clientHeight-box.scrollTop>56))return
@@ -73,7 +84,7 @@ defineExpose({
       </div>
       <p v-if="storageError" role="alert" class="problem">{{storageError}}</p>
       <p v-if="config&&!config.ready" role="status" class="muted">{{config.message}}</p>
-      <div v-if="bound" class="sessions">
+      <div v-if="bound||config?.ready||current.turns.length" class="sessions">
         <el-select v-model="active" aria-label="当前会话" :disabled="busy" placeholder="选择会话">
           <el-option v-for="s in choices" :key="s.id" :value="s.id" :label="s.turns[0]?.prompt.slice(0,40)||'新会话'"/>
         </el-select>
@@ -84,42 +95,42 @@ defineExpose({
       </div>
     </div>
     <div ref="log" class="chat-log" aria-label="助手会话">
-      <el-empty v-if="!bound" :image-size="76" description="请选择或导入一份数据集">
-        <el-button @click="emit('manage')">前往数据管理</el-button>
-      </el-empty>
-      <template v-else>
-        <div v-if="!current.turns.length&&!mode" class="intro">
-          <h3>从当前数据集开始分析</h3>
-          <p v-if="graph" class="muted">图数据集 · 仅开放流程画布工具。请从画布查看图学习任务，或切换为表格数据集使用快捷工具。</p>
-          <p v-else class="muted">{{dataset.rows.toLocaleString()}} 行 · {{dataset.columns.length.toLocaleString()}} 个字段 · 会话仅在当前标签页保留</p>
-          <template v-if="config?.ready">
-            <button v-for="text in graph?graphExamples:examples" :key="text" type="button" @click="suggest(text)">{{text}}</button>
-          </template>
-          <p v-else-if="config&&!graph">选择本地快捷工具，可直接计算分箱、筛选特征、评估规则或提交训练任务。</p>
-        </div>
-        <article v-for="(turn,index) in current.turns" :key="current.id+'-'+index">
-          <div class="question">{{turn.prompt}}</div>
-          <small>{{turn.local?'本地工具':'AI 助手'}}</small>
-          <AssistantToolCall v-for="(call,n) in turn.calls" :key="n" :call="call" :local="turn.local"
-            :waiting="busy&&index===current.turns.length-1" @open="emit('open')"/>
-          <div v-if="turn.reply" class="answer">{{turn.reply}}</div>
-          <p v-if="turn.error" class="problem" role="alert">{{turn.error}}
-            <el-button v-if="!turn.local" link type="primary" :disabled="busy" @click="suggest(turn.prompt)">重新编辑</el-button>
-          </p>
-        </article>
-        <p v-if="busy" class="muted" role="status"><el-icon class="is-loading"><Loading/></el-icon> 正在处理…</p>
-        <AssistantQuick v-if="mode&&!graph" :key="current.id" :mode="mode" :dataset="dataset" :models="models" @run="run" @close="mode=''"/>
-      </template>
+      <div v-if="!current.turns.length&&!mode" class="intro">
+        <h3>{{bound?'从当前数据集开始分析':'了解 HSCredit 和 Web 平台'}}</h3>
+        <template v-if="!bound">
+          <p class="muted">无需数据集即可查看指南和示例。分析自己的数据时，请先选择或导入数据集。</p>
+          <el-button type="primary" @click="emit('guide')">查看使用指南</el-button>
+          <el-button @click="emit('manage')">前往数据管理</el-button>
+        </template>
+        <p v-else-if="graph" class="muted">图数据集 · 可查阅使用指南、操作流程画布。切换为表格数据集可使用快捷工具。</p>
+        <p v-else class="muted">{{dataset.rows.toLocaleString()}} 行 · {{dataset.columns.length.toLocaleString()}} 个字段 · 会话仅在当前标签页保留</p>
+        <template v-if="config?.ready">
+          <button v-for="text in prompts" :key="text" type="button" class="example" @click="suggest(text)">{{text}}</button>
+        </template>
+        <p v-else-if="config&&bound&&!graph">选择本地快捷工具，可直接计算分箱、筛选特征、评估规则或提交训练任务。</p>
+      </div>
+      <article v-for="(turn,index) in current.turns" :key="current.id+'-'+index">
+        <div class="question">{{turn.prompt}}</div>
+        <small>{{turn.local?'本地工具':'AI 助手'}}</small>
+        <AssistantToolCall v-for="(call,n) in turn.calls" :key="n" :call="call" :local="turn.local"
+          :waiting="busy&&index===current.turns.length-1" @open="emit('open')"/>
+        <div v-if="turn.reply" class="answer">{{turn.reply}}</div>
+        <p v-if="turn.error" class="problem" role="alert">{{turn.error}}
+          <el-button v-if="!turn.local" link type="primary" :disabled="busy" @click="suggest(turn.prompt)">重新编辑</el-button>
+        </p>
+      </article>
+      <p v-if="busy" class="muted" role="status"><el-icon class="is-loading"><Loading/></el-icon> 正在处理…</p>
+      <AssistantQuick v-if="mode&&bound&&!graph" :key="current.id" :mode="mode" :dataset="dataset" :models="models" @run="run" @close="mode=''"/>
     </div>
-    <div v-if="bound&&config&&(!graph||config.ready)" class="composer">
-      <div v-if="!sidebarTools&&!graph" class="quick" role="group" aria-label="本地快捷工具">
+    <div v-if="config&&(bound&&!graph||config.ready)" class="composer">
+      <div v-if="bound&&!sidebarTools&&!graph" class="quick" role="group" aria-label="本地快捷工具">
         <button v-for="[key,name] in quick" :key="key" type="button" :disabled="busy"
           :aria-pressed="mode===key" @click="mode=mode===key?'':key">{{name}}</button>
       </div>
       <el-input v-if="config.ready" ref="writer" v-model="current.draft" type="textarea" :maxlength="12000"
-        :autosize="{minRows:2,maxRows:6}" resize="none" aria-label="向助手提问" placeholder="描述分析需求，Shift + 回车换行" @keydown.enter="enter"/>
+        :autosize="{minRows:2,maxRows:6}" resize="none" aria-label="向助手提问" :placeholder="bound?'描述分析需求，Shift + 回车换行':'询问概念、操作步骤或示例，Shift + 回车换行'" @keydown.enter="enter"/>
       <div class="submit">
-        <small class="muted">{{config.ready?'对话、工具返回的字段名和汇总会发送给配置的模型。快捷工具仅在本地运行。':'快捷工具仅在本地运行。'}}</small>
+        <small class="muted">{{privacy}}</small>
         <el-button v-if="busy" @click="cancel">停止回复</el-button>
         <el-button v-else-if="config.ready" :icon="Promotion" type="primary" :disabled="!current.draft.trim()" @click="submit">发送</el-button>
       </div>
@@ -141,9 +152,9 @@ defineExpose({
 .chat-log{flex:auto;min-height:160px;overflow:auto;padding:16px;overscroll-behavior:contain}
 .intro h3{margin:4px 0}
 .intro p{margin-bottom:12px}
-.intro button,.quick button{border:1px solid var(--border);color:var(--text);background:var(--surface);padding:8px 10px}
-.intro button{display:block;width:100%;text-align:left;margin-top:8px}
-.intro button:hover,.quick button:is(:hover,[aria-pressed=true]):enabled{border-color:var(--accent-text);color:var(--accent-text);background:var(--accent-soft)}
+.intro .example,.quick button{border:1px solid var(--border);color:var(--text);background:var(--surface);padding:8px 10px}
+.intro .example{display:block;width:100%;text-align:left;margin-top:8px}
+.intro .example:hover,.quick button:is(:hover,[aria-pressed=true]):enabled{border-color:var(--accent-text);color:var(--accent-text);background:var(--accent-soft)}
 article{margin-bottom:18px;overflow-wrap:anywhere}
 .question,.answer{white-space:pre-wrap;line-height:1.8}
 .question{width:fit-content;max-width:92%;margin:0 0 12px auto;padding:8px 12px;background:var(--accent-soft)}

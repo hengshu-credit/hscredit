@@ -3,6 +3,7 @@ import {spawn} from 'node:child_process'
 import {cp, mkdir, writeFile} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 import {createInterface} from 'node:readline'
+import {pathToFileURL} from 'node:url'
 
 export async function startWeb({input, bridge, provider, send, lines, pending, runtime, stringify}) {
   const {root, model, tools, instruction, skills} = input
@@ -11,7 +12,9 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   const patch = join(home, 'hscredit.patch.yml')
   await mkdir(workspace, {recursive: true})
   await cp(new URL('./plugin/', import.meta.url), join(home, 'node_modules/dsh-hscredit-context'), {recursive: true})
-  const skillRoot = join(home, 'hscredit-skills')
+  // 升级前未绑定数据的通用会话中也写入过 hsflow。改用独立目录，不扫描旧的执行指引。
+  const bound = tools.some(tool => tool.name === 'hscredit_flow_run')
+  const skillRoot = join(home, bound ? 'hscredit-skills' : 'hscredit-guide-skills')
   await mkdir(skillRoot, {recursive: true})
   for (const {name, description, operation, guide: workflow} of skills) {
     const folder = join(skillRoot, name)
@@ -33,7 +36,10 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
       'session-title-llm', 'open-in-app', 'ui-open-in-app', 'cua-runtime', 'ui-cua'].map(id => ({id, disabled: true})),
     {id: 'preset-standard', config: {id: 'standard', order: 1, plugins}},
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
-    {insert: [bridge, {id: 'dsh-hscredit-context', name: 'dsh-hscredit-context'}]}
+    {insert: [bridge, {
+      id: 'dsh-hscredit-context', name: 'dsh-hscredit-context',
+      config: {guide: input.guide, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}
+    }]}
   ]
   if (process.env.HSCREDIT_AI_API_KEY) rows.push(
     {id: 'llm-pi-ai', config: provider},

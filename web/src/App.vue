@@ -517,7 +517,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         </template>
         <PlatformFooter/>
       </main>
-      <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :initialized="assistantReady"
+      <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab" :initialized="assistantReady"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :dataset="selected" :datasets="datasets" :models="catalog.models"
         @space="assistantSpace=$event" @select="selectPrimary" @manage="navigate('datasets')"/>
     </div>

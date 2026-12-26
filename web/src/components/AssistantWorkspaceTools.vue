@@ -6,6 +6,7 @@ import {download} from '../api'
 import {runningStatuses} from '../exploration'
 import {taskName,taskStatusType} from '../task-center'
 import {assistantJobUrl,flowTools} from '../assistant-flow'
+import {assistantToolAvailable} from '../assistant-guide'
 import AssistantFlows from './AssistantFlows.vue'
 import TaskElapsed from './TaskElapsed.vue'
 
@@ -18,9 +19,10 @@ const graph=computed(()=>props.dataset?.kind==='graph')
 const active=ref(graph.value?'flows':'tools'),refreshing=ref(false),fileJob=ref(''),downloading=ref('')
 const taskLimit=ref(8),fileLimit=ref(10)
 const bound=computed(()=>!!props.dataset?.id)
-const catalog=computed(()=>graph.value?[['内嵌技能',props.config?.skills?.filter(item=>item.name==='hsflow')],
-  ['画布 MCP 工具',props.config?.tools?.filter(item=>Object.hasOwn(flowTools,item.name))]]
-  :[['内嵌技能',props.config?.skills],['MCP 工具',props.config?.tools]])
+const catalog=computed(()=>[
+  ['内嵌技能',props.config?.skills?.filter(item=>item.name==='hsguide'||bound.value&&(!graph.value||item.name==='hsflow'))],
+  ['MCP 工具',props.config?.tools?.filter(item=>assistantToolAvailable(item.name,props.dataset))],
+])
 const revision=computed(()=>props.dataset?.revision||1)
 const currentJobs=computed(()=>bound.value?jobs.value.filter(job=>
   job.dataset_id===props.dataset.id&&job.dataset_revision===revision.value&&(!graph.value||job.kind==='flow')):[])
@@ -36,6 +38,8 @@ function queryable(job){
 }
 const examples={
   ...flowTools,
+  hsguide:['使用指南','请用 hsguide 说明 HSCredit 和 Web 平台分别适合什么场景，举一个从导入数据到查看结果的例子。只演示，不执行。'],
+  hscredit_guide:['查询使用指南','请用 hscredit_guide 查一下分箱，简要说明用途、Web 操作步骤和 Python 示例。只演示，不执行。'],
   hsflow:['流程画布','请使用 hsflow 查看当前数据版本可用的流程算子，先与我确认任务和输入，再搭建可编辑的流程画布。'],
   hsbin:['单变量分箱','用 hsbin 对一个贷前数值字段做 5 箱等频分箱，解释各箱的坏样本率和 IV。请先和我确认分析字段和标签。'],
   hsselect:['特征筛选','用 hsselect 对贷前数值特征做 IV 筛选，阈值设为 0.02。先核对候选字段和目标标签，排除贷后信息。'],
@@ -51,6 +55,7 @@ const examples={
 function suggest(item){
   const id=item.name==='hscredit_job'&&currentJobs.value.find(queryable)?.id
   const prefix=Object.hasOwn(flowTools,item.name)?'使用 '+item.name+'。':''
+  if(!bound.value&&item.name==='hscredit_flow_catalog')return emit('suggest',prefix+'查看流程画布的算子目录，按分析阶段说明如何搭配。')
   const prompt=prefix+(examples[item.name]?.[1]||'说明 '+item.name+' 的用途和所需参数。')
   emit('suggest',id?prompt+' 任务编号为 '+id+'。':prompt)
 }
@@ -101,17 +106,17 @@ async function save(job,file){
       </button>
     </div>
     <section v-if="active==='tools'" role="tabpanel" aria-label="技能与工具" class="workspace-scroll">
-      <h3 v-if="!graph">本地快捷工具</h3>
-      <div v-if="!graph" class="shortcut-row">
-        <button v-for="[mode,label] in quick" :key="mode" type="button" :disabled="!bound||busy||!config" @click="emit('quick',mode)">{{label}}</button>
+      <h3 v-if="bound&&!graph">本地快捷工具</h3>
+      <div v-if="bound&&!graph" class="shortcut-row">
+        <button v-for="[mode,label] in quick" :key="mode" type="button" :disabled="busy||!config" @click="emit('quick',mode)">{{label}}</button>
       </div>
-      <p class="muted" v-if="!bound">选择数据集后可使用工具。</p>
+      <p class="muted" v-if="!bound">可查询使用指南和画布算子。选择数据集后可使用分析工具。</p>
       <p class="muted" v-else-if="graph">图数据集可用流程画布工具。切换到表格数据集可使用本地快捷工具。</p>
       <p class="muted" v-else>{{config?.ready?'点选下方技能或工具，在对话框中编辑示例。':'快捷工具可直接在平台运行。配置模型后可使用下方对话示例。'}}</p>
       <template v-for="[title,entries] in catalog" :key="title">
         <h3 v-if="entries?.length">{{title}}<small>{{entries.length}}</small></h3>
         <button v-for="item in entries" :key="item.name" class="entry" type="button" :title="item.description"
-          :disabled="!bound||busy||!config?.ready" @click="suggest(item)">
+          :disabled="busy||!config?.ready" @click="suggest(item)">
           <span><strong>{{examples[item.name]?.[0]||item.name}}</strong><code>{{item.name}}</code></span>
           <el-icon v-if="config.ready"><EditPen/></el-icon>
         </button>

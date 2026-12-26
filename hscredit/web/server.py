@@ -456,6 +456,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
             app.state.preview_slots = CapacityLimiter(4)
             app.state.strategy_preview_slots = asyncio.Semaphore(2)
+            # Python 3.9 在构造信号量时绑定事件循环，须在服务启动后初始化。
+            app.state.assistant_slots = asyncio.Semaphore(3)
             async with calls.running(app):
                 manager.start()
                 yield

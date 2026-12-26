@@ -1,5 +1,6 @@
 import {computed,onScopeDispose,ref,watch} from 'vue'
 import {canvasVersion} from './assistant-flow.js'
+import {assistantToolAvailable} from './assistant-guide.js'
 
 // 同一个汉字、同一行事件都可能被拆成多次读取。只有完整的 done 才表示本轮正常结束。
 export async function* assistantEvents(body){
@@ -151,9 +152,8 @@ export function useAssistant(dataset,chat,onJob){
   })
   async function send(prompt,tool){
     const data=dataset(),session=current.value
-    if(!data||!prompt.trim()||busy.value)return
-    if(data.kind==='graph'&&tool&&!tool.name?.startsWith('hscredit_flow_'))return
-    const payload={dataset_id:data.id,revision:data.revision||1}
+    if(!prompt.trim()||busy.value||tool&&!assistantToolAvailable(tool.name,data))return
+    const payload=data?.id?{dataset_id:data.id,revision:data.revision||1}:{}
     if(tool)payload.tool=tool
     else{
       payload.messages=chatHistory(session.turns,prompt)
