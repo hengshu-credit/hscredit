@@ -19,6 +19,44 @@ from .storage import now, write_json
 
 ACTIVE_STATUSES = {"排队中", "运行中", "停止中"}
 MAX_ACTIVE_JOBS = 10
+STAGED_RESULT = "result.pending"
+CHART_INDEX = "chart-index.json"
+
+
+def _chart_index(result):
+    images = [{"title": image["title"], "file": image["file"]} for image in result.get("images", [])]
+    for key, model in result.get("visuals", {}).items():
+        for image in model.get("images", []):
+            images.append({"title": f"{model.get('name') or key} / {image['title']}", "file": image["file"]})
+    return images
+
+
+def read_chart_index(directory):
+    """按需读取图表目录。历史任务及目录损坏时从原结果回退。"""
+    try:
+        images = json.loads((directory / CHART_INDEX).read_text(encoding="utf-8"))
+        if isinstance(images, list) and all(isinstance(item, dict) and item.keys() == {"title", "file"} for item in images):
+            return images
+    except (OSError, ValueError):
+        pass
+    return _chart_index(json.loads((directory / "result.json").read_text(encoding="utf-8")))
+
+
+def stage_result(directory, outcome):
+    """子进程只写一次完整结果，调度器仅需读取发布状态和产物清单。"""
+    result = outcome["result"]
+    if result is None:
+        return outcome
+    # 私有文件在子进程正常退出且调度器确认未取消前不可见。紧凑 JSON 保留原始精度及键顺序。
+    (directory / STAGED_RESULT).write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf-8")
+    if outcome["ok"]:
+        images = _chart_index(result)
+        if images:
+            # 目录只是可重建的缓存，写入失败不能影响正式结果。
+            with suppress(OSError):
+                write_json(directory / CHART_INDEX, images)
+    summary = {key: result[key] for key in ("artifacts", "completion_message") if key in result}
+    return {**outcome, "staged": True, "result": summary}
 
 
 def terminate_process_tree(process):
@@ -185,23 +223,39 @@ class JobManager:
                 if self.workspace.get("jobs", identifier)["status"] != "排队中":
                     continue
                 self.processes[identifier] = None
+            started = time.monotonic()
             try:
-                self._run(identifier)
+                self._run(identifier, started)
             except Exception as exc:
                 process = self.processes[identifier]
                 if process is not None and process.poll() is None:
                     terminate_process_tree(process)
                 with self.condition:
-                    self.workspace.update("jobs", identifier, status="失败", message=f"任务执行异常：{exc}", artifacts=[], finished_at=now())
+                    self._finish(identifier, started, status="失败", message=f"任务执行异常：{exc}", artifacts=[])
             finally:
-                for name in (SUMMARY_FILE, PREVIEW_FILE):
+                for name in (SUMMARY_FILE, PREVIEW_FILE, STAGED_RESULT):
                     with suppress(OSError):
                         (self.workspace.path("jobs", identifier) / name).unlink(missing_ok=True)
                 with self.condition:
                     del self.processes[identifier]
                     self.stop_requested.discard(identifier)
 
-    def _run(self, identifier):
+    def _finish(self, identifier, started, *, status, message, artifacts, **changes):
+        """锁内发布终态，并在最后一次轮询可见之前补齐日志。"""
+        self.workspace.update("jobs", identifier, status=status, message=message, artifacts=artifacts, finished_at=now(), **changes)
+        if status == "成功":
+            books = sum(name.endswith(".xlsx") for name in artifacts)
+            message = f"100%  {message} · {books} 份工作簿 · {len(artifacts)} 个产物"
+        line = f"[{time.strftime('%H:%M:%S')}] {message} · 耗时 {time.monotonic() - started:.1f} 秒\n"
+        # 日志写入失败不能覆盖已发布的结果。子进程的最后一条输出可能没有换行。
+        with suppress(OSError, UnicodeError), (self.workspace.path("jobs", identifier) / "worker.log").open("a+b") as stream:
+            if stream.seek(0, 2):
+                stream.seek(-1, 2)
+                if stream.read(1) != b"\n":
+                    stream.write(b"\n")
+            stream.write(line.encode("utf-8"))
+
+    def _run(self, identifier, started):
         directory = self.workspace.path("jobs", identifier)
         environment = os.environ.copy()
         from hscredit.utils.parallel import get_physical_cpu_count
@@ -261,28 +315,29 @@ class JobManager:
                     last_progress = progress
                 with self.condition:
                     self.condition.wait(timeout=0.1)
-            # 大结果解析及写入在锁外完成，终态前下载接口不可见。取消仍由同一把锁裁决。
+            # 兼容仍在信封内嵌完整结果的独立计算脚本。托管进程只传回清单，不再解析和重写大表。
             outcome_path = directory / "outcome.json"
             outcome = None
             if process.returncode == 0 and outcome_path.is_file():
                 outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
-                if outcome.get("result") is not None:
-                    write_json(directory / "result.json", outcome["result"])
+                if outcome.get("result") is not None and not outcome.get("staged"):
+                    write_json(directory / STAGED_RESULT, outcome["result"])
             with self.condition:
                 if identifier in self.stop_requested or self.closed:
                     # 结果发布与停止共享同一锁；停止后永远不再发布成功状态。
-                    (directory / "result.json").unlink(missing_ok=True)
                     (directory / "outcome.json").unlink(missing_ok=True)
                     progress = read_progress(directory)
                     node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
-                    self.workspace.update("jobs", identifier, status="已停止", message="计算已停止，可按原配置重新执行", artifacts=[], finished_at=now(), **node_state)
+                    self._finish(identifier, started, status="已停止", message="计算已停止，可按原配置重新执行", artifacts=[], **node_state)
                     return
                 if outcome is None:
                     raise RuntimeError(f"计算进程异常退出（退出码 {process.returncode}），请检查任务日志")
+                if outcome.get("result") is not None:
+                    (directory / STAGED_RESULT).replace(directory / "result.json")
                 # 即使短节点在两次轮询之间结束，也随任务终态发布完整节点快照。
                 node_state = {"flow_execution": outcome["flow_execution"]} if "flow_execution" in outcome else {}
                 if outcome["ok"]:
                     result = outcome["result"]
-                    self.workspace.update("jobs", identifier, status="成功", progress=100, message=result.get("completion_message", "任务完成"), finished_at=now(), artifacts=result["artifacts"], **node_state)
+                    self._finish(identifier, started, status="成功", progress=100, message=result.get("completion_message", "任务完成"), artifacts=result["artifacts"], **node_state)
                 else:
-                    self.workspace.update("jobs", identifier, status="失败", message=outcome["message"], artifacts=[], finished_at=now(), **node_state)
+                    self._finish(identifier, started, status="失败", message=outcome["message"], artifacts=[], **node_state)

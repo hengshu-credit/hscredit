@@ -1,4 +1,4 @@
-"""独立进程内执行平台计算；只写结果信封，不直接改写任务状态。"""
+"""独立进程内执行平台计算、暂存结果，任务状态由调度器发布。"""
 
 import os
 import sys
@@ -52,16 +52,18 @@ def run(root, identifier):
             pass
 
     try:
+        budget = os.environ.get("HSCREDIT_PLATFORM_CPU_BUDGET")
+        progress(0, "正在初始化计算环境" + (f" · CPU 预算 {budget} 核" if budget else ""))
         from contextlib import ExitStack
         from .execution import selected_columns
 
         with ExitStack() as stack:
             stack.enter_context(stage_previews(directory, log))
-            if config["kind"] != "interaction":
+            if config["kind"] not in {"interaction", "explore"}:
                 import matplotlib as mpl
                 from hscredit.core.viz.utils import _threaded_agg_rendering
 
-                # 纯交互统计只生成表格，不初始化绘图库和字体。
+                # 探索和交互分析只生成表格及前端图表数据，无需配置绘图字体。
                 stack.enter_context(mpl.rc_context(_plot_font_settings()))
                 stack.enter_context(_threaded_agg_rendering())
             if config["kind"] == "flow":
@@ -85,7 +87,7 @@ def run(root, identifier):
                 progress(10, "正在读取交互分析字段")
                 data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"], columns=selected_columns(config) or None)
                 kinds = {c["name"]: c["kind"] for c in workspace.dataset_version(config["dataset_id"], config["dataset_revision"], include_examples=False)["columns"]}
-                progress(35, "正在计算字段分布与交互统计")
+                progress(35, f"已读取 {len(data):,} 行，正在计算 {len(config['features'])} 个字段的分布与交互统计")
                 result = {"artifacts": [], "interaction": interactions(data, config["features"], config["target"], config["bins"], config["freq"], kinds)}
                 first = result["interaction"]["distributions"][0]
                 preview_table(f"{first['feature']} / 分布", first["distribution"])
@@ -111,6 +113,8 @@ def run(root, identifier):
             progress(97, "正在生成 Excel 报告")
             report = write_result_workbook(directory, result)
             result["artifacts"].append(report.name)
+        tables = f" · {len(result['tables'])} 张结果表" if result.get("tables") else ""
+        progress(99, f"正在保存分析结果{tables} · {len(result['artifacts'])} 个产物")
         outcome = {"ok": True, "result": result}
     except Exception as exc:
         report = getattr(exc, "result", None)
@@ -118,6 +122,10 @@ def run(root, identifier):
         outcome = {"ok": False, "message": f"任务失败：{exc}", "result": partial}
     if execution:
         outcome["flow_execution"] = execution
+    if "HSCREDIT_PLATFORM_PARENT_PID" in os.environ:
+        from .jobs import stage_result
+
+        outcome = stage_result(directory, outcome)
     write_json(directory / "outcome.json", outcome)
 
 

@@ -312,3 +312,80 @@ def test_task_report_exports_and_previews_scale_and_centered_bars(jobs):
     assert cells[2, 3]["bar"]["to"] == cells[3, 3]["bar"]["from"] == 50
     assert cells[3, 3]["bar"]["to"] == 100
     assert cells[2, 3]["bar"]["color"] != cells[3, 3]["bar"]["color"]
+
+
+def test_deep_page_reads_only_target_rows_and_preserves_cross_page_metadata(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    from openpyxl.styles import Font
+    from openpyxl.worksheet._reader import WorkSheetParser
+
+    from hscredit.web.job_reports import workbook_page
+
+    path = tmp_path / "长报告.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["字段", "样本数", "占比", "日期"])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for i in range(2, 2002):
+        sheet.append(["变量名称" * 6 + str(i), i, i / 4000, datetime(2025, 1, 2)])
+    sheet.merge_cells("A1999:A2001")
+    sheet["C2001"].number_format = "0.00%"
+    sheet["D2001"].number_format = "yyyy-mm-dd"
+    sheet["B2201"] = "末页"
+    book.save(path)
+    book.close()
+
+    parsed = []
+    parse_row = WorkSheetParser.parse_row
+
+    def count_rows(parser, row):
+        parsed.append(int(row.get("r")))
+        return parse_row(parser, row)
+
+    monkeypatch.setattr(WorkSheetParser, "parse_row", count_rows)
+    page = workbook_page(path, None, 41)
+    assert page["rows"][0] == ["", "2001", "50.02%", "2025-01-02"]
+    assert page["cells"][0]["text"] == "变量名称" * 6 + "1999"
+    assert page["cells"][0]["merge"] == (1, 1999, 1, 2001)
+    assert [c["text"] for c in page["header_context"]["cells"]] == ["字段", "样本数", "占比", "日期"]
+    assert workbook_page(path, None, 43)["cells"] == []
+    assert workbook_page(path, None, 45)["rows"] == [["", "末页", "", ""]]
+    assert not set(parsed).intersection(range(51, 1951))
+
+    # 同名文件原子替换后不能沿用旧的 XML 分页索引。
+    replacement = Workbook()
+    replacement.active["A2001"] = "新报告"
+    replacement.save(path)
+    replacement.close()
+    assert workbook_page(path, None, 41)["rows"] == [["新报告"]]
+
+
+def test_image_catalog_shared_by_reader_and_figures_but_not_replaced_books(tmp_path, monkeypatch):
+    from hscredit.web import job_reports
+
+    path = tmp_path / "图表.xlsx"
+    png = tmp_path / "图.png"
+    calls = []
+    catalog = job_reports.sheet_images
+
+    def count_catalog(book, sheet):
+        calls.append(sheet.title)
+        return catalog(book, sheet)
+
+    monkeypatch.setattr(job_reports, "sheet_images", count_catalog)
+    for n in (2, 3):
+        book = Workbook()
+        ws = book.active
+        PillowImage.new("RGB", (4, n), "red").save(png)
+        for i in range(n):
+            ws.add_image(Image(png), f"C{1 + 50 * i}")
+        book.save(path)
+        book.close()
+        for i in range(n):
+            page = job_reports.workbook_page(path, ws.title, i + 1)
+            assert page["image_count"] == n
+            assert page["pictures"] == [{"row": 1 + 50 * i, "col": 3, "index": i}]
+            assert job_reports.workbook_image(path, ws.title, i) == (png.read_bytes(), "image/png")
+    assert calls == ["Sheet", "Sheet"]

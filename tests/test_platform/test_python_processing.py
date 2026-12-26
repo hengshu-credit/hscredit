@@ -92,6 +92,18 @@ def test_invalid_scripts_do_not_publish(local, code, fragment):
     assert ws.list("datasets") == [source]
 
 
+def test_script_error_survives_native_shutdown_diagnostic():
+    from hscredit.web.python_processing import run_script
+
+    code = """def clean(df):
+    import atexit, sys
+    atexit.register(print, 'terminate called without an active exception', file=sys.stderr)
+    raise RuntimeError('缺少订单\\n请检查输入')
+"""
+    with pytest.raises(ValueError, match="第 4 行.*RuntimeError.*缺少订单 请检查输入"):
+        run_script(pd.DataFrame({"订单": [1]}), code, "clean")
+
+
 def test_python_requires_local_trusted_request_and_times_out(local, monkeypatch):
     from hscredit.web import python_processing
 

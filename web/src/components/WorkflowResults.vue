@@ -3,15 +3,18 @@ import {useDatasetLabels} from '../dataset-labels'
 import TableFrame from './TableFrame.vue'
 import {computed,ref,watch} from 'vue'
 import FeatureSection from './FeatureSection.vue'
+import DeferredPanel from './DeferredPanel.vue'
 import DataTable from './DataTable.vue'
 import ReportImage from './ReportImage.vue'
 import WorkbookReport from './WorkbookReport.vue'
+import TaskOutput from './TaskOutput.vue'
+import {taskStatusType} from '../task-center'
 import {download} from '../api'
 import {ElMessage} from 'element-plus'
 import {useFieldLabels,useReportDataset,useTargetLabels} from '../use-field-labels'
 import {binValue} from '../pair-binning'
 const {jobDatasetLabel}=useDatasetLabels()
-const props=defineProps({job:Object,selectable:Boolean})
+const props=defineProps({job:Object,selectable:Boolean,outputText:String,outputError:String,preview:Object})
 const emit=defineEmits(['select'])
 const chosen=ref([])
 const result=computed(()=>props.job?.result||{})
@@ -56,14 +59,27 @@ const downloads=computed(()=> (props.job?.artifacts||[]).filter(file=>!file.ends
 const activeRows=computed(()=>result.value.tables?.[tableName.value]||[])
 const primaryTable=computed(()=>relevantTables.value.find(([name])=>name===dataset.value+' / 2D分箱表'||name.startsWith('树规则表')&&(!name.includes(' / ')||name.endsWith(' / '+dataset.value)))?.[0])
 const gridTable=computed(()=>result.value.tables?.[dataset.value+' / 2D分箱明细表'])
-const images=computed(()=>[...(result.value.images||[]),...Object.values(result.value.visuals||{}).flatMap(v=>(v.images||[]).map(img=>({...img,title:v.name+' / '+img.title})))])
+// 工作簿图片由 Excel 预览按需读取。先过滤再拼模型名，避免同一张图在图表页重复列出。
+const standalone=img=>!img.title.startsWith('报告预览')
+const images=computed(()=>[
+  ...(result.value.images||[]).filter(standalone),
+  ...Object.values(result.value.visuals||{}).flatMap(v=>(v.images||[]).filter(standalone).map(img=>({...img,title:v.name+' / '+img.title}))),
+])
+const reportImages=computed(()=>images.value.filter(img=>matchesDataset(img.title)))
 async function save(file){try{await download(props.job.id,file)}catch(e){ElMessage.error(e.message)}}
 </script>
 <template>
   <section v-if="job" class="panel workflow-results">
-    <div class="panel-heading"><div><h2>分析结果</h2><span class="muted">{{jobDatasetLabel(job)}} · 版本 {{job.dataset_revision||1}}</span></div><el-tag>{{job.status}}</el-tag></div>
-    <el-alert :title="job.message" :type="job.status==='失败'?'error':'info'" :closable="false"/>
-    <el-progress v-if="['运行中','排队中','停止中'].includes(job.status)" :percentage="job.progress"/>
+    <div class="panel-heading"><div><h2>{{job.kind==='explain'?'样本解释结果':'分析结果'}}</h2><span class="muted">{{jobDatasetLabel(job)}} · 版本 {{job.dataset_revision||1}}</span></div><el-tag :type="taskStatusType(job.status)">{{job.status}}</el-tag></div>
+    <el-alert v-if="outputError" :title="'任务进度更新失败，正在重试。'+outputError" type="warning" :closable="false"/>
+    <TaskOutput :key="job.id" :job="job" :text="outputText"/>
+    <section v-if="job.status==='运行中'&&preview?.title&&preview.rows?.length">
+      <div class="panel-heading"><h3>阶段结果 · {{reportLabel(preview.title)}}</h3><span class="muted">预览 {{preview.rows.length}} / {{preview.total}} 行，最多 16 列</span></div>
+      <DataTable :rows="preview.rows" compact :show-tools="false"/>
+    </section>
+    <template v-if="job.status==='失败'">
+      <section v-for="[name,rows] in tables" :key="name"><h3>{{tableLabel(name)}}</h3><DataTable :rows="rows" :report-headers="result.table_headers?.[name]"/></section>
+    </template>
     <p v-if="result.best_model" class="muted">默认制品 model.joblib · {{result.visuals?.[result.best_model]?.name||result.best_model}}<template v-if="result.validation_scores?.[result.best_model]!=null"> · 验证 AUC {{result.validation_scores[result.best_model].toFixed(4)}}</template> · 分类阈值 {{job.config.threshold}}</p>
     <p v-if="result.note" class="muted">{{result.note}}</p>
     <template v-if="job.status==='成功'">
@@ -98,7 +114,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
         <div class="download-bar"><el-button :disabled="!chosen.length" @click="emit('select',chosen.map(r=>({...r})))">逐条加入规则集</el-button><el-button :disabled="!chosen.length" @click="emit('select',[{name:chosen.map(r=>r.name).join(' 或 ').slice(0,100),expression:chosen.map(r=>'('+r.expression+')').join(' | ')}])">合并选中分箱并命名</el-button></div>
       </section>
       <section v-if="primaryTable">
-        <div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>i.title==='树图'||i.title===dataset+' / 2D分箱图')" :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
+        <div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>i.title==='树图'||i.title===dataset+' / 2D分箱图')" lazy :key="job.id+img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
         <h3>{{result.strategy_mode==='pair'?'合并分箱表':tableLabel(primaryTable)}}</h3>
         <DataTable :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]" :report-headers="result.table_headers?.[primaryTable]"/>
         <template v-if="gridTable">
@@ -106,9 +122,23 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
           <DataTable continuous :rows="gridTable" :format-value="binValue"/>
         </template>
       </section>
-      <section v-if="result.features?.length"><h3>各变量分箱与稳定性</h3><div :class="{'feature-pair':result.strategy_mode==='pair'}"><FeatureSection v-for="feature in result.features" :key="feature" :feature="feature" :job="job.id" :dataset="dataset" :tables="tables" :table-headers="result.table_headers" :images="images"/></div></section>
-      <el-tabs><el-tab-pane v-if="relevantTables.length" label="评估表格" lazy><el-select v-model="tableName" filterable aria-label="选择评估表格"><el-option v-for="([name]) in relevantTables" :key="name" :label="tableLabel(name)" :value="name"/></el-select><DataTable :continuous="tableName.includes('分箱')" :rows="activeRows" :report-headers="result.table_headers?.[tableName]"/></el-tab-pane>
-        <el-tab-pane label="分布、趋势与解释图" lazy><div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>!i.title.startsWith('报告预览')&&matchesDataset(i.title))" :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div></el-tab-pane></el-tabs>
+      <section v-if="result.features?.length">
+        <h3>各变量分箱与稳定性</h3>
+        <div :class="{'feature-pair':result.strategy_mode==='pair'}">
+          <DeferredPanel v-for="feature in result.features" :key="job.id+feature" :label="fieldLabel(feature)">
+            <FeatureSection :feature="feature" :job="job.id" :dataset="dataset" :tables="tables" :table-headers="result.table_headers" :images="images"/>
+          </DeferredPanel>
+        </div>
+      </section>
+      <el-tabs v-if="relevantTables.length||reportImages.length" :key="job.id+dataset">
+        <el-tab-pane v-if="relevantTables.length" label="评估表格" lazy>
+          <el-select v-model="tableName" filterable aria-label="选择评估表格"><el-option v-for="([name]) in relevantTables" :key="name" :label="tableLabel(name)" :value="name"/></el-select>
+          <DataTable :continuous="tableName.includes('分箱')" :rows="activeRows" :report-headers="result.table_headers?.[tableName]"/>
+        </el-tab-pane>
+        <el-tab-pane v-if="reportImages.length" label="分布、趋势与解释图" lazy>
+          <div class="report-visual-grid"><ReportImage v-for="img in reportImages" lazy :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
+        </el-tab-pane>
+      </el-tabs>
       <div v-if="downloads.length" class="download-bar"><el-button v-for="file in downloads" :key="file" @click="save(file)">下载 {{file}}</el-button></div>
     </template>
   </section>

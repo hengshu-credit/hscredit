@@ -12,7 +12,7 @@ import joblib
 import pandas as pd
 import psutil
 
-from .analysis import _bind_training_label, train, training_partition
+from .analysis import _bind_training_label, _report_callback, train, training_partition
 from .parameters import library_options, model_excel_options, model_report_options
 from .workflows import bound_frames, ReportBundle
 from .job_output import preview_table
@@ -153,11 +153,7 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
         explanations[tuple(X_train.index)] = primary_report._model_explanation_cache
     for index, label in enumerate(next(iter(mapped.values()))):
 
-        def notify(stage, number=0, count=0):
-            if progress:
-                detail = f" {number}/{count}" if count else ""
-                progress(index, label_count, f"标签 {index + 1}/{label_count} · {label} · {stage}{detail}")
-
+        notify = _report_callback(progress, index, label_count, f"标签 {index + 1}/{label_count} · {label} · ")
         notify("评估")
         datasets = {}
         status_by_sample = {}

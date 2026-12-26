@@ -4,20 +4,21 @@ import TargetConfig from './TargetConfig.vue'
 import {copyTargetDraft,useTargetConfig} from '../target-config'
 import {datasetDraftKey,rememberForm} from '../form-drafts'
 import {modelResultSelection,followModelResult} from '../model-result'
-import {computed,ref,reactive,watch,onBeforeUnmount} from 'vue'
+import {computed,ref,reactive,watch} from 'vue'
 import {api} from '../api'
 import OptionalParameters from './OptionalParameters.vue'
 import {modelParametersSchema} from '../editor-context'
 import {scopeOptions} from '../parameter-overrides'
 import {modelParameterSpecs,selectedModelParameters} from '../model-options'
 import ModelSelection from './ModelSelection.vue'
-import {workflowDefaults,workflowSpecs,pollJob} from '../workflow-parameters'
+import {workflowDefaults,workflowSpecs,running,useWorkflowOutput} from '../workflow-parameters'
 import {matchesJob,featureConsent} from '../job-config'
 import WorkflowResults from './WorkflowResults.vue'
 import BatchResultPicker from './BatchResultPicker.vue'
 import {submitDatasetRuns} from '../dataset-runs'
 const {datasetLabel}=useDatasetLabels()
 const props=defineProps({dataset:Object,datasets:Array,runDatasets:{type:Array,required:true},samplePlan:{type:Object,required:true},catalog:Object,compare:Boolean})
+const emit=defineEmits(['created','settled'])
 const job=ref(null),error=ref(''),busy=ref(false),searchText=ref('{}'),explainJob=ref(null),sampleText=ref('1'),sampleDataset=ref(''),modelFile=ref('model.joblib')
 const sampleOverrides=ref({})
 const targetConfig=useTargetConfig(()=>props.dataset,'training')
@@ -25,8 +26,13 @@ const form=reactive({...workflowDefaults(props.catalog.parameters,'model'),libra
 const columns=computed(()=>props.dataset?.columns||[]),models=computed(()=>props.catalog.models||{})
 sampleDataset.value=props.dataset.id
 const selection=modelResultSelection(props.dataset,props.compare)
-followModelResult(()=>selection.selected.value.jobId,job,api,message=>{error.value=message})
-followModelResult(()=>selection.selected.value.explainId,explainJob,api,message=>{error.value=message})
+const onError=message=>{error.value=message}
+const onSettled=record=>emit('settled',record)
+followModelResult(()=>selection.selected.value.jobId,job,api,onError)
+followModelResult(()=>selection.selected.value.explainId,explainJob,api,onError)
+const {output,stop,stopping}=useWorkflowOutput(job,api,onError,onSettled)
+const {output:explainOutput,stop:stopExplain,stopping:stoppingExplain}=useWorkflowOutput(explainJob,api,onError,onSettled)
+const explaining=ref(false)
 rememberForm(datasetDraftKey(props.dataset,props.compare?'compare':'experiment'),
   () => ({form,cvEnabled:form.cv!=null,target:targetConfig.draft,searchText:searchText.value,sampleText:sampleText.value,sampleDataset:sampleDataset.value,sampleOverrides:sampleOverrides.value,modelFile:modelFile.value}),
   saved => {
@@ -109,26 +115,23 @@ async function run(){
   const token=++resultRequest
   const sequence=selection.begin()
   try{
-    const [created]=await submitDatasetRuns(api,configuration(),props.runDatasets)
+    const jobs=await submitDatasetRuns(api,configuration(),props.runDatasets)
+    for(const job of jobs)emit('created',job)
+    const [created]=jobs
     if(token===resultRequest && selection.select(sequence,created.id)){
       job.value=created
       sampleDataset.value=created.dataset_id
       explainJob.value=null
       modelFile.value='model.joblib'
     }
-    await refresh()
-  }catch(e){error.value=e.message}finally{busy.value=false}
-}
-async function refresh(){
-  try{
-    await Promise.all([pollJob(job,api),pollJob(explainJob,api)])
-  }catch(e){error.value=e.message}
+  }catch(e){if(token===resultRequest)error.value=e.message}finally{busy.value=false}
 }
 async function open(row){
   const token=++resultRequest
   const sequence=selection.begin()
+  error.value=''
   try{
-    const record=await api('/jobs/'+row.id)
+    const record=running(row)&&row.config?{...row}:await api('/jobs/'+row.id)
     if(token!==resultRequest || !selection.select(sequence,record.id))return
     job.value=record
     sampleDataset.value=row.dataset_id
@@ -137,17 +140,19 @@ async function open(row){
   }catch(e){if(token===resultRequest)error.value=e.message}
 }
 async function explain(){
+  if(explaining.value||busy.value||running(currentExplanation.value))return
+  explaining.value=true
+  error.value=''
   const source=job.value.id
   const sequence=selection.begin()
   try{
     const rows=sampleText.value.split(',').map(v=>Number(v.trim())-1)
     if(rows.some(n=>!Number.isInteger(n)||n<0))throw Error('请输入从 1 开始的行号，多个行号用逗号分隔')
     const created=await api('/jobs',{method:'POST',body:JSON.stringify({kind:'explain',workflow:true,dataset_id:sampleDataset.value,dataset_revision:props.datasets.find(d=>d.id===sampleDataset.value)?.revision||1,source_job:source,model_file:modelFile.value,sample_rows:rows,library_params:sampleOverrides.value})})
+    emit('created',created)
     if(job.value?.id===source && selection.selected.value.jobId===source && selection.select(sequence,source,created.id))explainJob.value=created
-  }catch(e){error.value=e.message}
+  }catch(e){if(job.value?.id===source)error.value=e.message}finally{explaining.value=false}
 }
-async function stop(){try{job.value=await api(`/jobs/${job.value.id}/stop`,{method:'POST'})}catch(e){error.value=e.message}}
-const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>clearInterval(poll))
 </script>
 <template>
   <section class="panel config-panel"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
@@ -159,12 +164,28 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>clearInterval
     <p v-else-if="(form.features.length||dataset.default_features?.length||columns.length)>200" class="muted">当前选择将整表取数并训练。字段较多时，单模型直接训练可在「特征选择」中启用分批 IV 预筛以降低内存占用。</p>
     <p v-if="form.sample_key" class="muted">按 {{form.sample_key}} 隔离样本，内部留出和验证按组划分。</p>
     <p v-if="form.features.some(c=>targetConfig.sources.includes(c))" class="muted" role="status">已手动勾选标签来源字段，请确认预测时可取得这些字段。</p>
-    <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份训练样本':datasetLabel(dataset)}} · {{form.models.length}} 个模型</span><el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button><el-button v-if="job&&['排队中','运行中'].includes(job.status)" @click="stop">停止任务</el-button></div></el-form>
+    <div class="submit-bar">
+      <span class="muted">{{runDatasets.length>1?runDatasets.length+' 份训练样本':datasetLabel(dataset)}} · {{form.models.length}} 个模型</span>
+      <div>
+        <el-button v-if="running(job)" :loading="stopping" @click="stop">{{current?'停止任务':'停止上次任务'}}</el-button>
+        <el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button>
+      </div>
+    </div></el-form>
   </section>
   <el-alert v-if="job&&!current" type="info" :closable="false" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。"/>
   <BatchResultPicker :job="job" @select="open"/>
-  <WorkflowResults v-if="current" :job="job"/>
-  <section v-if="current&&job?.status==='成功'" class="panel"><h2>样本预测解释</h2><div class="form-grid"><label>模型文件<el-select v-model="modelFile"><el-option v-for="file in job.artifacts.filter(f=>f.startsWith('model')&&f.endsWith('.joblib'))" :key="file" :value="file"/></el-select></label><label>样本数据集<el-select v-model="sampleDataset"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)"/></el-select></label><label>样本行号（从1开始，最多10个）<el-input v-model="sampleText" placeholder="1,2,3"/></label><OptionalParameters context="explain" title="解释参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explain')" v-model:overrides="sampleOverrides"/><el-button @click="explain">分析样本 SHAP</el-button></div></section>
-  <WorkflowResults :job="currentExplanation"/>
+  <WorkflowResults v-if="current" :job="job" v-bind="output"/>
+  <section v-if="current&&job?.status==='成功'" class="panel">
+    <h2>样本预测解释</h2>
+    <div class="form-grid">
+      <label>模型文件<el-select v-model="modelFile"><el-option v-for="file in job.artifacts.filter(f=>f.startsWith('model')&&f.endsWith('.joblib'))" :key="file" :value="file"/></el-select></label>
+      <label>样本数据集<el-select v-model="sampleDataset"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)"/></el-select></label>
+      <label>样本行号（从1开始，最多10个）<el-input v-model="sampleText" placeholder="1,2,3"/></label>
+      <OptionalParameters context="explain" title="解释参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explain')" v-model:overrides="sampleOverrides"/>
+      <el-button :loading="explaining" :disabled="busy||running(currentExplanation)" @click="explain">分析样本 SHAP</el-button>
+      <el-button v-if="running(explainJob)" :loading="stoppingExplain" @click="stopExplain">{{currentExplanation?'停止解释':'停止上次解释'}}</el-button>
+    </div>
+  </section>
+  <WorkflowResults :job="currentExplanation" v-bind="explainOutput"/>
 </template>
 

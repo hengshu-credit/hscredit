@@ -24,7 +24,9 @@ def main():
 
     import pandas as pd
 
-    result = function(pd.read_parquet(root / "input.parquet"))
+    # 短生命周期的工作进程同步读取本地文件，退出时不再遗留预读任务。
+    frame = pd.read_parquet(root / "input.parquet", engine="pyarrow", use_threads=False, pre_buffer=False)
+    result = function(frame)
     if not isinstance(result, pd.DataFrame):
         raise ValueError(f"方法「{name}」需要返回 pandas.DataFrame，实际返回 {type(result).__name__}")
     if result.empty:
@@ -45,5 +47,6 @@ if __name__ == "__main__":
         lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if Path(frame.filename).name == "transform.py"]
         line = getattr(exc, "lineno", None) or (lines[-1] if lines else None)
         location = f"（第 {line} 行）" if line else ""
-        print(f"Python 加工失败{location}：{type(exc).__name__}：{str(exc)[:1200]}", file=sys.stderr)
+        detail = " ".join(str(exc)[:1200].splitlines())
+        print(f"\nPython 加工失败{location}：{type(exc).__name__}：{detail}", file=sys.stderr, flush=True)
         sys.exit(1)

@@ -137,3 +137,52 @@ def test_explore_job_matches_existing_explore_api(tmp_path):
         assert actual["status"] == "成功", actual
         assert actual["result"]["exploration"] == expected
         assert cache.stat().st_mtime_ns == cached_at  # 独立进程复用接口已完成的摘要。
+        directory = tmp_path / "jobs" / job["id"]
+        envelope = json.loads((directory / "outcome.json").read_text("utf-8"))
+        assert envelope["result"] == {"artifacts": actual["artifacts"]}
+        assert json.loads((directory / "result.json").read_text("utf-8")) == actual["result"]
+        assert not (directory / "result.pending").exists()
+        output = client.get(f"/api/jobs/{job['id']}/progress?offset=0").json()["output"]
+        assert "正在初始化计算环境" in output["text"]
+        assert "已复用" in output["text"] and "30 行" in output["text"]
+        assert output["text"].count("100%  任务完成") == 1
+        assert "1 份工作簿 · 1 个产物 · 耗时" in output["text"].splitlines()[-1]
+        assert client.get(f"/api/jobs/{job['id']}/progress?offset={output['offset']}").json()["output"]["text"] == ""
+
+
+@pytest.mark.parametrize("action", ["取消", "失败", "中断"])
+def test_staged_result_and_final_log_join_job_status(tmp_path, monkeypatch, action):
+    with TestClient(create_app(tmp_path)) as client:
+        dataset = client.app.state.workspace.add_dataset(pd.DataFrame({"x": [1, 2]}), "终态验证")
+        script = tmp_path / "stage.py"
+        script.write_text(
+            """import json, sys, time
+from pathlib import Path
+Path("result.pending").write_text(json.dumps({"tables":{"章节状态":[{"状态":"失败"}]},"artifacts":[]}))
+if sys.argv[1] == "中断":
+    sys.exit(1)
+Path("outcome.json").write_text(json.dumps({"ok":False,"message":"任务失败：章节出错","result":{"artifacts":[]},"staged":True}))
+Path("ready").touch()
+if sys.argv[1] == "取消":
+    time.sleep(120)
+""",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(client.app.state.jobs, "_command", lambda _: [sys.executable, str(script), action])
+        job = client.post("/api/jobs", json={"kind": "explore", "dataset_id": dataset["id"], "feature": "x"}).json()
+        directory = tmp_path / "jobs" / job["id"]
+        url = f"/api/jobs/{job['id']}"
+        if action == "取消":
+            wait_until((directory / "ready").exists)
+            assert "result" not in client.get(url).json()
+            assert client.post(url + "/stop").status_code == 202
+        status = "已停止" if action == "取消" else "失败"
+        wait_until(lambda: client.get(url).json()["status"] == status)
+        final = client.get(url).json()
+        last = client.get(url + "/progress?offset=0").json()["output"]["text"].splitlines()[-1]
+        assert final["message"] in last and "耗时" in last and "100%" not in last
+        if action == "失败":
+            assert final["result"]["tables"]["章节状态"] == [{"状态": "失败"}]
+        else:
+            assert "result" not in final and not (directory / "result.json").exists()
+        wait_until(lambda: not (directory / "result.pending").exists())

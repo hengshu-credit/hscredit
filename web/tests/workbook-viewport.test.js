@@ -35,6 +35,49 @@ test('滚动按可见列取数，直接拖到远端无需读中间列；页码�
   assert.deepEqual(columnWindows(136*46,800,86),[37,49])
   assert.deepEqual([0,840,1220,99999].map(y=>pageAt([0,840,1220,3000],y)),[1,2,3,3])
 })
+
+test('不足一屏的末页在触底后选中，图片延迟展开仍可看到最后一行',async()=>{
+  const app=createSSRApp({async setup(){
+    const data={width:1,height:57,first_row:1,first_col:1,rows:Array(50).fill([]),columns:['A'],cells:[],pictures:[]}
+    const pane={scrollTop:0,scrollLeft:0,clientWidth:800,clientHeight:480,scrollTo(x,y){this.scrollTop=Math.min(y,800);this.scrollLeft=x}}
+    const viewport=useWorkbookViewport(ref(pane),async()=>({...data,first_row:51,rows:Array(7).fill([])}))
+    const paper={offsetHeight:280,isConnected:true,getBoundingClientRect:()=>({top:0}),querySelectorAll:()=>[]}
+    await viewport.showSheet(data)
+    await viewport.measure({first:2,last:2},paper)
+    await viewport.goTo(2)
+    assert.equal(viewport.currentPage.value,2)
+    await viewport.measure({first:2,last:2},{...paper,offsetHeight:350})
+    assert.equal(pane.scrollTop,870)
+    assert.equal(viewport.currentPage.value,2)
+    await viewport.goTo(1)
+    assert.equal(viewport.currentPage.value,1)
+    return ()=>h('div')
+  }})
+  await renderToString(app)
+})
+
+test('按行定位会在图表加载后校正目标位置，用户主动滚动后不再回跳',async()=>{
+  const app=createSSRApp({async setup(){
+    const data={width:1,height:50,first_row:1,first_col:1,rows:Array(50).fill([]),columns:['A'],cells:[],pictures:[]}
+    let offset=150
+    const target={getBoundingClientRect:()=>({top:offset-pane.scrollTop})}
+    const pane={scrollTop:0,scrollLeft:0,clientWidth:800,clientHeight:480,scrollTo(x,y){this.scrollTop=y},getBoundingClientRect:()=>({top:0}),querySelector:()=>target}
+    const viewport=useWorkbookViewport(ref(pane),async()=>data)
+    const paper={offsetHeight:1100,isConnected:true,getBoundingClientRect:()=>({top:0}),querySelectorAll:()=>[]}
+    await viewport.showSheet(data)
+    await viewport.goTo(1,null,12)
+    assert.equal(pane.scrollTop,150)
+    offset=250
+    await viewport.measure({first:1,last:1},paper)
+    assert.equal(pane.scrollTop,250)
+    viewport.releaseAnchor()
+    offset=300
+    await viewport.measure({first:1,last:1},{...paper,offsetHeight:1150})
+    assert.equal(pane.scrollTop,250)
+    return ()=>h('div')
+  }})
+  await renderToString(app)
+})
 test('切换工作表后，上一张表迟到的分页不能写入新表',async()=>{
   const first={sheet:'策略迭代',width:1,height:51,first_row:1,first_col:1,rows:Array(50).fill([]),columns:['A'],cells:[],pictures:[]}
   const second={...first,sheet:'变量分箱'}

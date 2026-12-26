@@ -9,7 +9,6 @@ from time import monotonic
 
 from .storage import write_json
 
-
 LOG_BYTES = 16 * 1024
 PREVIEW_FILE = "stage-preview.json"
 SUMMARY_FILE = "summary-preview.json"

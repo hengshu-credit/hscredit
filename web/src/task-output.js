@@ -2,6 +2,11 @@ import {runningStatuses} from './exploration.js'
 
 const maxCharacters = 32000
 
+export function filterOutput(text, value) {
+  const keyword=value.trim().toLowerCase()
+  return keyword?text.split('\n').filter(line=>line.toLowerCase().includes(keyword)).join('\n'):text
+}
+
 export function appendOutput(previous, output) {
   if (!output?.text && !output?.reset) return previous
   const text = (output.reset ? '' : previous) + output.text
@@ -25,11 +30,13 @@ export function followOutput(id, request, signal, update, reportError) {
       const query = new URLSearchParams({offset, preview_version:version})
       const {output = {}, ...state} = await request('/jobs/' + id + '/progress?' + query, {signal})
       if (signal.aborted) return
+      // 终态可能还需要读取完整分析结果。处理成功后再提交游标，失败时保留重试机会。
+      await update(state, output)
+      if (signal.aborted) return
       offset = output.offset ?? offset
       version = output.preview_version ?? version
       finished = !runningStatuses.includes(state.status)
       reportError('')
-      update(state, output)
     } catch (error) {
       if (!signal.aborted) reportError(error.message)
       delay = 2500

@@ -14,6 +14,9 @@ test('四种字段分布保留后端计数并采用对应图形',()=>{
 })
 test('缺失、百分比、布尔及大整数文本准确展示',()=>{
   assert.equal(profileValue('平均值',null),'—')
+  assert.equal(profileValue('趋势','unknown'),'未知')
+  assert.equal(profileValue('字段类型','numerical'),'数值')
+  assert.equal(profileValue('趋势','ascending'),'递增')
   assert.equal(profileValue('缺失率',0.125),'12.50%')
   assert.equal(profileValue('众数',false),'假')
   assert.equal(profileValue('众数','19859456400262761'),'19859456400262761')

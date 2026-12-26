@@ -1,7 +1,7 @@
 <script setup>
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
-import {Document, Download, FullScreen, Grid, List} from '@element-plus/icons-vue'
+import {Document, Download, FullScreen, Grid, List, Loading, Search} from '@element-plus/icons-vue'
 import {api, download} from '../api'
 import {ROWS, useWorkbookViewport} from '../workbook-viewport'
 import ReportImage from './ReportImage.vue'
@@ -50,16 +50,34 @@ async function fetchWindow(name,page,col,signal){
   const pictures=data.pictures??(page===1&&col===1?Array.from({length:data.image_count},(_,index)=>({row:1,col:1,index})):[])
   return {...data,first_col:col,windowSpan:30,cells,pictures}
 }
-const {meta:preview,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll}=useWorkbookViewport(
+const {meta:preview,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll,releaseAnchor}=useWorkbookViewport(
   pane,(page,col,signal)=>fetchWindow(activeSheet.value,page,col,signal)
 )
 const sheets=computed(()=>preview.value?.sheets||[])
 const activeSheet=computed(()=>preview.value?.sheet)
+const sheetFilter=ref(''), sheetList=ref(null), rowInput=ref(''), selectedRow=ref(null)
+const matchingSheets=computed(()=>{
+  const query=sheetFilter.value.trim().toLowerCase()
+  return query?sheets.value.filter(name=>reportTitle(name).toLowerCase().includes(query)):sheets.value
+})
+const chapters=computed(()=>(preview.value?.outline||[]).map((item,value)=>({value,label:reportTitle(item.text)})))
+watch([path,opened],()=>{sheetFilter.value=''})
+watch(activeSheet,name=>{if(name&&!matchingSheets.value.includes(name))sheetFilter.value=''})
+watch([activeSheet,sheetFilter],()=>{
+  const list=sheetList.value, button=list?.querySelector('[aria-current]')
+  if(!button)return
+  const parent=list.getBoundingClientRect(), item=button.getBoundingClientRect()
+  if(item.top<parent.top)list.scrollTop+=item.top-parent.top
+  else if(item.bottom>parent.bottom)list.scrollTop+=item.bottom-parent.bottom
+},{flush:'post'})
 // 阅读器连续滚动，页码按所选行数跳转，复用已加载的工作表窗口。
 const rowPageSizes=[ROWS, ROWS*2, ROWS*4]
 const rowsPerPage=ref(ROWS)
 const readerPage=computed(()=>Math.floor((currentPage.value-1)*ROWS/rowsPerPage.value)+1)
-function goToReaderPage(number){return goTo((number-1)*rowsPerPage.value/ROWS+1)}
+function goToReaderPage(number){
+  resetLocation()
+  return goTo((number-1)*rowsPerPage.value/ROWS+1)
+}
 function selectFile(value){file.value=value;sheet.value=''}
 watch([()=>props.job.id,()=>files.value.join('\n'),()=>props.preferredFile],()=>{
   selectFile(files.value.includes(props.preferredFile)?props.preferredFile:files.value[0])
@@ -86,30 +104,52 @@ watch([path,sheet,opened,retryOpen],async([filePath,name],previous,onCleanup)=>{
   }catch(e){if(!controller.signal.aborted)openError.value=e.message}
   finally{if(!controller.signal.aborted)opening.value=false}
 },{immediate:true})
-function selectSheet(value){destination=null;sheet.value=value}
+function selectSheet(value){
+  destination=null
+  if(openError.value && value===sheet.value)retryOpen.value++
+  sheet.value=value
+}
 const locating=ref(false),located=ref(null)
 let locationRequest
-watch([path,activeSheet,opened],()=>{locationRequest?.abort();locating.value=false;located.value=null})
+function resetLocation(){
+  locationRequest?.abort()
+  locating.value=false;located.value=null
+  selectedRow.value=null;rowInput.value=''
+  releaseAnchor()
+}
+watch([path,activeSheet,opened],resetLocation)
 onBeforeUnmount(()=>locationRequest?.abort())
 async function findField(field){
-  locationRequest?.abort()
+  resetLocation()
   const controller=locationRequest=new AbortController()
   locating.value=true
-  located.value=null
   try{
     const match=await api(path.value+'/locate?'+new URLSearchParams({sheet:activeSheet.value,field}),{signal:controller.signal})
     if(controller.signal.aborted)return
     if(!match.row){ElMessage.info('当前工作表未找到这个字段');return}
-    located.value=match
-    await jump(match)
+    const found=await jump(match)
+    if(!controller.signal.aborted&&found)located.value=match
   }catch(e){if(!controller.signal.aborted)ElMessage.error(e.message)}
   finally{if(!controller.signal.aborted)locating.value=false}
+}
+async function jumpToRow(){
+  const row=Number(rowInput.value)
+  if(!Number.isInteger(row)||row<1||row>preview.value.height){
+    ElMessage.warning(`请输入 1 至 ${preview.value.height} 之间的行号`)
+    return
+  }
+  resetLocation()
+  rowInput.value=String(row)
+  const found=await goTo(Math.ceil(row/ROWS),null,row)
+  if(found)selectedRow.value=row
+  else if(found===false)ElMessage.info('已跳至该行所在页，这一行在当前区域没有内容')
 }
 function jump(link){
   const col=[...link.col].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)
   return goTo(Math.ceil(link.row/ROWS),col,link.row)
 }
 function follow(link){
+  resetLocation()
   if(activeSheet.value===link.sheet){selectSheet(link.sheet);return jump(link)}
   destination=link;sheet.value=link.sheet
 }
@@ -172,47 +212,50 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
     </header>
     <div v-if="opened" class="reader-layout">
       <nav v-if="sheets.length>1" class="sheet-nav" aria-label="工作表目录">
-        <div class="nav-heading"><el-icon><List/></el-icon>工作表<span>{{sheets.length}}</span></div>
-        <div class="sheet-list"><button v-for="name in sheets" :key="name" type="button" :aria-current="activeSheet===name?'page':undefined" :title="reportTitle(name)" @click="selectSheet(name)">
-          <el-icon><Grid/></el-icon><span>{{reportTitle(name)}}</span>
-        </button></div>
-        <el-select class="mobile-sheets" :model-value="sheet||activeSheet" aria-label="选择工作表" filterable :teleported="false" @change="selectSheet"><el-option v-for="name in sheets" :key="name" :label="reportTitle(name)" :value="name"/></el-select>
+        <div class="nav-heading"><el-icon><List/></el-icon>工作表<span>{{sheetFilter?matchingSheets.length+' / ':''}}{{sheets.length}}</span></div>
+        <el-input v-if="sheets.length>5" v-model="sheetFilter" class="sheet-filter" size="small" :prefix-icon="Search" aria-label="搜索工作表" placeholder="搜索工作表" clearable @keydown.enter.prevent="matchingSheets.length&&selectSheet(matchingSheets[0])"/>
+        <div ref="sheetList" class="sheet-list"><button v-for="name in matchingSheets" :key="name" type="button" :aria-current="activeSheet===name?'page':undefined" :aria-busy="opening&&sheet===name" :title="reportTitle(name)" @click="selectSheet(name)">
+          <el-icon v-if="opening&&sheet===name" class="is-loading"><Loading/></el-icon><el-icon v-else><Grid/></el-icon><span>{{reportTitle(name)}}</span>
+        </button>
+          <p v-if="!matchingSheets.length" class="sheet-empty" role="status">没有匹配的工作表</p>
+        </div>
+        <el-select class="mobile-sheets" :model-value="openError?activeSheet:sheet||activeSheet" aria-label="选择工作表" filterable :teleported="false" @change="selectSheet"><el-option v-for="name in sheets" :key="name" :label="reportTitle(name)" :value="name"/></el-select>
       </nav>
       <div class="reader-main" :aria-busy="opening||pending>0">
         <div v-if="openError||error" class="reader-error"><el-alert :title="openError||error" type="error" :closable="false"/><el-button @click="retry">重新加载</el-button></div>
-        <div v-if="!preview&&!openError" class="reader-feedback" role="status">正在读取工作表…</div>
+        <div v-if="!preview&&!openError" class="reader-feedback" role="status"><el-icon class="is-loading"><Loading/></el-icon>正在读取工作表…</div>
         <template v-if="preview">
           <div class="sheet-title"><h3>{{reportTitle(preview.sheet)}}</h3>
-            <el-select v-if="preview.outline?.length>1" class="chapter-picker" aria-label="跳至章节" placeholder="跳至章节" filterable
-              :model-value="null" :teleported="false" @change="i=>follow({...preview.outline[i],sheet:preview.sheet})">
-              <el-option v-for="(item,i) in preview.outline" :key="item.row" :value="i" :label="reportTitle(item.text)"/>
-            </el-select>
+            <el-select-v2 v-if="chapters.length>1" class="chapter-picker" aria-label="跳至章节" placeholder="跳至章节" filterable
+              :model-value="null" :options="chapters" :teleported="false" @change="i=>follow({...preview.outline[i],sheet:preview.sheet})"/>
             <el-select-v2 v-if="options.length" class="workbook-field-picker" filterable :teleported="false" aria-label="在工作表定位字段" placeholder="搜索字段名或中文名称" :model-value="null" :options="options" :loading="locating" @change="findField"/>
             <span v-if="located" role="status">已定位 {{located.col}}{{located.row}}</span>
             <span>{{preview.height.toLocaleString()}} 行 · {{preview.width}} 列</span>
           </div>
+          <div v-if="opening" class="sheet-progress" role="status"><el-icon class="is-loading"><Loading/></el-icon>正在读取「{{reportTitle(sheet)}}」…</div>
           <TableFrame v-model="readerHeight" class="sheet-frame" v-slot="{viewportStyle}">
-          <article ref="pane" class="sheet-viewport" :style="[viewportStyle,{'--content-height':offsets.at(-1)+'px'}]" tabindex="0" :aria-label="reportTitle(preview.sheet)+'工作表内容'" @scroll.passive="scroll">
+          <article ref="pane" class="sheet-viewport" :style="[viewportStyle,{'--content-height':offsets.at(-1)+'px'}]" tabindex="0" :aria-label="reportTitle(preview.sheet)+'工作表内容'" @scroll.passive="scroll"
+            @wheel.passive="releaseAnchor" @pointerdown="releaseAnchor" @keydown="releaseAnchor">
             <div class="sheet-canvas" :style="{height:offsets.at(-1)+'px',width:wide?columnLeft(preview.width+1)+'px':'100%'}">
             <section v-for="paper in papers" :key="preview.sheet+':'+paper.first" class="sheet-band" :style="{top:offsets[paper.first-1]+'px'}">
               <div v-measure="paper" class="report-paper" :class="{'wide-paper':wide}">
               <p v-if="!paper.blocks.length" class="muted empty-window">当前区域为空</p>
               <template v-for="block in paper.blocks" :key="block.type+block.row">
               <div v-if="block.type==='space'" :data-row="block.row" :style="{height:'calc(var(--table-row-height) * '+block.length+')'}" aria-hidden="true"/>
-              <h4 v-else-if="block.type==='heading'" class="report-heading" :style="blockStyle(block)" :data-row="block.row">
+              <h4 v-else-if="block.type==='heading'" class="report-heading" :style="blockStyle(block)" :data-row="block.row" :data-row-match="selectedRow===block.row||undefined">
                 <button v-if="block.cell.link" type="button" class="sheet-link" @click="follow(block.cell.link)">{{reportTitle(block.cell.text)}}</button>
                 <template v-else>{{reportTitle(block.cell.text)}}</template>
               </h4>
-              <p v-else-if="block.type==='paragraph'" class="report-paragraph" :style="blockStyle(block)" :data-row="block.row">
+              <p v-else-if="block.type==='paragraph'" class="report-paragraph" :style="blockStyle(block)" :data-row="block.row" :data-row-match="selectedRow===block.row||undefined">
                 <button v-if="block.cell.link" type="button" class="sheet-link" @click="follow(block.cell.link)">{{reportTitle(block.cell.text)}}</button>
                 <template v-else>{{reportTitle(block.cell.text)}}</template>
               </p>
-              <div v-else-if="block.type==='pictures'" class="report-figures" :style="blockStyle(block)" :data-row="block.row">
+              <div v-else-if="block.type==='pictures'" class="report-figures" :style="blockStyle(block)" :data-row="block.row" :data-row-match="selectedRow===block.row||undefined">
                 <ReportImage v-for="p in block.pictures" :key="p.index+'-'+p.col+'-'+p.row" lazy :tree="file==='tree_report.xlsx'" :path="path+'/images/'+p.index+'?sheet='+encodeURIComponent(preview.sheet)" :title="reportTitle(preview.sheet)+' · 图 '+(p.index+1)"/>
               </div>
               <div v-else class="report-tables" :class="{parallel:block.tables}">
               <div v-for="part in (block.tables || [block])" :key="part.left" class="report-table-scroll" :style="tableStyle(part,block)" tabindex="0" role="region" :aria-label="reportTitle(preview.sheet)+'表格'">
-                <table :class="{'grouped-table':part.grouped}" :style="{minWidth:wide?'100%':part.minWidth+'px'}"><colgroup><col v-for="(w,i) in part.widths" :key="i" :style="{width:wide?columnLeft(part.left+i+1)-columnLeft(part.left+i)+'px':100*w/part.minWidth+'%'}"/></colgroup><tbody><tr v-for="r in part.rows" :key="r.row" :data-row="r.row" :class="{'report-table-header':r.header,'grouped-header':r.groupedHeader}">
+                <table :class="{'grouped-table':part.grouped}" :style="{minWidth:wide?'100%':part.minWidth+'px'}"><colgroup><col v-for="(w,i) in part.widths" :key="i" :style="{width:wide?columnLeft(part.left+i+1)-columnLeft(part.left+i)+'px':100*w/part.minWidth+'%'}"/></colgroup><tbody><tr v-for="r in part.rows" :key="r.row" :data-row="r.row" :data-row-match="selectedRow===r.row||undefined" :class="{'report-table-header':r.header,'grouped-header':r.groupedHeader}">
                   <component :is="r.header?'th':'td'" v-for="c in r.cells" :key="c.col" :scope="r.header?(c.colspan>1?'colgroup':'col'):undefined"
                     :rowspan="c.rowspan" :colspan="c.colspan" :data-col="c.col" :style="cellStyle(c)" :class="{'number-cell':c.numeric,emphasis:c.bold,'group-label':c.groupLabel}" :title="cellLabel(c,r)" :data-field-match="located?.row===r.row&&located.column===c.col||undefined">
                     <button v-if="c.link" type="button" class="sheet-link" @click="follow(c.link)">{{cellLabel(c,r)}}</button>
@@ -228,8 +271,14 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
           </article>
           </TableFrame>
           <footer class="reader-paging">
-            <span>行 {{(readerPage-1)*rowsPerPage+1}}–{{Math.min(preview.height,readerPage*rowsPerPage)}} / {{preview.height}}</span>
-            <span role="status" class="load-state">{{opening||pending?'正在读取…':''}}</span>
+            <div class="page-info">
+              <span>行 {{(readerPage-1)*rowsPerPage+1}}–{{Math.min(preview.height,readerPage*rowsPerPage)}} / {{preview.height}}</span>
+              <div v-if="preview.height>ROWS" class="row-jump">
+                <el-input v-model.trim="rowInput" aria-label="跳至工作表行号" inputmode="numeric" size="small" placeholder="行号" @keydown.enter.prevent="jumpToRow"/>
+                <el-button size="small" :disabled="!rowInput" @click="jumpToRow">跳转</el-button>
+              </div>
+            </div>
+            <span v-if="pending" role="status" class="load-state">正在读取…</span>
             <el-pagination v-if="preview.height>ROWS" :current-page="readerPage" v-model:page-size="rowsPerPage" :page-sizes="rowPageSizes"
               :total="preview.height" :pager-count="5" size="small" :teleported="false"
               layout="sizes,prev,pager,next" aria-label="工作表行分页" @update:current-page="goToReaderPage"/>

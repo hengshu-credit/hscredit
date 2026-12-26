@@ -67,6 +67,8 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         summary = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, PermissionError, json.JSONDecodeError):
         data = workspace.read_dataset(identifier, version)
+        if progress:
+            progress(15, f"已读取 {len(data):,} 行、{len(data.columns)} 列，正在计算字段概况")
         if psi_dataset:
             bound = config["psi_dataset"]
             options["val_df"] = workspace.read_dataset(bound["id"], bound["revision"], columns=shared)
@@ -85,7 +87,8 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         return summary
     if progress:
         preview_table("字段概况", summary["summary"])
-        progress(55, "字段概况已完成，正在计算分布与关联统计")
+        action = "已复用" if data is None else "已计算"
+        progress(55, f"{action} {summary['rows']:,} 行样本的字段概况，正在计算分布与关联统计")
     if data is None:
         fields = None
         if axes:

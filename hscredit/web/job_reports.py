@@ -3,19 +3,23 @@
 import json
 import mimetypes
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from contextlib import closing
 from datetime import datetime, timedelta
 from functools import lru_cache
+from io import BytesIO
 from xml.etree import ElementTree
+from xml.parsers import expat
 from zipfile import ZipFile
 
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.cell.read_only import ReadOnlyCell
 from openpyxl.drawing.image import Image
 from openpyxl.packaging.relationship import get_dependents, get_rels_path
 from openpyxl.utils import get_column_letter, range_boundaries
+from openpyxl.worksheet._reader import WorkSheetParser
 
 from hscredit.excel import ExcelWriter, dataframe2excel
 from hscredit.excel.writer import _metric_color_role, _report_color_styles
@@ -218,15 +222,23 @@ def sheet_images(book, ws):
     return images
 
 
-def workbook_image(path, sheet, index):
+@lru_cache(maxsize=32)
+def _image_catalog(path, modified, size, sheet):
+    """按文件版本复用图片路径和锚点，不缓存图片内容或打开的工作簿。"""
     with closing(load_workbook(path, read_only=True)) as book:
         if sheet not in book.sheetnames:
             raise ValueError("工作表不存在")
-        images = sheet_images(book, book[sheet])
-        if not 0 <= index < len(images):
-            raise ValueError("工作表图片不存在")
-        image, _ = images[index]
-        return book._archive.read(image), mimetypes.guess_type(image)[0]
+        return sheet_images(book, book[sheet])
+
+
+def workbook_image(path, sheet, index):
+    stat = path.stat()
+    images = _image_catalog(path, stat.st_mtime_ns, stat.st_size, sheet)
+    if not 0 <= index < len(images):
+        raise ValueError("工作表图片不存在")
+    image, _ = images[index]
+    with ZipFile(path) as archive:
+        return archive.read(image), mimetypes.guess_type(image)[0]
 
 
 def cell_text(cell):
@@ -304,7 +316,72 @@ def _sheet_layout(path, modified, size, part, bold_styles):
     return merges, links, headings, continuations, data_starts, data_ends, formats
 
 
-def _page_cells(ws, bounds, merges, links, sheets, heading_addresses, formats=()):
+@lru_cache(maxsize=16)
+def _page_offsets(path, modified, size, part):
+    """只在深页首次访问时按 50 行记录 XML 字节位置，不在内存中保留整张工作表。"""
+    pages, offsets = [], []
+    parser = expat.ParserCreate()
+    supported, in_data = True, False
+
+    def start(tag, attrs):
+        nonlocal supported, in_data
+        if tag == "sheetData":
+            in_data = True
+        elif in_data and tag == "row":
+            number = attrs.get("r", "")
+            if not number.isdecimal():
+                supported = False
+                return
+            page = (int(number) - 1) // 50
+            if pages and page < pages[-1]:
+                supported = False
+            if not pages or page != pages[-1]:
+                pages.append(page)
+                offsets.append(parser.CurrentByteIndex)
+        elif ":" in tag and tag.rsplit(":", 1)[1] in {"worksheet", "sheetData", "row"}:
+            supported = False
+
+    def end(tag):
+        nonlocal in_data
+        if tag == "sheetData":
+            in_data = False
+            offsets.append(parser.CurrentByteIndex)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    with ZipFile(path) as archive, archive.open(part) as source:
+        parser.ParseFile(source)
+    if supported and pages and len(offsets) == len(pages) + 1:
+        return pages, offsets
+    return None
+
+
+def _window_rows(ws, bounds, index):
+    """跳过前置页的单元格解析，仍交由 openpyxl 处理共享字符串、日期和数值。"""
+    left, top, right, bottom = bounds
+    if index:
+        pages, offsets = index
+        start = offsets[bisect_left(pages, (top - 1) // 50)]
+        stop = offsets[bisect_right(pages, (bottom - 1) // 50)]
+        if start == stop:
+            return
+        # 限制临时 XML 片段大小；非标准文件和超长合并区沿用原来的流式读取。
+        if offsets[0] + stop - start <= 8 * 1024 * 1024:
+            book = ws.parent
+            with book._archive.open(ws._worksheet_path) as source:
+                prefix = source.read(offsets[0])
+                if b"\x00" not in prefix:
+                    source.seek(start)
+                    xml = BytesIO(prefix + source.read(stop - start) + b"</sheetData></worksheet>")
+                    reader = WorkSheetParser(xml, ws._shared_strings, data_only=True, epoch=book.epoch, date_formats=book._date_formats, timedelta_formats=book._timedelta_formats)
+                    for number, row in reader.parse():
+                        if top <= number <= bottom:
+                            yield [ReadOnlyCell(ws, **cell) for cell in row if left <= cell["column"] <= right]
+                    return
+    yield from ws.iter_rows(min_row=top, min_col=left, max_row=bottom, max_col=right)
+
+
+def _page_cells(ws, bounds, merges, links, sheets, heading_addresses, formats=(), index=None):
     styles = window_formats(formats, bounds)
     left, top, right, bottom = bounds
     visible = [r for r in merges if r[0] <= right and r[2] >= left and r[1] <= bottom and r[3] >= top]
@@ -314,7 +391,7 @@ def _page_cells(ws, bounds, merges, links, sheets, heading_addresses, formats=()
     rows = [[""] * (right - left + 1) for _ in range(bottom - top + 1)]
     cells = []
     # 跨页合并单元格从其原始左上角读取一次，并裁切为当前窗口中的跨度。
-    for row in ws.iter_rows(min_row=start_row, min_col=start_col, max_row=bottom, max_col=right):
+    for row in _window_rows(ws, (start_col, start_row, right, bottom), index):
         for cell in row:
             if cell.value is None:
                 continue
@@ -363,7 +440,9 @@ def workbook_page(path, sheet, page, column_page=1, *, first_col=None, column_co
         ws = book[sheet or book.sheetnames[0]]
         if ws.max_row is None or ws.max_column is None:
             ws.calculate_dimension(force=True)
-        images = sheet_images(book, ws)
+        stat = path.stat()
+        version = (path, stat.st_mtime_ns, stat.st_size)
+        images = _image_catalog(*version, ws.title) if get_rels_path(ws._worksheet_path) in book._archive.NameToInfo else []
         pictures = [{"index": index, "row": row, "col": col} for index, (_, anchors) in enumerate(images) for row, col in anchors]
         height = max([ws.max_row or 1, *(pic["row"] for pic in pictures)])
         width = max([ws.max_column or 1, *(pic["col"] for pic in pictures)])
@@ -373,9 +452,9 @@ def workbook_page(path, sheet, page, column_page=1, *, first_col=None, column_co
             raise ValueError("页码超出工作表范围")
         col_end = min(width, col_start + column_count - 1)
         row_end = min(height, row_start + 49)
-        stat = path.stat()
         bold_styles = frozenset(str(i) for i, style in enumerate(book._cell_styles) if book._fonts[style.fontId].b)
-        merges, links, headings, continuations, data_starts, data_ends, formats = _sheet_layout(path, stat.st_mtime_ns, stat.st_size, ws._worksheet_path, bold_styles)
+        merges, links, headings, continuations, data_starts, data_ends, formats = _sheet_layout(*version, ws._worksheet_path, bold_styles)
+        index = _page_offsets(*version, ws._worksheet_path) if row_start > 500 else None
         outline = []
         for address, label in headings if include_catalog else ():
             text = ws._shared_strings[label] if isinstance(label, int) else label
@@ -383,11 +462,11 @@ def workbook_page(path, sheet, page, column_page=1, *, first_col=None, column_co
             if text:
                 outline.append({"text": text, "row": row, "col": get_column_letter(col)})
         heading_addresses = {address for address, _ in headings}
-        rows, cells = _page_cells(ws, (col_start, row_start, col_end, row_end), merges, links, book.sheetnames, heading_addresses, formats)
+        rows, cells = _page_cells(ws, (col_start, row_start, col_end, row_end), merges, links, book.sheetnames, heading_addresses, formats, index)
         context = None
         if row_start in continuations:
             top, bottom = continuations[row_start]
-            _, header_cells = _page_cells(ws, (col_start, top, col_end, bottom), merges, links, book.sheetnames, set())
+            _, header_cells = _page_cells(ws, (col_start, top, col_end, bottom), merges, links, book.sheetnames, set(), index=index)
             context = {"first_row": top, "last_row": bottom, "cells": header_cells}
         data_rows = []
         if col_start > 1 or col_end < width:

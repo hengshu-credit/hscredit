@@ -7,7 +7,7 @@ import {isFieldReference,isTargetReference,filterColumns} from '../field-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {filterRows, summaryFields, useTableFilters,valueLabel} from '../table-filters'
 import {reportColumns,featureBinValue} from '../report-columns'
-const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function})
+const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean})
 const theme=inject('platformTheme',{table:'auto'})
 const {page, pageSize, pageRows} = useTablePagination()
 const search=ref(''),columnSearch=ref('')
@@ -51,11 +51,19 @@ const filtered=computed(()=>{
   const metrics=binning.value?new Map(columns.value.flatMap(c=>c.children||[c]).map(c=>[c.key,c])):null
   return subset.filter(row=>Object.entries(row).some(([key,v])=>{
     if(String(names.get(key)?.(v)??v).toLowerCase().includes(term))return true
+    if(props.formatValue&&String(props.formatValue(key,v)).toLowerCase().includes(term))return true
     // 分箱表既支持搜索原始数值，也支持表内显示的百分比和千分位。
     return typeof v==='number'&&metrics?.has(key)&&String(format(v,metrics.get(key))).includes(term)
   }))
 })
-watch(()=>props.rows,()=>{page.value=1;search.value='';columnSearch.value='';drafts.value=[]})
+watch(()=>props.rows,()=>{
+  if(props.live){
+    // 同一任务的统计预览会分批到达，保留正在使用的检索词和页码。
+    page.value=Math.min(page.value,Math.max(1,Math.ceil(filtered.value.length/pageSize.value)))
+    return
+  }
+  page.value=1;search.value='';columnSearch.value='';drafts.value=[]
+})
 watch([search,conditions],()=>page.value=1)
 function format(v,col){
   const label=references.value.get(col.key)?.(v)

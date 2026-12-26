@@ -68,7 +68,10 @@ def run_script(data, code, name):
             if status:
                 errors.seek(max(0, errors.tell() - 4096))
                 message = errors.read(4096).decode("utf-8", errors="replace").strip()
-                raise ValueError(message.splitlines()[-1] if message else f"Python 加工进程异常退出（退出码 {status}）")
+                # 原生库退出时可能在工作进程的行号和异常之后追加诊断。
+                lines = message.splitlines()
+                failure = next((line for line in reversed(lines) if line.startswith("Python 加工失败")), None)
+                raise ValueError(failure or (lines[-1] if lines else f"Python 加工进程异常退出（退出码 {status}）"))
         output = root / "output.parquet"
         if not output.is_file() or output.resolve().parent != root.resolve():
             raise ValueError("Python 加工未生成数据表，请检查入口方法和返回值")

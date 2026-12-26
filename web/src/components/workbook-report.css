@@ -13,7 +13,9 @@
 .sheet-list button .el-icon{align-self:flex-start;margin-top:3px;color:var(--muted)}.sheet-list button span{overflow-wrap:anywhere}.sheet-list button:hover{background:var(--hover)}
 .sheet-list button[aria-current]{border-left-color:var(--accent-text);background:var(--accent-soft);color:var(--accent-text);font-weight:700}.sheet-list button[aria-current] .el-icon{color:inherit}
 .sheet-list button:focus-visible{outline-offset:-3px}.mobile-sheets{display:none}
-.reader-main{min-width:0;flex:1;display:flex;flex-direction:column;align-self:stretch}
+.sheet-filter{width:calc(100% - 24px);margin:0 12px 10px}.sheet-empty{margin:14px;color:var(--muted);font-size:12px}
+.sheet-list button[aria-busy=true]{color:var(--accent-text);background:var(--hover)}
+.reader-main{position:relative;min-width:0;flex:1;display:flex;flex-direction:column;align-self:stretch}
 .sheet-title{justify-content:space-between;gap:12px;padding:14px 20px 12px;border-bottom:1px solid var(--line-soft)}
 .sheet-title h3{margin:0;overflow-wrap:anywhere;font-size:var(--font-section);line-height:1.4}.sheet-title span,.reader-paging span{color:var(--muted);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .report-paper{min-width:0;padding:18px 20px 22px;display:flex;flex-direction:column;gap:14px}
@@ -35,13 +37,15 @@ th[colspan]:not([colspan="1"]){text-align:center}td[rowspan]:not([rowspan="1"]){
 .wide-paper .report-table-header:not(.grouped-header) th{position:sticky;top:0;z-index:1}
 .wide-paper .grouped-header th{overflow:hidden;text-overflow:ellipsis}
 .number-cell{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;text-overflow:ellipsis}.emphasis{font-weight:650}
-.report-figures{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}.report-figures :deep(.report-image){min-width:0;padding:10px;background:var(--soft)}.report-figures :deep(h3){font-size:12px;color:var(--muted)}
+.report-figures{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:12px;align-items:start}.report-figures :deep(.report-image){min-width:0;padding:10px;background:var(--soft)}.report-figures :deep(h3){font-size:12px;color:var(--muted)}
 .reader-paging{flex-wrap:wrap;justify-content:space-between;border-top:1px solid var(--line-soft);padding:8px 16px;margin-top:auto}.reader-paging>div{flex-wrap:wrap}.reader-paging .el-pagination{margin:0}
-.reader-feedback{display:grid;gap:14px;padding:20px;min-height:140px;align-content:center;justify-items:start}
+.reader-feedback,.sheet-progress{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.reader-feedback{padding:20px;min-height:140px}
+.sheet-progress{position:absolute;inset:0;z-index:2;justify-content:center;padding:20px;overflow-wrap:anywhere;color:var(--accent-text);background:color-mix(in srgb,var(--surface) 88%,transparent)}
 .workbook:fullscreen{height:100%;width:100%;margin:0;display:flex;flex-direction:column;border:0}.workbook:fullscreen .reader-layout{flex:1;min-height:0}.workbook:fullscreen .report-paper{max-height:none;min-height:0;flex:1}.workbook:fullscreen .sheet-list{max-height:calc(100vh - 150px)}
 @container (max-width:700px){
   .reader-layout{flex-direction:column}.sheet-nav{width:100%;display:flex;align-items:center;gap:12px;padding:8px 12px;border-right:0;border-bottom:1px solid var(--line-soft)}
-  .nav-heading{margin:0;flex-shrink:0}.nav-heading>span,.sheet-list{display:none}.mobile-sheets{display:block;min-width:0;flex:1}
+  .nav-heading{margin:0;flex-shrink:0}.nav-heading>span,.sheet-list,.sheet-filter{display:none}.mobile-sheets{display:block;min-width:0;flex:1}
   .reader-toolbar,.sheet-title{padding:10px 12px}.report-paper{padding:12px;gap:12px}.reader-actions{flex-shrink:0}
 }
 @container (max-width:410px){.reader-actions{width:100%}.reader-actions .el-button:last-child{margin-left:auto}.reader-paging{padding:6px 10px}}
@@ -51,6 +55,13 @@ th[colspan]:not([colspan="1"]){text-align:center}td[rowspan]:not([rowspan="1"]){
 .sheet-canvas{position:relative;min-width:100%}.sheet-band{position:absolute;left:0;right:0}.wide-paper{padding-inline:0}
 .wide-paper .report-table-scroll{overflow:clip}.wide-paper .report-heading,.wide-paper .report-paragraph,.empty-window{box-sizing:border-box;padding-inline:14px}
 .reader-paging{min-height:44px}.reader-paging .load-state{margin-left:auto}.reader-error{display:flex;gap:8px;padding:6px 12px}
+.row-jump{display:flex;align-items:center;gap:4px}.row-jump .el-input{width:72px}
+@container (max-width:680px){
+  .reader-paging{gap:6px;padding-inline:10px}
+  .reader-paging .load-state{display:none}.reader-paging .el-pagination{flex:1;justify-content:space-between;min-width:min(100%,296px);gap:2px}
+  .reader-paging .el-pagination :deep(.el-pagination__sizes){margin:0}
+  .reader-paging .el-pagination :deep(.el-pagination__sizes .el-select){width:86px}
+}
 .workbook:fullscreen .sheet-viewport{flex:1;height:auto}.workbook:fullscreen .report-paper{overflow:visible}
 .workbook:fullscreen .sheet-frame,.workbook:fullscreen .sheet-frame :deep(.table-frame-content){display:contents}
 .workbook:fullscreen .sheet-frame :deep(.table-height-handle){display:none}
@@ -59,10 +70,10 @@ th[colspan]:not([colspan="1"]){text-align:center}td[rowspan]:not([rowspan="1"]){
 .report-tables>.report-table-scroll{flex:1;min-width:0}
 .parallel tr:first-child th:only-child{text-align:left}
 .wide-paper .report-tables{gap:0}.wide-paper .report-table-scroll{flex:none}
-.report-figures{display:flex;flex-wrap:wrap;align-items:flex-start}
-.report-figures :deep(.report-image){width:min(100%,560px);box-sizing:border-box}
-.report-figures :deep(.report-image:not(.tree-figure)){--figure-height:min(34vh,300px)}
+.report-figures :deep(.report-image:not(.tree-figure)){--figure-height:min(38vh,340px)}
+.report-figures :deep(.report-image:not(.tree-figure):only-child){--figure-height:min(46vh,440px)}
 .report-figures :deep(.tree-figure){width:100%}
 @container (max-width:700px){.report-paper:not(.wide-paper) .parallel{flex-direction:column}.report-paper:not(.wide-paper) .parallel>.report-table-scroll{width:100%;flex:auto}}
 .report-tables [data-field-match=true]{outline:2px solid var(--accent-text);outline-offset:-2px;background:var(--accent-soft)}
+.report-paper [data-row-match=true]{outline:2px solid var(--accent-text);outline-offset:-2px}
 .sheet-title .workbook-field-picker{width:min(231px,100%)}

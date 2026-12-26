@@ -13,6 +13,25 @@ from hscredit.web.experiments import evaluate_model
 from hscredit.web.server import JobRequest
 
 
+def test_model_report_progress_advances_between_and_within_labels():
+    from hscredit.web.analysis import _report_callback
+
+    events = []
+    for index in range(2):
+        notify = _report_callback(lambda position, total, message: events.append((position / total, message)), index, 2, f"标签 {index + 1}/2 · ")
+        notify("评估")
+        notify("特征分箱", 1, 100)
+        notify("特征分箱", 50, 100)
+        notify("绘图", 0, 100)
+        notify("绘图", 90, 100)
+        notify("写入工作簿")
+        notify("登记工作簿")
+    assert events[0] == (0, "标签 1/2 · 评估")
+    assert events[4][1] == "标签 1/2 · 绘图 90/100"
+    assert all(left[0] < right[0] for left, right in zip(events, events[1:]))
+    assert events[6][0] < 0.5 == events[7][0] and events[-1][0] < 1
+
+
 @pytest.mark.parametrize("dtype", ["date", "text"])
 def test_high_cardinality_does_not_scan_once_per_value(dtype, monkeypatch):
     size = 10000

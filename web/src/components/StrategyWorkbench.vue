@@ -10,7 +10,7 @@ import {computed,inject,ref,reactive,watch,onBeforeUnmount} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../api'
 import OptionalParameters from './OptionalParameters.vue'
-import {workflowDefaults,workflowSpecs,pollJob} from '../workflow-parameters'
+import {workflowDefaults,workflowSpecs,running,useWorkflowOutput} from '../workflow-parameters'
 import {scopeOptions} from '../parameter-overrides'
 import WorkflowResults from './WorkflowResults.vue'
 import StrategyPreview from './StrategyPreview.vue'
@@ -19,7 +19,8 @@ import BatchResultPicker from './BatchResultPicker.vue'
 import {submitDatasetRuns} from '../dataset-runs'
 const props=defineProps({catalog:Object,dataset:Object,datasets:Array,runDatasets:{type:Array,required:true},samplePlan:{type:Object,required:true}})
 const loading=ref(false),error=ref(''),job=ref(null),selectedRules=ref([]),dragIndex=ref(null)
-const emit=defineEmits(['sample-context'])
+const emit=defineEmits(['sample-context','created','settled'])
+const {output,stop,stopping}=useWorkflowOutput(job,api,message=>{error.value=message},record=>emit('settled',record))
 const jobs=inject('platformJobs',ref([]))
 const ruleKeys = new WeakMap()
 function ruleKey(rule) {
@@ -107,18 +108,19 @@ async function run(){
   const draft=drafts[mode.value]
   loading.value=true;error.value=''
   try{
-    const [created]=await submitDatasetRuns(api,config(),props.runDatasets)
-    draft.jobId=created.id
-    if(current===request)job.value=created
-    await refresh()
+    const submitted=await submitDatasetRuns(api,config(),props.runDatasets)
+    for(const job of submitted)emit('created',job)
+    const [created]=submitted
+    if(current===request){job.value=created;draft.jobId=created.id}
+    else if(draft!==drafts[mode.value])draft.jobId=created.id
   }catch(e){if(current===request)error.value=e.message}finally{if(current===request)loading.value=false}
 }
-async function refresh(){try{await pollJob(job,api)}catch(e){error.value=e.message}}
 async function open(row,restore=false){
   const token=++request
   loading.value=false
+  error.value=''
   try{
-    let record=await api('/jobs/'+row.id)
+    let record=running(row)&&row.config?{...row}:await api('/jobs/'+row.id)
     // 旧草稿可能指向没有网格明细的报告，只在同配置、同版本已有完整结果时恢复新版。
     if(restore&&token===request&&record.status==='成功'&&record.result?.strategy_mode==='pair'&&!record.batch_id&&!Object.keys(record.result.tables||{}).some(k=>k.endsWith(' / 2D分箱明细表'))){
       const newer=jobs.value.find(j=>j.kind==='strategy'&&j.status==='成功'&&!j.batch_id&&j.created_at>record.created_at
@@ -131,16 +133,9 @@ async function open(row,restore=false){
     if(token===request){job.value=record;drafts[mode.value].jobId=record.id}
   }catch(e){if(token===request)error.value=e.message}
 }
-async function stop(){
-  const id=job.value.id
-  try{
-    const stopped=await api(`/jobs/${id}/stop`,{method:'POST'})
-    if(job.value?.id===id)job.value=stopped
-  }catch(e){if(job.value?.id===id)error.value=e.message}
-}
 function addRules(rules){for(const item of rules){let name=item.name,index=2;while(selectedRules.value.some(r=>r.name===name))name=`${item.name} ${index++}`;selectedRules.value.push({name,expression:item.expression})}ElMessage.success('已加入规则集，可在规则集评估页命名、排序与评估')}
 function move(from,to){if(from===null||from===to||to<0||to>=selectedRules.value.length)return;const list=[...selectedRules.value];list.splice(to,0,list.splice(from,1)[0]);selectedRules.value=list;dragIndex.value=null}
-const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>{request++;clearInterval(poll)})
+onBeforeUnmount(()=>{request++})
 </script>
 <template>
   <section class="panel config-panel"><el-tabs v-model="section"><el-tab-pane label="单变量规则挖掘" name="single"/><el-tab-pane label="双变量规则挖掘" name="pair"/><el-tab-pane label="多变量规则挖掘" name="tree"/><el-tab-pane :label="`规则集评估（${selectedRules.length}）`" name="ruleset"/></el-tabs>
@@ -153,17 +148,19 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>{request++;cl
     <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="checkedEdits.map(row=>row.error)"/>
     <section v-if="mode==='ruleset'"><div class="form-grid"><label>规则集名称<el-input v-model="form.rule_name"/></label><label>组合逻辑<el-select v-model="form.rule_logic"><el-option label="任一命中（或）" value="or"/><el-option label="全部命中（且）" value="and"/></el-select></label></div><p class="muted">拖拽行调整顺序，也可使用上移／下移。调整后重新评估累积命中与增量效果。</p><div v-for="(rule,i) in selectedRules" :key="ruleKey(rule)" class="rule-row" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="move(dragIndex,i)"><span>{{i+1}}</span><el-input v-model="rule.name" aria-label="规则命名"/><CodeEditor v-model="rule.expression" :expression-context="{fields:features}" label="规则表达式" language="expression" :rows="1"/><el-button :disabled="i===0" @click="move(i,i-1)">上移</el-button><el-button :disabled="i===selectedRules.length-1" @click="move(i,i+1)">下移</el-button><el-button @click="selectedRules.splice(i,1)">移除</el-button></div><el-button @click="selectedRules.push({name:'手写规则 '+(selectedRules.length+1),expression:''})">添加手写规则</el-button></section>
     <div class="submit-bar">
-      <el-button :disabled="!ready||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
-      <el-button v-if="job&&['排队中','运行中'].includes(job.status)" @click="stop">{{report?'停止任务':'停止上次任务'}}</el-button>
+      <div class="strategy-actions">
+        <el-button :disabled="!ready||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
+        <el-button v-if="running(job)" :loading="stopping" @click="stop">{{report?'停止任务':'停止上次任务'}}</el-button>
+      </div>
       <span v-if="mode!=='ruleset'" class="muted">
         {{mode==='pair'&&form.features.length===1?'再选择一个字段即可预览二维分箱。':'选好字段后自动预览拟合样本，点击「生成分析」获取完整报告和候选规则。'}}
       </span>
     </div>
   </section>
-  <StrategyPreview v-if="preview" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview"/>
   <el-alert v-if="job&&!report" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。" type="info" :closable="false"/>
   <BatchResultPicker :job="job" @select="open"/>
-  <WorkflowResults :job="report" :selectable="mode!=='ruleset'" @select="addRules"/>
+  <WorkflowResults :job="report" v-bind="output" :selectable="mode!=='ruleset'" @select="addRules"/>
+  <StrategyPreview v-if="preview" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview"/>
 
 </template>
 <style scoped>
@@ -171,5 +168,6 @@ const poll=setInterval(refresh,2500);refresh();onBeforeUnmount(()=>{request++;cl
 .rule-row>span{line-height:var(--control-height);color:var(--muted)}.rule-row>.el-button{margin:0}
 .form-grid label{display:grid;gap:8px}.workflow-results{margin-top:16px}
 .submit-bar{flex-wrap:wrap}.submit-bar .muted{font-size:var(--font-caption)}
+.strategy-actions{display:flex;gap:12px;flex-wrap:wrap}.strategy-actions .el-button{margin:0}
 @media(max-width:900px){.rule-row{grid-template-columns:auto auto auto minmax(0,1fr)}.rule-row .el-input{grid-column:2/-1}.rule-row .code-editor{grid-column:1/-1}}
 </style>

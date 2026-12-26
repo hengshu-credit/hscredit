@@ -34,7 +34,7 @@ from .preview import PreviewFilter, preview_page, preview_values
 from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
-from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager
+from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager, read_chart_index
 from .job_output import read_output, SUMMARY_FILE
 from .flow_field_preview import FramePortRequest, port_columns
 from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow_code, operator_catalog, plan_graph
@@ -1038,23 +1038,41 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             metadata = manager.index.active.get(identifier) or workspace.get("jobs", identifier)
         state = {key: metadata[key] for key in ("id", "status", "progress", "message", "flow_execution") if key in metadata}
         if offset is not None:
+            state.update({key: metadata[key] for key in ("started_at", "finished_at") if key in metadata})
             state["output"] = read_output(workspace.path("jobs", identifier), metadata, offset, preview_version)
         return state
 
     @app.get("/api/jobs/{identifier}")
-    def job(identifier: str):
+    def job(identifier: str, view: Literal["full", "report"] = "full"):
         metadata = workspace.get("jobs", identifier)
         result = workspace.path("jobs", identifier) / "result.json"
-        if metadata["kind"] == "third_party" and metadata["status"] == "运行中":
+        if view == "full" and metadata["kind"] == "third_party" and metadata["status"] == "运行中":
             try:
                 metadata["summary_preview"] = json.loads(result.with_name(SUMMARY_FILE).read_text(encoding="utf-8"))
             except FileNotFoundError:
                 pass
         if metadata["status"] in {"成功", "失败"} and result.exists():
-            metadata["result"] = json.loads(result.read_text(encoding="utf-8"))
+            # 工作簿按页独立读取。保留旧调用方的完整结果，任务详情只需要失败明细、画布节点和调参表。
+            if view == "full" or metadata["status"] == "失败":
+                metadata["result"] = json.loads(result.read_text(encoding="utf-8"))
+            elif metadata["kind"] == "flow":
+                data = json.loads(result.read_text(encoding="utf-8"))
+                metadata["result"] = {
+                    "node_outputs": data.get("node_outputs", {}),
+                    "tables": {name: rows for name, rows in data.get("tables", {}).items() if name.endswith((" / 最佳参数", " / 搜索试验"))},
+                }
             if legacy_report(metadata):
                 metadata["artifacts"] = [*metadata["artifacts"], "report.xlsx"]
         return metadata
+
+    @app.get("/api/jobs/{identifier}/charts")
+    def job_charts(identifier: str):
+        """展开图表后按需读取目录，避免传输特征明细、预测序列等大表。"""
+        metadata = workspace.get("jobs", identifier)
+        path = workspace.path("jobs", identifier) / "result.json"
+        if metadata["status"] != "成功" or not path.is_file():
+            return []
+        return read_chart_index(path.parent)
 
     @app.post("/api/jobs/{identifier}/pivot")
     def job_pivot(identifier: str, request: PivotRequest):

@@ -19,7 +19,7 @@ import ThemeSettings from './components/ThemeSettings.vue'
 import DatasetCorrelation from './components/DatasetCorrelation.vue'
 import TaskCenter from './components/TaskCenter.vue'
 import TaskDetail from './components/TaskDetail.vue'
-import {flowReportUrl, flowReturnUrl, taskModules, taskUrl} from './task-center'
+import {flowReportUrl, flowReturnUrl, taskModule, taskModules, taskUrl} from './task-center'
 import PlatformSidebar from './components/PlatformSidebar.vue'
 import {SIDEBAR_MIN_WIDTH,SIDEBAR_COMPACT_THRESHOLD,clampSidebarWidth} from './layout'
 import PlatformFooter from './components/PlatformFooter.vue'
@@ -305,8 +305,20 @@ function datasetImported(dataset){
 async function renameDataset(row){try{const {value}=await windowMessageBox.prompt(`当前数据集「${datasetLabel(row)}」`,'重命名',{inputValue:row.name,inputValidator:v=>!!v.trim()||'名称不能为空',confirmButtonText:'保存',cancelButtonText:'取消'});await guard(async()=>{await api(`/datasets/${row.id}`,{method:'PATCH',body:JSON.stringify({name:value})});await refresh()})}catch{}}
 async function deleteDataset(row){try{await windowMessageBox.confirm(`删除「${datasetLabel(row)}」及其数据文件？已生成的报告会保留。`,'删除数据集',{type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'});await guard(async()=>{await api(`/datasets/${row.id}`,{method:'DELETE'});await refresh()})}catch{}}
 const submitting=ref(false)
-const activeCount=computed(()=>jobs.value.filter(j=>runningStatuses.includes(j.status)).length)
+const activeJobs=computed(()=>jobs.value.filter(j=>runningStatuses.includes(j.status)))
+const activeCount=computed(()=>activeJobs.value.length)
+function showActiveTask(){
+  const job=activeJobs.value.find(row=>row.status==='运行中')||activeJobs.value[0]
+  if(job)openCenter(taskModule(job),job.id)
+}
 function registerJob(job){jobs.value=[job,...jobs.value.filter(j=>j.id!==job.id)]}
+function updateFinishedJob(record){
+  const row=jobs.value.find(job=>job.id===record.id)
+  if(row&&runningStatuses.includes(row.status)){
+    jobs.value=jobs.value.map(job=>job.id===record.id?record:job)
+  }
+}
+provide('refreshTaskList',pollTasks)
 const thirdConfig=computed(()=>({...form,...reportTarget.payload,kind:'third_party',include_target_features:form.features.some(c=>reportTarget.sources.includes(c)),dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1}))
 const thirdCurrent=computed(()=>!reportTarget.error&&matchesJob(jobs.value.find(j=>j.id===thirdJobId.value),thirdConfig.value,runDatasets.value))
 async function submit(){if(!datasetId.value||!form.features.length){ElMessage.warning('请选择数据集和分析特征');return}submitting.value=true;await guard(async()=>{
@@ -362,7 +374,8 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           <el-button v-if="page==='flow'" :icon="FolderOpened" text @click="navigate(flowSection==='library'?'flow/editor':'flow')">{{flowSection==='library'?'继续编辑':'画布管理'}}</el-button>
           <el-button v-if="taskModules[page]" :icon="List" text @click="openCenter(page)">查看历史任务</el-button>
           <el-button v-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
-          <el-tag type="info" effect="plain">{{activeCount?activeCount+' 个任务进行中':'工作空间就绪'}}</el-tag><el-button :icon="Setting" text @click="openTheme">主题配置</el-button>
+          <el-button v-if="activeCount" type="primary" plain size="small" :icon="List" title="查看正在执行的任务" @click="showActiveTask">{{activeCount}} 个任务进行中</el-button>
+          <el-tag v-else type="info" effect="plain">工作空间就绪</el-tag><el-button :icon="Setting" text @click="openTheme">主题配置</el-button>
         </div>
       </header>
       <main v-loading="busy && page!=='explore'" :aria-label="current.name">
@@ -442,16 +455,16 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           <TaskDetail :key="reportId" :id="reportId" :jobs="jobs" :stopping="stoppingJobs" @stop="stopJob" @edit="job=>navigate('flow/'+job.id)"/>
         </template>
         <FlowWorkbench v-else-if="page==='flow'" :key="[flowSection,savedFlowId,flowJobId].join('/')" :resume-canvas="resumeCanvas" :saved-id="savedFlowId" :start-new="flowSection==='new'" :restore-id="flowJobId" :datasets="datasets" :models="catalog.models" :jobs="jobs" :stopping="stoppingJobs" @created="refresh" @stop="stopJob" @open="openFlowReport"/>
-        <TaskCenter v-else-if="page==='tasks'" :key="centerModule" :module="centerModule" :id="detailId" :jobs="jobs" :datasets="datasets" :catalog="catalog.models" :parameter-catalog="catalog.parameters" :stopping="stoppingJobs" @stop="stopJob" @created="registerJob"/>
+        <TaskCenter v-else-if="page==='tasks'" :key="centerModule" :module="centerModule" :id="detailId" :jobs="jobs" :datasets="datasets" :catalog="catalog.models" :parameter-catalog="catalog.parameters" :stopping="stoppingJobs" :compact="compact" @stop="stopJob" @created="registerJob"/>
         <template v-else>
           <SamplePlan :compact="page==='explore'" v-if="page!=='services'" :context="sampleContext" :primary="datasetId" :plan="samplePlan" :tree="assetTree" @primary="selectPrimary"><el-popover v-if="selected?.note" v-model:visible="noteOpen" placement="bottom-end" :width="compact?280:420" trigger="click"><template #reference><el-button class="dataset-note-trigger" text :icon="InfoFilled">数据说明</el-button></template><div class="popover-scroll">{{selected.note}}</div><WindowResizeHandle/></el-popover><el-button link type="primary" @click="navigate('datasets')">管理数据集 <el-icon><ArrowRight/></el-icon></el-button></SamplePlan>
           <ServiceWorkbench v-if="page==='services'" :from-node="serviceSource" :dataset="selected" :datasets="datasets"/>
           <el-empty v-else-if="selected?.kind==='graph'" description="请在流程画布使用图数据集"><el-button @click="navigate('flow/new')">打开流程画布</el-button></el-empty>
           <p v-else-if="busy && page==='explore' && !selected" class="muted" role="status">正在读取数据集…</p>
           <el-empty v-else-if="!selected"  :description="datasets.length?'请选择用于本次分析的主样本':'请先导入数据集'"><el-button v-if="!datasets.length" type="primary" @click="navigate('datasets');uploadOpen=true">导入数据集</el-button></el-empty>
-          <StrategyWorkbench :catalog="catalog.parameters" :sample-plan="samplePlan" @sample-context="strategyContext=$event" :key="selected.id+':'+selected.revision" v-else-if="page==='strategy'" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets"/>
+          <StrategyWorkbench :catalog="catalog.parameters" :sample-plan="samplePlan" @sample-context="strategyContext=$event" @created="registerJob" @settled="updateFinishedJob" :key="selected.id+':'+selected.revision" v-else-if="page==='strategy'" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets"/>
           <template v-else-if="page==='model'"><el-tabs v-model="modelTab" class="workbench-tabs"><el-tab-pane label="模型实验配置" name="experiment"/><el-tab-pane label="模型效果对比" name="compare"/></el-tabs>
-            <ModelWorkbench :sample-plan="samplePlan" :key="selected.id+':'+selected.revision+modelTab" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets" :catalog="catalog" :compare="modelTab==='compare'"/>
+            <ModelWorkbench :sample-plan="samplePlan" @created="registerJob" @settled="updateFinishedJob" :key="selected.id+':'+selected.revision+modelTab" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets" :catalog="catalog" :compare="modelTab==='compare'"/>
           </template>
           <template v-else-if="page==='explore'">
             <ExploreFieldBoard :key="selected.id+':'+(selected.revision||1)" :columns="columns" :axes="axes" :group="chartGroup" @change="setExploreFields">
@@ -468,6 +481,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                 <TargetConfig :config="summaryTarget" :dataset="selected"/>
               </template>
               <BatchResultPicker :job="exploreJob" @select="viewExploreJob"/>
+              <TaskDetail v-if="followingExplore&&exploreJobId" :key="exploreJobId" :id="exploreJobId" :jobs="jobs" :stopping="stoppingJobs" embedded tracking live-only @open="job=>openCenter('explore',job.id)"/>
 
               <p v-if="previewError" role="alert">字段预览失败：{{previewError}} <el-button link @click="previewRetry++">重试</el-button></p>
               <div v-if="!fieldView&&!previewError" class="panel board-placeholder" role="status"><el-icon><DataAnalysis/></el-icon>{{previewLoading?'正在读取所选字段的分布…':'将字段放入分析位置后，在这里查看分布图。'}}</div>

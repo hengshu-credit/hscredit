@@ -135,14 +135,15 @@ def explore_charts(data, feature=None, other=None, bins=20, *, freq="M", feature
 
 def display_table(table, *, headers=None):
     """保留原有 JSON 行键，另存报告的两级表头，避免从显示文本猜测分组。"""
-    table = table.copy()
+    # 仅转换页面展示的行，避免为明细表全量复制列和重置索引。
+    table = table.iloc[:2000].copy(deep=False)
     if not isinstance(table.index, pd.RangeIndex):
         table = table.reset_index()
     keys = [" / ".join(str(p) for p in col if str(p)) if isinstance(col, tuple) else str(col) for col in table.columns]
     if headers is not None and table.columns.nlevels == 2:
         headers.update({key: [str(group), str(label)] for key, (group, label) in zip(keys, table.columns)})
     table.columns = keys
-    return records(table.head(2000))
+    return records(table)
 
 
 def report_tables(result):
@@ -311,6 +312,28 @@ def training_partition(clean, target, config):
     return dev.index, test.index
 
 
+def _report_callback(progress, label_index=0, label_count=1, prefix=""):
+    """按实际阶段和字段计数推进单个标签的报告进度，留出工作簿写入与登记时间。"""
+    fraction = 0
+
+    def notify(stage, number=0, count=0):
+        nonlocal fraction
+        if progress is None:
+            return
+        # 分箱通知在每批开始前，绘图通知在每批完成后。跳过或复用阶段时进度不能回退。
+        if stage == "特征分箱" and count:
+            step = 0.10 + 0.30 * (number - 1) / count
+        elif stage == "绘图" and count:
+            step = 0.40 + 0.35 * number / count
+        else:
+            step = {"写入工作簿": 0.80, "登记工作簿": 0.95}.get(stage, 0)
+        fraction = max(fraction, step)
+        detail = f" {number}/{count}" if count else ""
+        progress(label_index + fraction, label_count, f"{prefix}{stage}{detail}")
+
+    return notify
+
+
 def train(data, config, directory, progress, extra_frames=None):
     from hscredit.utils import init_setting
     from . import flow_training
@@ -347,7 +370,9 @@ def train(data, config, directory, progress, extra_frames=None):
     cv = folds
     validate_candidates = cv is not None or config["search"] or len(config["models"]) > 1
     validation_label = "交叉验证" if cv is not None else "训练内单次验证"
-    progress(3, f"正在拟合训练基准分箱，共 {len(features)} 个字段")
+    population = "独立测试集" if external else "留出集" if config.get("use_holdout", True) else "训练集"
+    test_size = f" · {population} {len(X_test):,} 行" if population != "训练集" else ""
+    progress(3, f"正在拟合训练基准分箱 · 训练集 {len(X_train):,} 行{test_size} · {len(features)} 个字段")
     reference_rules = reference_bins(X_train, y_train, binning_params(config))
     trials, curves, fitted, tables, visuals, scores, artifacts = [], {}, {}, {}, {}, {}, []
     table_headers = {}
@@ -405,6 +430,7 @@ def train(data, config, directory, progress, extra_frames=None):
         if config.get("workflow") and not config.get("scorecard"):
             # 提前验证序列化。只有任务成功后才登记并发布全部制品。
             export_model(estimator, directory / f"model_{key}.joblib", X_train, threshold=config["threshold"])
+        progress(5 + int((index + 1) / model_count * 30), f"训练完成 {index+1}/{model_count} · {name} · 已生成 {len(predictions):,} 行预测")
 
     # 先完成所有候选模型的训练与预测，再逐个导出报告。共享数据只在本次任务内生效。
     comparison_cache = {} if model_count > 1 else None
@@ -415,8 +441,8 @@ def train(data, config, directory, progress, extra_frames=None):
         probabilities = holdout_probabilities[key]
         predictions = (probabilities >= config["threshold"]).astype(int)
 
-        def report_progress(label_index, label_count, message):
-            percent = 35 + int(60 * (index + label_index / label_count) / model_count)
+        def report_progress(label_position, label_count, message):
+            percent = 35 + int(60 * (index + label_position / label_count) / model_count)
             progress(percent, f"模型报告 {index+1}/{model_count} · {name} · {message}")
 
         report_progress(0, 1, "计算指标与特征重要性")
@@ -425,7 +451,6 @@ def train(data, config, directory, progress, extra_frames=None):
             report._comparison_features = primary_stats
         tables[f"{name} / 评估指标"] = display_table(report.get_metrics())
         preview_table(f"{name} / 评估指标", tables[f"{name} / 评估指标"])
-        population = "独立测试集" if external else "留出集" if config.get("use_holdout", True) else "训练集"
         tables[f"{name} / {population}分箱"] = display_table(report.get_bin_table(dataset="test", max_n_bins=config["max_n_bins"], **library_options(config, "model_bins")))
         importance = report.get_feature_importance(top_n=30)
         if importance.empty and "prepare" in estimator.named_steps:
@@ -438,10 +463,12 @@ def train(data, config, directory, progress, extra_frames=None):
             if isinstance(table, pd.DataFrame) and not table.empty:
                 tables[f"{name} / {section}"] = display_table(table)
         if not config.get("workflow"):
+            report._feature_progress = _report_callback(report_progress)
             status = report.to_excel(str(directory / f"report_{key}.xlsx"), mode="strict", return_result=True, **model_excel_options(config))
             status.ensure_publishable()
+            report._feature_progress("登记工作簿")
             tables[f"{name} / 报告状态"] = records(status.status_table())
-        visuals[key] = {"name": name, "images": [], "importance": display_table(importance), "bins": tables[f"{name} / {population}分箱"]}
+        visuals[key] = {"name": name, "images": [], "importance": tables[f"{name} / 特征重要性"], "bins": tables[f"{name} / {population}分箱"]}
         plots = [
             ("ROC", lambda: roc_plot(y_test, probabilities, title=f"{name} · {population} ROC", label=name, score_direction="higher_risk", **{"figsize": (8, 5), **library_options(config, "roc")})),
             ("KS", lambda: ks_plot(probabilities, y_test, title=f"{name} · {population} KS", score_direction="higher_risk", **{"figsize": (8, 5), "curve": "ks", **library_options(config, "ks")})),

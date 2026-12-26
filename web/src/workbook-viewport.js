@@ -46,6 +46,8 @@ export function useWorkbookViewport(pane, fetchWindow) {
   const bands=shallowReactive(new Map()), heights=shallowReactive(new Map())
   const cache=new Map(), requests=new Map()
   let controller=new AbortController(), desired='', navigation=0, frame=0, observer
+  let anchor=null
+  function releaseAnchor(){anchor=null}
   const count=computed(()=>Math.ceil((meta.value?.height||1)/ROWS))
   // 超过首个数据窗口就需要横向滚动轨道，否则后续列无法进入视口。
   const wide=computed(()=>(meta.value?.width||0)>(meta.value?.windowSpan||COLS))
@@ -58,7 +60,9 @@ export function useWorkbookViewport(pane, fetchWindow) {
     for(let p=1;p<=count.value;p++) a.push(a[p-1]+(heights.get(p)??1000))
     return a
   })
-  const currentPage=computed(()=>pageAt(offsets.value,y.value+1))
+  // 不足一屏的末页无法对齐视口顶部，触底时以最后一行为准。
+  const atBottom=computed(()=>y.value>0 && y.value+vh.value>=offsets.value.at(-1)-1)
+  const currentPage=computed(()=>atBottom.value?count.value:pageAt(offsets.value,y.value+1))
   // 连续滚过交界后仍保留相邻页的真实表头、列宽和滚动容器。
   const firstVisible=computed(()=>Math.max(1,pageAt(offsets.value,Math.max(0,y.value-180))-1))
   const lastVisible=computed(()=>Math.min(count.value,pageAt(offsets.value,y.value+vh.value+180)+1))
@@ -81,6 +85,7 @@ export function useWorkbookViewport(pane, fetchWindow) {
     return runs.map(({first,last,parts})=>({first,last,blocks:reportBlocks(parts.length===1?parts[0]:joinWindows(parts))}))
   })
   function clear(){
+    releaseAnchor()
     controller.abort();controller=new AbortController(); navigation++;desired=''
     cache.clear();requests.clear();bands.clear();heights.clear()
     meta.value=null;error.value='';pending.value=0;x.value=0;y.value=0
@@ -120,7 +125,7 @@ export function useWorkbookViewport(pane, fetchWindow) {
     if(!wide.value || !element.closest('td,tr:not(.report-table-header)'))return 0
     return element.closest('table')?.querySelector('tr.report-table-header:not(.grouped-header)')?.offsetHeight||0
   }
-  function measure(paper,el){
+  async function measure(paper,el){
     if(!meta.value||!el.offsetHeight||!el.isConnected)return
     const top=el.getBoundingClientRect().top
     const starts=[0]
@@ -132,11 +137,22 @@ export function useWorkbookViewport(pane, fetchWindow) {
       starts.push(Math.max(starts.at(-1),Math.min(boundary,el.offsetHeight)))
     }
     starts.push(el.offsetHeight)
-    const current=currentPage.value
+    const current=currentPage.value, pinned=atBottom.value, token=navigation
     const oldTop=offsets.value[current-1]
     for(let i=0;i<starts.length-1;i++)heights.set(paper.first+i,Math.max(1,starts[i+1]-starts[i]))
     const delta=offsets.value[current-1]-oldTop
-    if(delta && pane.value){pane.value.scrollTop+=delta;sync()}
+    if(anchor){
+      // 目标行上方的图表或相邻分页到达后，按最新几何位置对齐一次。
+      await nextTick()
+      if(token===navigation && anchor && pane.value)alignRow(anchor)
+    }else if(pinned){
+      // 延迟加载的图表会撑高前页。等画布高度更新后再恢复底部，避免被旧高度截断。
+      await nextTick()
+      if(token===navigation && pane.value){
+        pane.value.scrollTop=Math.max(0,offsets.value.at(-1)-vh.value)
+        sync()
+      }
+    }else if(delta && pane.value){pane.value.scrollTop+=delta;sync()}
   }
   const windowsAt=left=>{
     const extra=labelColumn.value?labelExtra:0
@@ -167,8 +183,26 @@ export function useWorkbookViewport(pane, fetchWindow) {
     const timer=setTimeout(refresh,40)
     cleanup(()=>clearTimeout(timer))
   },{flush:'post'})
+  function alignRow({row,col}){
+    const band=pane.value
+    const rowSelector='[data-row="'+row+'"]'
+    const cell=col && [...band.querySelectorAll(rowSelector+' > [data-col]')].find(el=>{
+      const start=Number(el.dataset.col)
+      return col>=start && col<start+el.colSpan
+    })
+    const target=cell || band.querySelector(rowSelector)
+    if(!target)return false
+    if(cell && !wide.value){
+      const table=cell.closest('.report-table-scroll')
+      table.scrollLeft+=cell.getBoundingClientRect().left-table.getBoundingClientRect().left
+    }
+    band.scrollTop+=target.getBoundingClientRect().top-band.getBoundingClientRect().top-headerHeight(target)
+    sync()
+    return true
+  }
   async function goTo(page,col=null,row=null){
     if(!meta.value)return
+    releaseAnchor()
     const token=++navigation, signal=controller.signal
     const left=col===null?x.value:Math.min(Math.max(0,columnLeft(col)),Math.max(0,columnLeft(meta.value.width+1)-vw.value))
     const cols=windowsAt(left)
@@ -178,19 +212,10 @@ export function useWorkbookViewport(pane, fetchWindow) {
       if(token!==navigation||signal.aborted||!pane.value)return
       pane.value.scrollTo(wide.value?left:0,offsets.value[page-1]);sync()
       await nextTick()
-      if(row && token===navigation){
-        const band=pane.value
-        const rowSelector='[data-row="'+row+'"]'
-        const cell=col && [...(band?.querySelectorAll(rowSelector+' > [data-col]') || [])].find(el=>{
-          const start=Number(el.dataset.col)
-          return col>=start && col<start+el.colSpan
-        })
-        const target=cell || band?.querySelector(rowSelector)
-        if(cell && !wide.value){
-          const table=cell.closest('.report-table-scroll')
-          table.scrollLeft+=cell.getBoundingClientRect().left-table.getBoundingClientRect().left
-        }
-        if(target){pane.value.scrollTop+=target.getBoundingClientRect().top-pane.value.getBoundingClientRect().top-headerHeight(target);sync()}
+      if(row && token===navigation && pane.value){
+        if(!alignRow({row,col}))return false
+        anchor={row,col}
+        return true
       }
     }catch(e){if(token===navigation&&!signal.aborted)error.value=e.message}
   }
@@ -199,5 +224,5 @@ export function useWorkbookViewport(pane, fetchWindow) {
     if(el){observer=new ResizeObserver(scroll);observer.observe(el);sync()}
   },{flush:'post'})
   onBeforeUnmount(()=>{controller.abort();observer?.disconnect();cancelAnimationFrame(frame)})
-  return {meta,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll}
+  return {meta,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll,releaseAnchor}
 }

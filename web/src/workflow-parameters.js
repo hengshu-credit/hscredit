@@ -1,13 +1,54 @@
 // 页面参数只描述交互；拟合和报告使用服务端的 hscredit 接口。
+import {computed,ref,shallowReactive,watch} from 'vue'
+import {runningStatuses} from './exploration.js'
+import {appendOutput,followOutput} from './task-output.js'
+
 export const option=(key,label,description,defaultValue,settings={})=>({key,label,description,default:defaultValue,...settings})
 export const choices=values=>values.map(value=>({value,label:String(value)}))
 export const assets=datasets=>datasets.map(d=>({value:d.id,label:d.name}))
-export const running=job=>job&&['排队中','运行中','停止中'].includes(job.status)
-export async function pollJob(job,api){
-  if(!running(job.value))return
-  const id=job.value.id
-  const latest=await api('/jobs/'+id)
-  if(job.value?.id===id&&running(job.value))job.value=latest
+export const running=job=>runningStatuses.includes(job?.status)
+
+// 提交响应已含配置。跟踪期间只合并状态，避免反复传输宽表字段、重算配置匹配。
+export function useWorkflowOutput(job,api,onError,onSettled){
+  const output=shallowReactive({outputText:'',outputError:'',preview:null})
+  const pending=ref(false)
+  const stopping=computed(()=>pending.value||job.value?.status==='停止中')
+  watch(()=>job.value?.id,(id,_,cleanup)=>{
+    output.outputText=output.outputError=''
+    output.preview=null
+    pending.value=false
+    if(!running(job.value))return
+    const controller=new AbortController(), {signal}=controller
+    cleanup(()=>controller.abort())
+    followOutput(id,api,signal,async(state,chunk)=>{
+      if(!running(job.value))return
+      if(!running(state)){
+        // 详情读完再切换到报告，网络中断时保留进度和日志游标供重试。
+        const record=await api('/jobs/'+id,{signal})
+        if(signal.aborted)return
+        job.value=record
+        const {result,...metadata}=record
+        onSettled(metadata)
+      }else if(job.value.status!=='停止中'||state.status==='停止中'){
+        Object.assign(job.value,state)
+      }
+      output.outputText=appendOutput(output.outputText,chunk)
+      if(job.value.status!=='运行中')output.preview=null
+      else if(chunk.preview)output.preview=chunk.preview
+    },message=>{output.outputError=message})
+  },{immediate:true,flush:'sync'})
+  async function stop(){
+    if(stopping.value||!running(job.value))return
+    const id=job.value.id
+    pending.value=true
+    try{
+      const record=await api('/jobs/'+id+'/stop',{method:'POST'})
+      // 停止与自然完成可能恰好同时发生。停止接口不含报告，终态统一由跟踪请求接管。
+      if(job.value?.id===id&&running(job.value)&&record.status==='停止中')Object.assign(job.value,record)
+    }catch(e){if(job.value?.id===id)onError(e.message)}
+    finally{if(job.value?.id===id)pending.value=false}
+  }
+  return {output,stop,stopping}
 }
 
 const parameterGroups = {
