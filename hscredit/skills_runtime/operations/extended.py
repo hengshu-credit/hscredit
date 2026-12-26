@@ -210,6 +210,8 @@ def _rule_report(context) -> dict:
     )
     params["target"] = targets
     reports = {rule.name or f"规则{i + 1}": rule.report(data, **params) for i, rule in enumerate(rules)}
+    if context.summary_only:
+        return {"summary": {"reports": [summarize_dataframe(table) for table in reports.values()]}}
     _write_tables(context, reports)
     return {"summary": {"rules": len(rules), "rows": len(data)}}
 
@@ -297,6 +299,11 @@ def _selector_fit(context) -> dict:
     selector_params = params.pop("selector_params", {})
     selector = getattr(selectors, name)(**selector_params)
     X, y = _data_xy(context, params)
+    if context.summary_only:
+        selector.fit(X, y)
+        _, details = selector.report()
+        decisions = details.loc[details["记录类型"] == "特征决策", ["特征", "指标名称", "指标值", "比较符", "有效阈值", "筛选结果"]]
+        return {"summary": {"selected": list(selector.selected_features_), "decisions": decisions.to_dict("records")}}
     selected = selector.fit_transform(X, y)
     selected = selected if isinstance(selected, pd.DataFrame) else pd.DataFrame(selected)
     _write_table(context, selected, "筛选结果")

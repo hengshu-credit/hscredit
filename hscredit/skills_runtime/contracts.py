@@ -79,6 +79,8 @@ class ExecutionContext:
     objects: Mapping[str, Any]
     resolver: Any = None
     artifacts: Any = None
+    # 仅供支持内存摘要的内部适配器使用，不接受外部 Skill 请求指定。
+    summary_only: bool = False
 
 
 def _validation_field(error) -> Optional[str]:

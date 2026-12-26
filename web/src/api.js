@@ -1,6 +1,11 @@
+import {ASSISTANT_STORAGE_KEY} from './assistant.js'
+
 let token=sessionStorage.getItem('hscredit-token')||''
 if(location.hash.startsWith('#token=')){
-  token=decodeURIComponent(location.hash.slice(7));sessionStorage.setItem('hscredit-token',token)
+  const next=decodeURIComponent(location.hash.slice(7))
+  if(next!==token)sessionStorage.removeItem(ASSISTANT_STORAGE_KEY)
+  token=next
+  sessionStorage.setItem('hscredit-token',token)
   history.replaceState(null,'',location.pathname)
 }
 async function request(path, options={}, fallback){
@@ -32,6 +37,10 @@ export async function api(path, options={}){
     return seq!==refreshNumber&&jobsSnapshot?jobsSnapshot:rows
   }
   return (await request(path,options)).json()
+}
+export async function assistantChat(payload,signal){
+  const response=await request('/assistant/chat',{method:'POST',body:JSON.stringify(payload),signal})
+  return response.body
 }
 export async function download(job,file){
   downloadBlob(await artifactBlob(job,file),file)

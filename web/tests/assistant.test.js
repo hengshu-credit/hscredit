@@ -1,0 +1,256 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
+import {effectScope,ref} from 'vue'
+import {ASSISTANT_STORAGE_KEY,assistantEvents,chatHistory,useAssistant} from '../src/assistant.js'
+
+const bytes=text=>new TextEncoder().encode(text)
+const stream=(...events)=>new Response([...events,{type:'done'}].map(e=>JSON.stringify(e)).join('\n')).body
+
+test('按字节拆开的中文增量与连续多行事件均只读一次，支持无末尾换行',async()=>{
+  const data=bytes('\n{"type":"delta","text":"坏样本率"}\r\n{"type":"delta","text":"12%"}\n{"type":"done"}')
+  const body=new ReadableStream({start(controller){
+    for(const byte of data)controller.enqueue(Uint8Array.of(byte))
+    controller.close()
+  }})
+  const text=[]
+  for await(const event of assistantEvents(body))text.push(event.text)
+  assert.deepEqual(text,['坏样本率','12%'])
+  assert.equal(body.locked,false)
+})
+
+test('中途断流、显式失败和无效事件不当作成功',async()=>{
+  async function drain(body){for await(const event of assistantEvents(body))assert.equal(event.type,'delta')}
+  await assert.rejects(drain(new Response('{"type":"delta","text":"处理中"}\n').body),/意外中断/)
+  await assert.rejects(drain(stream({type:'error',message:'版本不存在'})),/版本不存在/)
+  await assert.rejects(drain(new Response('未知格式').body),/格式不正确/)
+})
+
+test('对话保留完整问答对与任务引用，剔除本地操作、失败结果、调用参数和超限历史',()=>{
+  const chat=Array.from({length:15},(_,i)=>({prompt:'提问'+i,reply:'答复'+i,calls:[]}))
+  chat.push({prompt:'训练',reply:'已提交',calls:[{args:{key:'保密'},result:{job_id:'abc',例子:'原始值'}}]},
+    {prompt:'快捷工具',local:true},{prompt:'未完成',error:'已取消'})
+  const messages=chatHistory(chat,'进度')
+  assert.equal(messages.length,21)
+  assert.deepEqual(messages.slice(-3),[
+    {role:'user',content:'训练'},{role:'assistant',content:'已提交\n平台任务编号 abc'},{role:'user',content:'进度'},
+  ])
+  assert.equal(messages[0].content,'提问6')
+  const full=chatHistory(Array(4).fill({prompt:'问'.repeat(12000),reply:'答'.repeat(15000),calls:[]}), '问题')
+  assert.equal(full.length,3)
+  assert.ok(full.every(m=>m.content.length<=12000))
+})
+
+test('工具回执刷新任务，切换版本、数据集和会话时相互隔离',async t=>{
+  const data=ref({id:'A',revision:1}),sent=[],scope=effectScope()
+  t.after(()=>scope.stop())
+  let refresh=0
+  const state=scope.run(()=>useAssistant(()=>data.value,async payload=>{
+    sent.push(payload)
+    return stream({type:'tool_start',name:'hscredit_submit_job',arguments:{kind:'model'}},
+      {type:'tool_result',name:'hscredit_submit_job',result:{job_id:'123'}},{type:'delta',text:'已提交'})
+  },()=>refresh++))
+  await state.send('训练')
+  assert.equal(refresh,1)
+  const first=state.current.value
+  assert.equal(first.turns[0].calls.length,1)
+  assert.equal(first.turns[0].calls[0].result.job_id,'123')
+  state.create()
+  assert.equal(state.choices.value.length,2)
+  await state.send('另一个会话')
+  assert.equal(sent[1].messages.length,1)
+  state.remove()
+  assert.equal(state.current.value,first)
+  data.value.revision=2
+  assert.equal(state.current.value.turns.length,0)
+  await state.send('分箱',{name:'hscredit_binning',arguments:{feature:'x',target:'y'}})
+  assert.deepEqual(sent[2],{dataset_id:'A',revision:2,tool:{name:'hscredit_binning',arguments:{feature:'x',target:'y'}}})
+  data.value={id:'B',revision:2}
+  await state.send('统计')
+  assert.deepEqual(sent[3],{dataset_id:'B',revision:2,messages:[{role:'user',content:'统计'}]})
+  data.value={id:'A',revision:1}
+  assert.equal(state.current.value,first)
+})
+
+test('数据版本变化立即取消旧请求，迟到的事件不能污染新对话或重置新请求的状态',async t=>{
+  const data=ref({id:'A',revision:1}),pending=[],scope=effectScope()
+  t.after(()=>scope.stop())
+  const state=scope.run(()=>useAssistant(()=>data.value,(_,signal)=>new Promise(resolve=>pending.push({signal,resolve})),()=>assert.fail()))
+  const first=state.send('旧问题')
+  await state.send('重复发送')
+  assert.equal(pending.length,1)
+  data.value.revision++
+  assert.equal(pending[0].signal.aborted,true)
+  const second=state.send('新问题')
+  pending[0].resolve(stream({type:'tool_result',name:'hscredit_job',result:{job_id:'旧任务'}}))
+  await first
+  assert.equal(state.busy.value,true)
+  pending[1].resolve(stream({type:'delta',text:'新的'},{type:'delta',text:'回答'}))
+  await second
+  assert.equal(state.busy.value,false)
+  assert.deepEqual(state.current.value.turns.map(turn=>turn.reply),['新的回答'])
+})
+
+test('流式请求复用平台认证并转发取消信号，展示服务端错误',async t=>{
+  const original=globalThis.fetch,controller=new AbortController()
+  globalThis.location={hash:''}
+  globalThis.sessionStorage={getItem:()=> '平台令牌'}
+  t.after(()=>{globalThis.fetch=original;delete globalThis.location;delete globalThis.sessionStorage})
+  globalThis.fetch=async(path,options)=>{
+    assert.equal(path,'/api/assistant/chat')
+    assert.equal(options.method,'POST')
+    assert.equal(options.signal,controller.signal)
+    assert.equal(options.headers.Authorization,'Bearer 平台令牌')
+    assert.equal(options.headers['Content-Type'],'application/json')
+    assert.deepEqual(JSON.parse(options.body),{revision:3})
+    return Response.json({detail:'数据版本已变更'},{status:409})
+  }
+  const {assistantChat}=await import('../src/api.js')
+  await assert.rejects(assistantChat({revision:3},controller.signal),/数据版本已变更/)
+})
+
+function tab(t){
+  const entries=new Map()
+  const storage={getItem:key=>entries.get(key)??null,setItem:(key,value)=>entries.set(key,value),removeItem:key=>entries.delete(key)}
+  globalThis.window=Object.assign(new EventTarget(),{sessionStorage:storage})
+  t.after(()=>{delete globalThis.window})
+  return storage
+}
+
+test('同标签页刷新恢复每个版本的选中会话、草稿和任务编号，不接受其他版本的会话 ID',async t=>{
+  const storage=tab(t),data=ref({id:'A',revision:1}),scope=effectScope()
+  const make=()=>useAssistant(()=>data.value,async()=>stream({type:'tool_result',name:'hscredit_job',result:{job_id:'abc'}}),()=>{})
+  const first=scope.run(make)
+  await first.send('核对任务')
+  const chosen=first.active.value
+  first.create()
+  first.active.value=chosen
+  first.current.value.draft='待确认'
+  data.value.revision=2
+  const other=first.active.value
+  first.current.value.draft='新版'
+  data.value.revision=1
+  first.active.value=other
+  assert.equal(first.active.value,chosen)
+  window.dispatchEvent(new Event('pagehide'))
+  assert.ok(storage.getItem(ASSISTANT_STORAGE_KEY).includes('待确认'))
+  scope.stop()
+  const next=effectScope(),second=next.run(make)
+  assert.equal(second.active.value,chosen)
+  assert.equal(second.current.value.draft,'待确认')
+  assert.equal(second.current.value.turns[0].calls[0].result.job_id,'abc')
+  second.remove()
+  assert.equal(second.choices.value.length,1)
+  assert.ok(!storage.getItem(ASSISTANT_STORAGE_KEY).includes('待确认'))
+  data.value.revision=2
+  assert.equal(second.current.value.draft,'新版')
+  assert.equal(second.active.value,other)
+  next.stop()
+})
+
+test('刷新时标记中断并保留回执，不将半轮回复交给模型',async t=>{
+  const storage=tab(t),scope=effectScope(),data=()=>({id:'A',revision:1})
+  let resolve
+  const first=scope.run(()=>useAssistant(data,()=>new Promise(done=>{resolve=done})))
+  const pending=first.send('尚在执行')
+  const turn=first.current.value.turns[0]
+  turn.reply='不完整的回复'
+  turn.calls.push({name:'hscredit_job',result:{job_id:'abcd'}})
+  window.dispatchEvent(new Event('pagehide'))
+  const snapshot=storage.getItem(ASSISTANT_STORAGE_KEY)
+  scope.stop()
+  resolve(stream())
+  await pending
+  storage.setItem(ASSISTANT_STORAGE_KEY,snapshot)
+  const next=effectScope(),second=next.run(()=>useAssistant(data))
+  assert.match(second.current.value.turns[0].error,/中断/)
+  assert.equal(second.current.value.turns[0].calls[0].result.job_id,'abcd')
+  assert.deepEqual(chatHistory(second.current.value.turns,'核对'),[{role:'user',content:'核对'}])
+  next.stop()
+})
+
+test('缓存结构错误、存储空间不足时仍可本地对话，恢复空间后可以重新保存',async t=>{
+  const storage=tab(t),scope=effectScope(),write=storage.setItem
+  write(ASSISTANT_STORAGE_KEY,'[["损坏",{"sessions":[{"id":2}]}]]')
+  const state=scope.run(()=>useAssistant(()=>({id:'A'}),async()=>stream({type:'delta',text:'本地回复'})))
+  assert.match(state.storageError.value,/恢复/)
+  storage.setItem=()=>{throw new Error('QuotaExceededError')}
+  await state.send('你好')
+  assert.match(state.storageError.value,/空间不足/)
+  assert.equal(state.current.value.turns[0].reply,'本地回复')
+  storage.setItem=write
+  state.create()
+  assert.equal(state.storageError.value,'')
+  assert.ok(storage.getItem(ASSISTANT_STORAGE_KEY).includes('本地回复'))
+  scope.stop()
+})
+
+test('登录令牌变更清空助手缓存，同一令牌刷新保留记录',async t=>{
+  globalThis.sessionStorage=tab(t)
+  globalThis.history={replaceState(){}}
+  globalThis.location={hash:'#token=first',pathname:'/'}
+  t.after(()=>{delete globalThis.sessionStorage;delete globalThis.history;delete globalThis.location})
+  sessionStorage.setItem('hscredit-token','first')
+  sessionStorage.setItem(ASSISTANT_STORAGE_KEY,'旧会话')
+  await import('../src/api.js?same-user')
+  assert.equal(sessionStorage.getItem(ASSISTANT_STORAGE_KEY),'旧会话')
+  location.hash='#token=second'
+  await import('../src/api.js?switch-user')
+  assert.equal(sessionStorage.getItem(ASSISTANT_STORAGE_KEY),null)
+  assert.equal(sessionStorage.getItem('hscredit-token'),'second')
+})
+
+test('原生工作台插件绑定父窗口、来源和会话，成功写入草稿才回执，重发不重复插入',()=>{
+  const source=readFileSync(new URL('../../hscredit/resources/assistant/plugin/client.js',import.meta.url),'utf8')
+  const channel='hscredit-context',origin='http://127.0.0.1:8765',sessionId='current',sent=[],inserted=[]
+  let slot,listener,effect,accepted=false
+  const parent={postMessage:(payload,target)=>sent.push({payload,target})}
+  const react={
+    createElement:(tag,props,...children)=>({tag,props,children}),
+    useEffect:callback=>{effect=callback},
+    useRef:()=>({current:{}}),
+  }
+  const slots={inject:(_,register)=>register(),register:(spec,render)=>{
+    assert.equal(spec.name,'conversation.input.left')
+    slot=render
+  }}
+  const host={
+    parent,addEventListener:(_,callback)=>{listener=callback},removeEventListener:()=>{listener=null},
+    __ModuleLoader__:{load:plugin=>plugin.factory(()=>react).apply({slots})},
+  }
+  runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
+  const inputActions={
+    insertQuote:(text,summary)=>{if(accepted)inserted.push([text,summary.body]);return accepted},
+    captureInsertion:()=>({position:2}),
+    insertText:(text,span)=>{inserted.push([text,span.position]);return true},
+    persistDraft(){},
+  }
+  const actions=slot({sessionId,inputActions})
+  const dispose=effect()
+  const receive=(type,params={},overrides={})=>listener({source:parent,origin,data:{channel,type,sessionId,...params},...overrides})
+  receive('init',{},{source:{}})
+  receive('init',{},{origin:'https://example.org'})
+  assert.equal(sent.length,0)
+  receive('init')
+  assert.equal(sent[0].payload.type,'ready')
+  assert.equal(sent[0].payload.sessionId,sessionId)
+  for(const button of actions.children.filter(node=>node.tag==='button'))button.props.onClick()
+  assert.deepEqual(sent.slice(1).map(e=>e.payload.type),['pick','page'])
+  const quote={text:'字段信息',summary:'分箱',requestId:'req1'}
+  receive('quote',quote)
+  assert.equal(sent.length,3)
+  accepted=true
+  receive('quote',quote,{origin:'http://127.0.0.1:8766'})
+  receive('quote',quote,{source:{}})
+  receive('quote',{...quote,sessionId:'other'})
+  assert.equal(inserted.length,0)
+  receive('quote',quote)
+  receive('quote',quote)
+  receive('suggest',{text:'分析字段',requestId:'req2'})
+  assert.deepEqual(inserted,[['字段信息','分箱'],['分析字段',2]])
+  assert.deepEqual(sent.filter(e=>e.payload.type==='consumed').map(e=>e.payload.requestId),['req1','req1','req2'])
+  assert.ok(sent.every(e=>e.target===origin))
+  dispose()
+  assert.equal(listener,null)
+})

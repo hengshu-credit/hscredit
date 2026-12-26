@@ -1,0 +1,23 @@
+{
+  "name": "dsh-hscredit-context",
+  "version": "1.0.0",
+  "description": "将 HSCredit 页面引用和预填问题接入 DeepSeek Harness Web 的原生编辑器。",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": ["client.js", "index.js", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": {"patch": "./cordis.patch.yml", "listedByDefault": true},
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

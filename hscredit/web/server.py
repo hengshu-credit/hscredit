@@ -461,7 +461,10 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 yield
         finally:
             try:
-                await asyncio.to_thread(manager.close)
+                try:
+                    await asyncio.to_thread(app.state.assistant_web.close)
+                finally:
+                    await asyncio.to_thread(manager.close)
             finally:
                 lock_file.close()
 
@@ -1050,6 +1053,10 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     @app.post("/api/jobs", status_code=202)
     def submit(request: JobRequest, connection: Request):
         return create_jobs(request, [(request.dataset_id, request.dataset_revision)], connection)[0]
+
+    from .assistant import install_assistant
+
+    install_assistant(app, workspace, lambda payload, connection: submit(JobRequest(**payload), connection))
 
     @app.get("/api/jobs")
     def jobs(request: Request):

@@ -160,7 +160,8 @@ def _feature_bin_stats(context) -> dict:
     params = _target_parameters(context, params)
     result = feature_bin_stats(_data(context), **params)
     table = result[0] if isinstance(result, tuple) else result
-    _write_workbook(context, [("分箱统计", table)])
+    if not context.summary_only:
+        _write_workbook(context, [("分箱统计", table)])
     return {"summary": _summarize_binning_table(table, params)}
 
 

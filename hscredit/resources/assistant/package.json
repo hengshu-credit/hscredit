@@ -1,0 +1,16 @@
+{
+  "name": "hscredit-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^24.22.3 || >=26.13.1" },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-web-app": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-sdk-client": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.3",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "yaml": "2.9.0"
+  }
+}

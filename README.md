@@ -1657,6 +1657,8 @@ hscredit 风控平台是本地运行的可视化工作台，用于三方数据�
 
 **启动方式。** 执行 `python -m pip install "hscredit[web]"` 安装平台依赖，再运行 `python -m hscredit web`。服务就绪后会自动在浏览器中打开 `http://127.0.0.1:8765/`，可上传文件或从数据库导入自有数据。如需预加载内置现金贷样本，启动命令使用 `python -m hscredit web --demo`。[平台使用指南](docs/platform.md)
 
+**AI 助手与 AI 工作台。** 在业务页打开右侧助手，点选内容或引用页面，在独立工作台继续同一会话。内嵌 DeepSeek Harness Web 通过插件、Skills 和 MCP 调用分箱、特征筛选、规则评估和训练任务，报告和模型可在任务管理中查看。[配置与调用示例](docs/platform.md#ai-助手与-ai-工作台)
+
 ### 数据集与样本划分
 
 支持按客户分组、按时间切分及留出时间外样本，可分数据集核对字段分布。

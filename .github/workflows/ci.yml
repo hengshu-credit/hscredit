@@ -157,6 +157,20 @@ jobs:
       - name: 运行完整测试
         run: pytest tests/ --tb=short
 
+      - name: 准备助手运行环境
+        if: matrix.python-version == '3.11'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: hscredit/resources/assistant/package-lock.json
+
+      - name: 验证 DeepSeek Harness 与 MCP 工具往返（仅本机模型）
+        if: matrix.python-version == '3.11'
+        run: |
+          python -m hscredit.web.assistant
+          python -m pytest tests/test_platform/verify_assistant_runtime.py --tb=short
+
   build-compat:
     name: 构建兼容 (Python ${{ matrix.python-version }}, setuptools ${{ matrix.setuptools-version }})
     # 与全功能测试使用相同的 Python 3.9 runner，保留构建后端兼容矩阵。
