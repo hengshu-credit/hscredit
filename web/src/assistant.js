@@ -1,4 +1,5 @@
 import {computed,onScopeDispose,ref,watch} from 'vue'
+import {canvasVersion} from './assistant-flow.js'
 
 // 同一个汉字、同一行事件都可能被拆成多次读取。只有完整的 done 才表示本轮正常结束。
 export async function* assistantEvents(body){
@@ -33,7 +34,9 @@ export function chatHistory(turns,prompt){
     const turn=turns[i]
     if(turn.local||turn.error)continue
     const jobs=turn.calls.flatMap(call=>call.result?.job_id&&!call.error?[call.result.job_id]:[])
-    const receipt=jobs.length?'\n平台任务编号 '+[...new Set(jobs)].join('、'):''
+    const flows=turn.calls.map(call=>!call.error&&canvasVersion(call.result?.flow_id,call.result?.revision)).filter(Boolean)
+    const receipt=(jobs.length?'\n平台任务编号 '+[...new Set(jobs)].join('、'):'')+
+      (flows.length?'\n已保存画布 '+[...new Set(flows)].join('、'):'')
     const answer=(turn.reply.slice(0,12000-receipt.length)+receipt).trim()
     if(!answer)continue
     remaining-=turn.prompt.length+answer.length
@@ -148,7 +151,8 @@ export function useAssistant(dataset,chat,onJob){
   })
   async function send(prompt,tool){
     const data=dataset(),session=current.value
-    if(!data||data.kind==='graph'||!prompt.trim()||busy.value)return
+    if(!data||!prompt.trim()||busy.value)return
+    if(data.kind==='graph'&&tool&&!tool.name?.startsWith('hscredit_flow_'))return
     const payload={dataset_id:data.id,revision:data.revision||1}
     if(tool)payload.tool=tool
     else{

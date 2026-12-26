@@ -13,12 +13,12 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   await cp(new URL('./plugin/', import.meta.url), join(home, 'node_modules/dsh-hscredit-context'), {recursive: true})
   const skillRoot = join(home, 'hscredit-skills')
   await mkdir(skillRoot, {recursive: true})
-  for (const {name, description, operation} of skills) {
+  for (const {name, description, operation, guide: workflow} of skills) {
     const folder = join(skillRoot, name)
     await mkdir(folder, {recursive: true})
-    const guide = '---\n' + stringify({name, description}) + '---\n' + description +
-      '\n调用 mcp__hscredit__hscredit_run_skill。参数 skill 为 ' + name + '，operation 为 ' + operation +
-      '，同时传入特征数组 features 和目标列 target。先查询 mcp__hscredit__hscredit_skills 核对参数。只操作当前表格版本。\n'
+    const body = workflow || ('调用 mcp__hscredit__hscredit_run_skill。参数 skill 为 ' + name + '，operation 为 ' + operation +
+      '，同时传入特征数组 features 和目标列 target。先查询 mcp__hscredit__hscredit_skills 核对参数。只操作当前表格版本。')
+    const guide = '---\n' + stringify({name, description}) + '---\n' + description + '\n' + body + '\n'
     await writeFile(join(folder, 'SKILL.md'), guide)
   }
   const plugins = [

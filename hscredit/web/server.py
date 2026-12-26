@@ -810,7 +810,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     install_flow_sources(app, workspace)
     from .flow_library import execution_source, install_flow_library, summary as flow_summary
 
-    install_flow_library(app, workspace)
+    save_flow = install_flow_library(app, workspace)
 
     @app.get("/api/flow/operators")
     def flow_operators():
@@ -1056,7 +1056,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     from .assistant import install_assistant
 
-    install_assistant(app, workspace, lambda payload, connection: submit(JobRequest(**payload), connection))
+    install_assistant(app, workspace, lambda payload, connection: submit(JobRequest(**payload), connection), save_flow, run_saved_flow)
 
     @app.get("/api/jobs")
     def jobs(request: Request):

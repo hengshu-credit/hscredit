@@ -252,3 +252,6 @@ def install_flow_library(app, workspace):
             directory.mkdir(exist_ok=True)
             write_json(path, record)
             return summary(record)
+
+    # 平台助手使用同一套版本校验与写入逻辑，无需绕回 HTTP 或持有访问令牌。
+    return save_flow

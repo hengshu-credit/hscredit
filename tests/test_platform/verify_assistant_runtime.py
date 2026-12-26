@@ -35,6 +35,8 @@ def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
         assert (root / "node_modules/dsh-hscredit-context/client.js").is_file()
         for name, operation in [("hsbin", "feature_bin_stats"), ("hsrule", "rule_report"), ("hsselect", "selector_fit")]:
             assert operation in (root / "hscredit-skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        canvas = (root / "hscredit-skills/hsflow/SKILL.md").read_text(encoding="utf-8")
+        assert all("hscredit_flow_" + op in canvas for op in ["operator", "template", "save", "run", "result"])
     with socket.socket() as probe:
         probe.settimeout(2)
         assert probe.connect_ex((route.hostname, route.port)) != 0
@@ -61,6 +63,23 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
                 fn = {"name": "mcp__hscredit__hscredit_run_skill", "arguments": json.dumps(args, ensure_ascii=False)}
                 send({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": fn}]})
                 send({}, "tool_calls")
+            elif len(requests) in {3, 4, 5}:
+                # 真实 Harness 顺序调用三个 MCP 方法，后一步必须读到上一步生成的节点与端口。
+                if len(requests) == 3:
+                    action = "template"
+                    args = {"kind": "classification", "features": ["评分"], "target": "FPD"}
+                elif len(requests) == 4:
+                    action = "validate"
+                    args = {"graph": json.loads(body["messages"][-1]["content"])["graph"]}
+                else:
+                    action = "save"
+                    args = {"name": "助手生成的画布", "graph": json.loads(requests[3][2]["messages"][-1]["content"])["graph"]}
+                fn = {"name": "mcp__hscredit__hscredit_flow_" + action, "arguments": json.dumps(args, ensure_ascii=False)}
+                send({"tool_calls": [{"index": 0, "id": "call_" + action, "type": "function", "function": fn}]})
+                send({}, "tool_calls")
+            elif len(requests) == 6:
+                send({"content": "已保存画布。"})
+                send({}, "stop")
             else:
                 send({"content": "规则"})
                 send({"content": "已评估。"})
@@ -98,6 +117,17 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
                 assert json.loads(receipt["content"]) == events[1]["result"]
                 hit = events[1]["result"]["规则效果"][0]
                 assert hit["样本总数"] == 3 and hit["坏样本数"] == 2 and hit["坏样本率"] == pytest.approx(2 / 3)
+                payload["messages"] = [{"role": "user", "content": "用评分预测 FPD，创建并保存逻辑回归流程画布，先不运行。"}]
+                response = client.post("/api/assistant/chat", json=payload)
+                events = [json.loads(line) for line in response.iter_lines()]
+                assert events[-1] == {"type": "done"}, events
+                receipts = [event for event in events if event["type"] == "tool_result"]
+                assert [r["name"] for r in receipts] == ["hscredit_flow_template", "hscredit_flow_validate", "hscredit_flow_save"]
+                assert not any(r["error"] for r in receipts)
+                assert len(requests) == 6 and "hscredit_flow_validate" in str(requests[2][2]["messages"])
+                stored = client.get("/api/flows/" + receipts[-1]["result"]["flow_id"]).json()
+                assert stored["name"] == "助手生成的画布" and stored["revision"] == 1 and not stored["job_id"]
+                assert [n["op"] for n in stored["graph"]["nodes"]] == ["pandas_frame", "label_definition", "field_set", "split_stratified", "LogisticRegression", "evaluate_report"]
         finally:
             endpoint.shutdown()
             worker.join()

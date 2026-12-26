@@ -1,34 +1,42 @@
 <script setup>
 import {computed,inject,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
-import {ArrowDown,ArrowRight,Download,EditPen,FolderOpened,Loading,Refresh,Tools} from '@element-plus/icons-vue'
+import {ArrowDown,ArrowRight,Connection,Download,EditPen,FolderOpened,Loading,Refresh,Tools} from '@element-plus/icons-vue'
 import {download} from '../api'
 import {runningStatuses} from '../exploration'
-import {taskModule,taskName,taskStatusType,taskUrl} from '../task-center'
+import {taskName,taskStatusType} from '../task-center'
+import {assistantJobUrl,flowTools} from '../assistant-flow'
+import AssistantFlows from './AssistantFlows.vue'
 import TaskElapsed from './TaskElapsed.vue'
 
 const props=defineProps({dataset:Object,config:Object,busy:Boolean})
 const emit=defineEmits(['suggest','quick','query','open'])
 const jobs=inject('platformJobs',ref([]))
 const refreshTasks=inject('refreshTaskList')
-const tabs=[['tools','技能与工具',Tools],['jobs','任务与制品',FolderOpened]]
-const active=ref('tools'),refreshing=ref(false),fileJob=ref(''),downloading=ref('')
+const tabs=[['tools','技能与工具',Tools],['flows','流程画布',Connection],['jobs','任务与制品',FolderOpened]]
+const graph=computed(()=>props.dataset?.kind==='graph')
+const active=ref(graph.value?'flows':'tools'),refreshing=ref(false),fileJob=ref(''),downloading=ref('')
 const taskLimit=ref(8),fileLimit=ref(10)
-const bound=computed(()=>props.dataset?.id&&props.dataset.kind!=='graph')
+const bound=computed(()=>!!props.dataset?.id)
+const catalog=computed(()=>graph.value?[['内嵌技能',props.config?.skills?.filter(item=>item.name==='hsflow')],
+  ['画布 MCP 工具',props.config?.tools?.filter(item=>Object.hasOwn(flowTools,item.name))]]
+  :[['内嵌技能',props.config?.skills],['MCP 工具',props.config?.tools]])
 const revision=computed(()=>props.dataset?.revision||1)
 const currentJobs=computed(()=>bound.value?jobs.value.filter(job=>
-  job.dataset_id===props.dataset.id&&job.dataset_revision===revision.value):[])
+  job.dataset_id===props.dataset.id&&job.dataset_revision===revision.value&&(!graph.value||job.kind==='flow')):[])
 const visibleJobs=computed(()=>currentJobs.value.slice(0,taskLimit.value))
 const activeJobs=computed(()=>currentJobs.value.filter(job=>runningStatuses.includes(job.status)).length)
 const quick=[['fields','查询字段'],['target','标签分布'],['binning','分箱统计'],['select','IV 筛选'],['rule','规则评估'],['model','模型训练']]
 
-// 模型的任务查询权限比平台只读详情更窄，不能将外部绑定或画布任务发给模型。
+// 普通任务与画布采用不同工具核对授权范围。
 function queryable(job){
   const config=job.config||{}
   return ['model','strategy','explore','third_party'].includes(job.kind)
     &&!config.test_dataset&&!config.psi_dataset&&!config.evaluation_datasets?.length
 }
 const examples={
+  ...flowTools,
+  hsflow:['流程画布','请使用 hsflow 查看当前数据版本可用的流程算子，先与我确认任务和输入，再搭建可编辑的流程画布。'],
   hsbin:['单变量分箱','用 hsbin 对一个贷前数值字段做 5 箱等频分箱，解释各箱的坏样本率和 IV。请先和我确认分析字段和标签。'],
   hsselect:['特征筛选','用 hsselect 对贷前数值特征做 IV 筛选，阈值设为 0.02。先核对候选字段和目标标签，排除贷后信息。'],
   hsrule:['规则评估','用 hsrule 评估一条阈值规则。先确认字段、比较符、阈值和标签，再说明命中率、坏样本率与 LIFT。'],
@@ -42,7 +50,8 @@ const examples={
 }
 function suggest(item){
   const id=item.name==='hscredit_job'&&currentJobs.value.find(queryable)?.id
-  const prompt=examples[item.name]?.[1]||'说明 '+item.name+' 的用途和所需参数。'
+  const prefix=Object.hasOwn(flowTools,item.name)?'使用 '+item.name+'。':''
+  const prompt=prefix+(examples[item.name]?.[1]||'说明 '+item.name+' 的用途和所需参数。')
   emit('suggest',id?prompt+' 任务编号为 '+id+'。':prompt)
 }
 async function refresh(){
@@ -55,10 +64,12 @@ watch([()=>props.dataset?.id,revision],()=>{
   taskLimit.value=8
   fileJob.value=''
   if(active.value==='jobs')refresh()
+  else if(graph.value)active.value='flows'
 })
 watch(active,value=>{if(value==='jobs')refresh()})
 function changeTab(event){
-  const next=active.value==='jobs'?0:1
+  const index=tabs.findIndex(([key])=>key===active.value)
+  const next=(index+(event.key==='ArrowLeft'?-1:1)+tabs.length)%tabs.length
   active.value=tabs[next][0]
   event.currentTarget.children[next].focus()
 }
@@ -90,13 +101,14 @@ async function save(job,file){
       </button>
     </div>
     <section v-if="active==='tools'" role="tabpanel" aria-label="技能与工具" class="workspace-scroll">
-      <h3>本地快捷工具</h3>
-      <div class="shortcut-row">
+      <h3 v-if="!graph">本地快捷工具</h3>
+      <div v-if="!graph" class="shortcut-row">
         <button v-for="[mode,label] in quick" :key="mode" type="button" :disabled="!bound||busy||!config" @click="emit('quick',mode)">{{label}}</button>
       </div>
-      <p class="muted" v-if="!bound">选择表格数据集后可使用工具。</p>
+      <p class="muted" v-if="!bound">选择数据集后可使用工具。</p>
+      <p class="muted" v-else-if="graph">图数据集可用流程画布工具。切换到表格数据集可使用本地快捷工具。</p>
       <p class="muted" v-else>{{config?.ready?'点选下方技能或工具，在对话框中编辑示例。':'快捷工具可直接在平台运行。配置模型后可使用下方对话示例。'}}</p>
-      <template v-for="[title,entries] in [['内嵌技能',config?.skills],['MCP 工具',config?.tools]]" :key="title">
+      <template v-for="[title,entries] in catalog" :key="title">
         <h3 v-if="entries?.length">{{title}}<small>{{entries.length}}</small></h3>
         <button v-for="item in entries" :key="item.name" class="entry" type="button" :title="item.description"
           :disabled="!bound||busy||!config?.ready" @click="suggest(item)">
@@ -105,16 +117,18 @@ async function save(job,file){
         </button>
       </template>
     </section>
+    <AssistantFlows v-else-if="active==='flows'" role="tabpanel" :dataset="dataset" :busy="busy" :ready="config?.ready"
+      @suggest="emit('suggest',$event)" @open="emit('open')"/>
     <section v-else :key="dataset?.id+'/'+revision" role="tabpanel" aria-label="任务与制品" class="workspace-scroll">
       <div v-if="bound" class="summary">
         <span>版本 {{revision}} · {{currentJobs.length}} 个任务<span v-if="activeJobs"> · {{activeJobs}} 个进行中</span></span>
         <el-button link :icon="Refresh" :loading="refreshing" @click="refresh">刷新</el-button>
       </div>
-      <p v-if="!bound" class="muted">请选择表格数据集查看任务。</p>
+      <p v-if="!bound" class="muted">请选择数据集查看任务。</p>
       <p v-else-if="!currentJobs.length" class="muted" role="status">{{refreshing?'正在获取任务…':'当前版本还没有任务。'}}</p>
       <article v-for="job in visibleJobs" :key="job.id">
         <div class="task-heading">
-          <a :href="taskUrl(taskModule(job),job.id)" :title="'打开任务 '+job.id" @click="emit('open')">
+          <a :href="assistantJobUrl(job)" :title="'打开任务 '+job.id" @click="emit('open')">
             {{taskName(job)}}<el-icon><ArrowRight/></el-icon>
           </a>
           <el-tag :type="taskStatusType(job.status)" size="small">{{job.status}}</el-tag>
@@ -131,6 +145,8 @@ async function save(job,file){
           <button v-if="queryable(job)" type="button" :disabled="busy||!config" @click="emit('query',job.id)">
             {{job.status==='成功'?'查询结果':'查询进度'}}
           </button>
+          <button v-if="job.kind==='flow'" type="button" :disabled="busy||!config?.ready"
+            @click="emit('suggest','请使用 hscredit_flow_result 查询流程任务 job_id='+job.id+' 的进度与结果。')">引用流程任务</button>
         </div>
         <div v-if="fileJob===job.id&&files.length" class="files">
           <button v-for="file in files.slice(0,fileLimit)" :key="file" type="button" :title="'下载 '+file" :aria-label="'下载 '+file"
@@ -186,12 +202,12 @@ article{padding:10px;background:var(--soft);border:1px solid var(--line-soft);ma
 .files .el-icon{flex:none}
 .files span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .more{width:100%}
-@container (max-width:320px){
+@container (max-width:360px){
   .workspace-scroll{padding:10px}
   .workspace-tabs button{font-size:var(--font-caption)}
+  .workspace-tabs .el-icon{display:none}
 }
 @container (max-width:250px){
   .shortcut-row{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .workspace-tabs .el-icon{display:none}
 }
 </style>

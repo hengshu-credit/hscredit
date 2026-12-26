@@ -8,7 +8,7 @@ const props=defineProps({dataset:Object,visible:Boolean,full:Boolean})
 const emit=defineEmits(['pick','page','ready','fallback','toggle'])
 const frame=ref(null),url=ref(''),error=ref(''),session=ref('')
 const channel='hscredit-context'
-const binding=computed(()=>JSON.stringify(props.dataset?.id&&props.dataset.kind!=='graph'
+const binding=computed(()=>JSON.stringify(props.dataset?.id
   ?{dataset_id:props.dataset.id,revision:props.dataset.revision||1}
   :{dataset_id:null,revision:null}))
 let controller,initTimer,deadline,origin='',pending

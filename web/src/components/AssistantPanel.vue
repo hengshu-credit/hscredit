@@ -3,6 +3,7 @@ import {computed,inject,nextTick,ref,watch} from 'vue'
 import {Delete,Loading,Plus,Promotion,Refresh} from '@element-plus/icons-vue'
 import {assistantChat} from '../api'
 import {useAssistant} from '../assistant'
+import {flowExamples} from '../assistant-flow'
 import AssistantQuick from './AssistantQuick.vue'
 import AssistantToolCall from './AssistantToolCall.vue'
 
@@ -10,13 +11,16 @@ const props=defineProps({visible:Boolean,sidebarTools:Boolean,dataset:Object,mod
 const emit=defineEmits(['open','manage','refresh'])
 const {choices,active,current,create,remove,busy,send,cancel,storageError}=useAssistant(()=>props.dataset,assistantChat,inject('refreshTaskList'))
 const log=ref(null),writer=ref(null),mode=ref('')
-const bound=computed(()=>props.dataset&&props.dataset.kind!=='graph')
+const bound=computed(()=>!!props.dataset?.id)
+const graph=computed(()=>props.dataset?.kind==='graph')
 const quick=[['fields','查询字段'],['target','标签分布'],['binning','分箱统计'],['select','IV 筛选'],['rule','规则评估'],['model','模型训练']]
 const examples=[
   '检查数据集的字段和标签分布，提示可能的标签泄漏。',
   '帮我选择一个贷前变量，做分箱分析并解读坏样本率和 IV。',
   '帮我设计逻辑回归与评分卡的对比实验，先确认标签和训练特征。',
+  flowExamples(false).find(item=>item.kind==='compare').prompt,
 ]
+const graphExamples=flowExamples(true).map(item=>item.prompt)
 function scroll(force=false){
   const box=log.value
   if(!box||(!force&&box.scrollHeight-box.clientHeight-box.scrollTop>56))return
@@ -80,17 +84,18 @@ defineExpose({
       </div>
     </div>
     <div ref="log" class="chat-log" aria-label="助手会话">
-      <el-empty v-if="!bound" :image-size="76" description="请选择或导入一份表格数据集">
+      <el-empty v-if="!bound" :image-size="76" description="请选择或导入一份数据集">
         <el-button @click="emit('manage')">前往数据管理</el-button>
       </el-empty>
       <template v-else>
         <div v-if="!current.turns.length&&!mode" class="intro">
           <h3>从当前数据集开始分析</h3>
-          <p class="muted">{{dataset.rows.toLocaleString()}} 行 · {{dataset.columns.length.toLocaleString()}} 个字段 · 会话仅在当前标签页保留</p>
+          <p v-if="graph" class="muted">图数据集 · 仅开放流程画布工具。请从画布查看图学习任务，或切换为表格数据集使用快捷工具。</p>
+          <p v-else class="muted">{{dataset.rows.toLocaleString()}} 行 · {{dataset.columns.length.toLocaleString()}} 个字段 · 会话仅在当前标签页保留</p>
           <template v-if="config?.ready">
-            <button v-for="text in examples" :key="text" type="button" @click="suggest(text)">{{text}}</button>
+            <button v-for="text in graph?graphExamples:examples" :key="text" type="button" @click="suggest(text)">{{text}}</button>
           </template>
-          <p v-else-if="config">选择本地快捷工具，可直接计算分箱、筛选特征、评估规则或提交训练任务。</p>
+          <p v-else-if="config&&!graph">选择本地快捷工具，可直接计算分箱、筛选特征、评估规则或提交训练任务。</p>
         </div>
         <article v-for="(turn,index) in current.turns" :key="current.id+'-'+index">
           <div class="question">{{turn.prompt}}</div>
@@ -103,11 +108,11 @@ defineExpose({
           </p>
         </article>
         <p v-if="busy" class="muted" role="status"><el-icon class="is-loading"><Loading/></el-icon> 正在处理…</p>
-        <AssistantQuick v-if="mode" :key="current.id" :mode="mode" :dataset="dataset" :models="models" @run="run" @close="mode=''"/>
+        <AssistantQuick v-if="mode&&!graph" :key="current.id" :mode="mode" :dataset="dataset" :models="models" @run="run" @close="mode=''"/>
       </template>
     </div>
-    <div v-if="bound&&config" class="composer">
-      <div v-if="!sidebarTools" class="quick" role="group" aria-label="本地快捷工具">
+    <div v-if="bound&&config&&(!graph||config.ready)" class="composer">
+      <div v-if="!sidebarTools&&!graph" class="quick" role="group" aria-label="本地快捷工具">
         <button v-for="[key,name] in quick" :key="key" type="button" :disabled="busy"
           :aria-pressed="mode===key" @click="mode=mode===key?'':key">{{name}}</button>
       </div>
