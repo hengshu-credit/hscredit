@@ -5,7 +5,7 @@
 
 import numpy as np
 from typing import Optional
-from .base import BaseMetric
+from .base import BaseMetric, _validate_binary_inputs
 from ...metrics import auc as auc_metric, ks as ks_metric
 
 
@@ -60,26 +60,14 @@ class KSMetric(BaseMetric):
         """计算KS值.
 
         :param y_true: 一维 0/1 标签，1 为坏样本。
-        :param y_pred: 同形状坏样本概率；统一输入校验请使用 evaluate。
-        :param sample_weight: 可选非负有限权重，须与标签等长且两类都有正权重。
-        :return: KS值，范围[0, 1]，越大越好
+        :param y_pred: 一维分数或按 0、1 排列的两列概率；evaluate 要求概率或明确指定 raw_score。
+        :param sample_weight: 可选非负有限权重，须与标签等长且总和大于 0。
+        :return: KS值，范围[0, 1]，越大越好；有效权重下仅有一类时为 0。
 
         >>> value = KSMetric().evaluate([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
-        # 确保输入是一维数组
-        y_true = np.ravel(y_true)
-        y_pred = np.ravel(y_pred)
-
-        if sample_weight is not None:
-            from sklearn.metrics import roc_curve
-            from .base import _validate_binary_inputs
-
-            y_true, y_pred, sample_weight = _validate_binary_inputs(y_true, y_pred, sample_weight)
-            if not all(np.sum(sample_weight[y_true == label]) > 0 for label in (0, 1)):
-                raise ValueError("计算加权KS需要有效权重下同时存在好样本和坏样本")
-            false_positive, true_positive, _ = roc_curve(y_true, y_pred, sample_weight=sample_weight)
-            return float(np.max(np.abs(true_positive - false_positive)))
-        return ks_metric(y_true, y_pred)
+        y, p, weight = _validate_binary_inputs(y_true, y_pred, sample_weight, allow_scores=True)
+        return ks_metric(y, p, sample_weight=weight)
 
 
 class GiniMetric(BaseMetric):
@@ -116,24 +104,15 @@ class GiniMetric(BaseMetric):
         """计算Gini系数.
 
         :param y_true: 一维 0/1 标签，1 为坏样本。
-        :param y_pred: 同形状坏样本概率；统一输入校验请使用 evaluate。
+        :param y_pred: 一维分数或按 0、1 排列的两列概率；evaluate 要求概率或明确指定 raw_score。
         :param sample_weight: 可选非负有限权重，须与标签等长且总和大于 0。
-        :return: Gini系数，默认范围[0, 1]；显式方向时范围[-1, 1]，越大越好
+        :return: Gini系数，默认范围[-1, 1]，auto 时范围[0, 1]；有效权重下仅有一类时为 0。
 
         >>> value = GiniMetric(score_direction='higher_risk').evaluate(
         ...     [0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
-        # 确保输入是一维数组
-        y_true = np.ravel(y_true)
-        y_pred = np.ravel(y_pred)
-
-        # 计算AUC
-        auc = self._compute_auc(y_true, y_pred, sample_weight=sample_weight)
-
-        # Gini = 2*AUC - 1
-        gini = 2 * auc - 1
-
-        return float(gini)
+        y, p, weight = _validate_binary_inputs(y_true, y_pred, sample_weight, allow_scores=True)
+        return float(2 * self._compute_auc(y, p, sample_weight=weight) - 1)
 
     def _compute_auc(
         self,
@@ -142,7 +121,8 @@ class GiniMetric(BaseMetric):
         sample_weight=None,
     ) -> float:
         """调用公共AUC；保留单类别回调返回中性值的既有约定。"""
-        if np.unique(y_true).size < 2:
+        effective = y_true if sample_weight is None else y_true[sample_weight > 0]
+        if np.unique(effective).size < 2:
             return 0.5
         return auc_metric(y_true, y_pred, sample_weight=sample_weight, score_direction=self.score_direction)
 

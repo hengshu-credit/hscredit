@@ -88,6 +88,7 @@ from abc import ABC, abstractmethod
 from typing import Any, List, Optional, Tuple, Union, Literal
 
 import numpy as np
+from scipy.special import expit
 import pandas as pd
 from sklearn.base import BaseEstimator
 from sklearn.utils.validation import check_is_fitted
@@ -593,6 +594,13 @@ class StandardScoreTransformer(BaseScoreTransformer):
 
         return scores
 
+    def _score_log_odds(self, scores):
+        """标准转换器由 B 的符号表示方向；镜像评分卡另行还原线性分数。"""
+        return (self.A_ - np.asarray(scores, dtype=float)) / self.B_
+
+    def _log_odds_score(self, log_odds):
+        return self.A_ - self.B_ * log_odds
+
     def inverse_transform(self, scores: Union[np.ndarray, pd.Series]) -> np.ndarray:
         """将评分反向转换为概率.
 
@@ -609,13 +617,7 @@ class StandardScoreTransformer(BaseScoreTransformer):
         :return: 概率
         """
         check_is_fitted(self)
-        scores = np.asarray(scores)
-
-        # 逆算 odds（direction 已体现在 B 的符号中）
-        odds = np.exp((self.A_ - scores) / self.B_)
-        proba = odds / (1 + odds)
-
-        return proba
+        return expit(self._score_log_odds(scores))
 
     @property
     def score_odds_reference(self) -> pd.DataFrame:
@@ -624,8 +626,8 @@ class StandardScoreTransformer(BaseScoreTransformer):
         基于当前评分参数生成评分与odds、逾期率的对应关系表。
         可通过 step 参数控制步长，或在初始化时设置 self.step。
 
-        direction 不影响此参照表：参照表展示的是"给定评分对应的理论逾期率"，
-        与方向无关。表按评分从高到低排列（无论 descending 还是 ascending），
+        按当前方向和评分刻度反算理论逾期率。
+        表按评分从高到低排列（无论 descending 还是 ascending），
         便于理解分数的含义。
 
         :return: DataFrame包含评分、odds、好坏客户比例、逾期率等列
@@ -639,9 +641,10 @@ class StandardScoreTransformer(BaseScoreTransformer):
         results = []
         for score in scores:
             # odds_lr = P(bad)/P(good)，从标准公式 Score = A - B*ln(odds_lr) 反推
-            odds_lr = np.exp((self.A_ - score) / self.B_)
-            prob = odds_lr / (1 + odds_lr)
-            prob = np.clip(prob, 0, 1)
+            log_odds = self._score_log_odds(score)
+            with np.errstate(over="ignore"):
+                odds_lr = np.exp(log_odds)
+            prob = expit(log_odds)
 
             # 好坏比 = P(good)/P(bad) = 1/odds_lr
             good_bad_ratio = 1.0 / odds_lr if odds_lr > 0 else np.inf
@@ -650,7 +653,7 @@ class StandardScoreTransformer(BaseScoreTransformer):
             if good_bad_ratio >= 1:
                 ratio_display = f"{good_bad_ratio:.1f}:1"
             else:
-                ratio_display = f"1:{1/good_bad_ratio:.1f}"
+                ratio_display = f"1:{odds_lr:.1f}"
 
             results.append(
                 {
@@ -659,7 +662,7 @@ class StandardScoreTransformer(BaseScoreTransformer):
                     "好客户:坏客户": ratio_display,
                     "理论逾期率": round(prob, 6),
                     "理论逾期率(%)": f"{prob*100:.4f}%",
-                    "对数Odds": round(np.log(odds_lr), 4) if odds_lr > 0 else -np.inf,
+                    "对数Odds": round(log_odds, 4),
                 }
             )
 
@@ -687,7 +690,7 @@ class StandardScoreTransformer(BaseScoreTransformer):
         results = []
         for prob in probs:
             odds = prob / (1 - prob)
-            score = self.A_ - self.B_ * np.log(odds)
+            score = float(self._log_odds_score(np.log(odds)))
 
             results.append(
                 {
@@ -1641,6 +1644,8 @@ def plot_score_transformation_curve(
     >>> fig = plot_score_transformation_curve(transformer)
     >>> fig.savefig('transformation_curve.png')
     """
+    from ...viz.style import apply_axis_grid
+
     if not MATPLOTLIB_AVAILABLE:
         raise ImportError("需要安装matplotlib才能绘图")
 
@@ -1685,7 +1690,7 @@ def plot_score_transformation_curve(
         title = f"概率-评分转换曲线 ({direction_text})"
     ax.set_title(title, fontsize=14, fontweight="bold")
 
-    ax.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(ax, alpha=0.3, linestyle="--")
     ax.legend(loc="best", frameon=False)
     _setup_axis_style(ax)
 
@@ -1732,6 +1737,8 @@ def compare_score_transformers(
     >>> fig = compare_score_transformers(proba)
     >>> fig.savefig('transformer_comparison.png')
     """
+    from ...viz.style import apply_axis_grid
+
     if not MATPLOTLIB_AVAILABLE:
         raise ImportError("需要安装matplotlib才能绘图")
 
@@ -1773,7 +1780,7 @@ def compare_score_transformers(
     ax1.set_ylabel("评分", fontsize=11, fontweight="bold")
     ax1.set_title("转换曲线对比", fontsize=12, fontweight="bold")
     ax1.legend(loc="best", frameon=False)
-    ax1.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(ax1, alpha=0.3, linestyle="--")
     _setup_axis_style(ax1)
 
     # 右图: 评分分布对比
@@ -1792,7 +1799,7 @@ def compare_score_transformers(
     ax2.set_ylabel("频数", fontsize=11, fontweight="bold")
     ax2.set_title("评分分布对比", fontsize=12, fontweight="bold")
     ax2.legend(loc="best", frameon=False)
-    ax2.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(ax2, alpha=0.3, linestyle="--")
     _setup_axis_style(ax2)
 
     if show:

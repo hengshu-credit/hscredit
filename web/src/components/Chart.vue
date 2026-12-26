@@ -54,7 +54,9 @@ function draw(){
       axisTick:{...value.axisTick,lineStyle:{...value.axisTick?.lineStyle,color:border}},
       axisLabel:{...tick,...value.axisLabel,color:muted},
       nameTextStyle:{...value.nameTextStyle,color:muted},
-      splitLine:{...value.splitLine,lineStyle:{...value.splitLine?.lineStyle,color:border}},
+      splitLine:{show:false,...value.splitLine,lineStyle:{...value.splitLine?.lineStyle,color:border}},
+      minorSplitLine:{show:false,...value.minorSplitLine},
+      splitArea:{show:false,...value.splitArea},
     }
   }
   const tipValue=v=>typeof v==='number'?plainNumber(v):v??'—'

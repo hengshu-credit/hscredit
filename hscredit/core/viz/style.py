@@ -148,6 +148,21 @@ def get_defaults() -> dict:
     return dict(_DEFAULTS)
 
 
+def apply_axis_grid(ax, **kwargs):
+    """根据当前主题显示或隐藏背景网格，保留独立绘制的参考线。
+
+    :param ax: 目标坐标轴，支持调用方传入的已有坐标轴。
+    :param kwargs: 仅在显式启用网格时使用的方向、颜色和线型。
+    """
+    # Matplotlib 收到任何样式参数都会强制显示网格，关闭时不能传入这些参数。
+    if mpl.rcParams["axes.grid"]:
+        ax.grid(True, **kwargs)
+    elif hasattr(ax, "zaxis"):
+        ax.grid(False)
+    else:
+        ax.grid(False, which="both")
+
+
 # ============================================================
 # 中文字体自动检测
 # ============================================================
@@ -189,7 +204,7 @@ _THEMES: Dict[str, dict] = {
         "axes.facecolor": "white",
         "axes.edgecolor": "#2639E9",
         "axes.linewidth": 0.8,
-        "axes.grid": True,
+        "axes.grid": False,
         "axes.titlesize": 14,
         "axes.titleweight": "bold",
         "axes.labelsize": 12,

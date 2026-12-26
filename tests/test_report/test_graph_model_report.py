@@ -421,7 +421,12 @@ def test_multi_target_excel_uses_weighted_metrics_from_each_business_definition(
     rows = list(wb["2-模型性能"].values)
     row = next(row for row in rows if "F1" in row)
     expected = [report.get_metrics(label).set_index("统计项").loc["F1", key] for label in ("M1@0", "M1@7") for key in ("验证", "验证（加权）")]
-    np.testing.assert_allclose([x for x in row if isinstance(x, (float, int))], np.round(expected, 4))
+    cells = next(cells for cells in wb["2-模型性能"] if any(cell.value == "F1" for cell in cells))
+    numeric = [cell for cell in cells if isinstance(cell.value, (float, int))]
+    # 单元格保留原始精度，显示仍为四位小数。两项分别校验。
+    assert all(cell.number_format == "0.0000" for cell in numeric)
+    np.testing.assert_allclose([x for x in row if isinstance(x, (float, int))], expected, rtol=1e-13, atol=1e-15)
+    np.testing.assert_array_equal([float(f"{cell.value:.4f}") for cell in numeric], np.round(expected, 4))
     wb.close()
 
 

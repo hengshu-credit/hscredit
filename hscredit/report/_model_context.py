@@ -173,12 +173,32 @@ class ModelContextMixin:
             score_direction = "higher_safe" if score_method and direction == "descending" else "higher_risk"
         self.score_direction = score_direction
         requested = [] if metrics is None else ([metrics] if isinstance(metrics, (str, BaseMetric)) else list(metrics))
-        label_names = {"accuracy": "Accuracy", "precision": "Precision", "recall": "Recall", "f1": "F1"}
-        self.label_metrics_ = [item.lower() for item in requested if isinstance(item, str) and item.lower() in label_names]
-        self.metrics = [get_metric(item) for item in requested if not (isinstance(item, str) and item.lower() in label_names)]
-        names = [metric.name for metric in self.metrics] + [label_names[name] for name in self.label_metrics_]
-        if len(set(names)) != len(names):
-            raise ValueError("报告评估指标名称不能重复")
+        from ..core.models._workflow import LABEL_METRICS
+
+        self.label_metrics_, self.metrics = [], []
+        names = set()
+        for item in requested:
+            key = item.strip().lower() if isinstance(item, str) else None
+            if key in LABEL_METRICS:
+                name = LABEL_METRICS[key]
+                self.label_metrics_.append(key)
+            elif key in ("auc", "ks"):
+                # 主表已用报告方向和当前权重计算这两项，不能再按另一方向追加一行。
+                name = key.upper()
+            else:
+                if key == "gini":
+                    metric = get_metric(key, name="Gini", score_direction=self.score_direction)
+                elif key in ("logloss", "brier"):
+                    metric = get_metric(key, name="LogLoss" if key == "logloss" else "Brier")
+                else:
+                    metric = get_metric(item)
+                name = metric.name
+                if name in {"AUC", "KS", "PSI", "样本数", "坏样本率"}:
+                    raise ValueError(f"报告指标名称与内置统计项冲突: {name}，请指定其他名称")
+                self.metrics.append(metric)
+            if name in names:
+                raise ValueError(f"报告评估指标名称不能重复: {name}")
+            names.add(name)
         if (self.metrics or self.label_metrics_) and self.prediction_method not in ("predict_proba", "predict_prob"):
             raise ValueError("统一金融指标需要坏样本概率，请使用 prediction_method='predict_proba'")
         self.sample_weight = copy.deepcopy(sample_weight)
@@ -264,12 +284,16 @@ class ModelContextMixin:
                         owner = owner.steps[-1][1]
                     method = getattr(owner, "_predict_evaluation_labels", None)
                     if callable(method):
-                        features = getattr(self.model, "feature_names_in_", self.feature_names)
-                        X, pipeline = dataset.X[list(features)], self.model
+                        from .model_report import _model_input_frame
+
+                        X, pipeline = _model_input_frame(self.model, dataset.X, self.feature_names), self.model
                         while getattr(pipeline, "steps", None):
-                            X = pipeline[:-1].transform(X)
+                            if len(pipeline.steps) > 1:
+                                X = pipeline[:-1].transform(X)
                             pipeline = pipeline.steps[-1][1]
-                        labels = np.asarray(method(X))
+                        labels = np.asarray(method(X, **self.prediction_kwargs))
+                        if labels.shape != dataset.prediction.shape or not np.isin(labels, [0, 1]).all():
+                            raise ValueError("模型决策类别必须是与预测等长的一维 0/1 标签")
                     else:
                         labels = (dataset.prediction >= 0.5).astype(int)
                     self._label_prediction_cache[key] = labels

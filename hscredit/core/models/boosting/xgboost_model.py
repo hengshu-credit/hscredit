@@ -27,6 +27,9 @@ from .._lifecycle import record_training
 
 import numpy as np
 import pandas as pd
+from scipy.special import expit
+
+from ...metrics.classification import ks
 
 logger = logging.getLogger(__name__)
 
@@ -45,25 +48,41 @@ from ..losses.base import BaseLoss, BaseMetric
 class _KSEvaluationCallback(xgb.callback.TrainingCallback if XGBOOST_AVAILABLE else object):
     """保留 KS 曲线；矩阵句柄只在训练时创建，不进入保存制品。"""
 
-    def __init__(self, eval_set, early_stopping=None):
+    def __init__(self, eval_set, early_stopping=None, *, weights=None, margins=None, missing=np.nan, n_jobs=None):
         self.eval_set = eval_set
         self.early_stopping = early_stopping
+        self.weights = weights
+        self.margins = margins
+        self.missing = missing
+        self.n_jobs = n_jobs
 
     def before_training(self, model):
-        self.matrices = [xgb.DMatrix(X, label=y, enable_categorical=True) for X, y in self.eval_set]
+        self.matrices = [
+            xgb.DMatrix(
+                X,
+                label=y,
+                weight=None if self.weights is None else self.weights[index],
+                base_margin=None if self.margins is None else self.margins[index],
+                enable_categorical=True,
+                missing=self.missing,
+                nthread=self.n_jobs,
+            )
+            for index, (X, y) in enumerate(self.eval_set)
+        ]
         return self.early_stopping.before_training(model) if self.early_stopping else model
 
     def after_iteration(self, model, epoch, evals_log):
-        from sklearn.metrics import roc_curve
-
         for index, matrix in enumerate(self.matrices):
-            prediction = model.predict(matrix, iteration_range=(0, epoch + 1))
-            fpr, tpr, _ = roc_curve(matrix.get_label(), prediction, pos_label=1)
-            evals_log.setdefault(f"validation_{index}", {}).setdefault("ks", []).append(float(np.max(np.abs(tpr - fpr))))
+            # 原生 Booster 已包含当前轮和所有旧树。续训的 epoch 从 0 重新计数。
+            prediction = model.predict(matrix)
+            weights = matrix.get_weight()
+            value = ks(matrix.get_label(), prediction, sample_weight=weights if weights.size else None)
+            evals_log.setdefault(f"validation_{index}", {}).setdefault("ks", []).append(value)
         return self.early_stopping.after_iteration(model, epoch, evals_log) if self.early_stopping else False
 
     def after_training(self, model):
         self.__dict__.pop("matrices", None)
+        self.eval_set = self.weights = self.margins = None
         return self.early_stopping.after_training(model) if self.early_stopping else model
 
     def __getstate__(self):
@@ -157,7 +176,7 @@ class XGBoost(BaseRiskModel):
         - XGBoost 2.0+ 需要在构造函数中传入此参数
 
     :type early_stopping_rounds: Optional[int]
-    :param early_stopping_metric: 用于早停的评估指标名称，默认None（使用第一个指标）
+    :param early_stopping_metric: 用于早停的评估指标名称，默认None（使用最后一个指标）
 
         - 当eval_metric有多个时，指定用哪个指标进行早停判断
 
@@ -168,7 +187,7 @@ class XGBoost(BaseRiskModel):
         - 例如: eval_metric=['auc','logloss']时，可指定'auc'或'logloss'作为早停指标
 
     :type early_stopping_metric: Optional[str]
-    :param early_stopping_data: 用于早停的验证集名称，默认None（使用第一个验证集）
+    :param early_stopping_data: 用于早停的验证集名称，支持具名字典的键，默认None（使用最后一个验证集）
 
         - XGBoost内部会自动命名为'validation_0', 'validation_1'等
 
@@ -446,6 +465,9 @@ class XGBoost(BaseRiskModel):
         else:
             X_train, y_train = X, y
         if auto_eval_split:
+            self._split_row_aligned_fit_param(fit_params, "base_margin", "base_margin_eval_set")
+            if sw_val is not None:
+                fit_params.setdefault("sample_weight_eval_set", [sw_val])
             objective = slice_sample_loss(objective, self._eval_train_indices_, len(y))
             eval_metric = slice_sample_loss(eval_metric, self._eval_val_indices_, len(y))
             metric_object = eval_metric if isinstance(eval_metric, BaseMetric) else None
@@ -490,20 +512,42 @@ class XGBoost(BaseRiskModel):
 
         # 处理早停参数（XGBoost 2.0+ 在构造函数中传入）
         callbacks = []
+        stopping_data = self.early_stopping_data
+        if stopping_data in self.eval_names_:
+            stopping_data = f"validation_{self.eval_names_.index(stopping_data)}"
         if wants_ks and eval_set:
-            callbacks.append(self._create_ks_callback(eval_set))
-
-        if early_stopping_rounds is not None and eval_set:
+            # 同一回调内先记录 KS，再读取选中的指标；XGBoost 的回调集合不保证顺序。
+            stopper = None
+            if early_stopping_rounds is not None:
+                selected = self._convert_metrics(self.early_stopping_metric or metric_list[-1])
+                stopper = xgb.callback.EarlyStopping(
+                    rounds=early_stopping_rounds,
+                    metric_name=selected,
+                    data_name=stopping_data,
+                    maximize=True if selected == "ks" else None,
+                    save_best=selected == "ks" or self.early_stopping_metric is not None,
+                )
+            callbacks.append(
+                _KSEvaluationCallback(
+                    eval_set,
+                    stopper,
+                    weights=fit_params.get("sample_weight_eval_set"),
+                    margins=fit_params.get("base_margin_eval_set"),
+                    missing=self._native_params.get("missing", self.kwargs.get("missing", np.nan)),
+                    n_jobs=self.n_jobs,
+                )
+            )
+        elif early_stopping_rounds is not None and eval_set:
             # 如果指定了早停指标，使用EarlyStopping回调
-            if self.early_stopping_metric is not None or metric_object is not None:
+            if self.early_stopping_metric is not None or metric_object is not None or stopping_data is not None:
                 try:
                     from xgboost.callback import EarlyStopping
 
                     callbacks.append(
                         EarlyStopping(
                             rounds=early_stopping_rounds,
-                            metric_name=self.early_stopping_metric or metric_object.name,
-                            data_name=self.early_stopping_data,
+                            metric_name=self.early_stopping_metric or getattr(metric_object, "name", None),
+                            data_name=stopping_data,
                             save_best=True,
                             maximize=(metric_object.greater_is_better if metric_object is not None and self.early_stopping_metric in (None, metric_object.name) else (True if str(self.early_stopping_metric).lower() == "ks" else None)),
                         )
@@ -516,10 +560,10 @@ class XGBoost(BaseRiskModel):
                     if self.verbose:
                         logger.info(f"使用早停: rounds={early_stopping_rounds} (默认指标)")
             else:
-                # 未指定早停指标，使用默认方式（第一个eval_metric）
+                # 未指定早停指标，使用原生默认方式（最后一个 eval_metric）
                 params["early_stopping_rounds"] = early_stopping_rounds
                 if self.verbose:
-                    logger.info(f"使用早停: rounds={early_stopping_rounds} (默认使用第一个指标)")
+                    logger.info(f"使用早停: rounds={early_stopping_rounds} (默认使用最后一个指标)")
 
         if callbacks:
             params["callbacks"] = callbacks
@@ -535,23 +579,6 @@ class XGBoost(BaseRiskModel):
         if callbacks:
             params["callbacks"] = callbacks
         params["scale_pos_weight"] = self.scale_pos_weight_
-
-        # KS 的记录必须先于依赖它的早停，避免回调集合无序时随机报 KeyError。
-        if wants_ks and eval_set and early_stopping_rounds is not None:
-            requested = [eval_metric] if isinstance(eval_metric, str) else list(eval_metric)
-            selected = self.early_stopping_metric or requested[-1]
-            if str(selected).lower() == "ks":
-                stopper = xgb.callback.EarlyStopping(
-                    rounds=early_stopping_rounds,
-                    metric_name="ks",
-                    data_name=self.early_stopping_data,
-                    maximize=True,
-                    save_best=True,
-                )
-                callbacks = [callback for callback in callbacks if not isinstance(callback, (_KSEvaluationCallback, xgb.callback.EarlyStopping))]
-                callbacks.append(_KSEvaluationCallback(eval_set, stopper))
-                params["callbacks"] = callbacks
-                params.pop("early_stopping_rounds", None)
 
         params = self._resolve_native_aliases(params, self._parameter_aliases)
 
@@ -587,10 +614,6 @@ class XGBoost(BaseRiskModel):
 
         # 训练 - fit时不传早停参数（已在构造函数中传入）
         fit_kwargs = dict(fit_params)
-        if auto_eval_split:
-            self._split_row_aligned_fit_param(fit_kwargs, "base_margin", "base_margin_eval_set")
-            if sw_val is not None:
-                fit_kwargs.setdefault("sample_weight_eval_set", [sw_val])
         if eval_set:
             fit_kwargs["eval_set"] = eval_set
         if sample_weight is not None:
@@ -610,7 +633,19 @@ class XGBoost(BaseRiskModel):
         self._fit_probability_scorecard(X, y, sample_weight=scorecard_sample_weight)
         from .._workflow import record_boosting_evaluation
 
-        record_boosting_evaluation(self, eval_set, eval_metric=eval_metric, weights=fit_kwargs.get("sample_weight_eval_set"))
+        margins = fit_kwargs.get("base_margin_eval_set")
+        if margins is not None:
+            signature = inspect.signature(self._model.predict_proba).parameters
+            if "base_margin" not in signature and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in signature.values()):
+                logger.warning("当前后端 predict_proba 不支持 base_margin，仅保留原生评估曲线，跳过最终评估")
+                return self
+        record_boosting_evaluation(
+            self,
+            eval_set,
+            eval_metric=eval_metric,
+            weights=fit_kwargs.get("sample_weight_eval_set"),
+            eval_predict_params=[{"base_margin": margin} for margin in margins] if margins is not None else None,
+        )
 
         return self
 
@@ -629,17 +664,14 @@ class XGBoost(BaseRiskModel):
 
         参考内部建模常用KS作为评估指标。
         """
-        from sklearn.metrics import roc_curve
+        weights = dtrain.get_weight()
+        return "KS", ks(dtrain.get_label(), y_pred, sample_weight=weights if weights.size else None)
 
-        y_true = dtrain.get_label()
-        fpr, tpr, _ = roc_curve(y_true, y_pred, pos_label=1)
-        ks = abs(tpr - fpr).max()
-        return "KS", ks
+    def _strip_inference_training_state(self):
+        """自定义二分类损失训练出的 XGBoost 树本身保留 logistic 链接。"""
+        from ._inference import strip_boosting_training_params
 
-    @staticmethod
-    def _create_ks_callback(eval_set):
-        """创建逐轮计算 KS 的 XGBoost 回调，支持与原生指标并存。"""
-        return _KSEvaluationCallback(eval_set)
+        strip_boosting_training_params(self, "binary:logistic")
 
     def predict(self, X: Union[np.ndarray, pd.DataFrame], **predict_params) -> np.ndarray:
         """预测类别标签.
@@ -673,7 +705,7 @@ class XGBoost(BaseRiskModel):
 
         # 自定义损失返回一维原始分数，应用 sigmoid 并补齐为两列概率
         if proba.ndim == 1:
-            p1 = 1.0 / (1.0 + np.exp(-proba))
+            p1 = expit(proba)
             proba = np.column_stack([1.0 - p1, p1])
 
         return proba
@@ -774,6 +806,7 @@ class XGBoost(BaseRiskModel):
         :return: XGBoost格式的指标名称
         """
         metric_map = {
+            "ks": "ks",
             "auc": "auc",
             "logloss": "logloss",
             "error": "error",

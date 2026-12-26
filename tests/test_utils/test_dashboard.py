@@ -117,7 +117,7 @@ eval(require('node:fs').readFileSync(source,'utf8'));
 const input=[{type:'scatter',x:[1,2],y:[.7,.8],marker:{color:[0,1],colorbar:{title:{text:'Trial'}}}},
  {type:'scatter',x:[2],y:[.8],marker:{color:[1],colorbar:{title:{text:'Best Trial'}}}},
  {name:'AUC',x:[1,2],y:[.7,.8],line:{color:'green'},mode:'lines'}];
-const layout={xaxis:{range:[0,3]},title:{text:'模型效果'},uirevision:'stable'};
+const layout={xaxis:{range:[0,3]},xaxis2:{},yaxis2:{showgrid:true},scene2:{zaxis:{range:[0,1]}},title:{text:'模型效果'},uirevision:'stable'};
 const before=JSON.stringify([input,layout]);
 let calls=[];
 const api={newPlot:(...args)=>{calls.push(args);return 'new';},react:(...args)=>{calls.push(args);return 'update';}};
@@ -132,6 +132,10 @@ for(const args of calls){
  assert.equal(args[1][1].marker.colorscale.at(-1)[1],config.secondary);
  assert.equal(args[1][2].line.color,config.metrics.auc);
  assert.deepEqual(args[2].xaxis.range,[0,3]);assert.equal(args[2].uirevision,'stable');
+ for(const key of ['xaxis','yaxis','xaxis2'])assert.equal(args[2][key].showgrid,false);
+ assert.equal(args[2].yaxis2.showgrid,true);
+ for(const dim of ['xaxis','yaxis','zaxis'])assert.equal(args[2].scene2[dim].showgrid,false);
+ assert.deepEqual(args[2].scene2.zaxis.range,[0,1]);
  assert.ok(args[2].font.family.includes(config.font));assert.equal(args[3].responsive,true);
 }
 assert.equal(JSON.stringify([input,layout]),before);

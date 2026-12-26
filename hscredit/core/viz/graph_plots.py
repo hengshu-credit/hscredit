@@ -8,7 +8,7 @@ from typing import Mapping
 import numpy as np
 import pandas as pd
 
-from .style import get_palette
+from .style import apply_axis_grid, get_palette
 from .utils import NEUTRAL_COLOR
 
 
@@ -445,8 +445,8 @@ def _plot_embeddings_pyecharts(coordinates, labels, colors, figsize, width, heig
     chart.add_yaxis("嵌入", items, label_opts=opts.LabelOpts(is_show=False), symbol_size=9)
     chart.set_global_opts(
         title_opts=opts.TitleOpts(title=title, pos_left="center"),
-        xaxis_opts=opts.AxisOpts(name="维度 1", type_="value"),
-        yaxis_opts=opts.AxisOpts(name="维度 2", type_="value"),
+        xaxis_opts=opts.AxisOpts(name="维度 1", type_="value", splitline_opts=opts.SplitLineOpts(is_show=False)),
+        yaxis_opts=opts.AxisOpts(name="维度 2", type_="value", splitline_opts=opts.SplitLineOpts(is_show=False)),
         tooltip_opts=opts.TooltipOpts(trigger="item"),
         toolbox_opts=opts.ToolboxOpts(is_show=True),
     )
@@ -465,7 +465,7 @@ def _plot_embeddings_matplotlib(coordinates, codes, categories, palette, figsize
     axis.set_xlabel("维度 1")
     axis.set_ylabel("维度 2")
     axis.legend(title="标签")
-    axis.grid(color=NEUTRAL_COLOR, alpha=0.15)
+    apply_axis_grid(axis, color=NEUTRAL_COLOR, alpha=0.15)
     return figure
 
 

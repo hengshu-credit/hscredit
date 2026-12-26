@@ -119,6 +119,7 @@ class TabPFN(BaseNetModel):
         eval_set=None,
         *,
         eval_metric=None,
+        eval_sample_weight=None,
         finetune=None,
         finetune_params=None,
         from_pretrained=None,
@@ -131,6 +132,7 @@ class TabPFN(BaseNetModel):
         :param eval_set: 单个 (X, y)、列表、具名字典或含 target 的 DataFrame；微调时第一集用于验证，
             其他情况下仅用于训练后评估。
         :param eval_metric: 覆盖构造器的最终评估指标，不参与训练上下文拟合。
+        :param eval_sample_weight: 仅用于训练后的评估，多集传 {数据集名称: 权重}。官方微调验证不支持权重。
         :param finetune: None 沿用构造器；True 更新预训练权重；False 仅拟合推理上下文。
         :param finetune_params: 覆盖构造器的微调配置；第一个 eval_set 用于微调验证，其余仅评估。
         :param from_pretrained: None 自动使用本实例 pretrain 权重；True 要求本实例已预训练；
@@ -181,6 +183,9 @@ class TabPFN(BaseNetModel):
         sets = self._prepare_eval_set(eval_set)
         for _, labels in sets or []:
             self._validate_y(labels)
+        if enabled and eval_sample_weight is not None:
+            raise ValidationError("官方 TabPFN 微调验证暂不支持 eval_sample_weight")
+        weighted_sets = self._weighted_eval_sets(sets, eval_sample_weight)
         classifier, regressor = _load_tabpfn()
         backend = classifier if self.objective_ == "binary" else regressor
         options = {}
@@ -213,7 +218,7 @@ class TabPFN(BaseNetModel):
         if self.objective_ == "binary":
             self.classes_ = np.asarray(self._model.classes_)
             self._fit_probability_scorecard(X, y, sample_weight=weight)
-        self._record_net_evaluation(sets, metrics=self.eval_metric if eval_metric is None else eval_metric)
+        self._record_net_evaluation(weighted_sets, metrics=self.eval_metric if eval_metric is None else eval_metric)
         return self
 
     @record_training(fitted=False)

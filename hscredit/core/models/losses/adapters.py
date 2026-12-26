@@ -255,7 +255,7 @@ class TabNetLossAdapter:
 
         :return: ``nn.Module`` ，调用签名为 (y_pred, y_true)。y_pred 是一维、
             单列或两列原始 logits，y_true 是同批 0/1 标签；返回平均损失张量。
-            NumPy 计算的解析梯度由自定义 autograd 返回到 logits。
+            两列 logits 等价于正负类原始分数之差，统一委托给 TorchLossAdapter。
 
         :raises ImportError: 未安装 PyTorch。
         :raises ValueError: 损失依赖全量排序、动态类别权重或绑定样本数组。
@@ -271,34 +271,22 @@ class TabNetLossAdapter:
         except ImportError:
             raise ImportError("TabNet需要PyTorch环境，请先安装: pip install torch")
 
-        loss_obj = self.loss
+        criterion = self.loss.to_torch(reduction="mean")
 
         class CustomLoss(nn.Module):
-            class _NumpyLossFunction(torch.autograd.Function):
-                @staticmethod
-                def forward(ctx, y_pred, y_true):
-                    loss_value, gradient = _tabnet_binary_loss_and_gradient(
-                        loss_obj,
-                        y_pred.detach().cpu().numpy(),
-                        y_true.detach().cpu().numpy(),
-                    )
-                    gradient_tensor = torch.as_tensor(gradient, dtype=y_pred.dtype, device=y_pred.device)
-                    ctx.save_for_backward(gradient_tensor)
-                    return y_pred.new_tensor(loss_value)
-
-                @staticmethod
-                def backward(ctx, grad_output):
-                    (gradient_tensor,) = ctx.saved_tensors
-                    return grad_output * gradient_tensor, None
-
             def forward(self, y_pred, y_true):
-                """计算损失.
-
-                :param y_pred: 二分类raw logits（一维、单列或两列）
-                :param y_true: 真实标签
-                :return: 损失值
-                """
-                return self._NumpyLossFunction.apply(y_pred, y_true)
+                """将二分类 logits 转成单列原始分数，保留两列梯度。"""
+                if y_pred.ndim == 2 and y_pred.shape[1] == 2:
+                    if y_pred.dtype in (torch.float16, torch.bfloat16):
+                        y_pred = y_pred.float()
+                    y_pred = y_pred[:, 1] - y_pred[:, 0]
+                elif y_pred.ndim == 2 and y_pred.shape[1] == 1:
+                    y_pred = y_pred[:, 0]
+                elif y_pred.ndim != 1:
+                    raise ValueError("TabNet二分类损失仅支持一维、单列或两列raw logits")
+                if y_true.ndim == 2 and y_true.shape[1] == 1:
+                    y_true = y_true[:, 0]
+                return criterion(y_pred, y_true)
 
         return CustomLoss()
 

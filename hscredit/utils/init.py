@@ -87,6 +87,10 @@ def init_setting(font_path=None, seed=None, freeze_torch=False, logger=False, su
 
     plt.rcParams["font.family"] = resolved_font_name
 
+    # 天枢默认图片不绘制底纹网格，避免继承 Notebook 上次使用的主题。
+    plt.rcParams["axes.grid"] = False
+    if "axes3d.grid" in plt.rcParams:
+        plt.rcParams["axes3d.grid"] = False
     plt.rcParams["axes.unicode_minus"] = False
     plt.rcParams["legend.fancybox"] = False
 

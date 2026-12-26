@@ -788,6 +788,8 @@ class SingleFeatureRuleMiner(BaseRuleMiner):
         :type save: Optional[str]
         :return: matplotlib.pyplot对象
         """
+        from ...core.viz.style import apply_axis_grid
+
         try:
             import matplotlib.pyplot as plt
         except ImportError:
@@ -824,7 +826,7 @@ class SingleFeatureRuleMiner(BaseRuleMiner):
         ax.set_title(plot_title)
         ax.set_xlabel(f"{feature} 阈值")
         ax.set_ylabel(metric.upper())
-        ax.grid(True, alpha=0.3)
+        apply_axis_grid(ax, alpha=0.3)
         ax.legend()
 
         plt.tight_layout()

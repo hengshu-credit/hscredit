@@ -25,7 +25,7 @@ function draw(){
     backgroundColor:'transparent',color:colors,
     tooltip:{renderMode:'richText',valueFormatter:value=>Array.isArray(value)?value.map(plainNumber):plainNumber(value)},
     legend:{textStyle:{color:text}},xAxis3D:axes[0],yAxis3D:axes[1],zAxis3D:axes[2],
-    grid3D:{viewControl:{projection:'perspective'},axisPointer:{show:true}},
+    grid3D:{viewControl:{projection:'perspective'},axisPointer:{show:true},splitLine:{show:false},splitArea:{show:false}},
     series:labels.map((name,i)=>({
       type:'scatter3D',name,itemStyle:{color:seriesColor(name,groups,good,bad)||colors[i]},symbolSize:5,
       data:props.data.points.filter(p=>!props.labelled||p.label===name).map(p=>p.values),

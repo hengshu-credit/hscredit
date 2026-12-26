@@ -10,16 +10,17 @@ from sklearn.model_selection import train_test_split
 from sklearn.utils.validation import check_is_fitted
 
 from ....utils.serialization import ArtifactSerializableMixin
-from ..base import _evaluate_binary_predictions
 from .._contracts import (
     align_model_features,
     extract_target,
     positive_class_index,
     positive_probability,
     record_feature_schema,
+    route_sample_weight,
     split_sample_params,
     take_rows,
     validate_labels,
+    validate_probability_matrix,
     validate_sample_weight,
 )
 from .._lifecycle import record_training
@@ -226,6 +227,7 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
         >>> values = calibrator.get_eval_results()
 
         :param sample_weight: 校准拟合样本权重，非负有限且与标签等长；默认 None 为等权。
+            自动划分时按位置分别用于训练和校准，Pipeline 权重传至末端模型。
         """
         self._validate_parameters()
         if self.calib_ratio is None and fit_params:
@@ -276,8 +278,9 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
 
             model_fit_params = split_sample_params(fit_params, train_indices, len(indices))
             if sample_weight is not None:
-                model_fit_params["sample_weight"] = take_rows(sample_weight, train_indices)
-                calibration_weight = take_rows(sample_weight, calib_indices)
+                train_weight = validate_sample_weight(take_rows(sample_weight, train_indices), len(train_indices))
+                calibration_weight = validate_sample_weight(take_rows(sample_weight, calib_indices), len(calib_indices))
+                route_sample_weight(fitted_model, model_fit_params, train_weight)
             fitted_model.fit(X_train, y_train, **model_fit_params)
             self.model_ = fitted_model
         else:
@@ -353,7 +356,7 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
         if hasattr(self.model_, "predict_proba"):
             X = align_model_features(self, X)
             proba = self.model_.predict_proba(X)
-            return positive_probability(proba, getattr(self.model_, "classes_", self.classes_), self.positive_class_)
+            return positive_probability(proba, getattr(self.model_, "classes_", self.classes_), self.positive_class_, n_samples=np.shape(X)[0])
         else:
             raise ValueError("模型必须实现predict_proba方法")
 
@@ -375,6 +378,8 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
         X: Union[np.ndarray, pd.DataFrame],
         y: Optional[Union[np.ndarray, pd.Series]] = None,
         target: Optional[str] = None,
+        *,
+        sample_weight=None,
     ) -> pd.DataFrame:
         """生成校准前后指标对比报告.
 
@@ -383,18 +388,16 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
         :param X: 待评估特征数据，用于计算原始及校准后的概率。
         :param y: 与 X 对齐的真实 0/1 标签；可省略并通过 target 指定目标列。 默认 ``None``。
         :param target: X 中的标签列名；显式 y 优先。 默认 ``None``。
+        :param sample_weight: 校准前后共同的样本权重，按位置对应；默认 None 为等权。
         """
         check_is_fitted(self)
         X, y = self._prepare_data(X, y, target or self.target_)
+        validate_labels(y, classes=self.classes_, require_both=False)
         y_binary = (np.asarray(y) == self.positive_class_).astype(int)
-        original = self.calibrator_.compute_calibration_metrics(
-            y_binary,
-            self._get_model_proba(X),
-        )
-        calibrated = self.calibrator_.compute_calibration_metrics(
-            y_binary,
-            self.predict_proba(X)[:, _class_index(self.classes_, self.positive_class_)],
-        )
+        raw_probability = self._get_model_proba(X)
+        calibrated_probability = self.calibrate_proba(raw_probability)
+        original = self.calibrator_.compute_calibration_metrics(y_binary, raw_probability, sample_weight=sample_weight)
+        calibrated = self.calibrator_.compute_calibration_metrics(y_binary, calibrated_probability, sample_weight=sample_weight)
         labels = {
             "brier_score": "Brier分数",
             "expected_calibration_error": "期望校准误差(ECE)",
@@ -416,7 +419,7 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
             )
         return pd.DataFrame(rows)
 
-    def report(self, X, y=None, target: Optional[str] = None) -> pd.DataFrame:
+    def report(self, X, y=None, target: Optional[str] = None, *, sample_weight=None) -> pd.DataFrame:
         """``calibration_report`` 的统一报告入口.
 
         **参数补充**
@@ -425,13 +428,14 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
         :param y: 默认值为 ``None`` 。一维真实标签；None 时按模型 target 从 X 提取；显式 y 优先，目标列不进入特征
         :param target: 默认值为 ``None`` 。校准对照表的单个目标列名，None 使用校准器配置；显式 y 优先
         :type target: Optional[str]
+        :param sample_weight: 校准前后共同的样本权重，按位置对应；默认 None 为等权。
 
         **参考样例**
 
         >>> comparison = calibrator.report(X_valid, y_valid)  # 校准前后对照表
         >>> complete = calibrator.model_report(datasets={'验证': (X_valid, y_valid)}, verbose=False)
         """
-        return self.calibration_report(X, y=y, target=target)
+        return self.calibration_report(X, y=y, target=target, sample_weight=sample_weight)
 
     def plot_reliability_diagram(
         self,
@@ -465,11 +469,12 @@ class ProbabilityCalibrator(ModelWorkflowMixin, ArtifactSerializableMixin, Class
 
         # 处理两种传参风格
         X, y = self._prepare_data(X, y, target or self.target_)
+        validate_labels(y, classes=self.classes_, require_both=False)
         y_binary = (np.asarray(y) == self.positive_class_).astype(int)
 
         # 获取原始和校准后的概率
         y_prob_orig = self._get_model_proba(X)
-        y_prob_calib = self.predict_proba(X)[:, _class_index(self.classes_, self.positive_class_)]
+        y_prob_calib = self.calibrate_proba(y_prob_orig)
 
         return self.calibrator_.plot_reliability_diagram(y_binary, y_prob_orig, y_prob_calib, figsize=figsize, title=title, show=show, colors=colors)
 
@@ -553,10 +558,11 @@ class CalibratedModel(ModelWorkflowMixin, ArtifactSerializableMixin, ClassifierM
         :type X: Union[np.ndarray, pd.DataFrame]
         :return: 两列校准概率数组，shape ``(n_samples, 2)``
         """
-        raw = np.asarray(self.base_model.predict_proba(X))
-        if raw.ndim != 2 or raw.shape[1] != 2:
-            raise ValueError("基础模型必须返回两列二分类概率")
+        X = align_model_features(self, X)
         base_classes = np.asarray(getattr(self.base_model, "classes_", self.classes_))
+        if base_classes.shape != (2,):
+            raise ValueError("基础模型必须返回两列二分类概率")
+        raw = validate_probability_matrix(self.base_model.predict_proba(X), classes=base_classes, n_samples=np.shape(X)[0])
         positive_index = _class_index(base_classes, self.positive_class_)
         positive = np.clip(self.calibrator.calibrate_proba(raw[:, positive_index]), 0.0, 1.0)
         return _assemble_binary_probabilities(positive, self.classes_, self.positive_class_)
@@ -597,6 +603,8 @@ class CalibratedModel(ModelWorkflowMixin, ArtifactSerializableMixin, ClassifierM
         sample_weight: Optional[np.ndarray] = None,
         metrics: Optional[List[str]] = None,
         score_direction: str = "higher_risk",
+        *,
+        positive_class=None,
     ) -> Dict[str, float]:
         """评估校准后模型的区分度与校准度。
 
@@ -604,12 +612,13 @@ class CalibratedModel(ModelWorkflowMixin, ArtifactSerializableMixin, ClassifierM
         :type X: Union[np.ndarray, pd.DataFrame]
         :param y: 默认值为 ``None`` 。真实标签（0/1）
         :type y: Optional[Union[np.ndarray, pd.Series]]
-        :param sample_weight: 默认值为 ``None`` 。样本权重；KS 与 Lift 不支持时发出一次中文警告
+        :param sample_weight: 默认值为 ``None`` 。样本权重；按评估样本位置对应
         :type sample_weight: Optional[np.ndarray]
         :param metrics: 默认值为 ``None`` 。指标名列表；None 时返回 AUC、KS 和 Brier
         :type metrics: Optional[List[str]]
         :param score_direction: higher_risk 表示值越大风险越高（概率默认）；higher_safe 表示值越大越安全；auto 仅显式指定时自动判断。
         :type score_direction: str
+        :param positive_class: 正类标签，默认沿用校准器指定的正类。
         :return: 含 ``AUC`` / ``KS`` （区分度）与 ``Brier`` （校准度）的指标字典
 
         **参考样例**
@@ -617,23 +626,15 @@ class CalibratedModel(ModelWorkflowMixin, ArtifactSerializableMixin, ClassifierM
         >>> calibrated.evaluate(X_test, y_test)
         {'AUC': ..., 'KS': ..., 'Brier': ...}
         """
-        X, y = extract_target(X, y, getattr(self.base_model, "target", None))
-        probabilities = self.predict_proba(X)
-        positive_index = _class_index(self.classes_, self.positive_class_)
-        labels = np.asarray(y)
-        if labels.ndim != 1 or len(labels) != len(probabilities):
-            raise ValueError("y必须是一维且与评估样本等长")
-        unknown_labels = set(np.unique(labels)) - set(self.classes_)
-        if unknown_labels:
-            raise ValueError(f"y包含模型未见过的标签: {sorted(unknown_labels, key=str)}")
-        binary_labels = (labels == self.positive_class_).astype(int)
-        binary_predictions = (self.predict(X) == self.positive_class_).astype(int)
-        return _evaluate_binary_predictions(
-            binary_labels,
-            probabilities[:, positive_index],
-            binary_predictions,
+        from .._workflow import evaluate_probability_model
+
+        return evaluate_probability_model(
+            self,
+            X,
+            y,
             metrics=["auc", "ks", "brier"] if metrics is None else metrics,
             sample_weight=sample_weight,
+            positive_class=positive_class,
             score_direction=score_direction,
         )
 
@@ -647,6 +648,11 @@ def calibrate_model(
     y_calib: Optional[Union[np.ndarray, pd.Series]] = None,
     method: str = "platt",
     target: str = "target",
+    *,
+    sample_weight=None,
+    eval_set=None,
+    eval_metric=None,
+    eval_sample_weight=None,
     **kwargs,
 ) -> ProbabilityCalibrator:
     """便捷函数：创建并拟合概率校准器.
@@ -660,7 +666,11 @@ def calibrate_model(
     :type method: str
     :param target: 默认值为 ``'target'`` 。目标列名（scorecardpipeline风格使用）
     :type target: str
-    :param kwargs: 其他参数
+    :param sample_weight: 校准权重，自动划分时也按位置用于基础模型训练；默认 None 为等权。
+    :param eval_set: 拟合后评估集，接受具名数据集或 (X, y)，默认 None。
+    :param eval_metric: 拟合后评估指标，默认 None 使用模型默认指标。
+    :param eval_sample_weight: 拟合后评估集的样本权重，默认 None 为等权。
+    :param kwargs: 其他 ProbabilityCalibrator 构造参数。
     :return: 拟合好的ProbabilityCalibrator
 
     **参考样例**
@@ -669,6 +679,6 @@ def calibrate_model(
     >>> proba_calib = calibrator.predict_proba(X_test)
     """
     kwargs.setdefault("calib_ratio", None)
-    calibrator = ProbabilityCalibrator(method=method, model=model, **kwargs)
-    calibrator.fit(X_calib, y_calib, target=target)
+    calibrator = ProbabilityCalibrator(method=method, model=model, target=target, **kwargs)
+    calibrator.fit(X_calib, y_calib, sample_weight=sample_weight, eval_set=eval_set, eval_metric=eval_metric, eval_sample_weight=eval_sample_weight)
     return calibrator

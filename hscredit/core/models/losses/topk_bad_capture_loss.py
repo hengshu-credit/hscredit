@@ -205,12 +205,14 @@ class TopKBadCaptureLoss(BaseLoss):
         return diagonal + self.bce_weight * bce_terms(y, p)[2]
 
     def _threshold_gradient(self, y_pred):
-        """线性分位数在排序不变区间的一阶导；同分和排序切换处不可微。"""
+        """线性分位数在排序不变区间的一阶导；同分处用对称次梯度均摊插值权重。"""
         position = (len(y_pred) - 1) * (1 - self.top_ratio)
         lower, upper = int(np.floor(position)), int(np.ceil(position))
         fraction = position - lower
-        order = np.argsort(y_pred, kind="stable")
+        ordered = np.partition(y_pred, (lower, upper))
         derivative = np.zeros_like(y_pred)
-        derivative[order[lower]] += 1 - fraction
-        derivative[order[upper]] += fraction
+        for index, weight in ((lower, 1 - fraction), (upper, fraction)):
+            if weight:
+                tied = y_pred == ordered[index]
+                derivative[tied] += weight / np.count_nonzero(tied)
         return derivative

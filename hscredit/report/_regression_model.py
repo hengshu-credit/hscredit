@@ -207,6 +207,7 @@ def grouped_metrics(report, column, freq=None):
 
 def export_excel(report, filepath, options):
     """沿用 ExcelWriter 主题及原子保存，单独组织连续目标报告章节。"""
+    from ..core.viz.style import apply_axis_grid
     import matplotlib.pyplot as plt
     from ..excel import ExcelWriter, dataframe2excel
     from ..core.viz.style import get_palette, get_font_sizes, get_defaults
@@ -255,6 +256,7 @@ def export_excel(report, filepath, options):
         printable = table.map(lambda v: str(v) if isinstance(v, (dict, list, tuple)) else v) if hasattr(table, "map") else table.applymap(lambda v: str(v) if isinstance(v, (dict, list, tuple)) else v)
         if "样本占比" in table:
             kwargs.setdefault("percent_cols", ["样本占比"])
+        kwargs.setdefault("decimal", None)
         end, _ = dataframe2excel(
             printable,
             writer,
@@ -363,7 +365,7 @@ def export_excel(report, filepath, options):
                         label.set_fontsize(fonts["axis_label"])
                         label.set_fontweight(defaults["fontweight_label"])
                     axis.tick_params(labelsize=fonts["tick"])
-                    axis.grid(True, alpha=defaults["grid_alpha"], linestyle="--")
+                    apply_axis_grid(axis, alpha=defaults["grid_alpha"], linestyle="--")
                 image = folder / f"regression_{i}.png"
                 save_figure(figure, image, dpi=defaults["dpi"])
             finally:

@@ -215,6 +215,7 @@ def plot_feature_importance(
     :param show: 默认值为 ``True`` 。是否调用 ``plt.show()``
     :return: Matplotlib Figure。
     """
+    from ...viz.style import apply_axis_grid
     from .reports import model_explain_report
 
     if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n <= 0:
@@ -226,7 +227,7 @@ def plot_feature_importance(
     ax.set_xlabel("重要性")
     ax.set_ylabel("特征")
     ax.set_title(title or f"原生特征重要性（{importance_type}）")
-    ax.grid(axis="x", alpha=0.3, linestyle="--")
+    apply_axis_grid(ax, axis="x", alpha=0.3, linestyle="--")
     ax.set_axisbelow(True)
     if show_values:
         for bar, value in zip(bars, display["重要性"]):
@@ -239,6 +240,7 @@ def plot_shap_importance(model, X, top_n=20, figsize=(10, 8), title=None, color=
 
     :return: 单坐标轴 Matplotlib Figure， ``show=False`` 时不显示窗口。
     """
+    from ...viz.style import apply_axis_grid
     from .explainer import ModelExplainer
 
     if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n <= 0:
@@ -249,7 +251,7 @@ def plot_shap_importance(model, X, top_n=20, figsize=(10, 8), title=None, color=
     ax.set_xlabel("平均绝对SHAP值")
     ax.set_ylabel("特征")
     ax.set_title(title or "SHAP特征重要性")
-    ax.grid(axis="x", alpha=0.3, linestyle="--")
+    apply_axis_grid(ax, axis="x", alpha=0.3, linestyle="--")
     ax.set_axisbelow(True)
     return _finish(fig, show)
 
@@ -263,6 +265,8 @@ def plot_shap_result_importance(
     show=True,
 ):
     """使用既有 ExplanationResult 绘制单面板 SHAP 重要性图。"""
+    from ...viz.style import apply_axis_grid
+
     if not isinstance(max_display, int) or isinstance(max_display, bool) or max_display <= 0:
         raise ValidationError("max_display 必须是正整数")
     importance = pd.Series(np.abs(result.values).mean(axis=0), index=result.feature_names, name="SHAP重要性").sort_values(ascending=False, kind="mergesort").head(max_display).iloc[::-1]
@@ -271,7 +275,7 @@ def plot_shap_result_importance(
     ax.set_xlabel("平均绝对SHAP值")
     ax.set_ylabel("特征")
     ax.set_title(title or "SHAP特征重要性")
-    ax.grid(axis="x", alpha=0.3, linestyle="--")
+    apply_axis_grid(ax, axis="x", alpha=0.3, linestyle="--")
     ax.set_axisbelow(True)
     return _finish(fig, show)
 
@@ -290,6 +294,7 @@ def plot_importance_comparison(
 
     :return: 含“原生特征重要性”和“SHAP特征重要性”两个面板的 Figure。
     """
+    from ...viz.style import apply_axis_grid
     from .explainer import ModelExplainer
     from .reports import model_explain_report
 
@@ -309,7 +314,7 @@ def plot_importance_comparison(
     axes[1].set_title("SHAP特征重要性")
     axes[1].set_xlabel("平均绝对SHAP值")
     for axis in axes:
-        axis.grid(axis="x", alpha=0.3, linestyle="--")
+        apply_axis_grid(axis, axis="x", alpha=0.3, linestyle="--")
         axis.set_axisbelow(True)
     if title:
         fig.suptitle(title)

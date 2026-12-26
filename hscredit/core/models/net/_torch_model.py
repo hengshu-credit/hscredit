@@ -55,7 +55,7 @@ class TorchTabularModel(BaseNetModel):
             raise ValidationError("early_stopping_rounds 必须为正整数或 None")
 
     @record_training
-    def fit(self, X, y=None, sample_weight=None, eval_set=None, *, eval_metric=None, from_pretrained=None):
+    def fit(self, X, y=None, sample_weight=None, eval_set=None, *, eval_metric=None, eval_sample_weight=None, from_pretrained=None):
         """训练网络；eval_set 第一项用于早停，其余只评估。
 
         无显式 eval_set 且开启早停时，按 validation_fraction 留出验证行。
@@ -67,6 +67,8 @@ class TorchTabularModel(BaseNetModel):
         :param sample_weight: 与样本等长的非负有限训练权重，总和必须大于 0。
         :param eval_set: 单个 (X, y)、列表、具名字典或含 target 的 DataFrame。
         :param eval_metric: 覆盖构造器的最终评估指标；不改变按损失早停的规则。
+        :param eval_sample_weight: 外部验证损失和最终评估的权重，多集传 {数据集名称: 权重}。
+            内部自动留出时直接按位置切分 sample_weight。
         :param from_pretrained: None 自动使用本实例的预训练快照；False 从头训练；
             True 要求本实例已 pretrain；也可传入已 pretrain 的同类模型。冻结其预处理，复制权重后监督训练。
         :return: 已拟合模型。
@@ -92,6 +94,8 @@ class TorchTabularModel(BaseNetModel):
         sets = self._prepare_eval_set(eval_set)
         for _, labels in sets or []:
             self._validate_y(labels)
+        if eval_set is None and eval_sample_weight is not None:
+            raise ValidationError("eval_sample_weight 需要显式提供 eval_set，自动留出会切分 sample_weight")
         indices = np.arange(len(y))
         if weight is not None:
             indices = indices[weight > 0]
@@ -107,7 +111,9 @@ class TorchTabularModel(BaseNetModel):
                 raise ValidationError("样本不足以自动划分验证集，请提供 eval_set 或关闭早停") from exc
             self._eval_train_indices_, self._eval_val_indices_ = indices, valid_indices
             sets = [(take_rows(X, valid_indices), y[valid_indices])]
+            eval_sample_weight = take_rows(weight, valid_indices)
             self.eval_names_ = ["验证集"]
+        sets = self._weighted_eval_sets(sets, eval_sample_weight)
         train_X, train_y = take_rows(X, indices), y[indices]
         self._validate_y(train_y, training=True)
         if self._network_kind in ("ResNet", "TabNet") and len(indices) < 2:
@@ -238,11 +244,13 @@ class TorchTabularModel(BaseNetModel):
         self.optimizer_ = make_optimizer(self)
         self._evals_result = {"train": {"损失": []}}
         validation = []
-        for index, (X, y) in enumerate(eval_set):
+        for index, (X, y, weight) in enumerate(eval_set):
             name = f"validation_{index}"
             numeric, categorical = self.preprocessor_.transform(X)
             labels = (self._validate_y(y) - self.target_mean_) / self.target_scale_
-            validation.append((name, numeric, categorical, labels))
+            if weight is not None:
+                weight = torch.as_tensor(weight / weight.mean(), dtype=torch.float32, device=self.device_)
+            validation.append((name, numeric, categorical, labels, weight))
             self._evals_result[name] = {"损失": []}
         best_loss, best_state, stale = np.inf, None, 0
         for epoch in range(self.max_epochs):
@@ -266,19 +274,18 @@ class TorchTabularModel(BaseNetModel):
             self._evals_result["train"]["损失"].append(total_loss / len(tensors[0]))
             self._model.eval()
             valid_losses = []
-            for name, numeric, categorical, labels in validation:
+            for name, numeric, categorical, labels, valid_weight in validation:
                 raw = self._infer_arrays(numeric, categorical)
                 if raw.ndim == 2:
                     # 官方 TabM：验证集评估集成预测，训练时则独立优化每个成员。
                     raw = logit(np.clip(expit(raw.astype(float)).mean(axis=1), 1e-12, 1 - 1e-12)) if self.objective_ == "binary" else raw.mean(axis=1)
                 with torch.no_grad():
-                    value = float(
-                        loss_values(
-                            self,
-                            torch.as_tensor(raw, dtype=torch.float32, device=self.device_),
-                            torch.as_tensor(labels, dtype=torch.float32, device=self.device_),
-                        ).mean()
+                    losses = loss_values(
+                        self,
+                        torch.as_tensor(raw, dtype=torch.float32, device=self.device_),
+                        torch.as_tensor(labels, dtype=torch.float32, device=self.device_),
                     )
+                    value = float(losses.mean() if valid_weight is None else (losses * valid_weight).mean())
                 if not np.isfinite(value):
                     raise ValidationError("验证损失出现非有限值，请检查验证数据")
                 self._evals_result[name]["损失"].append(value)

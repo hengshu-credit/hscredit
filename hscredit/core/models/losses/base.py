@@ -9,12 +9,12 @@ import numpy as np
 from scipy.special import expit
 
 
-def _validate_binary_inputs(y_true, y_pred, sample_weight=None, raw_score=False):
+def _validate_binary_inputs(y_true, y_pred, sample_weight=None, raw_score=False, *, allow_scores=False):
     """校验二分类标签、概率和权重；显式转换原始分数。"""
     try:
         y = np.asarray(y_true, dtype=float)
         p = np.asarray(y_pred, dtype=float)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("标签和预测值必须是数值数组") from exc
     if y.ndim == 2 and y.shape[1] == 1:
         y = y[:, 0]
@@ -32,16 +32,34 @@ def _validate_binary_inputs(y_true, y_pred, sample_weight=None, raw_score=False)
         raise ValueError("预测值必须为有限数，不能包含缺失值或无穷大")
     if raw_score:
         p = expit(p)
-    elif np.any((p < 0) | (p > 1)):
+    elif not allow_scores and np.any((p < 0) | (p > 1)):
         raise ValueError("预测概率必须在[0, 1]内；原始分数请指定 raw_score=True")
     weight = None
     if sample_weight is not None:
-        weight = np.asarray(sample_weight, dtype=float)
+        try:
+            weight = np.asarray(sample_weight, dtype=float)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("样本权重必须是数值数组") from exc
         if weight.ndim != 1 or len(weight) != len(y):
             raise ValueError("样本权重必须是一维且与标签等长")
         if not np.isfinite(weight).all() or np.any(weight < 0) or not np.isfinite(weight.sum()) or weight.sum() <= 0:
             raise ValueError("样本权重必须有限、非负且总和大于0")
     return y, p, weight
+
+
+def _metric_value(value, name):
+    """统一校验子类与函数回调的标量返回值，避免把布尔决策或单元素数组当作指标。"""
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        value = value.item()
+    if not np.isscalar(value) or isinstance(value, (bool, np.bool_, str, bytes)) or np.iscomplexobj(value):
+        raise ValueError(f"指标 {name} 必须返回单个有限数值，不能返回标签、列表或框架回调元组")
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"指标 {name} 必须返回单个有限数值") from exc
+    if not np.isfinite(result):
+        raise ValueError(f"指标 {name} 返回了非有限值，请检查样本和参数")
+    return result
 
 
 def _dataset_weight(data):
@@ -52,9 +70,12 @@ def _dataset_weight(data):
 
 def _margin_derivatives(loss, y_true, probability) -> Tuple[np.ndarray, np.ndarray]:
     """将概率导数转换为原始分数导数；不在这里修改真实 Hessian。"""
-    probability = np.clip(np.asarray(probability, dtype=float), 1e-7, 1 - 1e-7)
-    grad_probability = np.asarray(loss.gradient(y_true, probability), dtype=float)
-    hess_probability = loss.hessian(y_true, probability)
+    original = np.asarray(probability, dtype=float)
+    probability = np.clip(original, 1e-7, 1 - 1e-7)
+    # 硬排名使用真实概率，不能让截断先把不同的风险合并为同分。
+    inputs = original if getattr(loss, "_preserve_ranks", False) else probability
+    grad_probability = np.asarray(loss.gradient(y_true, inputs), dtype=float)
+    hess_probability = loss.hessian(y_true, inputs)
     link_grad = probability * (1.0 - probability)
     grad_margin = grad_probability * link_grad
     if hess_probability is None:
@@ -251,7 +272,8 @@ class BaseLoss(ABC):
         :param sample_weight: 默认值为 ``None`` 。可选的一维非负样本权重，须有限、等长且总和大于 0
             只有可逐行分解的损失支持额外权重；不得用金额数组替代样本行对齐。
 
-        :param raw_score: 是否先将一维原始分数转换为坏样本概率，默认 False。
+        :param raw_score: 是否输入一维 logit，默认 False。内置可加损失直接使用原始分数，
+            避免极端误分类损失被概率截断低估；其他损失将 logit 转换为坏样本概率后评估。
         :param sample_params: 当前评估数据的金额或金融参数，语义同 ``metric`` 。
         :return: float，原始损失值，越小越好。
 
@@ -493,9 +515,7 @@ class BaseMetric(ABC):
             value = self(y, p, sample_weight=weight)
         else:
             raise ValueError(f"指标 {self.name} 不支持样本权重")
-        if not np.isfinite(value):
-            raise ValueError(f"指标 {self.name} 返回了非有限值，请检查样本和参数")
-        return float(value)
+        return _metric_value(value, self.name)
 
     def to_scorer(self):
         """生成 sklearn CV 或 GridSearchCV 使用的评分器。
@@ -615,6 +635,7 @@ class BaseMetric(ABC):
 
 
 _LOSS_LABELS = {
+    "BrierLoss": "概率均方误差",
     "FocalLoss": "聚焦损失",
     "AsymmetricFocalLoss": "非对称聚焦损失",
     "BalancedFocalLoss": "平衡聚焦损失",
@@ -667,6 +688,31 @@ class LossMetric(BaseMetric):
                 raise ValueError("该损失不支持样本参数；请在构造损失时设置模型参数")
             self.loss.set_sample_params(**deepcopy(sample_params))
 
+    def evaluate(self, y_true, y_pred, sample_weight=None, *, raw_score=False):
+        """计算概率或原始分数对应的损失，保持训练与框架回调使用同一口径。
+
+        :param y_true: 一维 0/1 标签。
+        :param y_pred: 一维坏样本概率、两列概率或一维原始分数。
+        :param sample_weight: 可选的一维非负样本权重。
+        :param raw_score: True 表示输入 logit。内置可加损失直接在 logit 上计算，
+            其余损失仍按概率计算。传入概率时沿用各损失的数值截断约定。
+        :return: 原始损失的普通或加权平均值。
+
+        >>> from hscredit import get_loss
+        >>> get_loss("weighted_bce").metric().evaluate([0, 1], [100, -100], raw_score=True)
+        100.0
+        """
+        if not raw_score or not self.loss.is_additive:
+            return super().evaluate(y_true, y_pred, sample_weight, raw_score=raw_score)
+        from ._loss_math import logit_values
+
+        y, p, weight = _validate_binary_inputs(y_true, y_pred, sample_weight, raw_score=True)
+        logits = np.asarray(y_pred, dtype=float).reshape(-1)
+        values = logit_values(self.loss, logits, y)
+        if values is None:
+            return self(y, p, sample_weight=weight)
+        return _metric_value(np.average(values, weights=weight), self.name)
+
     def __call__(self, y_true, y_pred, sample_weight=None):
         """计算与损失公式一致的离线指标，保持越小越好的原始数值。
 
@@ -686,9 +732,7 @@ class LossMetric(BaseMetric):
             if values.shape != y.shape:
                 raise ValueError("逐样本损失必须与标签等长")
             value = np.average(values, weights=weight) / self.loss._external_weight_normalizer(y, weight)
-        if not np.isfinite(value):
-            raise ValueError(f"指标 {self.name} 返回了非有限值，请检查样本和参数")
-        return float(value)
+        return _metric_value(value, self.name)
 
     def to_scorer(self):
         """生成 sklearn 评分器，并检查样本参数能否安全用于交叉验证。

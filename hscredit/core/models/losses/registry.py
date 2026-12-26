@@ -6,6 +6,7 @@ from inspect import signature
 import pandas as pd
 from sklearn.metrics import brier_score_loss, log_loss
 
+from .._workflow import LIFT_ALIASES
 from .base import BaseLoss, BaseMetric
 from .functional import make_metric
 
@@ -82,7 +83,7 @@ def _metrics():
 
 def _entry(spec, entries, category):
     for key, entry in entries.items():
-        if spec == key or spec == entry[0].__name__:
+        if spec == key or spec == entry[0].__name__.casefold():
             return entry
     raise ValueError(f"未知{category}: {spec!r}；可选: {', '.join(entries)}")
 
@@ -90,7 +91,7 @@ def _entry(spec, entries, category):
 def get_loss(spec, **params):
     """按名称或现有对象创建独立损失配置。
 
-    :param spec: list_losses 中的标识、类名或 BaseLoss 实例。
+    :param spec: list_losses 中的标识、类名或 BaseLoss 实例。名称忽略大小写和首尾空白。
     :param params: 损失构造参数；现有实例不接受覆盖，避免修改学习状态。
     :return: BaseLoss，可传给模型 objective 或 ModelTuner 的 loss。
 
@@ -107,19 +108,20 @@ def get_loss(spec, **params):
         return deepcopy(spec)
     if not isinstance(spec, str):
         raise TypeError("损失必须是名称或 BaseLoss 实例")
-    return _entry(spec, _losses(), "损失")[0](**params)
+    return _entry(spec.strip().casefold(), _losses(), "损失")[0](**params)
 
 
 def get_metric(spec, *, kind="loss", **params):
     """按名称、损失、指标对象或概率函数创建统一指标。
 
-    :param spec: list_metrics 中的标识/类名、BaseLoss、BaseMetric 或概率评估函数。
+    :param spec: list_metrics 中的标识/类名、BaseLoss、BaseMetric 或概率评估函数。名称忽略大小写和首尾空白。
     :param kind: 默认值为 ``'loss'`` 。仅损失对象支持 loss/business，等价于 loss.metric(kind=...)
     :param params: 指标构造参数；自定义函数必须指定 greater_is_better。
     :return: BaseMetric，可共用于离线 evaluate、模型 eval_metric、调参 metric。
 
     指标方向由对象携带；kind='loss' 为可优化的代理损失，kind='business' 为对应的真实业务统计。
     raw margin 或信用分不能直接当作坏样本概率传入。多个数据集的金融权重应在各调用入口显式指定。
+    lift 表示头部 10%，lift_1 和 lift@1% 等别名固定头部比例；自定义比例请使用 topk_lift。
 
     >>> metric = get_metric('topk_capture', top_ratio=0.05)
     >>> metric.direction
@@ -137,6 +139,15 @@ def get_metric(spec, *, kind="loss", **params):
         return make_metric(spec, **params)
     if not isinstance(spec, str):
         raise TypeError("指标必须是名称、损失/指标实例或概率评估函数")
+    spec = spec.strip().casefold()
+    if spec in LIFT_ALIASES:
+        label, ratio = LIFT_ALIASES[spec]
+        params.setdefault("name", label)
+        params.setdefault("top_ratio", ratio)
+        metric = _metrics()["topk_lift"][0](**params)
+        if metric.top_ratio != ratio:
+            raise ValueError(f"{label} 的 top_ratio 必须为 {ratio}，自定义比例请使用 topk_lift")
+        return metric
     if spec in ("logloss", "brier"):
         function, label = (log_loss, "交叉熵") if spec == "logloss" else (brier_score_loss, "概率均方误差")
         if spec == "logloss":

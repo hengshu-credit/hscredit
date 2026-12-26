@@ -1,6 +1,7 @@
 """模型公共契约：字段、标签、概率、样本参数及轻量推理制品。"""
 
 import copy
+import inspect
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,7 +14,7 @@ from ._workflow import ModelWorkflowMixin
 SAMPLE_PARAMETER_NAMES = frozenset({"sample_weight", "base_margin", "init_score", "baseline", "groups"})
 
 
-def evaluation_set_entries(eval_set):
+def evaluation_set_entries(eval_set, *, parameter="eval_set"):
     """按 ModelReport.datasets 的命名规则整理评估集，保留原始对象及顺序。
 
     字典的键为数据集名称；列表自动命名为数据集1、数据集2等。
@@ -33,12 +34,12 @@ def evaluation_set_entries(eval_set):
         values = [eval_set] if is_pair else eval_set
         entries = [(f"数据集{i + 1}", value) for i, value in enumerate(values)]
     else:
-        raise ValueError("eval_set 必须为数据集字典、列表、单个 (X, y) 或 DataFrame")
+        raise ValueError(f"{parameter} 必须为数据集字典、列表、单个 (X, y) 或 DataFrame")
     if not entries:
-        raise ValueError("eval_set 不能为空，请提供评估数据或省略以自动留出")
+        raise ValueError(f"{parameter} 不能为空，请提供评估数据")
     names = [name for name, _ in entries]
     if any(not name.strip() for name in names) or len(set(names)) != len(names):
-        raise ValueError("eval_set 的数据集名称不能为空，转为字符串后不能重复")
+        raise ValueError(f"{parameter} 的数据集名称不能为空，转为字符串后不能重复")
     return entries
 
 
@@ -97,6 +98,31 @@ def validate_sample_weight(sample_weight, n_samples):
     if not np.isfinite(weights).all() or np.any(weights < 0) or weights.sum() <= 0:
         raise ValueError("sample_weight 必须是有限非负数且总和大于0")
     return weights
+
+
+def route_sample_weight(model, params, sample_weight):
+    """显式样本权重传给最终估计器；嵌套 Pipeline 按 sklearn 参数路由约定处理。"""
+    from sklearn import get_config
+    from sklearn.pipeline import Pipeline
+
+    if sample_weight is None:
+        return params
+    prefix = ""
+    while isinstance(model, Pipeline):
+        name, model = model.steps[-1]
+        prefix += name + "__"
+    try:
+        parameters = inspect.signature(model.fit).parameters
+    except (TypeError, ValueError):
+        # 原生扩展不一定能提供 Python 签名；交给实际 fit 方法校验。
+        parameters = None
+    if parameters is not None and "sample_weight" not in parameters and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        raise ValueError(f"最终模型 {type(model).__name__} 不支持 sample_weight，请更换模型或移除样本权重")
+    if prefix and get_config().get("enable_metadata_routing", False):
+        # 开启 sklearn 元数据路由时，Pipeline 按各步骤的显式请求分发顶层参数。
+        prefix = ""
+    params[prefix + "sample_weight"] = sample_weight
+    return params
 
 
 def validate_custom_loss_weights(params):
@@ -234,11 +260,13 @@ def validate_probability_matrix(proba, *, classes=None, n_samples=None):
     return values
 
 
-def positive_probability(proba, classes=None, positive_class=None):
+def positive_probability(proba, classes=None, positive_class=None, *, n_samples=None):
     """提取指定正类的有限概率；二维概率须与类别数和归一化约束一致。"""
     raw = np.asarray(proba)
     if raw.ndim not in (1, 2) or raw.shape[0] == 0:
         raise ValueError("概率必须是非空的一维数组或二维概率矩阵")
+    if n_samples is not None and raw.shape[0] != n_samples:
+        raise ValueError("模型预测概率行数必须与输入样本数一致")
     if raw.ndim == 1:
         return _probability_values(raw)
     classes = np.asarray([0, 1] if classes is None else classes)
@@ -313,41 +341,47 @@ class InferenceExportMixin(ModelWorkflowMixin):
 
         restore_model_defaults(self)
 
-    def save_inference(self, path, *, engine="cloudpickle", **kwargs):
-        """保留预测/评分状态，移除已知训练历史；不清理自定义函数捕获的数据。"""
-        if not is_model_fitted(self):
-            raise ValueError("请先完成训练，再导出推理制品")
-        if str(path).lower().endswith(".json"):
-            raise ValueError("推理对象制品请使用 .pkl 或 .joblib 后缀，不支持 JSON 清单")
-        from ._lifecycle import atomic_save_pickle
 
-        memo = {}
+def inference_copy(model):
+    """只复制需要剥离训练信息的包装器，保持 Pipeline 顺序、共享引用及环状引用。"""
+    from sklearn.pipeline import Pipeline
 
-        def without_training_state(model):
-            if id(model) in memo:
-                return memo[id(model)]
-            slim = copy.copy(model)
-            slim.__dict__ = dict(model.__dict__)
-            memo[id(model)] = slim
-            for name in ("training_history_", "training_summary_", "_eval_train_indices_", "_eval_val_indices_"):
-                slim.__dict__.pop(name, None)
-            if hasattr(slim, "tuner"):
-                slim.tuner = None
-            # 内置概率评分卡也有训练记录，不能让它把训练数组带回推理制品。
-            for name in (
-                "scorecard_",
-                "model_",
-                "model",
-                "calibrator",
-                "calibrator_",
-                "base_model",
-                "lr_model_",
-                "lr_model",
-            ):
-                child = slim.__dict__.get(name)
-                if type(child).__module__.startswith("hscredit.core.models"):
-                    setattr(slim, name, without_training_state(child))
+    memo = {}
+
+    def without_training_state(model):
+        if id(model) in memo:
+            return memo[id(model)]
+        slim = copy.copy(model)
+        slim.__dict__ = dict(model.__dict__)
+        memo[id(model)] = slim
+        if isinstance(model, Pipeline):
+            slim.steps = [(name, without_training_state(step) if isinstance(step, (Pipeline, ModelWorkflowMixin)) else step) for name, step in model.steps]
             return slim
+        for name in ("training_history_", "training_summary_", "_eval_train_indices_", "_eval_val_indices_", "eval_results_", "eval_names_", "native_params_", "optimizer_", "loss_fn_", "train_mask_", "val_mask_", "train_proba_"):
+            slim.__dict__.pop(name, None)
+        if "_evals_result" in slim.__dict__:
+            slim._evals_result = {}
+        strip = getattr(slim, "_strip_inference_training_state", None)
+        if callable(strip):
+            strip()
+        if hasattr(slim, "tuner"):
+            slim.tuner = None
+        # 内置概率评分卡也有训练记录，不能让它把训练数组带回推理制品。
+        for name in (
+            "scorecard_",
+            "score_transformer_",
+            "transformer_",
+            "model_",
+            "model",
+            "calibrator",
+            "calibrator_",
+            "base_model",
+            "lr_model_",
+            "lr_model",
+        ):
+            child = slim.__dict__.get(name)
+            if isinstance(child, (ModelWorkflowMixin, Pipeline)) or type(child).__module__.startswith("hscredit.core.models"):
+                setattr(slim, name, without_training_state(child))
+        return slim
 
-        slim = without_training_state(self)
-        return atomic_save_pickle(slim, path, engine=engine, **kwargs)
+    return without_training_state(model)

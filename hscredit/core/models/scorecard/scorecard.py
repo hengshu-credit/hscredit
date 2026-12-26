@@ -1628,7 +1628,13 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         :param scores: 信用评分数组，按当前评分刻度反算坏样本概率。
         """
         self._check_fitted()
-        return super().inverse_transform(self._remove_score_direction(scores))
+        return super().inverse_transform(scores)
+
+    def _score_log_odds(self, scores):
+        return super()._score_log_odds(self._remove_score_direction(scores))
+
+    def _log_odds_score(self, log_odds):
+        return self._apply_score_direction(super()._log_odds_score(log_odds))
 
     @staticmethod
     def _normalize_interval_bound(bound: Any) -> float:
@@ -1956,7 +1962,7 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         """
         self._check_fitted()
 
-        base_odds_remark = "好坏比（好:坏），内部换算实际 odds = 1/base_odds" if self.base_odds >= 1 else "坏样本率 / 坏好比，直接作为实际 odds"
+        base_odds_remark = "好坏比（好:坏），内部换算实际 odds = 1/base_odds" if self.base_odds >= 1 else "坏好比（坏:好），直接作为实际 odds"
         formula_info = self.score_formula()
         score_direction = "越大越好" if self.direction_ == "descending" else "越小越好"
         return pd.DataFrame(
@@ -1996,6 +2002,12 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
 
         formula = f"Score = {A} - {B} × ln(odds)，其中 odds = P(坏) / P(好)"
         woe_formula = f"Score = 截距分数({intercept_score}) " f"+ Σ(-B × coef_i × WOE_i)，B = {B}"
+
+        if self.direction_ == "ascending":
+            mirror = round(self._score_flip_constant(), decimal)
+            formula = f"Score = {mirror} - ({A} - {B} × ln(odds))，其中 odds = P(坏) / P(好)"
+            intercept_score = round(float(self._log_odds_score(self.intercept_)), decimal)
+            woe_formula = f"Score = 截距分数({intercept_score}) + Σ(B × coef_i × WOE_i)，B = {B}"
 
         return {
             "公式": formula,
@@ -2159,6 +2171,8 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         max_n_bins: int = 10,
         method: str = "quantile",
         score_decimal: int = 4,
+        *,
+        numeric: bool = False,
     ) -> pd.DataFrame:
         """生成评分分箱对应坏样本率、Odds、KS 的对照表（评分卡校验/划档常用）。
 
@@ -2173,14 +2187,15 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         :type max_n_bins: int
         :param method: 分档方式，默认为 ``'quantile'`` 。可取以下枚举值：
 
-            - ``'quantile'`` ：等频分档（每档样本量大致相等），用 ``pd.qcut``
+            - ``'quantile'`` ：等频分档，使用 QuantileBinning
 
-            - 其他值（如 ``'uniform'`` ）：等距分档（按分数范围等宽），用 ``pd.cut``
+            - ``'uniform'`` ：等距分档，使用 UniformBinning
 
         :type method: str
 
         :param score_decimal: 评分区间边界保留小数位数，默认 ``4`` ，用于消除浮点显示尾差
         :type score_decimal: int
+        :param numeric: True 返回未格式化的数值；默认保留历史百分比和小数字符串。
         :return: DataFrame，列含 ``评分区间`` / ``样本数`` / ``坏样本数`` / ``坏样本率`` /
             ``好样本数`` / ``Odds`` / ``累计好样本占比`` / ``累计坏样本占比`` / ``KS``
 
@@ -2189,46 +2204,9 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         >>> s = scorecard.predict(X_test)
         >>> scorecard.score_to_bad_rate_table(s, y_test, max_n_bins=10)
         """
-        df = pd.DataFrame({"score": scores, "y": y})
+        from .model_scorecard import _score_bad_rate_table
 
-        if len(df) == 0:
-            return pd.DataFrame(
-                columns=[
-                    "评分区间",
-                    "样本数",
-                    "坏样本数",
-                    "坏样本率",
-                    "好样本数",
-                    "Odds",
-                    "累计好样本占比",
-                    "累计坏样本占比",
-                    "KS",
-                ]
-            )
-
-        if df["score"].nunique(dropna=True) <= 1:
-            score_value = float(df["score"].dropna().iloc[0]) if df["score"].notna().any() else np.nan
-            df["score_bin"] = f"[{score_value:.{score_decimal}f}, {score_value:.{score_decimal}f}]"
-        elif method == "quantile":
-            df["score_bin"] = pd.qcut(df["score"], q=max_n_bins, duplicates="drop")
-        else:
-            df["score_bin"] = pd.cut(df["score"], bins=max_n_bins)
-
-        stats = df.groupby("score_bin", observed=False).agg({"y": ["count", "sum", "mean"]}).reset_index()
-
-        stats.columns = ["评分区间", "样本数", "坏样本数", "坏样本率"]
-        stats["评分区间"] = stats["评分区间"].apply(lambda interval: self._format_score_interval(interval, decimal=score_decimal))
-        stats["好样本数"] = stats["样本数"] - stats["坏样本数"]
-        stats["Odds"] = stats["好样本数"] / stats["坏样本数"].replace(0, np.nan)
-        stats["累计好样本占比"] = stats["好样本数"].cumsum() / stats["好样本数"].sum()
-        stats["累计坏样本占比"] = stats["坏样本数"].cumsum() / stats["坏样本数"].sum()
-        stats["KS"] = abs(stats["累计坏样本占比"] - stats["累计好样本占比"])
-
-        stats["坏样本率"] = stats["坏样本率"].apply(lambda x: f"{x:.2%}")
-        stats["Odds"] = stats["Odds"].apply(lambda x: f"{x:.2f}" if x != np.inf else "inf")
-        stats["KS"] = stats["KS"].apply(lambda x: f"{x:.4f}")
-
-        return stats
+        return _score_bad_rate_table(scores, y, max_n_bins=max_n_bins, method=method, score_decimal=score_decimal, numeric=numeric)
 
     def save_pickle(
         self,
@@ -2251,13 +2229,9 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         :type compression_level: Optional[int]
         :return: 保存的文件路径
         """
-        from ....utils.io import save_pickle as _save_pickle
+        from .._lifecycle import atomic_save_pickle
 
-        file_dir = os.path.dirname(file)
-        if file_dir and not os.path.exists(file_dir):
-            os.makedirs(file_dir, exist_ok=True)
-
-        _save_pickle(self, file, engine=engine, compression=compression, compression_level=compression_level)
+        atomic_save_pickle(self, file, engine=engine, compression=compression, compression_level=compression_level)
 
         logger.info("模型已保存至: %s", file)
         return file
@@ -3670,17 +3644,17 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
         :type max_n_bins: int
         :param method: 分档方式，默认为 ``'quantile'`` 。可取以下枚举值：
 
-            - ``'quantile'`` ：等频分档（ ``pd.qcut`` ）
+            - ``'quantile'`` ：等频分档（QuantileBinning）
 
-            - ``'uniform'`` ：等距分档（ ``pd.cut`` ）
+            - ``'uniform'`` ：等距分档（UniformBinning）
 
             - ``'custom'`` ：使用 ``score_bins`` 指定的自定义分档边界
 
         :type method: str
 
-        :param score_bins: 默认值为 ``None`` 。自定义分档边界列表，仅当 ``method='custom'`` 时生效
+        :param score_bins: 默认值为 ``None`` 。自定义严格递增边界列表，须覆盖全部评分；内部分界值归入右侧，末档含上界。
         :type score_bins: Optional[list]
-        :return: DataFrame，含评分区间及对应理论 odds / 理论坏样本概率（提供 ``y`` 时含实际值）
+        :return: DataFrame，含评分区间、理论 odds 及坏样本概率。理论与实际 Odds 均按坏样本数除以好样本数计算。
         :raises ValueError: ``scores`` 与 ``X`` 均未提供时
 
         **参考样例**
@@ -3694,66 +3668,57 @@ class ScoreCard(ExtraParamsMixin, ModelWorkflowMixin, StandardScoreTransformer):
                 raise ValueError("必须提供 scores 或 X 参数之一")
             scores = self.predict(X)
 
-        scores = np.asarray(scores)
-        score_series = pd.Series(scores)
+        from scipy.special import expit
+        from .model_scorecard import _score_bad_rate_table
+        from ...binning import UniformBinning
+        from ...metrics import compute_bin_stats
+        from .._contracts import validate_labels
 
-        if len(scores) == 0:
-            return pd.DataFrame(columns=["评分区间", "评分中位数", "理论逾期率", "理论Odds", "样本数"])
-        if method == "custom" and score_bins is not None:
-            bins = pd.IntervalIndex.from_breaks(score_bins)
-            score_bin = pd.cut(score_series, bins=bins, include_lowest=True)
-        elif score_series.nunique(dropna=True) <= 1:
-            score_value = float(score_series.dropna().iloc[0]) if score_series.notna().any() else np.nan
-            score_bin = pd.Series([f"[{score_value:.2f}, {score_value:.2f}]"] * len(score_series))
-        elif method == "uniform":
-            score_bin = pd.cut(score_series, bins=max_n_bins, include_lowest=True)
+        columns = ["评分区间", "评分中位数", "理论逾期率", "理论Odds", "样本数"]
+        if y is not None:
+            columns += ["坏样本数", "好样本数", "实际逾期率", "实际Odds"]
+        if np.iscomplexobj(scores):
+            raise ValueError("评分必须是有限实数")
+        scores = np.asarray(scores, dtype=float)
+        if scores.ndim != 1 or not np.isfinite(scores).all():
+            raise ValueError("评分必须是一维有限实数数组")
+        if y is not None and (np.ndim(y) != 1 or len(y) != len(scores)):
+            raise ValueError("标签必须是一维且与评分等长")
+        if not len(scores):
+            return pd.DataFrame(columns=columns)
+        if method == "custom":
+            boundaries = np.asarray(score_bins, dtype=float)
+            if boundaries.ndim != 1 or len(boundaries) < 2 or not np.all(boundaries[:-1] < boundaries[1:]):
+                raise ValueError("自定义分档 score_bins 需要至少两个严格递增的边界")
+            if scores.min() < boundaries[0] or scores.max() > boundaries[-1]:
+                raise ValueError("自定义分档边界必须覆盖全部评分")
+            binner = UniformBinning(n_jobs=1, force_numerical=True).load({"评分": boundaries[1:-1].tolist()})
+            codes = binner.transform(pd.DataFrame({"评分": scores}))["评分"].to_numpy(dtype=int)
+            if y is None:
+                occupied, counts = np.unique(codes, return_counts=True)
+                table = pd.DataFrame({"分箱": occupied, "样本数": counts})
+            else:
+                table = compute_bin_stats(codes, validate_labels(y, require_both=False), round_digits=False).rename(columns={"样本总数": "样本数"})
+
+            def caption(code):
+                left = "(" if np.isneginf(boundaries[code]) else "["
+                right = "]" if code == len(boundaries) - 2 and np.isfinite(boundaries[-1]) else ")"
+                return f"{left}{boundaries[code]:g}, {boundaries[code + 1]:g}{right}"
+
+            table["评分区间"] = table["分箱"].map(caption)
+            table = table.set_index("分箱")
         else:
-            score_bin = pd.qcut(score_series, q=max_n_bins, duplicates="drop")
-
-        result = []
-        categories = score_bin.cat.categories if hasattr(score_bin, "cat") else pd.Series(score_bin).unique()
-
-        for interval in categories:
-            mask = score_bin == interval
-            bin_scores = scores[mask]
-
-            if len(bin_scores) == 0:
-                continue
-
-            score_median = np.median(bin_scores)
-            odds_theoretical = np.exp((self.A_ - score_median) / self.B_)
-            prob_theoretical = odds_theoretical / (1 + odds_theoretical)
-            interval_label = f"[{interval.left:.0f}, {interval.right:.0f})" if hasattr(interval, "left") and hasattr(interval, "right") else str(interval)
-
-            row = {
-                "评分区间": interval_label,
-                "评分中位数": round(score_median, 2),
-                "理论逾期率": f"{prob_theoretical:.2%}",
-                "理论Odds": f"{odds_theoretical:.2f}",
-                "样本数": len(bin_scores),
-            }
-
-            if y is not None:
-                y_arr = np.asarray(y)
-                bin_y = y_arr[mask]
-                n_samples = len(bin_y)
-                n_bad = int(bin_y.sum())
-                n_good = n_samples - n_bad
-                prob_actual = n_bad / n_samples if n_samples > 0 else 0
-                odds_actual = n_good / n_bad if n_bad > 0 else np.inf
-
-                row.update(
-                    {
-                        "坏样本数": n_bad,
-                        "好样本数": n_good,
-                        "实际逾期率": f"{prob_actual:.2%}",
-                        "实际Odds": f"{odds_actual:.2f}" if odds_actual != np.inf else "inf",
-                    }
-                )
-
-            result.append(row)
-
-        return pd.DataFrame(result)
+            table, codes = _score_bad_rate_table(scores, y, max_n_bins=max_n_bins, method=method, score_decimal=2, numeric=True, return_codes=True)
+        medians = pd.Series(scores).groupby(codes).median().reindex(table.index).to_numpy()
+        log_odds = self._score_log_odds(medians)
+        table["评分中位数"] = np.round(medians, 2)
+        table["理论逾期率"] = [f"{p:.2%}" for p in expit(log_odds)]
+        with np.errstate(over="ignore"):
+            table["理论Odds"] = [f"{value:.2f}" for value in np.exp(log_odds)]
+        if y is not None:
+            table["实际逾期率"] = table["坏样本率"].map("{:.2%}".format)
+            table["实际Odds"] = [f"{bad / good:.2f}" if good else "inf" for bad, good in zip(table["坏样本数"], table["好样本数"])]
+        return table[columns].reset_index(drop=True)
 
     def get_detailed_score(
         self,

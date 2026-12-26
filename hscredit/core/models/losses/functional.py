@@ -5,7 +5,7 @@ from inspect import Parameter, signature
 
 import numpy as np
 
-from .base import BaseMetric, _validate_binary_inputs
+from .base import BaseMetric, _metric_value, _validate_binary_inputs
 
 
 class CallableMetric(BaseMetric):
@@ -76,15 +76,7 @@ class CallableMetric(BaseMetric):
                 raise ValueError(f"指标 {self.name} 的函数没有 sample_weight 参数，不能进行加权评价")
             kwargs["sample_weight"] = weight
         result = self.function(y, probability, **kwargs)
-        if isinstance(result, (bool, np.bool_)) or np.ndim(result) != 0:
-            raise ValueError(f"指标 {self.name} 必须返回单个有限数值，不能返回标签、列表或框架回调元组")
-        try:
-            value = float(result)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError(f"指标 {self.name} 必须返回单个有限数值") from exc
-        if not np.isfinite(value):
-            raise ValueError(f"指标 {self.name} 返回了非有限值")
-        return value
+        return _metric_value(result, self.name)
 
 
 def make_metric(function, *, name="自定义指标", greater_is_better, **kwargs):

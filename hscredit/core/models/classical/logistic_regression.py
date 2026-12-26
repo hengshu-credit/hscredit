@@ -381,7 +381,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
 
         :type X: Union[pd.DataFrame, np.ndarray]
         :param y: 默认值为 ``None`` 。目标变量，形状 (n_samples,)，可选
-            二分类时为 0/1 或 -1/1
+            二分类时为 0/1，1 表示坏样本
             如果为None且init中指定了target，则从X中提取
 
         :type y: Optional[Union[pd.Series, np.ndarray]]
@@ -423,6 +423,9 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         from .._workflow import prepare_eval_sets, record_eval_results
 
         X, y = extract_target(X, y, self.target)
+        reuse = self.warm_start and self._fit_was_fitted_ and hasattr(self, "coef_")
+        if reuse:
+            X = align_model_features(self, X)
         record_feature_schema(self, X)
         eval_set = prepare_eval_sets(self, eval_set)
         sample_weight = validate_sample_weight(sample_weight, len(y))
@@ -437,7 +440,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         self.statistics_status_ = {"状态": "未执行", "级别": level, "权重口径": self.weight_type}
         self._statistics_requires_weights_ = sample_weight is not None
 
-        if self.warm_start and hasattr(self, "raw_coef_"):
+        if reuse and hasattr(self, "raw_coef_"):
             self.coef_ = self.raw_coef_.copy()
         for name in (
             "woe_coef_signs_",
@@ -456,7 +459,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
 
         apply_positive_woe_coef = self._should_apply_positive_woe_coef(X)
         native = self._native_estimator()
-        if self.warm_start and hasattr(self, "coef_"):
+        if reuse:
             native.coef_, native.intercept_ = self.coef_, self.intercept_
         if native.C == np.inf and self.C in (1.0, np.inf) and self.l1_ratio in (None, 0.0) and getattr(native, "penalty", None) == "deprecated":
             # sklearn 1.8.0 对其推荐的无正则配置 C=inf 也会报告 C 被忽略。
@@ -1025,6 +1028,8 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         sample_weight: Optional[np.ndarray] = None,
         metrics: Optional[List[str]] = None,
         score_direction: str = "higher_risk",
+        *,
+        positive_class=None,
     ) -> dict:
         """评估模型性能（与 BaseRiskModel.evaluate 接口一致）.
 
@@ -1038,6 +1043,7 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         :type metrics: Optional[List[str]]
         :param score_direction: 默认值为 ``'higher_risk'`` 。AUC/Gini分数方向，同 ``metrics.auc``
         :type score_direction: str
+        :param positive_class: 正类标签，默认 1；按 classes_ 定位相应概率列。
         :return: 评估结果字典
 
         **参考样例**
@@ -1045,18 +1051,23 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         >>> from hscredit import get_metric
         >>> values = model.evaluate(X_test, y_test, metrics=['auc', get_metric('classification_cost', fn_cost=5)])
         """
-        from ..base import BaseRiskModel, _evaluate_binary_predictions
+        from ..base import BaseRiskModel
+        from .._workflow import evaluate_probability_model
 
         check_is_fitted(self)
-        X, y = extract_target(X, y, self.target)
-        return _evaluate_binary_predictions(
+        return evaluate_probability_model(
+            self,
+            X,
             y,
-            self.predict_proba(X)[:, 1],
-            self.predict(X),
             metrics=BaseRiskModel.DEFAULT_METRICS if metrics is None else metrics,
             sample_weight=sample_weight,
+            positive_class=positive_class,
             score_direction=score_direction,
         )
+
+    def _predict_evaluation_labels(self, X):
+        """决策值等于零时，沿用逻辑回归的第一类。"""
+        return self.predict(X)
 
     def predict_score(self, X: Union[pd.DataFrame, np.ndarray]) -> np.ndarray:
         """使用训练坏好比对应的标准概率评分卡预测风险评分.

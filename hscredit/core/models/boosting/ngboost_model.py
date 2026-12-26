@@ -395,13 +395,10 @@ class NGBoost(BaseRiskModel):
                 y_val = y_val.values
             X_train, y_train = X, y
         elif native_validation_provided:
-            X_val, y_val = native_x_val, native_y_val
-            if isinstance(X_val, pd.DataFrame):
-                X_val = X_val.values
-            if isinstance(y_val, pd.Series):
-                y_val = y_val.values
+            # 原生入口也要先按训练字段重排、剔除 target，再转换为位置矩阵。
+            X_val, y_val, _ = self._prepare_data(native_x_val, native_y_val, extract_target=True)
             X_train, y_train = X, y
-        elif self.validation_fraction > 0 and effective_early_stopping_rounds is not None:
+        elif eval_set is None and self.validation_fraction > 0 and effective_early_stopping_rounds is not None:
             X_train, X_val, y_train, y_val, sw_train, sw_val = self._create_eval_set(X, y, sample_weight)
             sample_weight = sw_train
         else:

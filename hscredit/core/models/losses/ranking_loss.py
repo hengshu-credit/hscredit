@@ -11,7 +11,7 @@ from typing import Tuple
 import numpy as np
 
 from .base import BaseLoss
-from ._loss_math import binary_inputs, bce_terms, nonnegative, positive, unit_interval
+from ._loss_math import binary_inputs, bce_terms, nonnegative, positive, unit_interval, rank_fractions, selection_count
 
 
 class OrdinalRankLoss(BaseLoss):
@@ -198,6 +198,7 @@ class LiftFocusedLoss(BaseLoss):
 
     该损失基于加权二元交叉熵，按照预测风险从高到低分配更大的样本权重，
     并在头部区间进一步放大坏样本的惩罚，提升模型在高风险头部样本上的区分能力。
+    头部名额向上取整，边界同分样本等比例分享名额，与头部提升指标一致。
     排名权重在每次求导时固定，样本排名切换或同分边界处不可微。
 
     **参数**
@@ -244,6 +245,8 @@ class LiftFocusedLoss(BaseLoss):
         self.positive_class_boost = positive_class_boost
         self.base_weight = base_weight
 
+    _preserve_ranks = True
+
     def _get_sample_weights(
         self,
         y_true: np.ndarray,
@@ -253,19 +256,9 @@ class LiftFocusedLoss(BaseLoss):
         if n_samples == 0:
             return np.array([], dtype=float)
 
-        order = np.argsort(-y_pred)
-        ranks = np.empty_like(order)
-        ranks[order] = np.arange(n_samples)
-
-        head_count = max(1, int(np.ceil(n_samples * self.top_ratio)))
-        top_mask = ranks < head_count
-
-        weights = np.full(n_samples, self.base_weight, dtype=float)
-        weights[top_mask] = self.base_weight * self.penalty_factor
-
-        positive_top_mask = top_mask & (y_true == 1)
-        weights[positive_top_mask] *= self.positive_class_boost
-        return weights
+        fraction = rank_fractions(-y_pred, selection_count(n_samples, self.top_ratio))
+        head_factor = self.penalty_factor * np.where(y_true == 1, self.positive_class_boost, 1.0)
+        return self.base_weight * ((1 - fraction) + fraction * head_factor)
 
     def __call__(
         self,
@@ -284,11 +277,9 @@ class LiftFocusedLoss(BaseLoss):
         >>> loss = LiftFocusedLoss()
         >>> result = loss([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
-        y_true, y_pred = binary_inputs(y_true, y_pred)
-        weights = self._get_sample_weights(y_true, y_pred)
-
-        loss = -(y_true * np.log(y_pred) + (1 - y_true) * np.log(1 - y_pred))
-        return float(np.average(loss, weights=weights))
+        y, p = binary_inputs(y_true, y_pred)
+        weights = self._get_sample_weights(y, np.asarray(y_pred, dtype=float))
+        return float(np.average(bce_terms(y, p)[0], weights=weights))
 
     def gradient(
         self,
@@ -309,9 +300,9 @@ class LiftFocusedLoss(BaseLoss):
         >>> loss = LiftFocusedLoss()
         >>> result = loss.gradient([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
-        y_true, y_pred = binary_inputs(y_true, y_pred)
-        weights = self._get_sample_weights(y_true, y_pred)
-        return (weights / np.mean(weights)) * bce_terms(y_true, y_pred)[1]
+        y, p = binary_inputs(y_true, y_pred)
+        weights = self._get_sample_weights(y, np.asarray(y_pred, dtype=float))
+        return (weights / np.mean(weights)) * bce_terms(y, p)[1]
 
     def hessian(
         self,
@@ -332,7 +323,6 @@ class LiftFocusedLoss(BaseLoss):
         >>> loss = LiftFocusedLoss()
         >>> result = loss.hessian([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
-        y_true, y_pred = binary_inputs(y_true, y_pred)
-        weights = self._get_sample_weights(y_true, y_pred)
-        hess = (weights / np.mean(weights)) * bce_terms(y_true, y_pred)[2]
-        return hess
+        y, p = binary_inputs(y_true, y_pred)
+        weights = self._get_sample_weights(y, np.asarray(y_pred, dtype=float))
+        return (weights / np.mean(weights)) * bce_terms(y, p)[2]

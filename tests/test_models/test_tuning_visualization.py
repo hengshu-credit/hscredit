@@ -171,6 +171,53 @@ def test_matplotlib_pareto_uses_theme_without_changing_global_style(multi_tuner)
     assert to_hex(best.get_facecolor()[0]) == get_palette()[1].lower()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_tuning_grid_follows_theme_on_history_and_all_slice_panels(tuner, enabled):
+    previous = matplotlib.rcParams["axes.grid"]
+    with matplotlib.rc_context({"axes.grid": enabled}):
+        for name, options, count in [
+            ("plot_optimization_history", {}, 1),
+            ("plot_slice", {"params": ["max_depth", "min_samples_leaf"]}, 2),
+        ]:
+            plotly = getattr(tuner.visualization, name)(**options)
+            for axes in (list(plotly.select_xaxes()), list(plotly.select_yaxes())):
+                assert len(axes) == count
+                assert all(axis.showgrid is enabled for axis in axes)
+            panels = np.asarray(getattr(tuner.visualization.matplotlib, name)(**options), dtype=object).ravel()
+            assert len(panels) == count
+            panels[0].figure.canvas.draw()
+            for panel in panels:
+                for lines in (panel.get_xgridlines(), panel.get_ygridlines()):
+                    assert lines and all(line.get_visible() == enabled for line in lines)
+            assert matplotlib.rcParams["axes.grid"] is enabled
+    assert matplotlib.rcParams["axes.grid"] is previous
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_three_objective_pareto_honors_grid_on_each_rendered_axis(enabled, monkeypatch):
+    from unittest.mock import Mock
+
+    study = optuna.create_study(directions=["maximize"] * 3)
+    for values in ([0, 1, 2], [1, 2, 0], [2, 0, 1]):
+        study.add_trial(optuna.trial.create_trial(values=values))
+    tuner = ModelTuner(RandomForest, study=study, metric=["auc", "ks", "ks_diff"])
+    with matplotlib.rc_context({"axes.grid": enabled}):
+        scene = tuner.plot_pareto_front().layout.scene
+        for axis in (scene.xaxis, scene.yaxis, scene.zaxis):
+            assert axis.showgrid is enabled
+            assert axis.backgroundcolor == "white"
+        ax = tuner.visualization.matplotlib.plot_pareto_front()
+        draws = []
+        for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+            np.testing.assert_allclose(axis.pane.get_facecolor()[:3], [1, 1, 1])
+            # 三维网格由独立的 Line3DCollection 绘制，普通 tick 的 visible 不能说明实际绘制状态。
+            spy = Mock(wraps=axis.gridlines.draw)
+            monkeypatch.setattr(axis.gridlines, "draw", spy)
+            draws.append(spy)
+        ax.figure.canvas.draw()
+        assert all(spy.called == enabled for spy in draws)
+
+
 @pytest.mark.parametrize("backend", ["plotly", "matplotlib"])
 def test_terminator_plot_can_read_explicitly_recorded_cv_scores(data, backend):
     tuner = ModelTuner(

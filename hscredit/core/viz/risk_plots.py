@@ -19,6 +19,7 @@
 采用函数式API设计，与hscredit.core.viz模块风格保持一致。
 """
 
+from .style import apply_axis_grid
 from collections.abc import Mapping
 
 from hscredit.utils.dates import date_groups
@@ -29,7 +30,7 @@ from ...utils.targets import TargetInput, bind_targets, reject_legacy_target_key
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from typing import Union, Optional, List, Dict, Tuple, Any
+from typing import Union, Optional, List, Dict, Tuple, Any, Sequence
 from sklearn.metrics import (
     precision_recall_curve,
     confusion_matrix,
@@ -39,7 +40,6 @@ from sklearn.metrics import (
     recall_score,
     f1_score,
 )
-from sklearn.calibration import calibration_curve
 from matplotlib.colors import to_hex
 from matplotlib.ticker import PercentFormatter
 
@@ -155,7 +155,7 @@ def roc_plot(
     ax.legend(loc="lower right", frameon=True)
 
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3)
+    apply_axis_grid(ax, alpha=0.3)
 
     if save:
         save_figure(fig, save, dpi=dpi)
@@ -168,13 +168,14 @@ def pr_plot(
     y_score: Union[pd.Series, np.ndarray],
     ax: Optional[plt.Axes] = None,
     figsize: Tuple[float, float] = (8, 8),
-    title: str = "Precision-Recall Curve",
+    title: str = "精确率与召回率曲线",
     colors: Optional[List[str]] = None,
     show_ap: bool = True,
     show_baseline: bool = True,
     label: Optional[str] = None,
     save: Optional[str] = None,
     dpi: int = 240,
+    sample_weight=None,
     **kwargs,
 ) -> plt.Figure:
     """绘制Precision-Recall曲线.
@@ -190,7 +191,7 @@ def pr_plot(
     :type ax: Optional[plt.Axes]
     :param figsize: 图像尺寸，默认(8, 8)
     :type figsize: Tuple[float, float]
-    :param title: 默认值为 ``'Precision-Recall Curve'`` 。图表标题
+    :param title: 默认值为 ``'精确率与召回率曲线'`` 。图表标题
     :type title: str
     :param colors: 默认值为 ``None`` 。配色方案
     :type colors: Optional[List[str]]
@@ -202,6 +203,7 @@ def pr_plot(
     :type label: Optional[str]
     :param save: 默认值为 ``None`` 。保存路径
     :type save: Optional[str]
+    :param sample_weight: 可选非负样本权重，与样本按位置对应；默认等权。
     :param kwargs: 其他参数
     :return: matplotlib Figure对象
 
@@ -209,25 +211,28 @@ def pr_plot(
 
     >>> fig = pr_plot(y_test, model.predict_proba(X_test)[:, 1])
     """
+    from ..metrics._ranking import _prepare_binary_scores
+
+    y_true, y_score, sample_weight = _prepare_binary_scores(y_true, y_score, sample_weight=sample_weight)
     fig, ax = get_or_create_ax(figsize=figsize, ax=ax)
 
     if colors is None:
         colors = DEFAULT_COLORS
 
     # 计算PR曲线
-    precision, recall, _ = precision_recall_curve(y_true, y_score)
+    precision, recall, _ = precision_recall_curve(y_true, y_score, sample_weight=sample_weight)
 
     # 计算基线（正样本比例）
     if show_baseline:
-        baseline = np.mean(y_true)
-        ax.axhline(y=baseline, color=NEUTRAL_COLOR, linestyle="--", alpha=0.5, label=f"Baseline ({baseline:.2%})")
+        baseline = np.average(y_true, weights=sample_weight)
+        ax.axhline(y=baseline, color=NEUTRAL_COLOR, linestyle="--", alpha=0.5, label=f"基准线 ({baseline:.2%})")
 
     # 绘制PR曲线
-    label_str = label if label else "Model"
+    label_str = label if label else "模型"
     if show_ap:
         from sklearn.metrics import average_precision_score
 
-        ap_score = average_precision_score(y_true, y_score)
+        ap_score = average_precision_score(y_true, y_score, sample_weight=sample_weight)
         label_str += f" (AP = {ap_score:.3f})"
 
     ax.plot(recall, precision, color=colors[0], lw=2, label=label_str, **kwargs)
@@ -235,13 +240,13 @@ def pr_plot(
     # 设置图表属性
     ax.set_xlim([0.0, 1.0])
     ax.set_ylim([0.0, 1.05])
-    ax.set_xlabel("Recall", fontsize=12)
-    ax.set_ylabel("Precision", fontsize=12)
+    ax.set_xlabel("召回率", fontsize=12)
+    ax.set_ylabel("精确率", fontsize=12)
     ax.set_title(title, fontsize=14, fontweight="bold")
     ax.legend(loc="lower left", frameon=True)
 
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3)
+    apply_axis_grid(ax, alpha=0.3)
 
     if save:
         save_figure(fig, save, dpi=dpi)
@@ -365,7 +370,7 @@ def lift_plot(
     ax.set_xlim([0, 105])
 
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3, axis="y")
+    apply_axis_grid(ax, alpha=0.3, axis="y")
 
     if save:
         save_figure(fig, save, dpi=dpi)
@@ -379,11 +384,12 @@ def gain_plot(
     n_bins: int = 10,
     ax: Optional[plt.Axes] = None,
     figsize: Tuple[float, float] = (10, 6),
-    title: str = "Cumulative Gain Chart",
+    title: str = "累计增益曲线",
     colors: Optional[List[str]] = None,
     show_baseline: bool = True,
     save: Optional[str] = None,
     dpi: int = 240,
+    sample_weight=None,
     **kwargs,
 ) -> plt.Figure:
     """绘制累积Gain增益图.
@@ -397,13 +403,13 @@ def gain_plot(
     :type y_true: Union[pd.Series, np.ndarray]
     :param y_score: 预测概率分数
     :type y_score: Union[pd.Series, np.ndarray]
-    :param n_bins: 分箱数，默认10
+    :param n_bins: 按人数取点，默认10等份，人数向上取整，同分边界按比例计入；权重只影响坏样本统计
     :type n_bins: int
     :param ax: 默认值为 ``None`` 。matplotlib Axes对象
     :type ax: Optional[plt.Axes]
     :param figsize: 默认值为 ``(10, 6)`` 。图像尺寸
     :type figsize: Tuple[float, float]
-    :param title: 默认值为 ``'Cumulative Gain Chart'`` 。图表标题
+    :param title: 默认值为 ``'累计增益曲线'`` 。图表标题
     :type title: str
     :param colors: 默认值为 ``None`` 。配色方案
     :type colors: Optional[List[str]]
@@ -411,6 +417,7 @@ def gain_plot(
     :type show_baseline: bool
     :param save: 默认值为 ``None`` 。保存路径
     :type save: Optional[str]
+    :param sample_weight: 可选非负样本权重，与样本按位置对应；默认等权。
     :param kwargs: 其他参数
     :return: matplotlib Figure对象
 
@@ -418,49 +425,45 @@ def gain_plot(
 
     >>> fig = gain_plot(y_test, model.predict_proba(X_test)[:, 1], n_bins=10)
     """
-    fig, ax = get_or_create_ax(figsize=figsize, ax=ax)
+    from ..models.losses.base import _validate_binary_inputs
 
+    y_true, y_score, weights = _validate_binary_inputs(y_true, y_score, sample_weight, allow_scores=True)
+    if isinstance(n_bins, (bool, np.bool_)) or not isinstance(n_bins, (int, np.integer)) or n_bins <= 0:
+        raise ValueError("分箱数 n_bins 必须是正整数")
+    n = len(y_true)
+    n_bins = min(n_bins, n)
+    bad = y_true if weights is None else y_true * weights
+    if bad.sum() <= 0:
+        raise ValueError("累计增益需要有效坏样本")
+    # 只在完整同分组的末端累计。组内线性插值等价于按名额比例分摊同分样本。
+    order = np.argsort(-y_score, kind="stable")
+    ends = np.r_[np.flatnonzero(np.diff(y_score[order])) + 1, n]
+    captured = np.r_[0.0, np.cumsum(bad[order])[ends - 1]]
+    counts = (np.arange(n_bins + 1, dtype=np.int64) * n + n_bins - 1) // n_bins
+    depths = counts / n * 100
+    cumulative_gains = np.interp(counts, np.r_[0, ends], captured) / captured[-1] * 100
+    fig, ax = get_or_create_ax(figsize=figsize, ax=ax)
     if colors is None:
         colors = DEFAULT_COLORS
 
-    # 按分数排序
-    sorted_indices = np.argsort(-y_score)
-    y_true_sorted = np.array(y_true)[sorted_indices]
-
-    total_bads = np.sum(y_true)
-
-    # 计算累积Gain
-    bin_size = len(y_true) // n_bins
-    cumulative_gains = [0]
-    depths = [0]
-
-    for i in range(n_bins):
-        end = (i + 1) * bin_size if i < n_bins - 1 else len(y_true)
-
-        captured_bads = np.sum(y_true_sorted[:end])
-        gain = captured_bads / total_bads if total_bads > 0 else 0
-
-        cumulative_gains.append(gain * 100)
-        depths.append((end / len(y_true)) * 100)
-
     # 绘制基线（随机模型）
     if show_baseline:
-        ax.plot([0, 100], [0, 100], color=NEUTRAL_COLOR, linestyle="--", alpha=0.5, label="Baseline (Random)")
+        ax.plot([0, 100], [0, 100], color=NEUTRAL_COLOR, linestyle="--", alpha=0.5, label="随机基准")
 
     # 绘制Gain曲线
-    ax.plot(depths, cumulative_gains, color=colors[0], marker="o", lw=2, markersize=6, label="Model", **kwargs)
+    ax.plot(depths, cumulative_gains, color=colors[0], marker="o", lw=2, markersize=6, label="模型", **kwargs)
     ax.fill_between(depths, cumulative_gains, alpha=0.2, color=colors[0])
 
     # 设置图表属性
-    ax.set_xlabel("% of Population (Cumulative)", fontsize=12)
-    ax.set_ylabel("% of Bad Samples Captured", fontsize=12)
+    ax.set_xlabel("累计样本占比（%）", fontsize=12)
+    ax.set_ylabel("累计坏样本捕获率（%）", fontsize=12)
     ax.set_title(title, fontsize=14, fontweight="bold")
     ax.set_xlim([0, 100])
     ax.set_ylim([0, 105])
 
     ax.legend(loc="lower right", frameon=True)
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3)
+    apply_axis_grid(ax, alpha=0.3)
 
     if save:
         save_figure(fig, save, dpi=dpi)
@@ -480,6 +483,7 @@ def confusion_matrix_plot(
     show_metrics: bool = True,
     save: Optional[str] = None,
     dpi: int = 240,
+    sample_weight=None,
     **kwargs,
 ) -> plt.Figure:
     """绘制混淆矩阵热力图.
@@ -507,6 +511,7 @@ def confusion_matrix_plot(
     :type show_metrics: bool
     :param save: 默认值为 ``None`` 。保存路径
     :type save: Optional[str]
+    :param sample_weight: 可选非负样本权重，与样本按位置对应；默认等权。
     :param kwargs: 其他参数
     :return: matplotlib Figure对象
 
@@ -515,30 +520,29 @@ def confusion_matrix_plot(
     >>> fig = confusion_matrix_plot(y_test, y_pred)
     >>> fig = confusion_matrix_plot(y_test, y_pred, normalize='true')
     """
+    from ..models._contracts import validate_sample_weight
+
+    weights = validate_sample_weight(sample_weight, len(y_true))
+    if normalize not in (None, "true", "pred", "all"):
+        raise ValueError("normalize 仅支持 None/'true'/'pred'/'all'")
+    labels = np.unique(np.concatenate([np.asarray(y_true), np.asarray(y_pred)]))
+    if not len(labels):
+        raise ValueError("混淆矩阵需要非空标签")
+    cm_counts = confusion_matrix(y_true, y_pred, labels=labels, sample_weight=weights)
+    cm = cm_counts
+    if normalize is not None:
+        axis = {"true": 1, "pred": 0, "all": None}[normalize]
+        total = cm_counts.sum(axis=axis, keepdims=True)
+        cm = np.divide(cm_counts, total, out=np.zeros_like(cm_counts, dtype=float), where=total != 0)
     fig, ax = get_or_create_ax(figsize=figsize, ax=ax)
     if cmap is None:
         cmap = make_colormap("hscredit_confusion", ["#F7F8FF", DEFAULT_COLORS[0]])
-
-    # 计算混淆矩阵；标签来自真实值与预测值并集，兼容二分类和多分类。
-    labels = np.unique(np.concatenate([np.asarray(y_true), np.asarray(y_pred)]))
-    cm_counts = confusion_matrix(y_true, y_pred, labels=labels)
-    cm = cm_counts.copy()
-
-    # 归一化
-    if normalize == "true":
-        cm = cm.astype("float") / cm.sum(axis=1, keepdims=True)
-    elif normalize == "pred":
-        cm = cm.astype("float") / cm.sum(axis=0, keepdims=True)
-    elif normalize == "all":
-        cm = cm.astype("float") / cm.sum()
-    elif normalize is not None:
-        raise ValueError("normalize 仅支持 None/'true'/'pred'/'all'")
 
     # 绘制热力图
     sns.heatmap(
         cm,
         annot=show_values,
-        fmt=".2f" if normalize else "d",
+        fmt=".2f" if normalize or weights is not None else "d",
         cmap=cmap,
         square=True,
         ax=ax,
@@ -553,16 +557,16 @@ def confusion_matrix_plot(
 
     # 显示评估指标
     if show_metrics:
-        accuracy = accuracy_score(y_true, y_pred)
+        accuracy = accuracy_score(y_true, y_pred, sample_weight=weights)
         if len(labels) == 2:
             tn, fp, fn, tp = cm_counts.ravel()
             precision = tp / (tp + fp) if (tp + fp) > 0 else 0
             recall = tp / (tp + fn) if (tp + fn) > 0 else 0
             f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
         else:
-            precision = precision_score(y_true, y_pred, average="macro", zero_division=0)
-            recall = recall_score(y_true, y_pred, average="macro", zero_division=0)
-            f1 = f1_score(y_true, y_pred, average="macro", zero_division=0)
+            precision = precision_score(y_true, y_pred, average="macro", zero_division=0, sample_weight=weights)
+            recall = recall_score(y_true, y_pred, average="macro", zero_division=0, sample_weight=weights)
+            f1 = f1_score(y_true, y_pred, average="macro", zero_division=0, sample_weight=weights)
 
         metrics_text = f"准确率: {accuracy:.3f} | 精确率: {precision:.3f} | " f"召回率: {recall:.3f} | F1: {f1:.3f}"
         ax.set_title(f"{title}\n{metrics_text}", fontsize=12, fontweight="bold")
@@ -584,6 +588,7 @@ def calibration_plot(
     show_histogram: bool = True,
     save: Optional[str] = None,
     dpi: int = 240,
+    sample_weight=None,
     **kwargs,
 ) -> plt.Figure:
     """绘制校准曲线（可靠性图）.
@@ -611,6 +616,7 @@ def calibration_plot(
     :type show_histogram: bool
     :param save: 默认值为 ``None`` 。保存路径
     :type save: Optional[str]
+    :param sample_weight: 可选非负样本权重，与样本按位置对应；默认等权。
     :param kwargs: 其他参数
     :return: matplotlib Figure对象
 
@@ -635,30 +641,45 @@ def calibration_plot(
     if isinstance(n_bins, bool) or not isinstance(n_bins, (int, np.integer)) or n_bins <= 0:
         raise ValueError("n_bins 必须是正整数")
 
+    from ..binning import UniformBinning
+    from ..metrics import compute_bin_stats
+    from ..models.losses.base import _validate_binary_inputs
+
+    if sample_weight is not None:
+        sample_weight = np.asarray(sample_weight)
+        if sample_weight.shape != valid_mask.shape:
+            raise ValueError("sample_weight 必须是一维且与标签等长")
+        sample_weight = sample_weight[valid_mask]
+    y_true, y_score, weights = _validate_binary_inputs(y_true, y_score, sample_weight)
+    # 曲线和柱状图共享 [0,1] 上的固定切点，内部分界值进入右侧箱，1 计入最后一箱。
+    bin_boundaries = np.linspace(0, 1, n_bins + 1)
+    binner = UniformBinning(force_numerical=True, n_jobs=1).load({"预测概率": bin_boundaries[1:-1].tolist()})
+    codes = binner.transform(pd.DataFrame({"预测概率": y_score}))["预测概率"].to_numpy(dtype=int)
+    table = compute_bin_stats(codes, y_true, round_digits=False, target_type="binary" if weights is None else "amount_weighted", amount=weights)
+    table = table.loc[table["样本总数"] > 0].sort_values("分箱")
+    indices = table["分箱"].to_numpy(dtype=int)
+    bin_counts = np.bincount(codes, weights=weights, minlength=n_bins)
+    mass = np.bincount(codes, weights=y_score if weights is None else weights * y_score, minlength=n_bins)
+    bin_accuracies = table["坏样本率"].to_numpy()
+    mean_probabilities = mass[indices] / bin_counts[indices]
     fig, ax = get_or_create_ax(figsize=figsize, ax=ax)
     ax_hist = ax.twinx() if show_histogram else None
-
-    bin_accuracies, mean_probabilities = calibration_curve(
-        y_true,
-        y_score,
-        n_bins=n_bins,
-        strategy="uniform",
-    )
 
     # 绘制完美校准线
     ax.plot([0, 1], [0, 1], color=NEUTRAL_COLOR, linestyle="--", label="完美校准")
 
     # 绘制校准曲线
-    brier = brier_score_loss(y_true, y_score)
+    brier = brier_score_loss(y_true, y_score, sample_weight=weights)
     ax.plot(mean_probabilities, bin_accuracies, "s-", color=colors[0], label=f"模型（Brier={brier:.3f}）", **kwargs)
 
     # 绘制样本分布直方图
     if show_histogram and ax_hist is not None:
-        bin_boundaries = np.linspace(0, 1, n_bins + 1)
+        ax_hist.set_zorder(ax.get_zorder() - 1)
+        ax.patch.set_visible(False)
         bin_centers = (bin_boundaries[:-1] + bin_boundaries[1:]) / 2
-        bin_counts = np.histogram(y_score, bins=bin_boundaries)[0]
         ax_hist.bar(bin_centers, bin_counts, width=1 / n_bins, alpha=0.3, color=colors[1], edgecolor=colors[1])
-        ax_hist.set_ylabel("样本数", fontsize=10, color=colors[1])
+        ax_hist.set_ylabel("样本数" if weights is None else "样本权重合计", fontsize=10, color=colors[1])
+        ax_hist.yaxis.set_major_formatter("{x:,.0f}" if weights is None else "{x:,.4g}")
         ax_hist.tick_params(axis="y", labelcolor=colors[1])
 
     ax.set_xlabel("平均预测概率", fontsize=12)
@@ -669,7 +690,7 @@ def calibration_plot(
     ax.legend(loc="upper left", frameon=True)
 
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3)
+    apply_axis_grid(ax, alpha=0.3)
 
     if save:
         save_figure(fig, save, dpi=dpi)
@@ -1134,11 +1155,12 @@ def threshold_analysis_plot(
     thresholds: Optional[np.ndarray] = None,
     ax: Optional[plt.Axes] = None,
     figsize: Tuple[float, float] = (12, 8),
-    title: str = "Threshold Analysis",
+    title: str = "决策阈值分析",
     colors: Optional[List[str]] = None,
-    metrics: List[str] = ["precision", "recall", "f1", "approval_rate"],
+    metrics: Sequence[str] = ("precision", "recall", "f1", "approval_rate"),
     save: Optional[str] = None,
     dpi: int = 240,
+    sample_weight=None,
     **kwargs,
 ) -> plt.Figure:
     """绘制决策阈值分析图.
@@ -1158,14 +1180,15 @@ def threshold_analysis_plot(
     :type ax: Optional[plt.Axes]
     :param figsize: 默认值为 ``(12, 8)`` 。图像尺寸
     :type figsize: Tuple[float, float]
-    :param title: 默认值为 ``'Threshold Analysis'`` 。图表标题
+    :param title: 默认值为 ``'决策阈值分析'`` 。图表标题
     :type title: str
     :param colors: 默认值为 ``None`` 。配色方案
     :type colors: Optional[List[str]]
-    :param metrics: 默认值为 ``['precision', 'recall', 'f1', 'approval_rate']`` 。要显示的指标列表
+    :param metrics: 默认值为 ``['precision', 'recall', 'f1', 'approval_rate']`` 。要显示的指标列表。坏样本概率小于阈值时通过，大于等于阈值时拒绝
     :type metrics: List[str]
     :param save: 默认值为 ``None`` 。保存路径
     :type save: Optional[str]
+    :param sample_weight: 可选非负样本权重，与样本按位置对应；默认等权。
     :param kwargs: 其他参数
     :return: matplotlib Figure对象
 
@@ -1173,71 +1196,62 @@ def threshold_analysis_plot(
 
     >>> fig = threshold_analysis_plot(y_test, y_score)
     """
-    fig, ax = get_or_create_ax(figsize=figsize, ax=ax)
+    from ..models.losses.base import _validate_binary_inputs
 
-    if colors is None:
-        colors = DEFAULT_COLORS
-
+    y_true, y_score, weights = _validate_binary_inputs(y_true, y_score, sample_weight)
     if thresholds is None:
         thresholds = np.linspace(0.01, 0.99, 99)
+    thresholds = np.asarray(thresholds, dtype=float)
+    if thresholds.ndim != 1 or not len(thresholds) or not np.isfinite(thresholds).all() or np.any((thresholds < 0) | (thresholds > 1)):
+        raise ValueError("阈值必须是 [0, 1] 内非空的一维有限数组")
+    metric_labels = {"precision": "精确率", "recall": "召回率", "f1": "F1", "approval_rate": "通过率", "specificity": "特异度", "accuracy": "准确率"}
+    metrics = [metrics] if isinstance(metrics, str) else list(metrics)
+    if not metrics or any(metric not in metric_labels for metric in metrics):
+        raise ValueError(f"阈值分析指标不能为空且须属于 {list(metric_labels)}")
 
-    # 计算各阈值下的指标
-    results = {metric: [] for metric in metrics}
+    # 坏样本概率达到阈值即拒绝。按类别一次排序，支持单类窗口和任意阈值顺序。
+    weights = np.ones(len(y_true)) if weights is None else weights
 
-    for threshold in thresholds:
-        y_pred = (y_score >= threshold).astype(int)
+    def split_mass(label):
+        mask = y_true == label
+        scores = y_score[mask]
+        order = np.argsort(scores)
+        cumulative = np.r_[0.0, np.cumsum(weights[mask][order])]
+        passed = cumulative[np.searchsorted(scores[order], thresholds, side="left")]
+        return passed, cumulative[-1] - passed
 
-        tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
+    def ratio(num, den):
+        return np.divide(num, den, out=np.zeros_like(thresholds), where=den > 0)
 
-        precision = tp / (tp + fp) if (tp + fp) > 0 else 0
-        recall = tp / (tp + fn) if (tp + fn) > 0 else 0
-        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
-        approval_rate = (tp + fp) / len(y_true)
-
-        if "precision" in metrics:
-            results["precision"].append(precision)
-        if "recall" in metrics:
-            results["recall"].append(recall)
-        if "f1" in metrics:
-            results["f1"].append(f1)
-        if "approval_rate" in metrics:
-            results["approval_rate"].append(approval_rate)
-        if "specificity" in metrics:
-            specificity = tn / (tn + fp) if (tn + fp) > 0 else 0
-            results["specificity"].append(specificity)
-        if "accuracy" in metrics:
-            accuracy = (tp + tn) / (tp + tn + fp + fn)
-            results["accuracy"].append(accuracy)
-
-    # 绘制各指标曲线
-    metric_labels = {
-        "precision": "Precision",
-        "recall": "Recall (TPR)",
-        "f1": "F1 Score",
-        "approval_rate": "Approval Rate",
-        "specificity": "Specificity (TNR)",
-        "accuracy": "Accuracy",
+    tn, fp = split_mass(0)
+    fn, tp = split_mass(1)
+    total = tn + fp + fn + tp
+    results = {
+        "precision": ratio(tp, tp + fp),
+        "recall": ratio(tp, tp + fn),
+        "f1": ratio(2 * tp, 2 * tp + fp + fn),
+        "approval_rate": (tn + fn) / total,
+        "specificity": ratio(tn, tn + fp),
+        "accuracy": (tp + tn) / total,
     }
-
+    fig, ax = get_or_create_ax(figsize=figsize, ax=ax)
+    if colors is None:
+        colors = get_series_colors(len(metrics))
     for i, metric in enumerate(metrics):
-        if metric in results:
-            ax.plot(
-                thresholds,
-                results[metric],
-                lw=2,
-                color=colors[i % len(colors)],
-                label=metric_labels.get(metric, metric),
-            )
+        style = {"lw": 2, "color": colors[i % len(colors)], "label": metric_labels[metric]}
+        if metric == "approval_rate":
+            style["linestyle"] = "--"
+        ax.plot(thresholds, results[metric], **{**style, **kwargs})
 
-    ax.set_xlabel("Threshold", fontsize=12)
-    ax.set_ylabel("Score / Rate", fontsize=12)
+    ax.set_xlabel("坏样本概率阈值", fontsize=12)
+    ax.set_ylabel("指标值", fontsize=12)
     ax.set_title(title, fontsize=14, fontweight="bold")
     ax.set_xlim([0, 1])
     ax.set_ylim([0, 1.05])
 
     ax.legend(loc="best", frameon=True)
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3)
+    apply_axis_grid(ax, alpha=0.3)
 
     if save:
         save_figure(fig, save, dpi=dpi)
@@ -1324,7 +1338,7 @@ def strategy_compare_plot(
     ax.legend(loc="best", frameon=True)
 
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3, axis="y")
+    apply_axis_grid(ax, alpha=0.3, axis="y")
 
     # 添加数值标签
     for i, strategy in enumerate(strategies):
@@ -1438,7 +1452,7 @@ def vintage_plot(
 
     ax_line.legend(loc="upper left", frameon=True, title="Vintage")
     setup_axis_style(ax_line, colors, hide_top_right=True)
-    ax_line.grid(True, alpha=0.3)
+    apply_axis_grid(ax_line, alpha=0.3)
 
     # 绘制热力图
     if show_heatmap:
@@ -1561,7 +1575,7 @@ def feature_importance_plot(
                 )
 
     setup_axis_style(ax, colors, hide_top_right=True)
-    ax.grid(True, alpha=0.3, axis="x" if orientation == "horizontal" else "y")
+    apply_axis_grid(ax, alpha=0.3, axis="x" if orientation == "horizontal" else "y")
 
     if save:
         save_figure(fig, save, dpi=dpi)
@@ -1705,7 +1719,7 @@ def approval_rate_trend_plot(
         ax.legend(loc="best", frameon=True)
 
     setup_axis_style(ax, colors)
-    ax.grid(True, alpha=0.3)
+    apply_axis_grid(ax, alpha=0.3)
 
     # 清理临时列
     df.drop(columns=["_approved", "_period"], inplace=True, errors="ignore")
@@ -2003,7 +2017,7 @@ def bad_rate_trend_plot(
         ncol=min(len(line_labels), max_legend_columns),
         frameon=False,
     )
-    ax_line.grid(True, axis="y", alpha=0.3, linestyle="--")
+    apply_axis_grid(ax_line, axis="y", alpha=0.3, linestyle="--")
 
     # 绘制样本数柱状图
     if show_sample_count:
@@ -2014,7 +2028,7 @@ def bad_rate_trend_plot(
         ax_bar.set_xlabel("日期", fontsize=12)
         setup_axis_style(ax_bar, [bar_color], hide_top_right=True)
         ax_bar.set_axisbelow(True)
-        ax_bar.grid(True, axis="y", alpha=0.3, linestyle="--")
+        apply_axis_grid(ax_bar, axis="y", alpha=0.3, linestyle="--")
     else:
         ax_line.set_xlabel("日期", fontsize=12)
 

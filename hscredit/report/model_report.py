@@ -187,14 +187,14 @@ def _proba_pos(model, X) -> np.ndarray:
 
 
 def _safe_binary_metric(metric, y_true, y_score, **kwargs) -> float:
-    """计算二分类指标，单类别样本返回 NaN。"""
+    """保留单类 KS 为 0 的约定，空集及单类 AUC 留空。"""
+    from ..core.metrics import auc
+
     y_arr = np.asarray(y_true)
-    if len(y_arr) == 0 or len(np.unique(y_arr[~pd.isna(y_arr)])) < 2:
+    effective = y_arr if kwargs.get("sample_weight") is None else y_arr[np.asarray(kwargs["sample_weight"]) > 0]
+    if not len(effective) or (metric is auc and len(np.unique(effective[~pd.isna(effective)])) < 2):
         return np.nan
-    try:
-        return float(metric(y_arr, y_score, **kwargs))
-    except (TypeError, ValueError):
-        return np.nan
+    return float(metric(y_arr, y_score, **kwargs))
 
 
 def _summary_percent_cols(columns) -> List[Any]:
@@ -297,9 +297,11 @@ def _normalize_prediction(model, result, expected_length: int, probability: bool
             raise ValidationError(str(exc)) from exc
         positive_index = 1
         if classes is not None:
-            positive = np.flatnonzero(np.asarray(classes) == 1)
-            if len(positive) == 1:
-                positive_index = int(positive[0])
+            from ._model_protocol import final_estimator
+            from ..core.models._contracts import positive_class_index
+
+            default = 1 if set(classes) == {0, 1} else classes[1]
+            positive_index = positive_class_index(classes, getattr(final_estimator(model), "positive_class_", default))
         values = values[:, positive_index]
     else:
         if raw_values.ndim == 2 and raw_values.shape[1] == 1:
@@ -954,6 +956,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             raise ValidationError("prediction_kwargs 必须是字典或 None")
         self.prediction_method = prediction_method
         self.prediction_kwargs = dict(prediction_kwargs or {})
+        if prediction_method in ("predict_proba", "predict_prob") and any(self.prediction_kwargs.get(k) for k in ("raw_score", "output_margin", "pred_leaf", "pred_contrib", "pred_contribs")):
+            raise ValidationError("概率报告不能使用原始分数、叶节点或贡献值，请返回类别概率")
         self._init_model_context(score_direction, metrics, sample_weight)
         if not isinstance(show_weighted_metrics, (bool, np.bool_)):
             raise ValidationError("show_weighted_metrics 必须为布尔值")
@@ -1407,6 +1411,22 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         name = target if isinstance(target, str) else (next(iter(target)) if isinstance(target, dict) and target else getattr(target, "name", None) or "target")
         return name if self.task_type_ == "regression" else display_label(name)
 
+    def _binary_report_target(self, X, target):
+        """把已指定正类的模型原生标签转为 0/1，同时保留缺失值及灰样本。"""
+        model = self._report_model
+        positive = getattr(model, "positive_class_", None)
+        classes = getattr(model, "classes_", None)
+        if positive is None or classes is None or (positive == 1 and set(classes) == {0, 1}):
+            return target
+        if isinstance(target, str) and target in X:
+            target = X[target]
+        if not isinstance(target, (pd.Series, list, np.ndarray)) or np.ndim(target) != 1:
+            return target
+        values = pd.Series(target)
+        encoded = values.eq(positive).fillna(False).astype(float)
+        encoded = encoded.where(values.isin(classes), -1.0).mask(values.isna())
+        return encoded if isinstance(target, pd.Series) else encoded.to_numpy()
+
     def _build_y(self, X: pd.DataFrame, target_cfg, *, dataset_name=None):
         """在本数据集上解析标签；显式多标签默认使用首标签作单标签视图。"""
         if self.task_type_ == "regression":
@@ -1415,6 +1435,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             return target_values(X, target_cfg, self._target_name, self.handle_missing_target), None
         if target_cfg is None and self.overdue is None:
             target_cfg = next((name for name in ("target", "label", "y", "flag", "overdue") if name in X), None)
+        if self.overdue is None:
+            target_cfg = self._binary_report_target(X, target_cfg)
         frame, targets = bind_targets(
             X,
             target_cfg,
@@ -1470,14 +1492,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         normalized: Dict[str, Tuple[Any, Any]] = {}
 
         if datasets is not None:
-            if isinstance(datasets, dict):
-                entries = list(datasets.items())
-            elif isinstance(datasets, (list, tuple)):
-                entries = [(f"数据集{i + 1}", value) for i, value in enumerate(datasets)]
-            else:
-                raise ValueError("datasets 必须为字典或列表")
-            for name, value in entries:
-                if isinstance(value, (tuple, list)) and len(value) >= 2:
+            from ..core.models._contracts import evaluation_set_entries
+
+            for name, value in evaluation_set_entries(datasets, parameter="datasets"):
+                if isinstance(value, (tuple, list)):
+                    if len(value) != 2:
+                        raise ValueError(f"报告数据集 {name!r} 必须为 (X, y) 或 DataFrame")
                     normalized[str(name)] = (value[0], value[1])
                 else:
                     normalized[str(name)] = (value, None)
@@ -1520,7 +1540,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 else:
                     frame, targets = bind_targets(
                         X_df,
-                        target=np.asarray(y_raw),
+                        target=self._binary_report_target(X_df, np.asarray(y_raw)),
                         del_grey=self.del_grey,
                         handle_missing_target=self.handle_missing_target,
                         dataset_name=name,
@@ -1604,7 +1624,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             else:
                 frame, targets = bind_targets(
                     X,
-                    target=np.asarray(y),
+                    target=self._binary_report_target(X, np.asarray(y)),
                     del_grey=self.del_grey,
                     handle_missing_target=self.handle_missing_target,
                     dataset_name=key,
@@ -2727,10 +2747,18 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 valid = self._get_target_valid_mask(key, label)
                 if not valid.any():
                     continue
-                table = tabulate(scores=np.asarray(scores)[valid], y=self._get_y(key, label)[valid], max_n_bins=max_n_bins)
-                # 评分卡接口为展示返回百分数字符串，Excel 保留可计算的数值。
-                table["坏样本率"] = table["坏样本数"] / table["样本数"].replace(0, np.nan)
-                table["KS"] = pd.to_numeric(table["KS"])
+                import inspect
+
+                options = {"numeric": True} if "numeric" in inspect.signature(tabulate).parameters else {}
+                observed = self._get_y(key, label)[valid]
+                if hasattr(card, "positive_class_") and hasattr(card, "classes_"):
+                    negative = next(value for value in card.classes_ if value != card.positive_class_)
+                    observed = np.where(observed == 1, card.positive_class_, negative)
+                table = tabulate(scores=np.asarray(scores)[valid], y=observed, max_n_bins=max_n_bins, **options)
+                if not options:
+                    # 兼容其他评分卡返回的百分比展示字符串。
+                    table["坏样本率"] = table["坏样本数"] / table["样本数"].replace(0, np.nan)
+                    table["KS"] = pd.to_numeric(table["KS"])
                 table.insert(0, "数据集", ds.label)
                 if label is not None:
                     table.insert(1, "逾期标签", label)
@@ -4233,6 +4261,8 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             worksheet_title = getattr(worksheet, "title", worksheet if isinstance(worksheet, str) else None)
             if worksheet_title == "2-模型性能":
                 kwargs.setdefault("auto_width", True)
+            # 展示精度留给单元格格式，保留用于复核和二次计算的实际数值。
+            kwargs.setdefault("decimal", None)
             kwargs["speed"] = "fast"
             return _dataframe2excel(*args, **kwargs)
 
@@ -4574,6 +4604,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         else:
             metrics = self.get_metrics().set_index("统计项")
         metrics = metrics.rename(index={"样本数": "样本总数"})
+        first_metric_row = end_row + 1 + metrics.columns.nlevels
         end_row, _ = dataframe2excel(
             metrics,
             writer,
@@ -4584,6 +4615,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             custom_rows=["样本总数"],
             custom_format="#,##0",
         )
+        # 既有四位小数展示由 Excel 格式控制，不把单元格数值截成四位。
+        for row in ws.iter_rows(min_row=first_metric_row, max_row=first_metric_row + len(metrics) - 1, min_col=3, max_col=2 + len(metrics.columns)):
+            for cell in row:
+                if cell.data_type == "n" and cell.number_format == "General":
+                    cell.number_format = "0.0000"
         section_idx += 1
 
         # 2.2 分月模型效果
@@ -6205,6 +6241,7 @@ def compare_models(
             writer,
             sheet_name=worksheet,
             index=True,
+            decimal=None,
             percent_cols=_summary_percent_cols(result.columns),
         )
         if save_path is not None:

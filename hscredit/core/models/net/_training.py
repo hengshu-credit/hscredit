@@ -10,8 +10,16 @@ from ..losses.base import BaseLoss
 
 def _multiclass_focal(logits, target, *, gamma=2.0, weight=None):
     """按真实类别的 softmax 概率计算每个监督目标的 Focal 损失。"""
+    import torch
+
     log_p = logits.log_softmax(dim=-1).gather(1, target[:, None]).squeeze(1)
-    values = -((-log_p.expm1()) ** gamma) * log_p
+    # 完全命中的样本在 0 < gamma < 1 时会出现 0 × 无穷大，直接取导数极限 0。
+    if gamma == 0:
+        values = -log_p
+    else:
+        error = -log_p.expm1()
+        factor = error.clamp_min(torch.finfo(log_p.dtype).tiny).pow(gamma)
+        values = torch.where(error > 0, -factor * log_p, 0.0)
     return values if weight is None else values * weight[target]
 
 

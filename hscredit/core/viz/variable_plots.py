@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from .style import apply_axis_grid
 from hscredit.utils.arguments import analysis_inputs
 
 from typing import List, Optional, Tuple
@@ -183,7 +184,7 @@ def metric_comparison_plot(
 
     ax.set_title(title or f"{value_col}对比", fontsize=13, fontweight="bold")
     setup_axis_style(ax, hide_top_right=True)
-    ax.grid(True, alpha=0.3, axis="x" if orientation == "horizontal" else "y")
+    apply_axis_grid(ax, alpha=0.3, axis="x" if orientation == "horizontal" else "y")
     fig.tight_layout()
     save_figure(fig, save, dpi=dpi)
     return fig

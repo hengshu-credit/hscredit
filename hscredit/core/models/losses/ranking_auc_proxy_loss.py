@@ -13,7 +13,7 @@ from typing import Tuple
 import numpy as np
 
 from .base import BaseLoss
-from ._loss_math import binary_inputs, bce_terms, nonnegative, positive, unit_interval
+from ._loss_math import binary_inputs, bce_terms, nonnegative, positive, unit_interval, rank_fractions, selection_count
 
 
 class RankingAUCProxyLoss(BaseLoss):
@@ -25,7 +25,7 @@ class RankingAUCProxyLoss(BaseLoss):
        ``log(1+exp(-Δ))`` 使用不同的间隔惩罚；效果需在验证集比较。
 
     2. **硬负例挖掘** : 优先选择违反 margin 的样本对（ ``p_pos - p_neg < margin`` ），
-       避免在已充分排序的 pair 上浪费梯度。
+       避免在已充分排序的 pair 上浪费梯度。违反程度同分时按比例分配剩余名额。
 
     3. **固定 margin** : 通过参数控制目标间距；未实现训练进度调度。
 
@@ -112,13 +112,13 @@ class RankingAUCProxyLoss(BaseLoss):
         self,
         y_true: np.ndarray,
         y_pred: np.ndarray,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """准备正负样本对，支持硬负例挖掘。"""
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """准备正负样本对及其归一化份额，支持硬负例挖掘。"""
         pos_idx = np.flatnonzero(y_true == 1)
         neg_idx = np.flatnonzero(y_true == 0)
 
         if len(pos_idx) == 0 or len(neg_idx) == 0:
-            return np.array([], dtype=int), np.array([], dtype=int)
+            return np.array([], dtype=int), np.array([], dtype=int), np.array([], dtype=float)
 
         rng = np.random.default_rng(self.random_state)
 
@@ -135,27 +135,17 @@ class RankingAUCProxyLoss(BaseLoss):
             pos_grid = pos_choices
             neg_grid = neg_choices
 
-        # 硬负例挖掘: 只保留违反 margin 最严重的 pair
-        if self.hard_mining_ratio < 1.0 and len(pos_grid) > 0:
-            diff = y_pred[pos_grid] - y_pred[neg_grid]
-            violation = self.margin - diff
+        if self.hard_mining_ratio < 1.0:
+            violation = self.margin - (y_pred[pos_grid] - y_pred[neg_grid])
+            violated = np.flatnonzero(violation > 0)
+            if len(violated):
+                count = selection_count(len(violated), self.hard_mining_ratio, round_up=False)
+                fractions = rank_fractions(-violation[violated], count)
+                keep = fractions > 0
+                selected = violated[keep]
+                return pos_grid[selected], neg_grid[selected], fractions[keep] / count
 
-            # 只保留有违反的 pair（violation > 0）
-            violated_mask = violation > 0
-            if np.sum(violated_mask) > 0:
-                violated_idx = np.flatnonzero(violated_mask)
-                # 按违反程度排序，取最严重的 ratio%
-                n_keep = max(
-                    1,
-                    int(len(violated_idx) * self.hard_mining_ratio),
-                )
-                violation_scores = violation[violated_idx]
-                top_k = np.argsort(-violation_scores)[:n_keep]
-                selected = violated_idx[top_k]
-                pos_grid = pos_grid[selected]
-                neg_grid = neg_grid[selected]
-
-        return pos_grid, neg_grid
+        return pos_grid, neg_grid, np.full(len(pos_grid), 1.0 / len(pos_grid))
 
     def _squared_hinge_loss(
         self,
@@ -163,13 +153,13 @@ class RankingAUCProxyLoss(BaseLoss):
         y_pred: np.ndarray,
     ) -> float:
         """计算平方铰链排序损失。"""
-        pos_pairs, neg_pairs = self._prepare_pairs(y_true, y_pred)
+        pos_pairs, neg_pairs, weights = self._prepare_pairs(y_true, y_pred)
         if len(pos_pairs) == 0:
             return 0.0
 
         diff = y_pred[pos_pairs] - y_pred[neg_pairs]
         violation = np.maximum(0, self.margin - diff)
-        return float(np.mean(violation**2))
+        return float(np.sum(weights * violation**2))
 
     def __call__(
         self,
@@ -213,7 +203,7 @@ class RankingAUCProxyLoss(BaseLoss):
         grad = self.bce_weight * bce_terms(y_true, y_pred)[1]
 
         # 排序梯度
-        pos_pairs, neg_pairs = self._prepare_pairs(y_true, y_pred)
+        pos_pairs, neg_pairs, weights = self._prepare_pairs(y_true, y_pred)
         if len(pos_pairs) == 0 or self.rank_weight == 0:
             return grad
 
@@ -221,7 +211,7 @@ class RankingAUCProxyLoss(BaseLoss):
         violation = np.maximum(0, self.margin - diff)
 
         # 平方铰链梯度: d/dp[max(0,m-d)²] = -2*max(0,m-d) for pos, +2*... for neg
-        pair_grad = 2 * violation * (len(y_true) * self.rank_weight / len(pos_pairs))
+        pair_grad = 2 * violation * (len(y_true) * self.rank_weight * weights)
 
         np.add.at(grad, pos_pairs, -pair_grad)
         np.add.at(grad, neg_pairs, pair_grad)
@@ -247,11 +237,11 @@ class RankingAUCProxyLoss(BaseLoss):
         hess = self.bce_weight * bce_terms(y_true, y_pred)[2]
 
         # 排序二阶导: d²/dp²[max(0,m-d)²] = 2 where violation > 0
-        pos_pairs, neg_pairs = self._prepare_pairs(y_true, y_pred)
+        pos_pairs, neg_pairs, weights = self._prepare_pairs(y_true, y_pred)
         if len(pos_pairs) > 0 and self.rank_weight != 0:
             diff = y_pred[pos_pairs] - y_pred[neg_pairs]
             active = (self.margin - diff) > 0
-            pair_hess = 2.0 * active.astype(float) * (len(y_true) * self.rank_weight / len(pos_pairs))
+            pair_hess = 2.0 * active.astype(float) * (len(y_true) * self.rank_weight * weights)
             np.add.at(hess, pos_pairs, pair_hess)
             np.add.at(hess, neg_pairs, pair_hess)
 

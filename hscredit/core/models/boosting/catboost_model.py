@@ -23,7 +23,9 @@ from ..losses.base import BaseLoss, BaseMetric
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_curve
+from scipy.special import expit
+
+from ...metrics.classification import ks
 
 try:
     import catboost as cb
@@ -60,18 +62,8 @@ class CatBoostKSMetric:
 
     def evaluate(self, approxes, target, weight):
         raw_prediction = np.asarray(approxes[0], dtype=float)
-        probability = 1.0 / (1.0 + np.exp(-raw_prediction))
-        target = np.asarray(target)
-        if np.unique(target).size < 2:
-            return 0.0, 1.0
         sample_weight = None if weight is None or len(weight) == 0 else np.asarray(weight)
-        fpr, tpr, _ = roc_curve(
-            target,
-            probability,
-            pos_label=1,
-            sample_weight=sample_weight,
-        )
-        return float(np.max(np.abs(tpr - fpr))), 1.0
+        return ks(target, expit(raw_prediction), sample_weight=sample_weight), 1.0
 
     def get_final_error(self, error, weight):
         return error / weight
@@ -308,7 +300,8 @@ class CatBoost(BaseRiskModel):
         :param init_model: 已训练的同类 HSCredit/原生模型或后端支持的模型文件。
         :param continue_training: True 基于当前已拟合模型追加训练；默认 False 重新训练。
             n_estimators/iterations 表示本次追加轮数；不能与 init_model 同时使用。
-        :param fit_params: 其他fit参数
+        :param fit_params: 其他 fit 参数。early_stopping_rounds 在 fit 中传入时优先，
+            显式传 None 关闭自动验证和早停。
         :return: self
 
         **参考样例**
@@ -325,6 +318,7 @@ class CatBoost(BaseRiskModel):
             cat_features = continuation.get_cat_feature_indices()
 
         eval_metric = fit_params.pop("eval_metric", self._native_params.get("eval_metric", self.eval_metric))
+        early_stopping_rounds = fit_params.pop("early_stopping_rounds", self._native_params.get("early_stopping_rounds", self.early_stopping_rounds))
         self._validate_custom_loss_options()
         # 准备数据（支持从X中提取target）
         X, y, sample_weight = self._prepare_data(X, y, sample_weight, extract_target=True, training=True)
@@ -337,7 +331,7 @@ class CatBoost(BaseRiskModel):
         self.classes_ = np.unique(y)
 
         # 创建验证集
-        auto_eval_split = eval_set is None and self.validation_fraction > 0 and self.early_stopping_rounds is not None
+        auto_eval_split = eval_set is None and self.validation_fraction > 0 and early_stopping_rounds is not None
         sw_val = None
         if auto_eval_split:
             X_train, X_val, y_train, y_val, sw_train, sw_val = self._create_eval_set(X, y, sample_weight)
@@ -387,8 +381,8 @@ class CatBoost(BaseRiskModel):
                     params["custom_metric"] = converted[1:]
 
         # 处理早停 - CatBoost仍支持early_stopping_rounds参数
-        if self.early_stopping_rounds is not None:
-            params["early_stopping_rounds"] = self.early_stopping_rounds
+        if early_stopping_rounds is not None and (auto_eval_split or eval_set):
+            params["early_stopping_rounds"] = early_stopping_rounds
 
             # 如果指定了专门的早停指标，覆盖eval_metric
             if self.early_stopping_metric is not None:
@@ -407,7 +401,7 @@ class CatBoost(BaseRiskModel):
         params.update(self.kwargs)
 
         # 最后更新原生params（优先级最高）
-        params.update({key: value for key, value in self._native_params.items() if key != "eval_metric"})
+        params.update({key: value for key, value in self._native_params.items() if key not in {"eval_metric", "early_stopping_rounds"}})
         if continuation is not None and str(params.get("task_type", "CPU")).upper() != "CPU":
             raise ValueError("CatBoost 原生 init_model 续训仅支持 CPU，请设置 task_type='CPU'")
         aliases = self._parameter_aliases
@@ -499,7 +493,7 @@ class CatBoost(BaseRiskModel):
         self._fit_probability_scorecard(X, y, sample_weight=scorecard_sample_weight)
         from .._workflow import record_boosting_evaluation
 
-        record_boosting_evaluation(self, eval_set, eval_metric=metric_object)
+        record_boosting_evaluation(self, eval_set, eval_metric=eval_metric if eval_metric is not None else metric_object)
 
         return self
 
@@ -550,7 +544,7 @@ class CatBoost(BaseRiskModel):
 
         # 自定义损失返回一维原始分数，应用 sigmoid 并补齐为两列概率
         if proba.ndim == 1:
-            p1 = 1.0 / (1.0 + np.exp(-proba))
+            p1 = expit(proba)
             proba = np.column_stack([1.0 - p1, p1])
 
         return proba

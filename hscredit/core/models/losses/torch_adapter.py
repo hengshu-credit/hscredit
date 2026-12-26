@@ -7,6 +7,7 @@ from scipy.special import expit
 
 from ....exceptions import DependencyError, ValidationError
 from .base import BaseLoss
+from ._loss_math import logit_values
 
 
 class TorchLossAdapter:
@@ -36,6 +37,7 @@ class TorchLossAdapter:
 
         :param reduction: none 保留逐样本损失；mean/sum 分别求均值/和。
         :return: 接收 (一维原始 logits, 同形状 0/1 标签) 的 nn.Module。
+            内置损失在原设备计算，半精度输入提升至单精度。用户自定义损失使用 NumPy 解析导数。
 
         >>> criterion = TorchLossAdapter(FocalLoss()).loss_fn()
         """
@@ -52,8 +54,6 @@ class TorchLossAdapter:
         class LossFunction(torch.autograd.Function):
             @staticmethod
             def forward(ctx, logits, target):
-                if logits.ndim != 1 or logits.shape != target.shape:
-                    raise ValidationError("PyTorch 二分类损失要求 logits 与标签是等长一维张量")
                 probability = expit(logits.detach().cpu().double().numpy())
                 labels = target.detach().cpu().numpy()
                 values = np.asarray(loss.loss_values(labels, probability), dtype=float)
@@ -72,7 +72,20 @@ class TorchLossAdapter:
 
         class LossModule(torch.nn.Module):
             def forward(self, logits, target):
-                values = LossFunction.apply(logits, target)
+                if logits.ndim != 1 or logits.shape != target.shape or not logits.numel():
+                    raise ValidationError("PyTorch 二分类损失要求 logits 与标签是非空等长一维张量")
+                if not logits.is_floating_point() or not torch.isfinite(logits).all():
+                    raise ValidationError("PyTorch 二分类损失要求 logits 为有限浮点数")
+                if target.is_complex() or not ((target == 0) | (target == 1)).all():
+                    raise ValidationError("PyTorch 二分类标签必须是 0（好样本）或 1（坏样本）")
+                if logits.dtype in (torch.float16, torch.bfloat16):
+                    logits = logits.float()
+                target = target.detach().to(logits)
+                values = logit_values(loss, logits, target, backend=torch)
+                if values is None:
+                    values = LossFunction.apply(logits, target)
+                if not torch.isfinite(values).all():
+                    raise ValidationError("BaseLoss 返回了非有限损失")
                 return values.mean() if reduction == "mean" else values.sum() if reduction == "sum" else values
 
         return LossModule()

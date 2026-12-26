@@ -6,6 +6,10 @@ import inspect
 import numpy as np
 import pandas as pd
 
+LABEL_METRICS = {"accuracy": "Accuracy", "precision": "Precision", "recall": "Recall", "f1": "F1"}
+LIFT_ALIASES = {alias: (f"LIFT@{pct}%", pct / 100) for pct in (1, 3, 5, 10) for alias in (f"lift@{pct}%", f"lift_{pct}")}
+LIFT_ALIASES["lift"] = LIFT_ALIASES["lift_10"]
+
 
 def lightgbm_fit_params(estimator, params):
     """将既有 eval_set 传入 LightGBM 对应版本的原生 fit，保留验证集顺序和权重。"""
@@ -56,37 +60,50 @@ def evaluate_probability_model(
     predict_params=None,
 ):
     """评分卡 predict 返回分数，统一评估必须使用概率生成类别，避免误作类别标签。"""
-    from ._contracts import extract_target, positive_probability, validate_labels
+    from ._contracts import extract_target, model_target_name, positive_probability, validate_labels
     from .base import _evaluate_binary_predictions
+    from .losses.base import BaseMetric
 
     if not callable(getattr(X, "get_label", None)):
-        X, y = extract_target(X, y, getattr(model, "target_", getattr(model, "target", None)))
+        X, y = extract_target(X, y, model_target_name(model))
+    if any((predict_params or {}).get(key) for key in ("raw_score", "output_margin", "pred_leaf", "pred_contrib", "pred_contribs")):
+        raise ValueError("概率评估不能使用原始分数、叶节点或贡献值，请返回类别概率")
     probabilities = np.asarray(model.predict_proba(X, **(predict_params or {})))
     classes = np.asarray(getattr(model, "classes_", [0, 1]))
-    if classes.shape != (2,):
-        raise ValueError("统一模型评估仅支持二分类概率")
-    positive = getattr(model, "positive_class_", classes[1]) if positive_class is None else positive_class
+    if classes.shape != (2,) or probabilities.ndim != 2 or probabilities.shape[1] != 2:
+        raise ValueError("统一模型评估仅支持提供两列概率和两个 classes_ 的二分类模型")
+    default_positive = 1 if set(classes) == {0, 1} else classes[1]
+    positive = getattr(model, "positive_class_", default_positive) if positive_class is None else positive_class
     labels = validate_labels(y, classes=classes, require_both=False)
     p = positive_probability(probabilities, classes, positive)
-    label_method = getattr(model, "_predict_evaluation_labels", None)
-    predicted = (np.asarray(label_method(X)) == positive).astype(int) if callable(label_method) else (p >= 0.5).astype(int)
+    if metrics is None:
+        metrics = ["auc", "ks", "logloss"]
+    metrics = [metrics] if isinstance(metrics, (str, BaseMetric)) else list(metrics)
+    predicted = (p >= 0.5).astype(int)
+    if any(isinstance(m, str) and m.strip().lower() in LABEL_METRICS for m in metrics):
+        method = getattr(model, "_predict_evaluation_labels", None)
+        if callable(method):
+            decisions = method(X, **(predict_params or {}))
+            predicted = (validate_labels(decisions, classes=classes, require_both=False) == positive).astype(int)
     return _evaluate_binary_predictions(
         (labels == positive).astype(int),
         p,
         predicted,
-        metrics=["auc", "ks", "logloss"] if metrics is None else metrics,
+        metrics=metrics,
         sample_weight=sample_weight,
         score_direction=score_direction,
     )
 
 
-def record_eval_results(model, eval_set, *, metrics=None, eval_sample_weight=None, predict_params=None, staged=False):
+def record_eval_results(model, eval_set, *, metrics=None, eval_sample_weight=None, predict_params=None, staged=False, eval_predict_params=None):
     """最终评估与逐轮曲线分别保留；没有 staged 接口时不伪造曲线。"""
     from .losses._sample_params import has_bound_sample_params
     from ._contracts import validate_sample_weight
     from .base import _evaluate_binary_predictions
 
     sets = eval_set or []
+    if eval_predict_params is not None and len(eval_predict_params) != len(sets):
+        raise ValueError("逐数据集预测参数必须与评估集一一对应")
     if len(sets) > 1 and has_bound_sample_params(metrics):
         raise ValueError("绑定逐行金融参数的指标只能对应一个评估集；多数据集请分别 evaluate 或使用样本权重")
     names = getattr(model, "eval_names_", [])
@@ -107,7 +124,7 @@ def record_eval_results(model, eval_set, *, metrics=None, eval_sample_weight=Non
             y,
             metrics=metrics,
             sample_weight=weight,
-            predict_params=predict_params,
+            predict_params=eval_predict_params[index] if eval_predict_params is not None else predict_params,
         )
         rows.extend({"数据集": name, "指标": metric, "数值": value} for metric, value in scores.items())
         if type(model).__module__.startswith("hscredit.core.models.classical"):
@@ -120,7 +137,7 @@ def record_eval_results(model, eval_set, *, metrics=None, eval_sample_weight=Non
                 values = _evaluate_binary_predictions(
                     y,
                     p,
-                    (p >= 0.5).astype(int),
+                    np.argmax(proba, axis=1),
                     metrics=["auc", "ks", "logloss"] if metrics is None else metrics,
                     sample_weight=weight,
                 )
@@ -130,7 +147,7 @@ def record_eval_results(model, eval_set, *, metrics=None, eval_sample_weight=Non
     model.eval_results_ = pd.DataFrame(rows, columns=["数据集", "指标", "数值"])
 
 
-def record_boosting_evaluation(model, eval_set, *, eval_metric=None, weights=None):
+def record_boosting_evaluation(model, eval_set, *, eval_metric=None, weights=None, eval_predict_params=None):
     """保存最终预测对应的评估，原生框架专用指标仍保留在原生曲线中。"""
     from .losses.base import BaseMetric
 
@@ -153,8 +170,16 @@ def record_boosting_evaluation(model, eval_set, *, eval_metric=None, weights=Non
         if weights is not None:
             inferred_weights[name] = weights[index]
     requested = eval_metric if isinstance(eval_metric, (list, tuple)) else [eval_metric]
-    metrics = [item for item in requested if isinstance(item, BaseMetric)]
-    record_eval_results(model, sets, metrics=metrics or None, eval_sample_weight=inferred_weights or None)
+    metrics = []
+    for item in requested:
+        if isinstance(item, BaseMetric):
+            metrics.append(item)
+        elif isinstance(item, str):
+            key = item.strip().lower()
+            key = {"binary_logloss": "logloss", "log_loss": "logloss"}.get(key, key)
+            if key in {"auc", "ks", "logloss", "gini", "brier", *LABEL_METRICS} and key not in metrics:
+                metrics.append(key)
+    record_eval_results(model, sets, metrics=metrics or None, eval_sample_weight=inferred_weights or None, eval_predict_params=eval_predict_params)
 
 
 class TrainingProcessMixin:
@@ -211,6 +236,8 @@ class TrainingProcessMixin:
         history = getattr(self, "training_history_", [])
         current = getattr(self, "fit_revision_", None)
         if revision is None or revision == current:
+            if history and history[-1].get("状态") in {"失败", "中断"}:
+                return pd.DataFrame(columns=["数据集", "指标", "数值"])
             return copy.deepcopy(getattr(self, "eval_results_", pd.DataFrame(columns=["数据集", "指标", "数值"])))
         for record in history:
             if record.get("训练修订") == revision:
@@ -220,6 +247,48 @@ class TrainingProcessMixin:
 
 class ModelWorkflowMixin(TrainingProcessMixin):
     """有 predict_proba 的模型共用金融指标与完整模型报告，保留各类专用报告。"""
+
+    def save_inference(self, path, *, engine="cloudpickle", **kwargs):
+        """导出可单独加载的推理模型，不改变原模型或其训练历史。
+
+        :param path: 输出路径，如 model.joblib。仅支持 Python 序列化制品。
+        :param engine: 序列化引擎，默认 cloudpickle。
+        :param kwargs: 传给 save_pickle 的其他参数。
+        :return: 保存路径。移除 HSCredit 训练记录、验证曲线和调参器；保留预测所需的底层模型。
+            自定义函数、第三方估计器或依赖历史样本推理的模型可能仍含原始数据。
+
+        >>> path = model.save_inference("model.joblib")
+        >>> restored = type(model).load_inference(path)
+        """
+        from ._contracts import inference_copy, is_model_fitted
+        from ._lifecycle import atomic_save_pickle
+
+        if not is_model_fitted(self):
+            raise ValueError("请先完成训练，再导出推理制品")
+        if str(path).lower().endswith(".json"):
+            raise ValueError("推理对象制品请使用 .pkl 或 .joblib 后缀，不支持 JSON 清单")
+        return atomic_save_pickle(inference_copy(self), path, engine=engine, **kwargs)
+
+    @classmethod
+    def load_inference(cls, path, *, engine="auto", **kwargs):
+        """加载可信的 Python 推理制品并校验模型类型与拟合状态。
+
+        :param path: save_inference 返回的文件路径。
+        :param engine: 反序列化引擎，默认自动识别。
+        :param kwargs: 传给 load_pickle 的其他参数。
+        :return: 可用于预测的模型。仅加载可信来源的文件。
+
+        >>> restored = type(model).load_inference("model.joblib")
+        """
+        from ...utils import load_pickle
+        from ._contracts import is_model_fitted
+
+        model = load_pickle(path, engine=engine, **kwargs)
+        if not isinstance(model, cls):
+            raise TypeError(f"加载的对象类型为 {type(model).__name__}，与 {cls.__name__} 不匹配")
+        if not is_model_fitted(model):
+            raise ValueError("推理制品中的模型尚未完成训练")
+        return model
 
     def evaluate(
         self,
@@ -323,7 +392,9 @@ class ModelWorkflowMixin(TrainingProcessMixin):
         from ...report import auto_model_report
 
         if target is None and overdue is None and dpds is None:
-            target = getattr(self, "target_", getattr(self, "target", None))
+            from ._contracts import model_target_name
+
+            target = model_target_name(self)
         return auto_model_report(
             model=self,
             datasets=datasets,

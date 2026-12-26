@@ -1027,6 +1027,8 @@ def plot_drift_comparison(
     >>> fig = plot_drift_comparison(calibrator, X_train, X_production)
     >>> fig.savefig('drift_comparison.png')
     """
+    from ...viz.style import apply_axis_grid
+
     if not MATPLOTLIB_AVAILABLE:
         raise ImportError("需要安装matplotlib才能绘图")
 
@@ -1061,7 +1063,7 @@ def plot_drift_comparison(
     ax1.set_ylabel("Density", fontweight="bold")
     ax1.set_title("Distribution Comparison", fontweight="bold")
     ax1.legend(frameon=False)
-    ax1.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(ax1, alpha=0.3, linestyle="--")
     _setup_axis_style(ax1)
 
     # 中图: 校准后对比
@@ -1080,7 +1082,7 @@ def plot_drift_comparison(
     ax2.set_ylabel("Density", fontweight="bold")
     ax2.set_title("After Calibration", fontweight="bold")
     ax2.legend(frameon=False)
-    ax2.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(ax2, alpha=0.3, linestyle="--")
     _setup_axis_style(ax2)
 
     # 右图: Q-Q图
@@ -1097,7 +1099,7 @@ def plot_drift_comparison(
     ax3.set_ylabel("Current Quantiles", fontweight="bold")
     ax3.set_title("Q-Q Plot", fontweight="bold")
     ax3.legend(frameon=False)
-    ax3.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(ax3, alpha=0.3, linestyle="--")
     _setup_axis_style(ax3)
 
     if show:
@@ -1142,6 +1144,8 @@ def compare_drift_methods(
     >>> fig = compare_drift_methods(model, X_train, X_production)
     >>> fig.savefig('drift_methods_comparison.png')
     """
+    from ...viz.style import apply_axis_grid
+
     if not MATPLOTLIB_AVAILABLE:
         raise ImportError("需要安装matplotlib才能绘图")
 
@@ -1177,7 +1181,7 @@ def compare_drift_methods(
     ax.set_ylabel("Density", fontweight="bold")
     ax.set_title("Original", fontweight="bold")
     ax.legend(frameon=False)
-    ax.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(ax, alpha=0.3, linestyle="--")
     _setup_axis_style(ax)
 
     # 其他子图: 各种校准方法
@@ -1200,7 +1204,7 @@ def compare_drift_methods(
             ax.set_ylabel("Density", fontweight="bold")
             ax.set_title(f"Method: {method}", fontweight="bold")
             ax.legend(frameon=False)
-            ax.grid(True, alpha=0.3, linestyle="--")
+            apply_axis_grid(ax, alpha=0.3, linestyle="--")
             _setup_axis_style(ax)
 
         except Exception as e:

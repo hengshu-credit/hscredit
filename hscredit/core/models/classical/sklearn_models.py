@@ -27,6 +27,7 @@ from sklearn.tree import DecisionTreeClassifier as SklearnDecisionTreeClassifier
 
 from ....exceptions import ValidationError
 from ..base import BaseRiskModel
+from .._contracts import align_model_features, extract_target
 
 
 class SklearnRiskModel(BaseRiskModel):
@@ -154,8 +155,15 @@ class SklearnRiskModel(BaseRiskModel):
         objective = self.kwargs.get("objective", self.objective)
         if isinstance(objective, BaseLoss) or callable(objective):
             raise ValueError(f"{type(self).__name__} 的训练器不支持自定义 objective；请用 loss.metric() 评估或调参选模")
+        if objective not in (None, "binary", "binary:logistic"):
+            raise ValidationError(f"{type(self).__name__} 仅支持二分类，请使用 objective='binary'")
         eval_metric = fit_params.pop("eval_metric", self.kwargs.get("eval_metric", self.eval_metric))
         eval_sample_weight = fit_params.pop("eval_sample_weight", None)
+        reuse = self.kwargs.get("warm_start") and self._fit_was_fitted_ and isinstance(self._model, self.estimator_class)
+        if reuse:
+            # 原生森林按列位置复用旧树，必须在覆盖字段记录之前完成对齐。
+            X, y = extract_target(X, y, self.target)
+            X = align_model_features(self, X)
         # 准备数据（支持从X中提取target）
         X, y, sample_weight = self._prepare_data(X, y, sample_weight, extract_target=True, training=True)
         self._validate_probability_scorecard_labels(y)
@@ -184,7 +192,7 @@ class SklearnRiskModel(BaseRiskModel):
 
         # 创建模型
         self.native_params_ = dict(params)
-        if params.get("warm_start") and isinstance(self._model, self._estimator_class):
+        if reuse:
             self._model.set_params(**params)
         else:
             self._model = self._estimator_class(**params)

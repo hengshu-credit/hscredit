@@ -180,10 +180,26 @@ class BaseNetModel(BaseRiskModel):
                 raise ValidationError(f"不支持的回归评估指标: {metric!r}，请使用 mse、rmse、mae、r2")
         return result
 
+    def _weighted_eval_sets(self, eval_set, eval_sample_weight):
+        """训练曲线和最终评估共用同一批按数据集名称、样本位置对齐的权重。"""
+        if eval_sample_weight is not None:
+            if not eval_set:
+                raise ValidationError("eval_sample_weight 需要显式提供 eval_set")
+            if isinstance(eval_sample_weight, dict):
+                if set(eval_sample_weight) != set(self.eval_names_):
+                    raise ValidationError("eval_sample_weight 的键须与 eval_set 的数据集名称一致")
+            elif len(eval_set) > 1:
+                raise ValidationError("多个评估集的 eval_sample_weight 请使用 {数据集名称: 权重} 字典")
+        result = []
+        for name, (X, y) in zip(self.eval_names_, eval_set or []):
+            weight = eval_sample_weight[name] if isinstance(eval_sample_weight, dict) else eval_sample_weight
+            result.append((X, y, validate_sample_weight(weight, len(y))))
+        return result
+
     def _record_net_evaluation(self, eval_set, metrics=None):
         rows = []
-        for name, (X, y) in zip(self.eval_names_, eval_set or []):
-            values = self.evaluate(X, y, metrics=metrics)
+        for name, (X, y, weight) in zip(self.eval_names_, eval_set):
+            values = self.evaluate(X, y, sample_weight=weight, metrics=metrics)
             rows.extend({"数据集": name, "指标": key, "数值": value} for key, value in values.items())
         self.eval_results_ = pd.DataFrame(rows, columns=["数据集", "指标", "数值"])
 

@@ -5,6 +5,7 @@
 提供模型相关的可视化功能，包括统一特征重要性看板、逻辑回归系数误差图等。
 """
 
+from .style import apply_axis_grid
 import re
 from numbers import Real
 from typing import Any, Callable, Optional, Tuple, Union
@@ -1209,7 +1210,7 @@ def plot_weights(
     ax.set_ylabel("特征变量", fontsize=fontsize, weight="bold", color=colors[0])
 
     # 设置网格
-    ax.grid(True, axis="x", alpha=0.3, linestyle="--")
+    apply_axis_grid(ax, axis="x", alpha=0.3, linestyle="--")
 
     if not return_ax:
         # 自动调整布局

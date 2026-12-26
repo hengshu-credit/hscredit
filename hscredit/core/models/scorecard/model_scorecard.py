@@ -53,8 +53,12 @@ from .._contracts import (
     align_model_features,
     extract_target,
     is_model_fitted,
+    positive_class_index,
     positive_probability,
     record_feature_schema,
+    route_sample_weight,
+    validate_labels,
+    validate_probability_matrix,
     validate_sample_weight,
 )
 from .._lifecycle import record_training
@@ -62,6 +66,69 @@ from .._workflow import ModelWorkflowMixin, prepare_eval_sets, record_eval_resul
 from .score_transformer import ScoreTransformer
 
 logger = logging.getLogger(__name__)
+
+
+def _score_bad_rate_table(scores, y, *, max_n_bins=10, method="quantile", score_decimal=4, numeric=False, return_codes=False, classes=(0, 1), positive_class=1):
+    """两类评分卡共用的分档统计。codes 是每条原始记录对应的表行位置。"""
+    from ...binning import QuantileBinning, UniformBinning
+    from ...metrics import compute_bin_stats
+
+    if method not in ("quantile", "uniform"):
+        raise ValueError("评分分箱 method 只支持 quantile 或 uniform")
+    if isinstance(max_n_bins, (bool, np.bool_)) or not isinstance(max_n_bins, (int, np.integer)) or max_n_bins < 1:
+        raise ValueError("max_n_bins 必须为正整数")
+    if isinstance(score_decimal, (bool, np.bool_)) or not isinstance(score_decimal, (int, np.integer)) or score_decimal < 0:
+        raise ValueError("score_decimal 必须为非负整数")
+    if np.iscomplexobj(scores):
+        raise ValueError("评分必须是有限实数")
+    try:
+        scores = np.asarray(scores, dtype=float)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("评分必须是有限实数") from exc
+    if scores.ndim != 1 or not np.isfinite(scores).all():
+        raise ValueError("评分必须是一维有限实数数组")
+    columns = ["评分区间", "样本数"]
+    if y is not None:
+        if np.ndim(y) != 1 or len(y) != len(scores):
+            raise ValueError("标签必须是一维且与评分等长")
+        columns.extend(["坏样本数", "坏样本率", "好样本数", "Odds", "累计好样本占比", "累计坏样本占比", "KS"])
+    if not len(scores):
+        table = pd.DataFrame(columns=columns)
+        return (table, np.array([], dtype=int)) if return_codes else table
+    if y is not None:
+        labels = validate_labels(y, classes=classes, require_both=False)
+        positive = classes[positive_class_index(classes, positive_class)]
+        y = (labels == positive).astype(int)
+    if scores.min() == scores.max():
+        codes = np.zeros(len(scores), dtype=int)
+        captions = [f"[{scores[0]:.{score_decimal}f}, {scores[0]:.{score_decimal}f}]"]
+    else:
+        binner_type = QuantileBinning if method == "quantile" else UniformBinning
+        binner = binner_type(max_n_bins=int(max_n_bins), min_n_bins=1, min_bin_size=None, force_numerical=True, n_jobs=1)
+        frame = pd.DataFrame({"评分": scores})
+        # 两种无监督分箱均不依赖标签。无标签或单类时，交替标签只满足 fit 的二分类输入约定；
+        # 丢弃辅助统计，所有展示指标均按真实标签重算。
+        fit_labels = y if y is not None and np.unique(y).size == 2 else np.arange(len(scores)) % 2
+        indices = binner.fit_transform(frame, fit_labels)["评分"].to_numpy()
+        occupied, codes = np.unique(indices, return_inverse=True)
+        cuts = [f"{value:.{score_decimal}f}" for value in binner.splits_["评分"]]
+        bounds = ["-inf", *cuts, "+inf"]
+        captions = [f"{'(' if code == 0 else '['}{bounds[code]}, {bounds[code + 1]})" for code in occupied]
+    if y is None:
+        table = pd.DataFrame({"评分区间": captions, "样本数": np.bincount(codes)})
+    else:
+        table = compute_bin_stats(codes, y, round_digits=False).rename(columns={"样本总数": "样本数", "分档KS值": "KS"})
+        table["评分区间"] = captions
+        table["Odds"] = table["好样本数"] / table["坏样本数"].replace(0, np.nan)
+        for label in ("好", "坏"):
+            total = table[f"{label}样本数"].sum()
+            table[f"累计{label}样本占比"] = table[f"累积{label}样本数"] / total if total else 0.0
+        if not numeric:
+            table["坏样本率"] = table["坏样本率"].map("{:.2%}".format)
+            table["Odds"] = table["Odds"].fillna(np.inf).map("{:.2f}".format)
+            table["KS"] = table["KS"].map("{:.4f}".format)
+        table = table[columns]
+    return (table, codes) if return_codes else table
 
 
 class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSerializableMixin, BaseEstimator):
@@ -194,7 +261,7 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
         if not hasattr(model, "predict_proba"):
             raise ValidationError(f"模型 {type(model).__name__} 不含 predict_proba 方法，无法转换为评分")
         X = align_model_features(self, X)
-        return positive_probability(model.predict_proba(X), getattr(model, "classes_", [0, 1]), getattr(self, "positive_class", None))
+        return positive_probability(model.predict_proba(X), getattr(model, "classes_", [0, 1]), getattr(self, "positive_class", None), n_samples=np.shape(X)[0])
 
     def _build_transformer(self) -> ScoreTransformer:
         """根据当前参数构建 ScoreTransformer."""
@@ -307,7 +374,7 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
                     raise ValidationError("底层模型未训练，fit 需要提供 y 进行训练")
                 if self.verbose:
                     logger.info("训练底层模型: %s", type(self.model_).__name__)
-                fit_params = {} if sample_weight is None else {"sample_weight": sample_weight}
+                fit_params = route_sample_weight(self.model_, {}, sample_weight)
                 self.model_.fit(X, y, **fit_params)
             elif self.verbose:
                 logger.info("复用已训练模型: %s", type(self.model_).__name__)
@@ -326,6 +393,7 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
         self._is_fitted = True
         if self.model_ is not None:
             self.classes_ = np.asarray(getattr(self.model_, "classes_", [0, 1]))
+            self.positive_class_ = self.classes_[positive_class_index(self.classes_, self.positive_class)]
         self.transformation_summary_ = self.get_params_info()
         record_eval_results(self, eval_set, metrics=eval_metric, eval_sample_weight=eval_sample_weight)
         return self
@@ -338,7 +406,8 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
         model = self.model_ if getattr(self, "model_", None) is not None else self.model
         if model is None or not hasattr(model, "predict_proba"):
             raise NotFittedError("当前评分卡无底层模型，无法 predict_proba，请使用 predict_score(proba=...)")
-        return model.predict_proba(align_model_features(self, X))
+        X = align_model_features(self, X)
+        return validate_probability_matrix(model.predict_proba(X), classes=getattr(self, "classes_", None), n_samples=np.shape(X)[0])
 
     def predict_score(
         self,
@@ -412,12 +481,14 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
         X: Optional[Union[pd.DataFrame, np.ndarray]] = None,
         max_n_bins: int = 10,
         method: str = "quantile",
+        *,
+        numeric: bool = False,
     ) -> pd.DataFrame:
         """生成评分区间与坏样本率/odds/KS 的对照表.
 
         :param scores: 默认值为 ``None`` 。评分数组；为 None 时通过 X 计算
         :type scores: Optional[np.ndarray]
-        :param y: 默认值为 ``None`` 。真实标签（坏=1）
+        :param y: 默认值为 ``None`` 。真实标签；显式标签优先，未传时从 X 提取 target。坏样本由 positive_class 指定。
         :type y: Optional[Union[np.ndarray, pd.Series]]
         :param X: 默认值为 ``None`` 。特征矩阵（scores 为 None 时用于计算评分）
         :type X: Optional[Union[pd.DataFrame, np.ndarray]]
@@ -425,57 +496,32 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
         :type max_n_bins: int
         :param method: 默认值为 ``'quantile'`` 。分箱方式，'quantile'（等频）或 'uniform'（等宽）
         :type method: str
+        :param numeric: True 保留原始数值精度；默认 False 保留百分比和 Odds 的展示格式。
         :return: 中文列名的评分-坏率对照表
         """
         self._check_fitted()
-
+        if X is not None:
+            X, y = extract_target(X, y, self.target, require_y=False)
         if scores is None:
             if X is None:
                 raise ValidationError("必须提供 scores 或 X 参数之一")
             scores = self.predict_score(X)
-        scores = np.asarray(scores)
-
-        df = pd.DataFrame({"score": scores})
-        if y is not None:
-            df["y"] = np.asarray(y)
-
-        if len(df) == 0:
-            columns = ["评分区间", "样本数"]
-            if y is not None:
-                columns.extend(["坏样本数", "好样本数", "坏样本率", "Odds(好:坏)", "KS"])
-            return pd.DataFrame(columns=columns)
-
-        if pd.Series(scores).nunique(dropna=True) <= 1:
-            score_value = float(pd.Series(scores).dropna().iloc[0]) if pd.Series(scores).notna().any() else np.nan
-            df["score_bin"] = f"[{score_value:.2f}, {score_value:.2f}]"
-        elif method == "quantile":
-            df["score_bin"] = pd.qcut(df["score"], q=max_n_bins, duplicates="drop", precision=2)
-        else:
-            df["score_bin"] = pd.cut(df["score"], bins=max_n_bins, precision=2)
-
-        grouped = df.groupby("score_bin", observed=True)
-        rows = []
-        cum_bad = cum_good = 0
-        total_bad = float(df["y"].sum()) if "y" in df else 0.0
-        total_good = float((1 - df["y"]).sum()) if "y" in df else 0.0
-
-        for interval, g in grouped:
-            n = len(g)
-            row = {"评分区间": str(interval), "样本数": n}
-            if "y" in df:
-                n_bad = int(g["y"].sum())
-                n_good = n - n_bad
-                cum_bad += n_bad
-                cum_good += n_good
-                row["坏样本数"] = n_bad
-                row["好样本数"] = n_good
-                row["坏样本率"] = f"{(n_bad / n if n else 0):.2%}"
-                row["Odds(好:坏)"] = f"{(n_good / n_bad):.2f}" if n_bad > 0 else "inf"
-                ks_val = abs((cum_bad / total_bad if total_bad else 0) - (cum_good / total_good if total_good else 0))
-                row["KS"] = round(ks_val, 4)
-            rows.append(row)
-
-        return pd.DataFrame(rows)
+        table = _score_bad_rate_table(
+            scores,
+            y,
+            max_n_bins=max_n_bins,
+            method=method,
+            score_decimal=2,
+            numeric=numeric,
+            classes=getattr(self, "classes_", [0, 1]),
+            positive_class=getattr(self, "positive_class", None),
+        )
+        if y is None:
+            return table
+        table = table.rename(columns={"Odds": "Odds(好:坏)"})
+        if not numeric:
+            table["KS"] = table["KS"].astype(float)
+        return table[["评分区间", "样本数", "坏样本数", "好样本数", "坏样本率", "Odds(好:坏)", "KS"]]
 
     def report(
         self,
@@ -492,7 +538,7 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
 
         :param X: 默认值为 ``None`` 。特征矩阵（scores 为 None 时用于计算评分）
         :type X: Optional[Union[pd.DataFrame, np.ndarray]]
-        :param y: 默认值为 ``None`` 。真实标签（坏=1）
+        :param y: 默认值为 ``None`` 。真实标签；显式标签优先，未传时从 X 提取 target。坏样本由 positive_class 指定。
         :type y: Optional[Union[np.ndarray, pd.Series]]
         :param scores: 默认值为 ``None`` 。评分数组，可选
         :type scores: Optional[np.ndarray]
@@ -538,15 +584,10 @@ class ProbabilityScoreCard(ExtraParamsMixin, ModelWorkflowMixin, ArtifactSeriali
         :param kwargs: 透传给 save_pickle 的参数（如 compression）
         :return: 保存的文件路径
         """
-        import os
-        from ....utils.io import save_pickle as _save_pickle
+        from .._lifecycle import atomic_save_pickle
 
         self._check_fitted()
-        file_dir = os.path.dirname(file)
-        if file_dir and not os.path.exists(file_dir):
-            os.makedirs(file_dir, exist_ok=True)
-
-        _save_pickle(self, file, engine=engine, **kwargs)
+        atomic_save_pickle(self, file, engine=engine, **kwargs)
         logger.info("通用模型评分卡已保存至: %s", file)
         return file
 

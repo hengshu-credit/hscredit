@@ -46,10 +46,12 @@ def _normalise_edge_index(edge_index):
 def _normalise_mask(mask, length, name):
     if mask is None:
         return None
-    value = _numpy_metadata(mask).astype(bool, copy=False)
+    value = _numpy_metadata(mask)
     if value.ndim != 1 or len(value) != length:
         raise ValueError(f"{name} 必须是一维布尔数组且与目标数量等长")
-    return value
+    if value.dtype.kind not in "biuf" or not np.all((value == 0) | (value == 1)):
+        raise ValueError(f"{name} 只能包含布尔值或 0/1，不能使用缺失值或位置列表")
+    return value.astype(bool, copy=False)
 
 
 @dataclass

@@ -95,7 +95,7 @@ def _style_plotly(figure, name):
         color=primary,
         title_font_size=sizes["axis_label"],
         tickfont_size=sizes["tick"],
-        showgrid=True,
+        showgrid=rcParams["axes.grid"],
         gridcolor=blue[0],
         zeroline=False,
     )
@@ -147,7 +147,7 @@ def _style_matplotlib(result, name):
     import numpy as np
     from matplotlib.axes import Axes
     from matplotlib.colors import LinearSegmentedColormap
-    from ...viz.style import get_defaults, get_font_sizes, get_palette
+    from ...viz.style import apply_axis_grid, get_defaults, get_font_sizes, get_palette
     from ...viz.utils import setup_axis_style
 
     axes = np.asarray(result, dtype=object).ravel()
@@ -173,7 +173,7 @@ def _style_matplotlib(result, name):
     for ax in axes:
         ax.set_facecolor("white")
         setup_axis_style(ax, hide_top_right=True)
-        ax.grid(True, color=neutral, alpha=grid_alpha)
+        apply_axis_grid(ax, color=neutral, alpha=grid_alpha)
         ax.tick_params(labelsize=fonts["tick"])
         for loc in ("left", "center", "right"):
             if ax.get_title(loc=loc):
@@ -181,6 +181,8 @@ def _style_matplotlib(result, name):
         ax.set_xlabel(xlabel or ax.get_xlabel(), fontsize=fonts["axis_label"])
         ax.set_ylabel(ylabel or ax.get_ylabel(), fontsize=fonts["axis_label"])
         if hasattr(ax, "zaxis"):
+            for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+                axis.set_pane_color((1.0, 1.0, 1.0, 1.0))
             ax.set_zlabel(ax.get_zlabel(), fontsize=fonts["axis_label"], color=palette[0])
         for collection in ax.collections:
             cmap = collection.get_cmap()

@@ -116,6 +116,7 @@ def process_tables(report):
 
 
 def write_process(report, writer, filepath, with_plots, sheet_name=None):
+    from ..core.viz.style import apply_axis_grid
     from ..excel import dataframe2excel
     from ..core.viz.style import get_font_sizes, get_defaults
     from ..core.viz.utils import _create_subplots, setup_axis_style, save_figure, get_series_colors
@@ -190,7 +191,7 @@ def write_process(report, writer, filepath, with_plots, sheet_name=None):
                 axis.set_title(f"{title}：{metric}", fontsize=fonts["title"], fontweight=defaults["fontweight_title"])
                 axis.tick_params(labelsize=fonts["tick"])
                 axis.xaxis.set_major_locator(MaxNLocator(integer=True))
-                axis.grid(True, axis="y", alpha=defaults["grid_alpha"], linestyle="--")
+                apply_axis_grid(axis, axis="y", alpha=defaults["grid_alpha"], linestyle="--")
                 axis.legend(fontsize=fonts["legend"], frameon=False)
                 path = folder / f"{title}_{metric_index}.png"
                 save_figure(figure, path, dpi=defaults["dpi"])

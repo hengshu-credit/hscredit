@@ -90,10 +90,12 @@ from sklearn.linear_model import LogisticRegression as SklearnLogisticRegression
 from ...metrics import auc as auc_metric
 from .._contracts import (
     FeatureSchema,
+    SAMPLE_PARAMETER_NAMES,
     evaluation_set_entries,
     validate_custom_loss_weights,
     extract_target,
     positive_probability,
+    route_sample_weight,
     split_sample_params,
     take_rows,
     validate_labels,
@@ -623,7 +625,9 @@ class ModelTuner(ArtifactSerializableMixin):
         :param pruner: 创建 Study 时传递的原生 Optuna 剪枝器。
         :param callbacks: 原生 Study.optimize 的试验完成回调。
         :param fit_params: 每次模型训练的原生参数，样本级权重等会随交叉验证切分。
+            评估集仅通过 fit 的 eval_set 指定，禁止以 Pipeline 前缀等方式绕过验证集隔离。
         :param fit_params_factory: 函数 (trial, fold_index) -> dict；最终重训传入 (None, None)。
+            样本参数可返回完整训练数组或已按当前训练折位置排列的数组。
         :param trial_objective: 原生函数 (trial) -> 数值或多目标序列，完全接管试验内容。
         :param artifact_dir: 逐折保存试验制品的目录；None 时只保留内存记录。
         :param store_models: 是否保留各折模型，默认 True；False 仍保留预测和指标。
@@ -684,6 +688,7 @@ class ModelTuner(ArtifactSerializableMixin):
             instance_params = model_class.get_params(deep=False)
             model_class = type(model_class)
         self.model_class = model_class
+        self._adaptive_space = search_space is None
         self.search_space_function = search_space if callable(search_space) else None
         self._space_adapter = SearchSpaceAdapter({} if callable(search_space) else search_space)
         self.search_space = self._space_adapter.space
@@ -1049,7 +1054,7 @@ class ModelTuner(ArtifactSerializableMixin):
         if len(set(self.metric_names)) != len(self.metric_names):
             raise ValueError("评估指标名称不能重复；请通过 metric_names 设置不同名称")
 
-    def _check_input(self, X: Union[np.ndarray, pd.DataFrame], y: Optional[Union[np.ndarray, pd.Series]] = None) -> Tuple[Union[np.ndarray, pd.DataFrame], Union[np.ndarray, pd.Series]]:
+    def _check_input(self, X: Union[np.ndarray, pd.DataFrame], y: Optional[Union[np.ndarray, pd.Series]] = None, *, require_both=True) -> Tuple[Union[np.ndarray, pd.DataFrame], Union[np.ndarray, pd.Series]]:
         """检查并处理输入数据.
 
         支持两种风格:
@@ -1060,6 +1065,7 @@ class ModelTuner(ArtifactSerializableMixin):
 
         :param X: 特征矩阵或包含target的DataFrame
         :param y: 目标变量，可选
+        :param require_both: 训练时要求二分类两类齐全，独立评估时由各指标判断是否可计算。
         :return: (X, y) 处理后的特征和目标
         """
         X, y = extract_target(X, y, self.target)
@@ -1071,7 +1077,7 @@ class ModelTuner(ArtifactSerializableMixin):
             if not len(values) or not np.isfinite(values).all():
                 raise ValueError("回归调参的标签必须是非空、有限的一维数组")
         else:
-            validate_labels(y)
+            validate_labels(y, require_both=require_both)
         return X, y
 
     def fit(
@@ -1139,8 +1145,8 @@ class ModelTuner(ArtifactSerializableMixin):
         :param optimize_kwargs: 透传 Optuna Study.optimize 的其他参数；n_jobs 由调参器管理。
         :return: 最佳参数字典（保持旧接口；并非 self）。最佳模型需调用 get_best_model()。
 
-        相同数据再次 fit 会追加 Trial，并复用原交叉验证划分。数据、权重、固定参数
-        或指标变化时应新建调参器和 study_name，避免混用不可比较的历史得分。
+        相同数据再次 fit 会追加 Trial，并复用原交叉验证划分。数据、权重、固定参数、
+        搜索空间、训练参数工厂或指标变化时应新建调参器和 study_name，避免混用不可比较的历史得分。
 
         **参考样例**
 
@@ -1158,9 +1164,8 @@ class ModelTuner(ArtifactSerializableMixin):
         eval_set, eval_names, validation_weight = self._prepare_eval_set(X, eval_set, validation_weight)
         validation_data = None if eval_set is None else eval_set[-1]
         runtime_fit_params = {**self.fit_params, **dict(fit_params or {})}
-        if eval_set is not None and any(key in runtime_fit_params for key in ("eval_set", "eval_X", "eval_y", "X_val")):
-            raise ValueError("eval_set 请只通过公开参数提供，不要同时在 fit_params 中重复配置评估集")
         if self.trial_objective is None:
+            self._validate_search_fit_params(runtime_fit_params)
             self._validate_custom_loss_parameters()
             for value in (self.model_params, self.fixed_params, self.metrics, runtime_fit_params):
                 self._validate_loss_sample_arrays(value)
@@ -1183,20 +1188,29 @@ class ModelTuner(ArtifactSerializableMixin):
             [(item.metric, item.name, item.direction) for item in self.metrics],
             runtime_fit_params,
         )
+        # 变换空间的原始 Trial 可能只记录分位数。若分布或类别映射改变，
+        # 旧分数就会被误归到完全不同的模型参数上。自动空间由已校验的数据和配置确定。
+        # 旧版完整调参制品缺少 _adaptive_space 标记，仍按原有配置签名复核，保留其续跑能力。
+        if hasattr(self, "_adaptive_space") and (not self._adaptive_space or self.fit_params_factory is not None or self.trial_objective is not None):
+            configuration += (
+                None if self._adaptive_space else self.search_space,
+                self.search_space_function,
+                self.fit_params_factory,
+                self.trial_objective,
+            )
         configuration_signature = self._configuration_fingerprint(configuration)
         # 相同输入续跑时复用原始折，random_state=None 也不会改变验证口径。
         old_signature = getattr(self, "_data_signature_", None)
         if old_signature is not None and old_signature != data_signature and self.study_ is not None:
             raise ValueError("续跑数据或权重发生变化，不能混用历史 Trial 得分；请新建 ModelTuner 和 study_name")
         if getattr(self, "_configuration_signature_", configuration_signature) != configuration_signature and self.study_ is not None:
-            raise ValueError("续跑固定参数、训练参数或指标发生变化；请新建 ModelTuner 和 study_name")
+            raise ValueError("续跑搜索空间、固定参数、训练参数或指标发生变化；请新建 ModelTuner 和 study_name")
         cv_signature = stable_hash(self.cv if self.cv is not None else (None, getattr(self, "validation_fraction", 0.2)))
         if getattr(self, "_cv_signature_", cv_signature) != cv_signature and self.study_ is not None:
             raise ValueError("续跑交叉验证配置发生变化；请新建 ModelTuner 和 study_name")
         existing_splits = getattr(self, "_cv_splits", None)
         cv_splits = existing_splits if old_signature == data_signature and existing_splits is not None else self._validation_splits(X, y, groups, validation_data)
-        if validation_data is None:
-            self._validate_fold_weights(evaluation_weight, cv_splits)
+        self._validate_fold_weights(evaluation_weight if validation_data is None else None, cv_splits, sample_weight)
         validation_mode = "交叉验证" if self.cv is not None else "独立验证集" if validation_data is not None else "单次留出"
         contract = {
             "指标协议": 2,
@@ -1477,7 +1491,8 @@ class ModelTuner(ArtifactSerializableMixin):
         """构建 Trial 评估和最终重训共用的完整模型参数。"""
         full_params = dict(self.model_params)
         full_params.update(self._canonical_params(params))
-        full_params.update(self._canonical_params(self.fixed_params))
+        # fixed_params 还包含搜索空间外的实例默认值，不能用它覆盖手工评估点。
+        full_params.update(self._canonical_params(self._explicit_fixed_params))
         if self._uses_custom_training_loss(full_params):
             if full_params.get("scale_pos_weight") not in (None, 1, "auto") or full_params.get("is_unbalance"):
                 raise ValueError("自定义 loss 不使用原生类别权重参数；请改用损失参数或 sample_weight")
@@ -1594,9 +1609,9 @@ class ModelTuner(ArtifactSerializableMixin):
         result = []
         for name, item in entries:
             if isinstance(item, pd.DataFrame):
-                valid_X, valid_y = self._check_input(item)
+                valid_X, valid_y = self._check_input(item, require_both=False)
             elif isinstance(item, (tuple, list)) and len(item) == 2:
-                valid_X, valid_y = self._check_input(*item)
+                valid_X, valid_y = self._check_input(*item, require_both=False)
             else:
                 raise ValueError(f"评估集 {name!r} 必须是 (X_valid, y_valid) 或含目标列的 DataFrame")
             result.append((schema.align(valid_X), valid_y))
@@ -1672,6 +1687,13 @@ class ModelTuner(ArtifactSerializableMixin):
             model = model.steps[-1][1]
         return model
 
+    @staticmethod
+    def _validate_search_fit_params(params):
+        """避免把完整训练集或外层验证标签传入各折的早停过程。"""
+        for name in params:
+            if name.rsplit("__", 1)[-1] in {"eval_set", "eval_X", "eval_y", "X_val", "Y_val", "y_val", "validation_data"}:
+                raise ValueError(f"训练参数 {name} 不能绕过验证集划分或重复配置评估集；请设置 cv=None 并通过公开参数 eval_set 提供")
+
     def _fold_fit_params(self, indices, trial=None, fold=None, n_samples=None, fit_params=None):
         # 先切分再复制，避免每折复制一份完整训练样本参数。
         size = self._n_samples if n_samples is None else n_samples
@@ -1681,21 +1703,17 @@ class ModelTuner(ArtifactSerializableMixin):
             extra = self.fit_params_factory(trial, fold)
             if not isinstance(extra, dict):
                 raise TypeError("fit_params_factory 必须返回训练参数字典")
+            if indices is not None:
+                self._validate_search_fit_params(extra)
+            extra = dict(extra)
+            for name, value in extra.items():
+                if name.rsplit("__", 1)[-1] not in SAMPLE_PARAMETER_NAMES or value is None:
+                    continue
+                if indices is not None and np.ndim(value) and len(value) == size:
+                    extra[name] = _safe_index(value, indices)
+                elif not np.ndim(value) or len(value) != (size if indices is None else len(indices)):
+                    raise ValueError(f"训练参数工厂返回的 {name} 须与完整训练数据或当前训练折等长")
             params.update(extra)
-        return params
-
-    @staticmethod
-    def _route_sample_weight(model, params, sample_weight):
-        """把显式训练权重传给最终估计器，兼容嵌套 Pipeline 的标准参数前缀。"""
-        from sklearn.pipeline import Pipeline
-
-        if sample_weight is None:
-            return params
-        prefix = ""
-        while isinstance(model, Pipeline):
-            name, model = model.steps[-1]
-            prefix += name + "__"
-        params[prefix + "sample_weight"] = sample_weight
         return params
 
     def _fit_fold(self, model, X, y, params):
@@ -1753,12 +1771,16 @@ class ModelTuner(ArtifactSerializableMixin):
             runtime = lightgbm_fit_params(model, runtime)
         return model.fit(_safe_index(X, train_idx), _safe_index(y, train_idx), **runtime)
 
-    def _validate_fold_weights(self, evaluation_weight, splits):
-        """评估折不能只有零权样本；在拟合任何折模型之前拒绝。"""
-        if evaluation_weight is None:
+    def _validate_fold_weights(self, evaluation_weight, splits, sample_weight=None):
+        """训练和评估折不能只有零权样本；在拟合任何折模型之前拒绝。"""
+        if evaluation_weight is None and sample_weight is None:
             return
         needs_training = any(metric._is_builtin and metric.metric.lower() == "ks_diff" for metric in self.metrics)
         for fold_index, (train_indices, validation_indices) in enumerate(splits):
+            if sample_weight is not None and np.sum(_safe_index(sample_weight, train_indices)) <= 0:
+                raise ValueError(f"第 {fold_index} 折训练集 sample_weight 总和必须大于0")
+            if evaluation_weight is None:
+                continue
             if np.sum(_safe_index(evaluation_weight, validation_indices)) <= 0:
                 raise ValueError(f"第 {fold_index} 折验证集 evaluation_weight 总和必须大于0")
             if needs_training and np.sum(_safe_index(evaluation_weight, train_indices)) <= 0:
@@ -1792,8 +1814,7 @@ class ModelTuner(ArtifactSerializableMixin):
             splits = self._validated_splits(X, y, groups=getattr(self, "_groups", None))
         if not splits:
             raise ValueError("交叉验证没有产生任何数据划分")
-        if validation_data is None:
-            self._validate_fold_weights(evaluation_weight, splits)
+        self._validate_fold_weights(evaluation_weight if validation_data is None else None, splits, sample_weight)
         for fold_index, (train_idx, val_idx) in enumerate(splits):
             X_train_fold, y_train_fold = _safe_index(X, train_idx), _safe_index(y, train_idx)
             X_val_fold, y_val_fold = validation_data if validation_data is not None else (_safe_index(X, val_idx), _safe_index(y, val_idx))
@@ -1818,7 +1839,10 @@ class ModelTuner(ArtifactSerializableMixin):
                 self.trial_results_[trial.number]["各折"].append(record)
             try:
                 fit_kwargs = self._fold_fit_params(train_idx, trial, fold_index, n_samples=len(y), fit_params=fit_params)
-                self._route_sample_weight(fold_model, fit_kwargs, sample_weight_fold)
+                route_sample_weight(fold_model, fit_kwargs, sample_weight_fold)
+                for name, value in fit_kwargs.items():
+                    if name.rsplit("__", 1)[-1] == "sample_weight":
+                        validate_sample_weight(value, len(train_idx))
                 if self.cv is None:
                     self._fit_holdout(
                         fold_model,
@@ -1887,6 +1911,11 @@ class ModelTuner(ArtifactSerializableMixin):
                 record["训练记录"] = getattr(trained, "training_summary_", {})
                 record["评估曲线"] = getattr(trained, "evals_result_", {})
                 record["最佳迭代"] = getattr(trained, "best_iteration_", getattr(trained, "best_iteration", None))
+                if type(trained).__module__.split(".")[0] == "ngboost":
+                    record["评估曲线"] = getattr(trained, "evals_result", {})
+                    record["最佳迭代"] = getattr(trained, "best_val_loss_itr", None)
+                elif type(trained).__name__ in {"GradientBoostingClassifier", "GradientBoostingRegressor"}:
+                    record["最佳迭代"] = getattr(trained, "n_estimators_", None)
                 trained_params = trained.get_params(deep=False) if hasattr(trained, "get_params") else {}
                 record["启用早停"] = bool(fit_kwargs.get("early_stopping_rounds", trained_params.get("early_stopping_rounds")) or trained_params.get("n_iter_no_change"))
                 if hasattr(trained, "get_best_iteration"):
@@ -2130,8 +2159,6 @@ class ModelTuner(ArtifactSerializableMixin):
         >>> tuner.release_training_data()
         >>> prediction = best_model.predict_proba(X_test)
         """
-        from .._contracts import SAMPLE_PARAMETER_NAMES
-
         for name in (
             "_X",
             "_y",
@@ -2243,6 +2270,11 @@ class ModelTuner(ArtifactSerializableMixin):
 
         return max(trials, key=sort_key)
 
+    def _effective_point(self, point, full_params):
+        """保留调用方的参数名，展示固定参数和模型约束生效后的真实取值。"""
+        aliases = {alias: key for key, names in getattr(self.model_class, "_parameter_aliases", {}).items() for alias in names}
+        return {name: full_params[aliases.get(name, name)] for name in point}
+
     def evaluate_trials(
         self,
         X: Union[np.ndarray, pd.DataFrame],
@@ -2274,7 +2306,8 @@ class ModelTuner(ArtifactSerializableMixin):
         :type X: Union[np.ndarray, pd.DataFrame]
         :param y: 默认值为 ``None`` 。目标变量，可选。如果为None，则从X中提取target列
         :type y: Optional[Union[np.ndarray, pd.Series]]
-        :param trial_points: 默认值为 ``None`` 。超参数点列表，每个点是一个参数字典
+        :param trial_points: 默认值为 ``None`` 。超参数点列表，每个点是一个参数字典。
+            候选值覆盖实例默认值，显式 fixed_params 优先，结果返回实际生效的参数。
         :type trial_points: Optional[List[Dict[str, Any]]]
         :param sample_weight: 默认值为 ``None`` 。仅训练权重
         :type sample_weight: Optional[np.ndarray]
@@ -2305,6 +2338,7 @@ class ModelTuner(ArtifactSerializableMixin):
         validation_data = None if eval_set is None else eval_set[-1]
         cv_splits = self._validation_splits(X, y, groups, validation_data)
         runtime = {**self.fit_params, **dict(fit_params or {})}
+        self._validate_search_fit_params(runtime)
         for value in (self.model_params, self.fixed_params, self.metrics, runtime):
             self._validate_loss_sample_arrays(value)
 
@@ -2333,6 +2367,7 @@ class ModelTuner(ArtifactSerializableMixin):
                 eval_names=eval_names,
             )
 
+            params = self._effective_point(params, full_params)
             if self._is_multi_objective:
                 result = {"trial_id": i, **params, **{name: val for name, val in zip(self.metric_names, metric_values)}}
             else:
@@ -2375,13 +2410,13 @@ class ModelTuner(ArtifactSerializableMixin):
         :type trial_indices: Optional[Union[int, Sequence[int]]]
         :param X: 特征矩阵，或包含目标列的DataFrame；默认复用 fit 时的训练数据
         :type X: Optional[Union[np.ndarray, pd.DataFrame]]
-        :param y: 目标变量，可选；默认复用 fit 时的标签
+        :param y: 目标变量，可选；仅传 y 时复用原特征和划分，以新标签重评估。
         :type y: Optional[Union[np.ndarray, pd.Series]]
         :param sample_weight: 样本权重，可选；默认复用 fit 时的样本权重
         :type sample_weight: Optional[np.ndarray]
         :param evaluation_weight: 显式指标权重；仅X未传入时默认复用fit的评估权重。
         :type evaluation_weight: Optional[np.ndarray]
-        :param groups: 默认值为 ``None`` 。传入新X时使用的分组标签；不复用旧数据的CV位置
+        :param groups: 默认值为 ``None`` 。显式传入时按分组重新划分，不复用旧数据的CV位置。
         :type groups: Optional[Any]
         :param fit_params: 默认值为 ``None`` 。本次重评估训练参数；新数据仅继承构造参数，旧数据继承原 fit 参数
         :type fit_params: Optional[Dict[str, Any]]
@@ -2425,7 +2460,7 @@ class ModelTuner(ArtifactSerializableMixin):
         if X is None:
             if getattr(self, "_X", None) is None:
                 raise ValueError("未提供X且fit时未缓存训练数据，请显式传入X/y")
-            X, y = self._X, self._y
+            X, y = (self._X, self._y) if y is None else self._check_input(self._X, y)
             if sample_weight is None:
                 sample_weight = getattr(self, "_sample_weight", None)
             if evaluation_weight is None:
@@ -2445,9 +2480,10 @@ class ModelTuner(ArtifactSerializableMixin):
             cv_splits = self._validation_splits(X, y, groups, validation_data=None) if eval_set is None else None
         eval_set, eval_names, validation_weight = self._prepare_eval_set(X, eval_set, validation_weight)
         validation_data = None if eval_set is None else eval_set[-1]
-        if validation_data is not None:
+        if validation_data is not None or (groups is not None and cv_splits is None):
             cv_splits = self._validation_splits(X, y, groups, validation_data)
         sample_weight = validate_sample_weight(sample_weight, len(y))
+        self._validate_search_fit_params(runtime)
         for value in (self.model_params, self.fixed_params, self.metrics, runtime):
             self._validate_loss_sample_arrays(value)
 
@@ -2482,7 +2518,7 @@ class ModelTuner(ArtifactSerializableMixin):
             # study 记录的原始得分（用于与重新评估结果对照）
             recorded = list(trial.values) if trial.values is not None else None
 
-            result = {"trial索引": idx, "trial状态": trial.state.name, **params}
+            result = {"trial索引": idx, "trial状态": trial.state.name, **self._effective_point(params, full_params)}
             if self._is_multi_objective:
                 result.update({name: val for name, val in zip(self.metric_names, metric_values)})
                 if recorded is not None:
@@ -3106,7 +3142,7 @@ class ModelTuner(ArtifactSerializableMixin):
         estimator = self._final_estimator(model)
         estimator_params = estimator.get_params(deep=False) if hasattr(estimator, "get_params") else dict(params)
         name = type(estimator).__name__.lower()
-        boosting = any(
+        boosting = type(estimator).__module__.split(".")[0] in {"xgboost", "lightgbm", "catboost", "ngboost"} or any(
             key in name
             for key in (
                 "xgboost",
@@ -3139,7 +3175,10 @@ class ModelTuner(ArtifactSerializableMixin):
             iterations = [fold["最佳迭代"] for fold in folds if fold.get("启用早停") and fold.get("最佳迭代") is not None and fold["最佳迭代"] >= 0]
             if iterations:
                 offset = 0 if "lightgbm" in name or "lgbm" in name or "gradientboosting" in name else 1
-                estimator_params["iterations" if "catboost" in name else "n_estimators"] = max(1, int(np.ceil(np.median(iterations))) + offset)
+                rounds_name = "n_estimators"
+                if "catboost" in name:
+                    rounds_name = next((key for key in ("iterations", "n_estimators", "num_boost_round", "num_trees") if key in estimator_params), "iterations")
+                estimator_params[rounds_name] = max(1, int(np.ceil(np.median(iterations))) + offset)
             if "early_stopping_rounds" in estimator_params:
                 estimator_params["early_stopping_rounds"] = None
             if "n_iter_no_change" in estimator_params:
@@ -3166,9 +3205,9 @@ class ModelTuner(ArtifactSerializableMixin):
                 config.pop(key, None)
             config.update(validation_fraction=0, early_stopping_rounds=None)
             runtime[prefix + "finetune_params"] = config
-        self._route_sample_weight(model, runtime, self._sample_weight)
+        route_sample_weight(model, runtime, self._sample_weight)
         if full_data and boosting:
-            runtime.pop("early_stopping_rounds", None)
+            runtime.pop(prefix + "early_stopping_rounds", None)
         self.refit_model_ = model
         self.refit_params_ = dict(params)
         if not full_data and self.cv is None and getattr(self, "_validation_data", None) is not None and not any(key in runtime for key in ("eval_set", "eval_X", "eval_y", "X_val")):
@@ -3235,14 +3274,12 @@ class ModelTuner(ArtifactSerializableMixin):
 
     def _resolve_multi_objective_target(self, target: Optional[int]) -> Optional[int]:
         """多目标分析图/重要性默认使用第一个指标，并校验索引范围."""
-        if not self._is_multi_objective:
-            return target
         if target is None:
-            return 0
-        if not isinstance(target, (int, np.integer)):
+            return 0 if self._is_multi_objective else None
+        if isinstance(target, (bool, np.bool_)) or not isinstance(target, (int, np.integer)):
             raise ValueError("target 必须是指标索引整数")
         if target < 0 or target >= len(self.metric_names):
-            raise ValueError(f"target 超出范围，多目标指标索引有效范围为 0~{len(self.metric_names) - 1}")
+            raise ValueError(f"target 超出范围，指标索引有效范围为 0~{len(self.metric_names) - 1}")
         return int(target)
 
     def get_param_importance(self, target: Optional[int] = None) -> Optional[pd.Series]:
@@ -3259,8 +3296,8 @@ class ModelTuner(ArtifactSerializableMixin):
         if self.study_ is None:
             raise ValueError("请先调用fit()进行调优")
 
+        target = self._resolve_multi_objective_target(target)
         try:
-            target = self._resolve_multi_objective_target(target)
             if self._is_multi_objective:
                 # 多目标优化时，可以指定特定目标
                 importance = optuna.importance.get_param_importances(self.study_, target=lambda t: t.values[target])
@@ -3343,7 +3380,7 @@ class ModelTuner(ArtifactSerializableMixin):
     def _translate_plot_params(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
         """把可视化方法 kwargs 中的公开 params 转为 Optuna 内部名。"""
         translated = dict(kwargs)
-        if self.search_space_function is not None or self.trial_objective is not None:
+        if self.search_space is None or self.search_space_function is not None or self.trial_objective is not None:
             return translated
         if translated.get("params") is not None:
             translated["params"] = [self._space_adapter.to_internal_name(name) for name in translated["params"]]
@@ -3453,9 +3490,10 @@ class ModelTuner(ArtifactSerializableMixin):
             raise ValueError("请先调用fit()进行调优")
 
         if params is None:
-            params = list(self.search_space.keys())[:2]
-            if self.search_space_function is not None or self.trial_objective is not None:
+            if self.search_space is None or self.search_space_function is not None or self.trial_objective is not None:
                 params = sorted({name for trial in self.study_.trials for name in trial.params})[:2]
+            else:
+                params = list(self.search_space)[:2]
         internal_params = self._translate_plot_params({"params": params})["params"]
 
         target = self._resolve_multi_objective_target(target)

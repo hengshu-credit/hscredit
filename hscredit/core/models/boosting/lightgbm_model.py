@@ -19,6 +19,7 @@ pip install lightgbm
 
 from importlib import util
 import inspect
+import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .._lifecycle import record_training
@@ -28,7 +29,7 @@ import numpy as np
 import pandas as pd
 from packaging.version import Version
 from scipy.special import expit
-from sklearn.metrics import roc_curve
+from ...metrics.classification import ks
 
 from ...._compat import (
     install_lightgbm_sklearn_compat,
@@ -73,13 +74,18 @@ def _lightgbm_fit_api(version: Optional[Version]) -> str:
     return "legacy" if version < Version("3.3.0") else "callbacks"
 
 
-def _lightgbm_ks_metric(y_true, y_pred):
-    """LightGBM sklearn 接口使用的 KS 评估函数。"""
-    y_true = np.asarray(y_true)
-    if np.unique(y_true).size < 2:
-        return "ks", 0.0, True
-    fpr, tpr, _ = roc_curve(y_true, np.asarray(y_pred), pos_label=1)
-    return "ks", float(np.max(np.abs(tpr - fpr))), True
+def _lightgbm_ks_metric(y_true, y_pred, weight=None):
+    """第三个参数接收 LightGBM 当前评估集的权重，兼容等权验证。"""
+    return "ks", ks(y_true, y_pred, sample_weight=weight), True
+
+
+def _eval_values(values, count):
+    """原生验证元数据允许列表和以数据集位置为键的字典，缺省位置不加权、不加基线。"""
+    if values is None:
+        return None
+    if isinstance(values, dict):
+        return [values.get(i) for i in range(count)]
+    return [values[i] if i < len(values) else None for i in range(count)]
 
 
 class _SelectedMetricEarlyStopping:
@@ -350,7 +356,8 @@ class LightGBM(BaseRiskModel):
         :param init_model: 已训练的同类 HSCredit/原生模型或后端支持的模型文件。
         :param continue_training: True 基于当前已拟合模型追加训练；默认 False 重新训练。
             n_estimators/iterations 表示本次追加轮数；不能与 init_model 同时使用。
-        :param fit_params: 其他fit参数
+        :param fit_params: 其他 fit 参数。eval_init_score 按验证集位置对应原始分数基线。
+            自动划分时会切分 init_score。预测新数据时请显式提供新数据的 init_score。
         :return: self
 
         **参考样例**
@@ -548,9 +555,30 @@ class LightGBM(BaseRiskModel):
         self._fit_probability_scorecard(X, y, sample_weight=scorecard_sample_weight)
         from .._workflow import record_boosting_evaluation
 
-        record_boosting_evaluation(self, eval_set, eval_metric=eval_metric, weights=fit_kwargs.get("eval_sample_weight"))
+        count = len(eval_set or [])
+        margins = _eval_values(fit_kwargs.get("eval_init_score"), count)
+        if margins is not None:
+            signature = inspect.signature(self._model.predict_proba).parameters
+            if "raw_score" not in signature and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in signature.values()):
+                logging.getLogger(__name__).warning("当前后端不支持原始分数，无法叠加 init_score，仅保留原生评估曲线")
+                return self
+        record_boosting_evaluation(
+            self,
+            eval_set,
+            eval_metric=eval_metric,
+            weights=_eval_values(fit_kwargs.get("eval_sample_weight"), count),
+            eval_predict_params=[{"init_score": margin} for margin in margins] if margins is not None else None,
+        )
 
         return self
+
+    def _strip_inference_training_state(self):
+        """LightGBM 自定义目标的树只输出原始分数，移除回调后仍需转换一次概率。"""
+        from ._inference import strip_boosting_training_params
+
+        if callable(getattr(self._model, "_objective", None)) or callable(getattr(self._model, "objective", None)):
+            self._native_margin_output_ = True
+        strip_boosting_training_params(self, "binary")
 
     def predict(self, X: Union[np.ndarray, pd.DataFrame], **predict_params) -> np.ndarray:
         """预测类别标签.
@@ -560,9 +588,9 @@ class LightGBM(BaseRiskModel):
         :param X: 待预测的二维特征数据；字段名称、顺序及预处理方式应与训练输入一致。
         """
         self._require_fitted()
-        if any(predict_params.get(name) for name in ("raw_score", "pred_leaf", "pred_contrib")):
-            return self._model.predict(self._prepare_data(X)[0], **predict_params)
         proba = self.predict_proba(X, **predict_params)
+        if any(predict_params.get(name) for name in ("raw_score", "pred_leaf", "pred_contrib")):
+            return proba
         indices = np.argmax(proba, axis=1)
         return np.asarray(self.classes_)[indices]
 
@@ -575,6 +603,8 @@ class LightGBM(BaseRiskModel):
         :param X: 特征矩阵。
         :type X: Union[np.ndarray, pd.DataFrame]
         :param predict_params: LightGBM 原生预测参数，例如 ``num_iteration`` 。
+            另可传入与预测样本等长的 ``init_score``，先将基线加到树的原始分数上，
+            再按二分类目标转换概率。基线只对本次调用生效，不与叶节点或贡献值混用。
             显式设置 ``raw_score=True`` 、 ``pred_leaf=True`` 或 ``pred_contrib=True``
             时返回对应原生结果，不转换为概率。
 
@@ -589,21 +619,40 @@ class LightGBM(BaseRiskModel):
         X = self._prepare_data(X)[0]
         if isinstance(X, np.ndarray) and hasattr(self._model, "feature_name_"):
             X = pd.DataFrame(X, columns=list(self._model.feature_name_))
+        baseline = predict_params.pop("init_score", None)
         native_output_requested = any(predict_params.get(name) for name in ("raw_score", "pred_leaf", "pred_contrib"))
+        native_params = dict(predict_params)
+        if baseline is not None:
+            if predict_params.get("pred_leaf") or predict_params.get("pred_contrib"):
+                raise ValueError("init_score 不能与叶节点或贡献值预测同时使用")
+            baseline = np.asarray(baseline, dtype=float)
+            if baseline.ndim == 2 and baseline.shape[1] == 1:
+                baseline = baseline[:, 0]
+            if baseline.shape != (X.shape[0],) or not np.isfinite(baseline).all():
+                raise ValueError("init_score 必须是与预测样本等长的有限一维原始分数")
+            native_params["raw_score"] = True
+        custom = getattr(self, "_native_margin_output_", False) or callable(getattr(self._model, "_objective", None)) or callable(getattr(self._model, "objective", None))
         if getattr(self, "_native_margin_output_", False):
-            proba = self._model.booster_.predict(X, **predict_params)
+            proba = self._model.booster_.predict(X, **native_params)
         else:
-            native_predict_params = dict(predict_params)
-            if (callable(getattr(self._model, "_objective", None)) or callable(getattr(self._model, "objective", None))) and not native_output_requested:
-                native_predict_params["raw_score"] = True
-            proba = self._model.predict_proba(X, **native_predict_params)
+            if custom and not native_output_requested:
+                native_params["raw_score"] = True
+            proba = self._model.predict_proba(X, **native_params)
         proba = np.asarray(proba)
+        if baseline is not None:
+            if proba.shape != baseline.shape:
+                raise ValueError("init_score 仅支持逐样本返回一个原始分数的二分类模型")
+            proba = proba + baseline
         if native_output_requested:
             return proba
 
         # 自定义损失返回一维原始分数，应用 sigmoid 并补齐为两列概率
         if proba.ndim == 1:
-            p1 = expit(proba)
+            # 内置 binary 使用可配置的 sigmoid 缩放，统一自定义损失使用标准 logit。
+            scale = 1.0
+            if baseline is not None and not custom:
+                scale = float(self._model.booster_.params.get("sigmoid", 1.0))
+            p1 = expit(scale * proba)
             proba = np.column_stack([1.0 - p1, p1])
 
         return proba
@@ -695,6 +744,7 @@ class LightGBM(BaseRiskModel):
         :return: LightGBM格式的指标名称
         """
         metric_map = {
+            "ks": "ks",
             "auc": "auc",
             "logloss": "binary_logloss",
             "error": "binary_error",

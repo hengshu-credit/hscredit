@@ -10,6 +10,7 @@ import numpy as np
 from sklearn.metrics import roc_auc_score
 
 from .base import BaseLoss, BaseMetric, _validate_binary_inputs
+from ._loss_math import rank_fractions, selection_count
 
 
 def _bounded_parameter(value, name: str, lower: float, upper: float, include_lower: bool = True) -> float:
@@ -20,7 +21,7 @@ def _bounded_parameter(value, name: str, lower: float, upper: float, include_low
     if not valid_lower or value > upper:
         bracket = "[" if include_lower else "("
         raise ValueError(f"{name}必须在{bracket}{lower}, {upper}]范围内")
-    return float(value)
+    return float(str(value)) if isinstance(value, np.floating) else float(value)
 
 
 def _weighted_inputs(y_true, y_pred, sample_weight=None):
@@ -33,14 +34,8 @@ def _weighted_inputs(y_true, y_pred, sample_weight=None):
 
 def _selection_fraction(probability: np.ndarray, ratio: float, higher: bool) -> np.ndarray:
     """按人数选取一端的样本，同分边界等比例占用剩余名额。"""
-    count = min(len(probability), int(np.ceil(len(probability) * ratio)))
-    rank_value = -probability if higher else probability
-    threshold = np.partition(rank_value, count - 1)[count - 1]
-    selected = rank_value < threshold
-    tied = rank_value == threshold
-    fractions = selected.astype(float)
-    fractions[tied] = (count - np.count_nonzero(selected)) / np.count_nonzero(tied)
-    return fractions
+    count = selection_count(len(probability), ratio)
+    return rank_fractions(-probability if higher else probability, count)
 
 
 class AUCMetric(BaseMetric):
@@ -281,17 +276,24 @@ class ApprovalRateMetric(BaseMetric):
         >>> value = metric([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
         y_true, y_pred, weight = _weighted_inputs(y_true, y_pred, sample_weight)
+        # 等额敞口与件数口径完全一致。直接累计整数人数，避免重复相加 0.1 等值产生舍入误差。
+        if sample_weight is not None and np.all(weight == weight[0]):
+            weight = np.ones_like(weight)
         order = np.argsort(y_pred, kind="stable")
         sorted_pred = y_pred[order]
         group_end = np.r_[sorted_pred[1:] != sorted_pred[:-1], True]
-        cumulative_weight = np.cumsum(weight[order])[group_end]
+        # 好坏敞口分别累计，避免等额的两组因加法顺序不同而错误越过边界。
+        cumulative_good = np.cumsum((weight * (1 - y_true))[order])[group_end]
         cumulative_bad = np.cumsum((weight * y_true)[order])[group_end]
+        cumulative_weight = cumulative_good + cumulative_bad
         nonempty = cumulative_weight > 0
-        feasible = nonempty & (cumulative_bad <= self.target_bad_debt_rate * cumulative_weight)
+        # 直接比较坏账率，避免 0.29 × 100 低于 29 时错误拒绝恰好达标的样本。
+        feasible = nonempty.copy()
+        feasible[nonempty] = cumulative_bad[nonempty] / cumulative_weight[nonempty] <= self.target_bad_debt_rate
         if not np.any(feasible):
             return 0.0
         # 累计坏账率不一定单调：中途不可行的阈值之后仍可能再次满足上限。
-        return float(np.max(cumulative_weight[feasible]) / np.sum(weight))
+        return float(np.max(cumulative_weight[feasible]) / cumulative_weight[-1])
 
 
 class ClassificationCostMetric(BaseMetric):

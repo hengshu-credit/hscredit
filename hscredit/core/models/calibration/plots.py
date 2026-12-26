@@ -49,6 +49,7 @@ def plot_reliability_diagram(
     colors: Optional[List[str]] = None,
 ):
     """绘制可靠性曲线、概率分布、校准指标和概率变换四联图。"""
+    from ...viz.style import apply_axis_grid
     import matplotlib.pyplot as plt
 
     palette = _validated_colors(colors)
@@ -68,7 +69,7 @@ def plot_reliability_diagram(
     reliability_ax.plot([0, 1], [0, 1], "k--", label="完美校准", alpha=0.5)
     reliability_ax.set(xlabel="平均预测概率", ylabel="实际正类比例", title="可靠性曲线")
     reliability_ax.legend(loc="lower right", frameon=False)
-    reliability_ax.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(reliability_ax, alpha=0.3, linestyle="--")
 
     distribution_ax.hist(
         probabilities,
@@ -91,7 +92,7 @@ def plot_reliability_diagram(
         )
     distribution_ax.set(xlabel="预测概率", ylabel="样本数", title="概率分布")
     distribution_ax.legend(frameon=False)
-    distribution_ax.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(distribution_ax, alpha=0.3, linestyle="--")
 
     if calibrated is None:
         metrics_ax.text(0.5, 0.5, "未提供校准后概率", ha="center", va="center")
@@ -114,12 +115,12 @@ def plot_reliability_diagram(
         metrics_ax.set_xticks(positions)
         metrics_ax.set_xticklabels(metric_names)
         metrics_ax.legend(frameon=False)
-        metrics_ax.grid(True, alpha=0.3, axis="y", linestyle="--")
+        apply_axis_grid(metrics_ax, alpha=0.3, axis="y", linestyle="--")
 
         transform_ax.scatter(probabilities, calibrated, alpha=0.4, color=palette[0], s=20)
         transform_ax.plot([0, 1], [0, 1], "k--", alpha=0.5)
         transform_ax.set(xlabel="校准前概率", ylabel="校准后概率")
-        transform_ax.grid(True, alpha=0.3, linestyle="--")
+        apply_axis_grid(transform_ax, alpha=0.3, linestyle="--")
 
     metrics_ax.set_title("校准指标比较")
     transform_ax.set_title("概率映射")
@@ -157,6 +158,7 @@ def plot_calibration_comparison(
     :param show: 是否调用 Matplotlib 显示图形。 默认 ``True``。
     :param colors: 各条曲线的颜色序列；None 使用默认配色。
     """
+    from ...viz.style import apply_axis_grid
     import matplotlib.pyplot as plt
 
     if not isinstance(y_prob_dict, dict) or not y_prob_dict:
@@ -172,7 +174,7 @@ def plot_calibration_comparison(
     reliability_ax.plot([0, 1], [0, 1], "k--", label="完美校准", alpha=0.5)
     reliability_ax.set(xlabel="平均预测概率", ylabel="实际正类比例", title="可靠性曲线")
     reliability_ax.legend(loc="lower right", frameon=False)
-    reliability_ax.grid(True, alpha=0.3, linestyle="--")
+    apply_axis_grid(reliability_ax, alpha=0.3, linestyle="--")
 
     metric_names = ["Brier分数", "期望校准误差"]
     positions = np.arange(len(metric_names))
@@ -191,7 +193,7 @@ def plot_calibration_comparison(
     metrics_ax.set_xticklabels(metric_names)
     metrics_ax.set(ylabel="指标值（越低越好）", title="校准指标比较")
     metrics_ax.legend(frameon=False)
-    metrics_ax.grid(True, alpha=0.3, axis="y", linestyle="--")
+    apply_axis_grid(metrics_ax, alpha=0.3, axis="y", linestyle="--")
     _setup_axis_style(reliability_ax, palette[0])
     _setup_axis_style(metrics_ax, palette[0])
 

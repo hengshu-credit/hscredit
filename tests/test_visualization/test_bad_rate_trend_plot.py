@@ -105,6 +105,7 @@ def test_date_ticks_match_real_groups_and_align_with_sample_bars():
     plt.close(fig)
 
 
+@matplotlib.rc_context({"axes.grid": True})
 def test_explicit_colors_apply_to_hscredit_axes_bars_and_grid():
     """样本数面板遗留黑轴、实线网格或忽略显式颜色时，本测试必须失败。"""
     fig = bad_rate_trend_plot(
@@ -132,6 +133,16 @@ def test_explicit_colors_apply_to_hscredit_axes_bars_and_grid():
         assert {line.get_linestyle() for line in visible_gridlines} == {"--"}
         assert {line.get_alpha() for line in visible_gridlines} == {0.3}
     plt.close(fig)
+
+
+def test_default_trend_hides_grid_on_rate_and_count_panels():
+    fig = bad_rate_trend_plot(_trend_data(), date="日期", target="目标", show_sample_count=True)
+    try:
+        assert {"坏样本率", "样本数"}.issubset({ax.get_ylabel() for ax in fig.axes})
+        for ax in fig.axes:
+            assert not any(line.get_visible() for line in [*ax.get_xgridlines(), *ax.get_ygridlines()])
+    finally:
+        plt.close(fig)
 
 
 def test_multilabel_legend_sits_between_title_and_content_without_axis_clipping():

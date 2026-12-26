@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from .style import apply_axis_grid
 from hscredit.utils.dates import date_groups
 from hscredit.utils.arguments import analysis_inputs, normalize_features
 
@@ -141,7 +142,7 @@ def rule_swap_plot(
 
     for ax in axes:
         setup_axis_style(ax, hide_top_right=True)
-        ax.grid(True, alpha=0.3, axis="y")
+        apply_axis_grid(ax, alpha=0.3, axis="y")
     fig.suptitle(title, fontsize=14, fontweight="bold")
     fig.tight_layout()
     save_figure(fig, save, dpi=dpi)
@@ -222,7 +223,7 @@ def strategy_simulation_plot(
     ax1.legend(handles1 + handles2, labels1 + labels2, fontsize=9, loc="best")
     setup_axis_style(ax1, hide_top_right=False)
     setup_axis_style(ax2, hide_top_right=False)
-    ax1.grid(True, alpha=0.3, axis="y")
+    apply_axis_grid(ax1, alpha=0.3, axis="y")
     ax2.grid(False)
     fig.tight_layout()
     save_figure(fig, save, dpi=dpi)

@@ -2591,6 +2591,9 @@ def _feature_bin_stats_worker(task):
     label, frame, feature, target, options = task
     try:
         stats = _compute_feature_bin_stats(frame, feature, target, **options)
+        # 单类回退和常规统计的分箱编码统一为 int64，确保分组汇总与总体索引一致。
+        if "分箱" in stats and pd.api.types.is_integer_dtype(stats["分箱"]) and not stats["分箱"].isna().any():
+            stats["分箱"] = stats["分箱"].astype(np.int64)
         return label, stats, None
     except Exception as exc:
         return label, pd.DataFrame(), exc

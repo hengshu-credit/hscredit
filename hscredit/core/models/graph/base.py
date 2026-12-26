@@ -11,7 +11,7 @@ from ....exceptions import DependencyError, ValidationError
 from .._contracts import validate_sample_weight
 from .._lifecycle import record_training
 from ..base import BaseRiskModel
-from .data import GraphData, HeteroGraphData, _numpy_metadata, as_graph_data
+from .data import GraphData, HeteroGraphData, _normalise_mask, _numpy_metadata, as_graph_data
 from ._layers import build_heterogeneous_encoder, build_homogeneous_encoder
 from ._metrics import GRAPH_METRIC_NAMES, graph_metric_value, normalize_graph_metric
 
@@ -494,7 +494,7 @@ class BaseGraphModel(BaseRiskModel):
 
     def _mask(self, graph, name, count, *, override=None):
         if override is not None:
-            mask = _numpy_metadata(override).astype(bool, copy=False)
+            mask = override
         elif isinstance(graph, HeteroGraphData):
             if self.task == "node":
                 masks = getattr(graph, f"{name}_mask_dict") or {}
@@ -506,12 +506,7 @@ class BaseGraphModel(BaseRiskModel):
                 mask = getattr(graph, f"{name}_mask", None)
         else:
             mask = getattr(graph, f"{name}_mask")
-        if mask is None:
-            return None
-        mask = _numpy_metadata(mask).astype(bool, copy=False)
-        if mask.shape != (count,):
-            raise ValidationError(f"{name}_mask 必须与任务目标数量等长")
-        return mask
+        return _normalise_mask(mask, count, f"{name}_mask")
 
     def _partition(self, graph, train_mask, val_mask, external=False, seed=None):
         count = self._target_count(graph)
@@ -970,6 +965,15 @@ class BaseGraphModel(BaseRiskModel):
     def _fit_graph_schema(self, graph):
         self.n_features_in_ = sum(value.shape[1] for value in graph.x_dict.values()) if isinstance(graph, HeteroGraphData) else graph.x.shape[1]
         self.feature_names_in_ = np.asarray([f"节点特征_{index}" for index in range(self.n_features_in_)], dtype=object)
+        self._prediction_config_ = self._prediction_config()
+
+    def _prediction_config(self):
+        return (self.architecture, self.task, self.num_classes, self.pooling, self.target_type, self.target_edge_type)
+
+    def _require_fitted(self):
+        super()._require_fitted()
+        if getattr(self, "_prediction_config_", None) is not None and self._prediction_config_ != self._prediction_config():
+            raise ValidationError("图模型的架构、任务、类别数、池化方式或目标类型已改变，请重新训练模型")
 
     def _move_tensor(self, value):
         if isinstance(value, dict):

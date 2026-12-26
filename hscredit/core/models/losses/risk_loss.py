@@ -7,7 +7,8 @@
 import numpy as np
 from typing import Optional, Dict
 from .base import BaseLoss
-from ._loss_math import binary_inputs, bce_terms, nonnegative, positive, unit_interval
+from ._loss_math import binary_inputs, bce_terms, nonnegative, positive, unit_interval, selection_count
+from .business_metrics import ApprovalRateMetric
 
 
 class BadDebtLoss(BaseLoss):
@@ -74,7 +75,7 @@ class BadDebtLoss(BaseLoss):
 
     def _compute_metrics(self, y_true, y_pred, threshold):
         """风险概率低于或等于阈值才通过；同分客户统一决策。"""
-        y, p = binary_inputs(y_true, y_pred)
+        y, p = binary_inputs(y_true, y_pred, clip=False)
         approved = p <= threshold
         return {
             "approval_rate": float(np.mean(approved)),
@@ -95,9 +96,9 @@ class BadDebtLoss(BaseLoss):
         >>> result = loss([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
         y, p = binary_inputs(y_true, y_pred)
-        count = int(np.ceil(len(p) * self.target_approval_rate))
-        threshold = np.sort(p)[count - 1] if count else -1.0
-        metrics = self._compute_metrics(y, p, threshold)
+        count = selection_count(len(p), self.target_approval_rate)
+        threshold = np.partition(np.asarray(y_pred, dtype=float), count - 1)[count - 1]
+        metrics = self._compute_metrics(y, y_pred, threshold)
         return float(np.mean(bce_terms(y, p)[0]) + self.bad_debt_weight * metrics["bad_debt_rate"] + self.approval_weight * abs(metrics["approval_rate"] - self.target_approval_rate))
 
     def gradient(self, y_true, y_pred):
@@ -172,7 +173,7 @@ class ApprovalRateLoss(BaseLoss):
         >>> result = loss([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
         y, p = binary_inputs(y_true, y_pred)
-        return float(np.mean(bce_terms(y, p)[0]) + 1 - self.approval_rate(y, p))
+        return float(np.mean(bce_terms(y, p)[0]) + 1 - self.approval_rate(y, y_pred))
 
     def gradient(self, y_true, y_pred):
         """硬阈值业务项用于评估，训练使用 BCE 代理梯度。
@@ -218,13 +219,7 @@ class ApprovalRateLoss(BaseLoss):
         >>> value = ApprovalRateLoss(target_bad_debt_rate=0.05).approval_rate(
         ...     [0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
         """
-        y, p = binary_inputs(y_true, y_pred)
-        order = np.argsort(p, kind="stable")
-        counts = np.arange(1, len(y) + 1)
-        debt_rates = np.cumsum(y[order]) / counts
-        group_end = np.r_[p[order][1:] != p[order][:-1], True]
-        feasible = (debt_rates <= self.target_bad_debt_rate) & group_end
-        return float(np.max(counts[feasible]) / len(y)) if np.any(feasible) else 0.0
+        return ApprovalRateMetric(self.target_bad_debt_rate)(y_true, y_pred)
 
 
 class ProfitMaxLoss(BaseLoss):

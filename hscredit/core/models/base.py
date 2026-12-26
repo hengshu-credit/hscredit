@@ -37,7 +37,6 @@ from ._contracts import (
     validate_custom_loss_weights,
     InferenceExportMixin,
     align_model_features,
-    positive_probability,
     record_feature_schema,
     take_rows,
     validate_sample_weight,
@@ -94,42 +93,16 @@ def _evaluate_binary_predictions(
     if not set(np.unique(y_true)).issubset({0, 1}):
         raise ValueError("模型评估内部标签必须是0/1")
 
-    weights = None
-    if sample_weight is not None:
-        weights = np.asarray(sample_weight, dtype=float)
-        if weights.ndim != 1 or len(weights) != len(y_true):
-            raise ValueError("sample_weight必须是一维且与评估样本等长")
-        if not np.isfinite(weights).all() or np.any(weights < 0) or weights.sum() <= 0:
-            raise ValueError("sample_weight必须是有限非负数且总和大于0")
+    weights = validate_sample_weight(sample_weight, len(y_true))
+    from ._workflow import LABEL_METRICS, LIFT_ALIASES
 
-    aliases = {
-        "lift": ("LIFT@10%", 0.10),
-        "lift@1%": ("LIFT@1%", 0.01),
-        "lift_1": ("LIFT@1%", 0.01),
-        "lift@3%": ("LIFT@3%", 0.03),
-        "lift_3": ("LIFT@3%", 0.03),
-        "lift@5%": ("LIFT@5%", 0.05),
-        "lift_5": ("LIFT@5%", 0.05),
-        "lift@10%": ("LIFT@10%", 0.10),
-        "lift_10": ("LIFT@10%", 0.10),
-    }
-    supported = {
-        "auc",
-        "ks",
-        "gini",
-        "logloss",
-        "accuracy",
-        "brier",
-        "precision",
-        "recall",
-        "f1",
-        "lift_monotonicity",
-        *aliases,
-    }
+    aliases = LIFT_ALIASES
+    supported = {"auc", "ks", "gini", "logloss", "brier", "lift_monotonicity", *LABEL_METRICS, *aliases}
     from .losses.base import BaseMetric
     from .losses.registry import get_metric
 
     metrics = [metrics] if isinstance(metrics, (str, BaseMetric)) else list(metrics)
+    metrics = [item.strip() if isinstance(item, str) else item for item in metrics]
     try:
         metrics = [get_metric(metric) if isinstance(metric, str) and metric.lower() not in supported else metric for metric in metrics]
     except ValueError as exc:
@@ -140,42 +113,37 @@ def _evaluate_binary_predictions(
     if unknown:
         raise ValueError(f"不支持的评估指标: {unknown}")
 
-    if weights is not None:
-        unsupported = []
-        for name in normalized:
-            if isinstance(name, BaseMetric):
-                continue
-            if name == "lift_monotonicity":
-                label = "LIFT单调性"
-            else:
-                continue
-            if label not in unsupported:
-                unsupported.append(label)
-        if unsupported:
-            warnings.warn(
-                f"sample_weight 不支持以下指标，已按未加权方式计算: {'、'.join(unsupported)}",
-                UserWarning,
-                stacklevel=2,
-            )
+    if weights is not None and "lift_monotonicity" in normalized:
+        warnings.warn("sample_weight 不支持以下指标，已按未加权方式计算: LIFT单调性", UserWarning, stacklevel=2)
 
+    keys = {"auc": "AUC", "ks": "KS", "logloss": "LogLoss", "gini": "Gini", "brier": "Brier", **LABEL_METRICS}
+    keys.update({key: pair[0] for key, pair in aliases.items()})
+    seen = set()
+    for item in normalized:
+        names = ("头部LIFT单调", "头部违反单调比例", "尾部LIFT单调") if item == "lift_monotonicity" else (item.name if isinstance(item, BaseMetric) else keys[item],)
+        for name in names:
+            if name in seen:
+                raise ValueError(f"指标名称重复: {name}")
+            seen.add(name)
+
+    effective = y_true if weights is None else y_true[weights > 0]
+    single_class = not np.any(effective == 0) or not np.any(effective == 1)
     results = {}
     for name in normalized:
         try:
             if isinstance(name, BaseMetric):
-                if name.name in results:
-                    raise ValueError(f"指标名称重复: {name.name}")
                 results[name.name] = name.evaluate(y_true, y_proba, sample_weight=weights)
             elif name == "auc":
-                results["AUC"] = auc(y_true, y_proba, sample_weight=weights, score_direction=score_direction)
+                results["AUC"] = np.nan if single_class else auc(y_true, y_proba, sample_weight=weights, score_direction=score_direction)
             elif name == "ks":
                 results["KS"] = ks(y_true, y_proba, sample_weight=weights)
             elif name == "gini":
-                results["Gini"] = gini(y_true, y_proba, sample_weight=weights, score_direction=score_direction)
+                results["Gini"] = 0.0 if single_class else gini(y_true, y_proba, sample_weight=weights, score_direction=score_direction)
             elif name in aliases:
                 key, ratio = aliases[name]
                 from .losses.business_metrics import TopKLiftMetric
 
-                results[key] = TopKLiftMetric(ratio).evaluate(y_true, y_proba, sample_weight=weights)
+                results[key] = np.nan if not np.any(effective == 1) else TopKLiftMetric(ratio).evaluate(y_true, y_proba, sample_weight=weights)
             elif name == "logloss":
                 results["LogLoss"] = log_loss(y_true, y_proba, sample_weight=weights, labels=[0, 1])
             elif name == "accuracy":
@@ -586,6 +554,7 @@ class BaseRiskModel(_ProbabilityScoreCardMixin, InferenceExportMixin, ArtifactSe
         metrics: Optional[List[Any]] = None,
         positive_class: Optional[Any] = None,
         score_direction: str = "higher_risk",
+        **predict_params,
     ) -> Dict[str, float]:
         """评估模型性能.
 
@@ -599,10 +568,11 @@ class BaseRiskModel(_ProbabilityScoreCardMixin, InferenceExportMixin, ArtifactSe
             None 使用 AUC、KS、Gini 和 1%/3%/5%/10% 的 TOP LIFT，不自动继承搜索目标。
 
         :type metrics: Optional[List[Any]]
-        :param positive_class: 默认值为 ``None`` 。显式正类标签；None 时使用 ``classes_[1]``
+        :param positive_class: 默认值为 ``None`` 。显式正类标签；0/1 模型默认使用 1，其他标签默认使用第二类
         :type positive_class: Optional[Any]
         :param score_direction: 默认值为 ``'higher_risk'`` 。AUC/Gini分数方向，同 ``metrics.auc`` ；higher_risk保留原始AUC
         :type score_direction: str
+        :param predict_params: 传给预测接口的参数，如 XGBoost 的 base_margin；不能请求原始分数、叶节点或贡献值。
         :return: 评估结果字典
 
         **参考样例**
@@ -611,38 +581,22 @@ class BaseRiskModel(_ProbabilityScoreCardMixin, InferenceExportMixin, ArtifactSe
         >>> values = model.evaluate(X_test, y_test, metrics=['auc', get_metric('classification_cost', fn_cost=5)])
         """
         self._require_fitted()
-        from .losses.base import BaseMetric
-        from ._contracts import extract_target
+        from ._workflow import evaluate_probability_model
 
-        X, y = extract_target(X, y, self.target)
-
-        requested_metrics = list(self.DEFAULT_METRICS) if metrics is None else [metrics] if isinstance(metrics, (str, BaseMetric)) else list(metrics)
-        probabilities = np.asarray(self.predict_proba(X), dtype=float)
-        classes = np.asarray(getattr(self, "classes_", []))
-        if classes.shape != (2,) or probabilities.ndim != 2 or probabilities.shape[1] != 2:
-            raise ValueError("模型评估目前仅支持提供两列概率和两个classes_的二分类模型")
-        resolved_positive = classes[1] if positive_class is None else positive_class
-        matches = np.flatnonzero(classes == resolved_positive)
-        if len(matches) != 1:
-            raise ValueError(f"positive_class={resolved_positive!r} 不在模型类别 {classes.tolist()!r} 中")
-
-        labels = np.asarray(y)
-        if labels.ndim != 1 or len(labels) != len(probabilities):
-            raise ValueError("y必须是一维且与评估样本等长")
-        unknown_labels = set(np.unique(labels)) - set(classes)
-        if unknown_labels:
-            raise ValueError(f"y包含模型未见过的标签: {sorted(unknown_labels, key=str)}")
-        binary_labels = (labels == resolved_positive).astype(int)
-        predicted_labels = np.asarray(self.predict(X))
-        binary_predictions = (predicted_labels == resolved_positive).astype(int)
-        return _evaluate_binary_predictions(
-            binary_labels,
-            positive_probability(probabilities, classes, resolved_positive),
-            binary_predictions,
-            metrics=requested_metrics,
+        return evaluate_probability_model(
+            self,
+            X,
+            y,
+            metrics=self.DEFAULT_METRICS if metrics is None else metrics,
             sample_weight=sample_weight,
+            positive_class=positive_class,
             score_direction=score_direction,
+            predict_params=predict_params,
         )
+
+    def _predict_evaluation_labels(self, X, **predict_params):
+        """分类指标使用模型实际决策，兼容 SVM 分界面和并列概率。"""
+        return self.predict(X, **predict_params)
 
     def generate_report(
         self,
@@ -874,8 +828,8 @@ class BaseRiskModel(_ProbabilityScoreCardMixin, InferenceExportMixin, ArtifactSe
             return cls._load_json(path_str)
 
         model = load_pickle(path_str, engine=engine, **kwargs)
-        if not isinstance(model, BaseRiskModel):
-            raise TypeError(f"加载的对象类型为 {type(model).__name__}，不是 BaseRiskModel 子类")
+        if not isinstance(model, cls):
+            raise TypeError(f"加载的对象类型为 {type(model).__name__}，与 {cls.__name__} 不匹配")
         return model
 
     def _save_json(self, path: str):
@@ -948,6 +902,8 @@ class BaseRiskModel(_ProbabilityScoreCardMixin, InferenceExportMixin, ArtifactSe
         module_path, class_name = meta["model_class"].rsplit(".", 1)
         module = importlib.import_module(module_path)
         model_cls = getattr(module, class_name)
+        if not isinstance(model_cls, type) or not issubclass(model_cls, cls):
+            raise TypeError(f"清单中的模型类型 {class_name} 与 {cls.__name__} 不匹配")
 
         model = model_cls(**meta.get("params", {}))
 

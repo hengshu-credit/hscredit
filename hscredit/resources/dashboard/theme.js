@@ -32,11 +32,23 @@
     if (outputLayout.title) outputLayout.title = typeof outputLayout.title === "string" ? { text: outputLayout.title, font: font() } : { ...outputLayout.title, font: font(outputLayout.title.font) };
     outputLayout.legend = { ...(outputLayout.legend || {}), font: font(outputLayout.legend?.font) };
     outputLayout.hoverlabel = { ...(outputLayout.hoverlabel || {}), bgcolor: bg, font: font(outputLayout.hoverlabel?.font) };
-    for (const key of Object.keys(outputLayout)) {
+    const axisKeys = new Set(["xaxis", "yaxis", ...Object.keys(outputLayout)]);
+    for (const trace of data || []) {
+      if (["scatter3d", "surface", "mesh3d"].includes(trace.type)) axisKeys.add(trace.scene || "scene");
+      for (const dim of ["x", "y"]) {
+        const ref = trace[dim + "axis"];
+        if (typeof ref === "string" && /^[xy]\d*$/.test(ref)) axisKeys.add(dim + "axis" + ref.slice(1));
+      }
+    }
+    for (const key of axisKeys) {
       if (/^[xy]axis\d*$/.test(key)) {
         const axis = outputLayout[key] || {};
         const title = typeof axis.title === "string" ? { text: axis.title } : (axis.title || {});
-        outputLayout[key] = { ...axis, gridcolor: grid, linecolor: dark ? config.lightBlue : config.primary, tickfont: font(axis.tickfont), title: { ...title, font: font(title.font) } };
+        outputLayout[key] = { showgrid: false, ...axis, gridcolor: grid, linecolor: dark ? config.lightBlue : config.primary, tickfont: font(axis.tickfont), title: { ...title, font: font(title.font) } };
+      } else if (/^scene\d*$/.test(key)) {
+        const scene = { ...outputLayout[key] };
+        for (const dim of ["xaxis", "yaxis", "zaxis"]) scene[dim] = { showgrid: false, showbackground: false, ...scene[dim] };
+        outputLayout[key] = scene;
       }
     }
     if (outputLayout.annotations) outputLayout.annotations = outputLayout.annotations.map(note => ({ ...note, font: font(note.font) }));

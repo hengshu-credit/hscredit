@@ -32,6 +32,7 @@
 >>> chart.render('tree.pdf')
 """
 
+from .style import apply_axis_grid
 import html
 import json
 import os
@@ -2028,7 +2029,7 @@ def tree_leaf_comparison_plot(
                 fontsize=8,
             )
         setup_axis_style(ax, hide_top_right=True)
-        ax.grid(True, alpha=0.3, axis="y")
+        apply_axis_grid(ax, alpha=0.3, axis="y")
 
     fig.suptitle(title, fontsize=14, fontweight="bold")
     fig.tight_layout()
