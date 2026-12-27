@@ -152,6 +152,18 @@ def test_two_dataset_method_ports_and_independent_labels(tmp_path, monkeypatch):
         snapshots.append((execution["current"], set(execution["completed"])))
 
     result = run_flow(ws, dict(dataset_id=a, dataset_revision=1, flow_graph=dict(nodes=nodes, edges=edges)), dest, record_progress, execution=execution)
+    outputs = result["node_outputs"]
+    assert set(outputs) == {n["id"] for n in nodes}
+    assert outputs["fields"]["files"] == []
+    assert len(outputs["fields"]["tables"]) == 2
+    for key, port, count in [("labels", "data", 2), ("labels", "data_2", 3), ("fields", "out_2", 3), ("derive", "out", 2)]:
+        branch = outputs[key]["ports"][port]
+        assert branch["summary"]["行数"] == count
+        assert branch["tables"][0] in outputs[key]["tables"]
+        assert result["tables"][branch["tables"][0]][0]["行数"] == count
+        assert result["tables"][branch["tables"][0]][0]["端口"] == port
+    assert outputs["derive"]["files"] == outputs["derive"]["ports"]["out"]["files"]
+    assert outputs["derive"]["ports"]["out_2"]["files"] == []
     assert snapshots[-1] == (None, {n["id"] for n in nodes})
     assert sum(current == "fields" for current, _ in snapshots) == 2
     assert all(current not in done for current, done in snapshots)

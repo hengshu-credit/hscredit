@@ -139,6 +139,26 @@ def test_incomplete_canvas_previews_but_cannot_enqueue(tmp_path):
         assert client.get("/api/jobs").json() == []
 
 
+def test_terminal_split_maps_each_file_to_its_named_port(tmp_path):
+    from hscredit.web.storage import Workspace
+
+    workspace = Workspace(tmp_path / "ws")
+    source = workspace.add_dataset(pd.DataFrame({"行号": range(24)}), "拆分")
+    parts = [{"id": "first", "name": "训练", "ratio": 0.75}, {"id": "second", "name": "评估", "ratio": 0.25}]
+    graph = make_graph(["pandas_frame", "split_random"])
+    graph["nodes"][0]["params"] = {"dataset_id": source["id"]}
+    graph["nodes"][1]["params"] = {"parts": parts}
+    result = run_flow(workspace, dict(dataset_id=source["id"], dataset_revision=1, flow_graph=graph), tmp_path, lambda *_: None)
+    split = result["node_outputs"]["1"]
+    assert split["ports"]["out"]["aggregate"] and split["ports"]["out"]["files"] == split["files"]
+    for part, size in zip(parts, [18, 6]):
+        port = split["ports"][part["id"]]
+        assert port["label"] == part["name"]
+        (name,) = port["files"]
+        assert name in split["files"]
+        assert port["summary"]["行数"] == len(pd.read_parquet(tmp_path / name)) == size
+
+
 @pytest.mark.parametrize(
     "route",
     [
@@ -167,6 +187,16 @@ def test_canvas_export_and_replay_on_holdout(tmp_path, route, monkeypatch):
         result = run_flow(workspace, config, directory, lambda *_: None)
         assert (directory / "flow.py").read_text(encoding="utf-8") == preview.json()["code"]
         test = data[data["日期"] >= "2024-09-01"]
+        outputs = result["node_outputs"]
+        assert set(outputs) == {node["id"] for node in graph["nodes"]}
+        assert all(output["summary"] for output in outputs.values())
+        assert outputs["0"]["summary"]["行数"] == len(data)
+        assert outputs["1"]["summary"]["评估样本数"] == len(test)
+        assert outputs["1"]["files"] == []
+        assert outputs[graph["nodes"][-2]["id"]]["summary"]["训练样本数"] == len(data) - len(test)
+        report = outputs[graph["nodes"][-1]["id"]]
+        assert report["tables"] == list(result["tables"])
+        assert set(report["files"]) == {file for file in result["artifacts"] if file.endswith((".xlsx", ".csv"))}
         model = joblib.load(next(directory.glob("model_*.joblib")))
         if "RandomForest" in route:
             script = preview.json()["code"]

@@ -35,7 +35,8 @@ from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
 from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager, read_chart_index
-from .job_output import read_output, SUMMARY_FILE
+from .job_output import read_flow_result, read_output, SUMMARY_FILE
+from .cache import ReadCache
 from .flow_field_preview import FramePortRequest, port_columns
 from .flow import FlowGraph, FlowPreview, code_variable_names, draft_steps, flow_code, operator_catalog, plan_graph
 from .http_guard import install_guard
@@ -1080,6 +1081,13 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             state["output"] = read_output(workspace.path("jobs", identifier), metadata, offset, preview_version)
         return state
 
+    # 结果只读，详情与分页请求复用解析结果；按源文件字节数限制缓存，大任务只供本次请求使用。
+    flow_results = ReadCache(4, 8 * 1024**2)
+
+    def flow_result(path):
+        stat = path.stat()
+        return flow_results.get((path, stat.st_size, stat.st_mtime_ns), lambda: read_flow_result(path), weight=lambda _: stat.st_size)
+
     @app.get("/api/jobs/{identifier}")
     def job(identifier: str, view: Literal["full", "report"] = "full"):
         metadata = workspace.get("jobs", identifier)
@@ -1094,7 +1102,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             if view == "full" or metadata["status"] == "失败":
                 metadata["result"] = json.loads(result.read_text(encoding="utf-8"))
             elif metadata["kind"] == "flow":
-                data = json.loads(result.read_text(encoding="utf-8"))
+                data = flow_result(result)
                 metadata["result"] = {
                     "node_outputs": data.get("node_outputs", {}),
                     "tables": {name: rows for name, rows in data.get("tables", {}).items() if name.endswith((" / 最佳参数", " / 搜索试验"))},
@@ -1102,6 +1110,21 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             if legacy_report(metadata):
                 metadata["artifacts"] = [*metadata["artifacts"], "report.xlsx"]
         return metadata
+
+    @app.get("/api/jobs/{identifier}/node-table")
+    def node_table(identifier: str, node_id: str = Query(..., min_length=1, max_length=80), table: str = Query(..., min_length=1), offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+        """通过节点的表名索引读取预览，保持异构行的列顺序和空表结果。"""
+        metadata = workspace.get("jobs", identifier)
+        path = workspace.path("jobs", identifier) / "result.json"
+        if metadata["kind"] != "flow" or metadata["status"] != "成功" or not path.is_file():
+            raise HTTPException(404, "该任务没有可查看的流程结果")
+        data = flow_result(path)
+        output = data.get("node_outputs", {}).get(node_id, {})
+        rows = data.get("tables", {}).get(table)
+        if table not in output.get("tables", []) or not isinstance(rows, list):
+            raise HTTPException(404, "该节点没有对应的结果表")
+        columns = list(dict.fromkeys(key for row in rows for key in row))
+        return {"columns": columns, "rows": rows[offset : offset + limit], "total": len(rows)}
 
     @app.get("/api/jobs/{identifier}/charts")
     def job_charts(identifier: str):

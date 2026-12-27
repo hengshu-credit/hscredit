@@ -389,3 +389,23 @@ def test_image_catalog_shared_by_reader_and_figures_but_not_replaced_books(tmp_p
             assert page["pictures"] == [{"row": 1 + 50 * i, "col": 3, "index": i}]
             assert job_reports.workbook_image(path, ws.title, i) == (png.read_bytes(), "image/png")
     assert calls == ["Sheet", "Sheet"]
+
+
+def test_flow_workbook_indexes_outputs_without_duplicating_partitions(tmp_path):
+    from hscredit.web.job_reports import write_result_workbook
+
+    outputs = {
+        "s": {"ports": {"out": {"step": "n1", "label": "取数", "summary": {"行数": 60}}}},
+        "p": {"ports": {"train": {"step": "n2", "label": "训练集", "summary": {"行数": 40}}, "test": {"step": "n2", "label": "留出集", "summary": {"行数": 20}}, "out": {"step": "n2", "aggregate": True}}},
+        "m": {"ports": {"out": {"step": "n3", "label": "=1+1", "summary": {"训练样本数": 40}, "files": ["model_n3.joblib"]}}},
+    }
+    book = load_workbook(write_result_workbook(tmp_path, {"node_outputs": outputs, "tables": {"分区": [{"行数": 60}]}}))
+    try:
+        assert book.sheetnames == ["节点结果总览", "分区"]
+        overview = list(book.worksheets[0].values)
+        assert [row[1] for row in overview[1:]] == ["取数", "训练集", "留出集", "=1+1"]
+        assert overview[-1][2:] == ("训练样本数 40", None, "model_n3.joblib")
+        assert book.worksheets[0]["B5"].data_type == "s"
+        assert book.worksheets[1]["A2"].value == 60
+    finally:
+        book.close()

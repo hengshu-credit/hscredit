@@ -3314,6 +3314,69 @@ def port_value(value, op, port):
     return value
 
 
+def _node_summary(op, value):
+    """仅取已执行节点的规模和类型，不复制原始行、配置代码或拟合对象。
+
+    **参数**
+
+    :param op: 已注册的算子标识。
+    :param value: 该执行步骤交给下游的真实对象。
+
+    **输出结果**
+
+    适合在画布直接展示的中文摘要。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        summary = _node_summary("LogisticRegression", artifact)
+    """
+    kind = OPERATORS[op][3]
+    if kind == "report":
+        return {"结果表数": len(value)}
+    if kind == "graph_data":
+        return {"图类型": "异构图" if value.heterogeneous else "同构图", "目标数": len(value.labels)}
+    if kind in {"graph_split", "graph_model"}:
+        split = value.split if kind == "graph_model" else value
+        summary = {key + "目标数": len(ids) for key, ids in split.positions.items()}
+        if kind == "graph_model":
+            summary["试验数"] = len(value.trials)
+        return summary
+    if kind == "graph_search":
+        return {"搜索维度": len(value["candidates"]), "搜索方式": "网格搜索" if value["search_method"] == "grid" else "Optuna"}
+    if kind == "tuning":
+        return {"搜索维度": len(value["search_space"]), "验证方式": "单次留出" if value["cv"] is None else "交叉验证"}
+    if kind == "selected":
+        selector = value.fitted.selector if isinstance(value.fitted, selection.PipelineSelection) else value.fitted
+        selected = {"选中特征数": len(selector.selected_features_)}
+        count = getattr(selector, "n_features_in_", None)
+        return {"输入特征数": int(count), **selected} if count is not None else selected
+    if op == "mine_tree_rules":
+        return {"有效规则数": len(value["out"].items), "全部叶规则数": len(value["all"].items)}
+    if kind == "rules":
+        return {"候选规则数": len(value.items)}
+    if isinstance(value, (ops.Artifact, ops.Samples)):
+        artifact = isinstance(value, ops.Artifact)
+        samples = value.samples if artifact else value
+        summary = {"训练样本数": len(samples.train), "评估样本数": len(samples.test)}
+        if artifact and value.rules:
+            summary["规则数"] = len(value.rules)
+        else:
+            summary["输入特征数"] = len(samples.features)
+        if artifact and value.tuning is not None:
+            summary["试验数"] = len(value.tuning["试验"])
+        if not artifact and value.steps:
+            summary["待拟合步骤数"] = len(value.steps)
+        return summary
+    if op == "label_definition" and isinstance(value, dict):
+        return {"任务类型": "回归" if value.get("task_type") == "regression" else "分类", "标签数": len(flow_fields.label_names(value))}
+    if isinstance(value, dict):
+        return {"分区数": len(value), "合计行数": sum(len(frame) for frame in value.values())}
+    frame = value.frame if isinstance(value, ops.Source) else value
+    return {"行数": len(frame), "字段数": len(frame.columns)}
+
+
 def run_flow(workspace, config, directory, progress, *, execution=None):
     """执行整个有向图，登记节点结果并写出工作簿、预测明细、模型和回放脚本。
 
@@ -3327,7 +3390,7 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
 
     **输出结果**
 
-    包含 tables、artifacts、model_features 和 note 的任务结果字典。
+    包含 node_outputs、tables、artifacts、model_features 和 note 的任务结果字典。
 
     **演示样例**
 
@@ -3342,21 +3405,21 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
     steps = plan_graph(graph, {c["name"] for c in metadata["columns"]}, (dataset, revision), workspace, origins=origins)
     directory = Path(directory)
     (directory / "flow.py").write_text(flow_code(steps, workspace.root, dataset, revision), encoding="utf-8")
-    artifacts, tables, values, model_features = ["flow.py"], {}, {}, {}
+    artifacts, all_tables, values, model_features = ["flow.py"], {}, {}, {}
     node_outputs = {}
     kinds = {n.id: n.op for n, *_ in steps}
     consumers = Counter(e.source for _, _, edges, _ in steps for e in edges)
-    original_ids = [origins.get(node.id, (node.id, "out"))[0] for node, *_ in steps]
-    remaining = Counter(original_ids)
+    branches = [origins.get(node.id, (node.id, "out")) for node, *_ in steps]
+    remaining = Counter(original for original, _ in branches)
     completed = []
     if execution is not None:
         execution.update(current=None, completed=completed)
     for i, (node, params, parents, variable) in enumerate(steps):
-        original = original_ids[i]
+        original, branch = branches[i]
         if execution is not None:
             execution["current"] = original
         first_file = len(artifacts)
-        first_table = len(tables)
+        tables = {}
         label = node.title or OPERATORS[node.op][0]
         progress(int(95 * i / len(steps)), f"{variable} · {label}")
         try:
@@ -3401,12 +3464,17 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
                 if node.op in custom.CONTRACTS:
                     names = {p.key: p.label for p in custom.CONTRACTS[node.op].outputs}
                 default_name = node.title or {"apply_selection": "筛选结果", "derive_feature": "衍生结果", "define_labels": "标签数据", "label_definition": "标签数据", "field_set": "字段集"}.get(node.op, "合并结果")
-                tables[f"{variable} / {label}"] = [{"数据集": names.get(port, default_name), "端口": port, "行数": len(df), "字段数": len(df.columns)} for port, df in frames.items()]
+                tables[f"{variable} / {label}"] = [{"数据集": names.get(port, default_name), "端口": branch if port == "out" else port, "行数": len(df), "字段数": len(df.columns)} for port, df in frames.items()]
                 if not consumers[node.id]:
                     artifacts.extend(ops.save_frames(value, directory, variable))
                 del frames
         except Exception as exc:
             raise ValueError(f"{variable} · {label}：{exc}") from exc
+        try:
+            summary = _node_summary(node.op, value)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            # 自定义对象或可选算法可能没有统计属性，摘要缺失不能影响结果发布。
+            summary = {}
         if consumers[node.id]:
             values[node.id] = value
         # 同一输出可以接到多个节点或同一节点的多个端口，逐条连线释放引用。
@@ -3415,18 +3483,30 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
             if not consumers[edge.source]:
                 del values[edge.source]
         del args, wire_args, value
-        if execution is not None and len(tables) > first_table:
+        # 表只保存一份，节点及其各个分支引用同一组真实表名。没有落盘文件的中间节点也能查看结果。
+        all_tables.update(tables)
+        if execution is not None and tables:
             title = next(reversed(tables))
             preview_table(title, tables[title])
-        if len(artifacts) > first_file:
-            original, port = origins.get(node.id, (node.id, "out"))
-            output = node_outputs.setdefault(original, {"files": [], "ports": {}})
-            output["files"].extend(artifacts[first_file:])
-            output["ports"][port] = {"step": variable, "files": artifacts[first_file:]}
+        files = artifacts[first_file:]
+        output = node_outputs.setdefault(original, {"files": [], "tables": [], "ports": {}})
+        output["files"].extend(files)
+        output["tables"].extend(tables)
+        step = {"step": variable, "label": label, "files": files, "tables": list(tables), "summary": summary}
+        if node.op in PARTITION_OUTPUTS:
+            # 拆分的全部端口共用一步和一张分区对照表，落盘顺序与 output_frames 一致。
+            for index, row in enumerate(tables[f"{variable} / {label}"]):
+                output["ports"][row["端口"]] = {**step, "label": row["数据集"], "files": files[index : index + 1], "summary": {"行数": row["行数"], "字段数": row["字段数"]}}
+            if files:
+                output["ports"].setdefault("out", {**step, "aggregate": True})
+            output["summary"] = summary
+        else:
+            output["ports"][branch] = step
+            output["summary"] = summary if len(output["ports"]) == 1 else {"输出端口数": len(output["ports"])}
         remaining[original] -= 1
         if remaining[original] == 0:
             completed.append(original)
     if execution is not None:
         execution["current"] = None
         progress(95, "节点运行完成，正在整理结果")
-    return {"node_outputs": node_outputs, "tables": tables, "artifacts": artifacts, "model_features": model_features, "note": "按画布连接的数据集端口执行。"}
+    return {"node_outputs": node_outputs, "tables": all_tables, "artifacts": artifacts, "model_features": model_features, "note": "按画布连接的数据集端口执行。"}

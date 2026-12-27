@@ -2,11 +2,11 @@
 import {useDatasetLabels} from '../dataset-labels'
 import {computed,nextTick,onMounted,provide,ref,shallowRef,watch} from 'vue'
 import {ElMessage} from 'element-plus'
-import {Close,CopyDocument,Plus,Delete} from '@element-plus/icons-vue'
+import {Close,CopyDocument,Plus,Delete,VideoPlay,Files} from '@element-plus/icons-vue'
 import FlowPalette from './FlowPalette.vue'
 import FlowResizablePanel from './FlowResizablePanel.vue'
 import HeightResizeHandle from './HeightResizeHandle.vue'
-import {api,download} from '../api'
+import {api} from '../api'
 import {flowCanvasDraftKey as canvasKey,readDraft,writeDraft} from '../form-drafts'
 import {windowMessageBox} from '../window-message-box'
 import {nodeParams,clone,normalizeCanvas,graphLearningCanvas} from '../flow-graph'
@@ -14,6 +14,9 @@ import {dictionaryCode} from '../flow-target-code'
 import {flowDatasetForNode,inputFieldRequests} from '../flow-schema'
 import {annotatedColumns} from '../field-labels'
 import {categoryName,categoryStyle} from '../flow-categories'
+import {expectedOutput,flowNodeStates,nodeName,outputPaths} from '../flow-results'
+import {operatorTitle} from '../flow-node-display'
+import {runningStatuses} from '../exploration'
 import FlowSourceImport from './FlowSourceImport.vue'
 import FlowImplementation from './FlowImplementation.vue'
 import CodeEditor from './CodeEditor.vue'
@@ -21,7 +24,10 @@ import FlowCanvas from './FlowCanvas.vue'
 import FlowToolbar from './FlowToolbar.vue'
 import FlowOperatorGuide from './FlowOperatorGuide.vue'
 import FlowInspector from './FlowInspector.vue'
-import WorkbookReport from './WorkbookReport.vue'
+import FlowNodeResult from './FlowNodeResult.vue'
+import FlowResultBrowser from './FlowResultBrowser.vue'
+import FlowOutputPaths from './FlowOutputPaths.vue'
+import FlowStart from './FlowStart.vue'
 import TaskDetail from './TaskDetail.vue'
 const {datasetLabel}=useDatasetLabels()
 const props=defineProps({datasets:Array,models:Object,jobs:Array,stopping:Array,restoreId:String,savedId:String,startNew:Boolean,resumeCanvas:Boolean})
@@ -30,7 +36,17 @@ const workspaceArea=ref(null)
 const heightKey='flow-workspace-height',savedHeight=readDraft(heightKey)
 const workspaceHeight=ref(Number.isFinite(savedHeight)&&savedHeight>0?savedHeight:null)
 const paletteDrafts=new Map(),preview=ref(null)
-function editProperties(id){preview.value=null;selected.value=id}
+const section=ref('config'),resultBrowser=ref()
+function editProperties(id,tab='config'){
+  preview.value=null
+  selected.value=id
+  section.value=tab
+}
+function locate(id){
+  mode.value='graph'
+  editProperties(id,outputs.value?.[id]?'output':'config')
+  board.value?.reveal(id)
+}
 function closeProperties(){editProperties('')}
 const catalog=shallowRef(null), dataset=shallowRef(null),graph=shallowRef(null), board=ref(),selected=ref(''),mode=ref('graph'),query=ref('')
 const error=ref(''),validation=ref(''),code=ref(''),checking=ref(false),submitting=ref(false),jobId=ref(''),retry=ref(0)
@@ -100,7 +116,15 @@ watch(dictionaryInputs,(text,_,cleanup)=>{
   },180)
   cleanup(()=>{clearTimeout(timer);ctl.abort()})
 })
-const legendCategories=computed(()=>[...new Set(Object.values(catalog.value||{}).map(categoryName))])
+const spec=computed(()=>catalog.value?.[node.value?.op])
+const category=computed(()=>spec.value&&categoryName(spec.value))
+const primaryReport=computed(()=>{
+  if(preview.value||!['artifact','regression_artifact','graph_model','rules'].includes(spec.value?.output))return
+  const path=outputPaths(node.value,graph.value,catalog.value)[0]
+  if(!path||path.linked.some(n=>catalog.value[n.op]?.output==='report'||n.op==='combine_rules'))return
+  const item=path.suggestions[0]
+  if(item)return {...item,port:path.id}
+})
 const isSource=n=>catalog.value?.[n.op]?.data_source
 const snapshots=ref(new Map())
 const sourceNames=computed(()=>Object.fromEntries([...snapshots.value].map(([key,d])=>[key,datasetLabel(d)])))
@@ -130,12 +154,22 @@ function bindSource(id,d,acquisition={}){
   board.value.update(source.id,params)
   board.value.select(source.id);selected.value=source.id
 }
-const lastJob=computed(()=>props.jobs.find(j=>j.id===jobId.value))
-const runDetail=shallowRef(null), reading=ref('')
-const outputFiles=computed(()=>!preview.value&&!draftChanged.value&&runDetail.value?.id===jobId.value&&runDetail.value?.status==='成功'
-  ?runDetail.value.result?.node_outputs?.[selected.value]?.files||[]:[])
-watch([selected,jobId],()=>{reading.value=''})
-function publishFile(file){location.hash='services/'+jobId.value+'/'+encodeURIComponent(file)}
+const runDetail=shallowRef(null),progress=shallowRef(null)
+const lastJob=computed(()=>runDetail.value?.id===jobId.value?runDetail.value:props.jobs.find(j=>j.id===jobId.value))
+const runState=computed(()=>{
+  if(lastJob.value&&!runningStatuses.includes(lastJob.value.status))return lastJob.value
+  return progress.value?.id===jobId.value?progress.value:lastJob.value
+})
+const resultJob=computed(()=>!draftChanged.value&&runDetail.value?.id===jobId.value&&runDetail.value.status==='成功'?runDetail.value:null)
+const outputs=computed(()=>resultJob.value?.result?.node_outputs)
+const nodeStates=computed(()=>graph.value&&!draftChanged.value?flowNodeStates(graph.value,runState.value?.status,runState.value?.flow_execution):undefined)
+const nodeState=computed(()=>nodeStates.value?.[selected.value])
+const currentOutput=computed(()=>!preview.value&&outputs.value?.[selected.value])
+const running=computed(()=>runningStatuses.includes(runState.value?.status))
+function viewResults(){
+  if(resultJob.value)resultBrowser.value?.open()
+  else if(jobId.value)emit('open',{id:jobId.value})
+}
 const customKey='flow-custom-library'
 const customLibrary=ref(readDraft(customKey)||[])
 const selectedCanvasId=ref('')
@@ -176,7 +210,7 @@ const groups=computed(()=>{
   const out={}
   const search=query.value.trim().toLowerCase()
   for(const [op,s] of Object.entries(catalog.value||{})){
-    if(!s.legacy && [s.label,op,s.group,s.subgroup,s.class_name,s.custom?'自定义算子':''].join(' ').toLowerCase().includes(search))
+    if(!s.legacy && [s.label,operatorTitle(op,s),op,s.group,s.subgroup,s.class_name,s.guide?.purpose,s.custom?'自定义算子':''].join(' ').toLowerCase().includes(search))
       (out[s.group]??=[]).push({op,...s})
   }
   for(const item of customLibrary.value){
@@ -350,7 +384,12 @@ const executionSource=computed(()=>{
 })
 const specKey=computed(()=>JSON.stringify([executionSource.value,executableGraph(graph.value)]))
 const rulesOnly=computed(()=>graph.value?.nodes.length>0&&graph.value.nodes.every(n=>n.op==='label_definition'))
-const draftChanged=computed(()=>lastJob.value && JSON.stringify(executableGraph(normalizeCanvas(lastJob.value.config.flow_graph,catalog.value)))!==JSON.stringify(executableGraph(graph.value)))
+const draftChanged=computed(()=>{
+  const submitted=lastJob.value?.config?.flow_graph
+  if(!submitted||!graph.value)return false
+  const fingerprint=g=>JSON.stringify(executableGraph(normalizeCanvas(g,catalog.value)))
+  return fingerprint(submitted)!==fingerprint(graph.value)
+})
 function body(){
   return {dataset_id:executionSource.value.id,dataset_revision:executionSource.value.revision,flow_graph:graph.value}
 }
@@ -416,9 +455,16 @@ function paletteTemplate(op,presetId){
 }
 function previewOperator(op,presetId){
   mode.value='graph'
+  section.value='config'
   const draft=paletteTemplate(op,presetId)
   paletteDrafts.set(draft.key,draft)
   selected.value='';preview.value=draft
+}
+function startGraph(next){
+  if(graph.value.nodes.length)return
+  closeProperties()
+  board.value.render(next,false)
+  syncCanvas()
 }
 function add(op,event,presetId){
   const draft=paletteTemplate(op,presetId),params=clone(draft.params)
@@ -459,7 +505,8 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
         </el-select>
         <el-button type="primary" plain :disabled="!graph||submitting" :loading="saving" @click="saveCanvas()">保存</el-button>
         <el-button v-if="file" :disabled="saving||submitting" @click="saveCanvas(true)">另存为</el-button>
-        <el-button v-if="graph" type="primary" :disabled="saving||checking||!code||!!validation" :loading="submitting" @click="run">运行流程</el-button>
+        <el-button v-if="jobId" :icon="Files" @click="viewResults">{{draftChanged?'上次运行':running?'运行详情':'运行结果'}}</el-button>
+        <el-button v-if="graph" type="primary" :icon="VideoPlay" :disabled="saving||checking||!code||!!validation" :loading="submitting" @click="run">运行流程</el-button>
       </div>
     </header>
     <el-alert v-if="error" :title="error" type="error" closable @close="error=''"/>
@@ -475,44 +522,65 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
             </div>
             <div class="flow-pane flow-graph-pane" :inert="mode!=='graph'" :aria-hidden="mode!=='graph'">
               <FlowCanvas :key="canvasGeneration" ref="board" :source-names="sourceNames" :models="models" :initial="graph" :catalog="catalog" @change="changed"
+                :outputs="outputs" :node-states="nodeStates" :running="running&&!draftChanged" @results="id=>editProperties(id,'output')"
                 @select="selectCanvasNode" @edit-properties="editProperties" @palette-drop="add"
                 @next-node="addNext" @error="msg=>ElMessage.warning(msg)"/>
+              <FlowStart v-if="!graph.nodes.length&&!graph.groups?.length&&!node" :catalog="catalog" :datasets="datasets" :hint="dataset" :direction="graph.direction"
+                @add="add" @start="startGraph" @created="emit('created')" @dragover.prevent @drop.prevent="event=>board.drop(event)"/>
               <div class="flow-drawer-area" :class="{'with-minimap':board?.tools.map}">
                 <Transition name="flow-drawer">
                   <FlowResizablePanel v-if="node" class="flow-properties" role="dialog" aria-label="节点属性"
-                    storage-key="flow-properties-width" resize-label="调整节点属性面板宽度" edge="left" :default-width="360" :min-width="240"
-                    @keydown.esc="closeProperties();board.focus()">
+                    storage-key="flow-properties-width" resize-label="调整节点属性面板宽度" edge="left" :default-width="438" :min-width="300"
+                    @keydown.esc="!$event.defaultPrevented&&(closeProperties(),board.focus())">
                     <header>
-                      <h3 :title="(node.title||catalog[node.op].label)+(preview?' · 初始配置':'')">{{node.title||catalog[node.op].label}}{{preview?' · 初始配置':''}}</h3>
+                      <span class="category-icon" :style="{'--color':categoryStyle(category).color}"><el-icon><component :is="categoryStyle(category).icon"/></el-icon></span>
+                      <div class="flow-property-name">
+                        <small>{{category}}{{preview?' · 初始配置':''}}{{nodeState?' · '+nodeState:''}}</small>
+                        <h3 :title="nodeName(node,catalog)">{{nodeName(node,catalog)}}</h3>
+                      </div>
                       <div class="flow-property-actions">
-                        <el-button size="small" type="primary" plain :icon="Plus" :disabled="!preview||!!catalog[node.op].unavailable"
-                          aria-label="添加到画布" title="添加到画布" @click="preview&&add(node.op,null,node.key===node.op?null:node.key)">添加到画布</el-button>
-                        <el-button size="small" type="danger" plain :icon="Delete" :disabled="!!preview" aria-label="移除节点" title="移除节点"
-                          @click="!preview&&board.remove(node.id)">移除节点</el-button>
+                        <el-button v-if="preview" size="small" type="primary" :icon="Plus" :disabled="!!spec.unavailable"
+                          aria-label="添加到画布" title="添加到画布" @click="add(node.op,null,node.key===node.op?null:node.key)">添加到画布</el-button>
+                        <el-button v-else link :icon="Delete" aria-label="移除节点" title="移除节点" @click="board.remove(node.id)"/>
                         <el-button link :icon="Close" aria-label="关闭节点属性" title="关闭节点属性" @click="closeProperties();board.focus()"/>
                       </div>
                     </header>
-                    <div :key="node.id" class="flow-property-body">
-                      <section v-if="outputFiles.length" class="flow-node-results">
-                        <strong>上次运行结果</strong>
-
-                        <div v-for="f in outputFiles" :key="f">
-                          <el-button v-if="f.endsWith('.xlsx')" link type="primary" @click="reading=f">预览报告 · {{f}}</el-button>
-                          <el-button v-else-if="f.startsWith('model_')&&f.endsWith('.joblib')" link type="primary" @click="publishFile(f)">发布服务 · {{f}}</el-button>
-                          <el-button v-else link @click="download(jobId,f).catch(e=>ElMessage.error(e.message))">下载 {{f}}</el-button>
-                        </div>
-                      </section>
-                      <p v-if="preview&&catalog[node.op].unavailable" class="muted">{{catalog[node.op].unavailable}}</p>
+                    <nav class="property-tabs" aria-label="节点属性分区">
+                      <button v-for="(label,key) in {config:'配置',output:preview?'输出':'输出与结果',guide:'使用说明'}" :key="key" type="button"
+                        :aria-pressed="section===key" @click="section=key">{{label}}<i v-if="key==='output'&&currentOutput"/></button>
+                    </nav>
+                    <div v-show="section==='config'" :key="node.id" class="flow-property-body">
+                      <p v-if="spec.guide?.purpose" class="purpose">{{spec.guide.purpose}}</p>
+                      <div class="output-note">
+                        <span>输出 · {{expectedOutput(node,spec)}}</span>
+                        <el-button v-if="currentOutput" link type="primary" @click="section='output'">查看结果</el-button>
+                        <el-button v-else-if="primaryReport" link type="primary" :icon="Plus" @click="addNext(node.id,primaryReport.op,primaryReport.port,primaryReport.slot)">{{primaryReport.label}}</el-button>
+                      </div>
+                      <p v-if="spec.unavailable" class="muted">{{spec.unavailable}}</p>
+                      <p v-if="!preview&&validation.startsWith((node.title||spec.label)+'：')" class="node-error" role="alert">{{validation.slice(validation.indexOf('：')+1)}}</p>
                       <div v-if="isSource(node)" class="flow-source-info">
                         <p v-if="node.params.dataset_id">{{datasetLabel(nodeDataset)||'数据集快照'}} · v{{node.params.revision}}</p><p v-else class="muted">待配置数据来源</p>
                         <p v-if="nodeDataset?.graph" class="muted">{{nodeDataset.graph.nodes}} 个节点 · {{nodeDataset.graph.edges}} 条有向边 · {{nodeDataset.rows}} 个监督目标</p>
                         <p v-else-if="nodeDataset" class="muted">{{nodeDataset.rows}} 行 × {{nodeDataset.columns.length}} 列 · pandas DataFrame</p>
                         <FlowSourceImport :key="node.id" :op="node.op" :datasets="datasets" :node-id="node.id" :bound-id="node.params.dataset_id" :bound-revision="node.params.revision" :bound-name="datasetLabel(nodeDataset)" :preset="node.params.acquisition" @loaded="bindSource" @created="emit('created')"/>
-                        <FlowOperatorGuide :node="node" :catalog="catalog" :graph="graph"/>
-                        <FlowImplementation :source="catalog[node.op].implementation"/>
                       </div>
                       <FlowInspector v-else :key="node.id+':'+node.op" :preview="!!preview" :node="node" :catalog="catalog" :graph="graph" :dataset="nodeDataset" :models="models" :snapshots="snapshots" :datasets="datasets"
                         @update="p=>{if(preview)preview.params=p;else board.update(node.id,p)}" @inputs="(ids,port)=>board.inputs(node.id,ids,port)" @rule-inputs="count=>{if(preview)preview.rule_inputs=count;else board.ruleInputs(node.id,count)}" @save-custom="saveCustom"/>
+                    </div>
+                    <div v-if="section==='output'" :key="'output:'+node.id" class="flow-property-body">
+                      <FlowNodeResult v-if="currentOutput" :key="jobId" :job="resultJob" :node-id="node.id" :output="currentOutput"/>
+                      <div v-else-if="!preview" class="result-notice" role="status">
+                        <template v-if="draftChanged">配置或连线已变更，重新运行后显示新结果。<el-button link type="primary" @click="viewResults">上次运行</el-button></template>
+                        <template v-else-if="nodeState==='未参与'">此标签未连接，本次未参与运行。</template>
+                        <template v-else-if="running">{{nodeState}} · 流程结束后可查看结果</template>
+                        <template v-else-if="jobId">{{resultJob?'此历史任务没有对应的节点记录。':runState?.message||'正在读取本次运行…'}} <el-button link type="primary" @click="viewResults">查看运行详情</el-button></template>
+                        <template v-else>运行流程后，可在这里查看本节点的结果。</template>
+                      </div>
+                      <FlowOutputPaths :node="node" :graph="graph" :catalog="catalog" :preview="!!preview" :outputs="outputs" @next="addNext" @locate="locate"/>
+                    </div>
+                    <div v-if="section==='guide'" :key="'guide:'+node.id" class="flow-property-body">
+                      <FlowOperatorGuide :node="node" :catalog="catalog" :graph="graph"/>
+                      <FlowImplementation v-if="!spec.custom&&spec.implementation" :source="spec.implementation" :model-info="spec.model_info||models?.[spec.fixed?.model||node.params.model]"/>
                     </div>
                   </FlowResizablePanel>
                 </Transition>
@@ -528,29 +596,23 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
               </div>
             </div>
           </div>
-          <ul :class="{'legend-hidden':mode==='code'}" :aria-hidden="mode==='code'" class="flow-legend" aria-label="节点分类图例">
-            <li v-for="name in legendCategories" :key="name"><i aria-hidden="true" :style="{backgroundColor:categoryStyle(name).color}"/>{{name}}</li>
-          </ul>
         </div>
       </div>
       <div class="flow-status" role="status"><span>{{graph.nodes.length}} 个节点 · {{graph.edges.length}} 条连线</span>
+        <el-button v-if="jobId" link type="primary" @click="viewResults">{{draftChanged?'配置已更改 · 上次运行':running?runState.status+' '+(runState.progress||0)+'% · '+(runState.message||''):runState?.status==='成功'?'运行成功 · 查看结果':runState?.status||'查看运行详情'}}</el-button>
         <span v-if="mode==='code'&&scriptDraft!==null" class="flow-draft-status">脚本已编辑 · 运行流程使用画布配置
           <el-button link @click="restoreGenerated">恢复生成代码</el-button></span>
         <span :class="{'flow-error':validation}">{{checking?'正在校验…':validation||(rulesOnly?'标签规则待连接':graph.nodes.length?(executionSource?'流程可运行':'待接入上游数据'):'从左侧添加流程节点')}} <el-button v-if="executionSource&&validation&&!code" link @click="retry++">重试</el-button></span></div>
       <HeightResizeHandle v-model="workspaceHeight" :target="workspaceArea" label="调整画布高度" @commit="value=>writeDraft(heightKey,value)"/>
     </template>
   </section>
-  <div v-if="!draftChanged&&lastJob?.status==='成功'" class="panel flow-downloads"><h2>上次运行制品</h2>
-    <el-button v-for="file in lastJob.artifacts.filter(f=>!f.endsWith('.xlsx'))" :key="file" link type="primary" @click="download(jobId,file).catch(e=>ElMessage.error(e.message))">{{file}}</el-button>
-  </div>
-  <p v-if="draftChanged" class="muted" role="status">当前画布已修改，原报告可在任务管理查看。请重新运行。</p>
-  <el-dialog :model-value="!!reading&&!draftChanged" title="节点报告" width="min(1200px,95vw)" append-to-body @close="reading=''"><WorkbookReport v-if="reading&&runDetail" :job="{...runDetail,artifacts:[reading]}" :preferred-file="reading"/></el-dialog>
-  <TaskDetail :operators="catalog" @loaded="runDetail=$event" v-if="jobId&&!draftChanged" :key="jobId" :id="jobId" :jobs="jobs" :stopping="stopping" embedded @stop="j=>emit('stop',j)" @open="j=>emit('open',j)"/>
+  <FlowResultBrowser v-if="resultJob" ref="resultBrowser" :job="resultJob" :graph="graph" :catalog="catalog" locatable @locate="locate"/>
+  <TaskDetail canvas-editor @loaded="runDetail=$event" @progress="progress=$event" v-if="jobId&&!draftChanged" :key="jobId" :id="jobId" :jobs="jobs" :stopping="stopping" embedded @stop="j=>emit('stop',j)" @open="j=>emit('open',j)"/>
 </template>
 <style scoped>
 .flow-empty{padding:16px}.flow-source-info p{overflow-wrap:anywhere}
 .flow-panel{min-width:0;padding:0;container-type:inline-size}
-.flow-filebar{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);white-space:nowrap}
+.flow-filebar{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.7fr);align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--border);white-space:nowrap}
 .flow-file-info,.flow-file-actions{display:flex;min-width:0;align-items:center;overflow-x:auto}
 .flow-file-info{gap:8px}.flow-filebar h2{flex:none;margin:0 6px 0 0}.flow-filename{min-width:0;max-width:24em;overflow:hidden;text-overflow:ellipsis}
 .flow-view-switch{display:grid;grid-template-columns:repeat(2,1fr);justify-self:center;width:max-content}
@@ -561,19 +623,26 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
 .flow-layout{min-height:280px}
 .flow-layout{--flow-palette-seed:color-mix(in srgb,var(--accent) 80%,var(--chart-secondary));display:flex;height:var(--flow-workspace-height,max(430px,calc(100dvh - 172px)))}
 .flow-workspace{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
-.flow-legend{flex:none;display:flex;gap:12px;align-items:center;justify-content:safe center;overflow-x:auto;list-style:none;margin:0;padding:4px 10px;color:var(--muted);font-size:11px;line-height:16px}
-.flow-legend li{display:flex;align-items:center;flex:none;gap:4px;white-space:nowrap}
-.flow-legend i{width:10px;height:6px}
+@container (max-width:960px){
+  .flow-filebar{grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  .flow-file-actions{grid-column:1/-1;flex-wrap:wrap;justify-content:flex-end;row-gap:6px}
+  .flow-file-actions>.el-select{flex:1 1 150px}
+  .flow-file-actions>.el-button{padding-inline:8px}
+}
+@container (max-width:460px){
+  .flow-file-info{grid-column:1/-1}
+  .flow-view-switch{grid-column:1/-1;justify-self:start}
+}
 .flow-board{position:relative;isolation:isolate;display:grid;grid-template: auto minmax(0,1fr) / minmax(0,1fr);flex:1;min-height:0;min-width:0;overflow:clip;container-type:inline-size}
 .flow-view-controls{grid-area:1/1;z-index:2;display:grid;grid-template-columns:minmax(0,1fr);align-items:start;padding:12px 12px 10px;pointer-events:none}
 .flow-toolbar{pointer-events:auto}
 .flow-toolbar{grid-area:1/1;justify-self:center;align-self:start}
-.show-code .flow-toolbar,.legend-hidden{visibility:hidden}
+.show-code .flow-toolbar{visibility:hidden}
 .flow-pane{position:relative;grid-area:1/1/3/2;display:grid;grid-template-rows:subgrid;min-width:0;min-height:0;transition:transform 240ms cubic-bezier(.22,.61,.36,1);overflow:clip}
 .flow-graph-pane{transform:translateX(0)}.flow-code-pane{background:var(--surface);transform:translateX(100%)}
 .show-code .flow-graph-pane{transform:translateX(-100%)}.show-code .flow-code-pane{transform:translateX(0)}
 .flow-graph-pane :deep(.flow-surface){position:absolute;inset:0}
-.flow-drawer-area{position:relative;grid-row:2;min-height:0;display:flex;justify-content:flex-end;pointer-events:none}
+.flow-drawer-area{position:relative;grid-row:2;grid-column:1;min-height:0;display:flex;justify-content:flex-end;pointer-events:none;margin:0 10px 10px 0}
 @container(max-width:360px){.flow-copy{padding:0;width:30px}.flow-copy :deep(span){display:none}}
 @media(prefers-reduced-motion:reduce){.flow-pane{transition:none}}
 /* 小地图为 160 × 100，加上内边距、画布边距及面板拖动手柄的间距。 */
@@ -584,7 +653,20 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
 .flow-drawer-enter-from,.flow-drawer-leave-to{transform:translateX(100%)}
 .flow-drawer-leave-active{pointer-events:none}
 @media(prefers-reduced-motion:reduce){.flow-drawer-enter-active,.flow-drawer-leave-active{transition:none}}
-.flow-properties>header{container:flow-property-header / inline-size;flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 8px;border-bottom:1px solid var(--line-soft)}
+.flow-properties>header{container:flow-property-header / inline-size;flex:none;display:flex;align-items:center;gap:10px;padding:12px 14px 6px}
+.category-icon{display:grid;flex:none;place-items:center;font-size:18px;height:34px;width:34px;border-radius:var(--radius);color:color-mix(in srgb,var(--color) 67%,var(--text));background:color-mix(in srgb,var(--color) 12%,var(--surface))}
+.flow-property-name{flex:1;min-width:0}
+.flow-property-name small{display:block;font-size:11px;color:var(--muted);margin-bottom:2px}
+.property-tabs{display:flex;gap:18px;padding:0 14px;border-bottom:1px solid var(--border);flex:none}
+.property-tabs button{padding:9px 0;cursor:pointer;font:inherit;font-size:13px;color:var(--muted);background:transparent;border:0;border-bottom:2px solid transparent}
+.property-tabs button[aria-pressed=true]{border-color:var(--accent-text);color:var(--accent-text);font-weight:600}
+.property-tabs button:hover{color:var(--accent-text)}
+.property-tabs i{display:inline-block;width:6px;height:6px;border-radius:50%;margin-left:5px;vertical-align:middle;background:var(--el-color-success)}
+.purpose,.output-note,.result-notice{line-height:1.6;color:var(--muted);margin:0 0 10px;overflow-wrap:anywhere}
+.node-error{color:var(--danger);overflow-wrap:anywhere}
+.output-note,.result-notice{padding:8px 10px;border-radius:var(--radius);background:var(--soft);margin-bottom:14px}
+.output-note{display:flex;flex-wrap:wrap;gap:4px 8px;justify-content:space-between;align-items:center}
+.flow-property-body :deep(.node-result){margin-bottom:16px}
 .flow-properties h3{flex:1;min-width:0;margin:0;font-size:var(--font-title);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .flow-property-actions{display:flex;flex:none;align-items:center;gap:6px}
 .flow-property-actions .el-button{margin:0;padding-inline:8px}.flow-property-actions .el-button.is-link{padding-inline:2px}
@@ -594,7 +676,7 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
 }
 .flow-property-body :deep(.flow-section-title){color:var(--accent-text)}
 .flow-property-body{
-  --font-body:var(--font-caption);
+  --font-body:max(13px,var(--font-caption));
   --el-font-size-base:var(--font-body);
   flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 14px;font-size:var(--font-body)
 }

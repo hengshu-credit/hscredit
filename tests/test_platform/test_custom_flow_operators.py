@@ -79,9 +79,30 @@ def test_model_pipeline_returns_a_downloadable_custom_report(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
     result = run_flow(ws, {"dataset_id": ds["id"], "dataset_revision": 1, "flow_graph": {"nodes": nodes, "edges": edges}}, output, lambda *_: None)
+    outputs = result["node_outputs"]
+    assert outputs["custom_split"]["ports"]["train"]["summary"] == {"行数": 48, "字段数": 2}
+    assert outputs["custom_split"]["ports"]["test"]["summary"] == {"行数": 16, "字段数": 2}
+    assert outputs["custom_report"]["tables"] == ["n5 / 样本概况"]
+    assert outputs["custom_report"]["files"] == ["report_n5.xlsx"]
     assert result["tables"]["n5 / 样本概况"] == [{"训练行数": 48, "评估行数": 16}]
     assert {"model_n4.joblib", "report_n5.xlsx"} <= set(result["artifacts"])
     assert (output / "report_n5.xlsx").is_file()
+
+
+def test_custom_output_summaries_do_not_expose_parameters_or_rows():
+    from types import SimpleNamespace
+
+    from hscredit.web.flow import _node_summary
+    from hscredit.web.flow_operators import Artifact, Samples
+
+    config = custom.run_operator("custom_tuning", custom.CONTRACTS["custom_tuning"].template)
+    assert _node_summary("custom_tuning", config) == {"搜索维度": 1, "验证方式": "交叉验证"}
+    data = pd.DataFrame({"客户标识": [10001, 10002, 10003]})
+    model = Artifact(Samples(data[:2], data[2:], ["客户标识"], "额度"), object())
+    assert _node_summary("custom_regressor", model) == {"训练样本数": 2, "评估样本数": 1, "输入特征数": 1}
+    assert _node_summary("custom_report", {"汇总": [{"名字": "保密"}, {"嵌套": {"分组": [1]}}]}) == {"结果表数": 1}
+    selector = SimpleNamespace(fitted=SimpleNamespace(selected_features_=["客户标识"]))
+    assert _node_summary("VarianceSelector", selector) == {"选中特征数": 1}
 
 
 def test_custom_source_uses_task_snapshot_alongside_another_source(tmp_path):

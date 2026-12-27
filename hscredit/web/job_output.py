@@ -56,6 +56,25 @@ def preview_table(title, rows):
         publish(title, rows)
 
 
+def read_flow_result(path):
+    """旧画布只登记有文件的执行分支，按当时保存的步骤编号恢复其结果表索引。"""
+    data = json.loads(path.read_bytes())
+    outputs = data.get("node_outputs", {})
+    legacy = [output for output in outputs.values() if "tables" not in output and output.get("ports")]
+    if legacy:
+        by_step = {}
+        for title in data.get("tables", {}):
+            step, separator, _ = title.partition(" / ")
+            if separator:
+                by_step.setdefault(step, []).append(title)
+        for output in legacy:
+            output["tables"] = []
+            for port in output["ports"].values():
+                port["tables"] = by_step.get(port.get("step"), [])
+                output["tables"].extend(port["tables"])
+    return data
+
+
 def read_output(directory, metadata, offset, preview_version):
     """按字节续读日志。首次进入或落后过多时只取末段，跨块的中文留到下次。"""
     output = {}

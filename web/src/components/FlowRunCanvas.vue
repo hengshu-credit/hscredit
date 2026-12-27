@@ -1,11 +1,14 @@
 <script setup>
 import {computed, ref, shallowRef, watch} from 'vue'
 import FlowCanvas from './FlowCanvas.vue'
+import FlowResultBrowser from './FlowResultBrowser.vue'
+import {flowNodeStates} from '../flow-results'
 import {api} from '../api'
 import {normalizeCanvas} from '../flow-graph'
 import {runningStatuses} from '../exploration'
 
-const props=defineProps({graph:Object, operators:Object, sourceNames:Object, status:String, execution:Object})
+const props=defineProps({job:Object,graph:Object, operators:Object, sourceNames:Object, status:String, execution:Object})
+const results=ref()
 const catalog=shallowRef(null), error=ref(''), retry=ref(0), board=ref()
 watch([()=>props.operators,retry],async ([operators],_,onCleanup)=>{
   if(operators){catalog.value=operators;return}
@@ -18,35 +21,27 @@ watch([()=>props.operators,retry],async ([operators],_,onCleanup)=>{
   }catch(e){if(!controller.signal.aborted)error.value=e.message}
 },{immediate:true})
 const snapshot=computed(()=>catalog.value && normalizeCanvas(props.graph,catalog.value))
-const nodeStates=computed(()=>{
-  const completed=new Set(props.execution?.completed)
-  const connected=new Set(props.graph.edges.flatMap(e=>[e.source,e.target]))
-  const states={}
-  for(const n of props.graph.nodes){
-    let state='待运行'
-    if(n.op==='label_definition'&&!connected.has(n.id))state='未参与'
-    else if(completed.has(n.id)||props.status==='成功')state='已完成'
-    else if(n.id===props.execution?.current)state=props.status
-    else if(!runningStatuses.includes(props.status))state=props.execution?'未运行':'无记录'
-    states[n.id]=state
-  }
-  return states
-})
+const nodeStates=computed(()=>flowNodeStates(props.graph,props.status,props.execution))
 </script>
 
 <template>
   <div class="flow-run">
-    <header><h3>运行画布</h3><el-button v-if="snapshot" link @click="board?.fit()">适应画布</el-button></header>
+    <header><h3>运行画布</h3>
+      <el-button v-if="snapshot" link @click="board?.fit()">适应画布</el-button>
+      <el-button v-if="snapshot&&status==='成功'" type="primary" plain @click="results.open()">运行结果</el-button>
+    </header>
     <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button link @click="retry++">重新读取</el-button></el-alert>
     <div v-else class="run-surface">
       <FlowCanvas v-if="snapshot" ref="board" :initial="snapshot" :catalog="catalog" :node-states="nodeStates" :source-names="sourceNames"
-        :running="runningStatuses.includes(status)" read-only/>
+        :running="runningStatuses.includes(status)" :outputs="job.result?.node_outputs" read-only @results="id=>results?.open(id)"/>
       <span v-else class="muted" role="status">正在读取运行画布…</span>
     </div>
+    <FlowResultBrowser v-if="snapshot&&status==='成功'" ref="results" :job="job" :graph="snapshot" :catalog="catalog"/>
   </div>
 </template>
 
 <style scoped>
 .flow-run header{display:flex;align-items:center;justify-content:space-between}
+.flow-run h3{margin-right:auto}
 .run-surface{position:relative;height:clamp(260px,46dvh,550px);border:1px solid var(--border);--flow-palette-seed:var(--accent)}
 </style>

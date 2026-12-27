@@ -29,8 +29,10 @@ GROUPS = {
     "分析报告": "reports",
 }
 TYPES = {
-    "graph_data": "带任务的图数据集", "graph_split": "训练、验证与测试图目标",
-    "graph_search": "固定验证集搜索配置", "graph_model": "图学习器及保留的划分",
+    "graph_data": "带任务的图数据集",
+    "graph_split": "训练、验证与测试图目标",
+    "graph_search": "固定验证集搜索配置",
+    "graph_model": "图学习器及保留的划分",
     "rules": "候选规则集",
     "frame": "数据表",
     "samples": "分类样本",
@@ -168,9 +170,7 @@ def chapter(group, items):
         g = s["guide"]
         label = s["label"] + ("（历史节点）" if s.get("legacy") and "旧版" not in s["label"] else "")
         left, right = ports(key, s)
-        lines.extend(
-            ["", f"## {label} `{key}`", "", g["purpose"], "", f"- 输入　{left}", f"- 输出　{right}", "", g["usage"]]
-        )
+        lines.extend(["", f"## {label} `{key}`", "", g["purpose"], "", f"- 输入　{left}", f"- 输出　{right}", "", g["usage"]])
         if s["implementation_api"]:
             lines += ["", "底层 API　" + "、".join("`" + api + "`" for api in s["implementation_api"])]
         fixed = s.get("fixed", {})
@@ -191,13 +191,7 @@ def chapter(group, items):
             rows.append((name, default, description))
         opts = s.get("selector_options") or s.get("class_options", {})
         # 优先解释该条示例实际设置的选项，再列出同算法的常用参数。
-        example_options = [
-            key.value
-            for node in ast.walk(ast.parse(g["example"]))
-            if isinstance(node, ast.keyword) and node.arg == "options" and isinstance(node.value, ast.Dict)
-            for key in node.value.keys
-            if isinstance(key, ast.Constant) and key.value in opts
-        ]
+        example_options = [key.value for node in ast.walk(ast.parse(g["example"])) if isinstance(node, ast.keyword) and node.arg == "options" and isinstance(node.value, ast.Dict) for key in node.value.keys if isinstance(key, ast.Constant) and key.value in opts]
         for name in list(dict.fromkeys([*example_options, *opts]))[:6]:
             spec = opts[name]
             description = (spec.get("description") or "算法构造参数。").split("\n")[0].replace("|", "\\|")
@@ -205,10 +199,7 @@ def chapter(group, items):
         model = fixed.get("model")
         if model:
             info = regressor_catalog().get(model) or model_catalog()[model]
-            rows.extend(
-                ("params." + n, literal(v), MODEL_KNOBS.get(n, "底层模型的构造参数。"))
-                for n, v in info["params"].items()
-            )
+            rows.extend(("params." + n, literal(v), MODEL_KNOBS.get(n, "底层模型的构造参数。")) for n, v in info["params"].items())
         if rows:
             lines += ["", "| 配置项 | 初始值 | 作用 |", "| --- | --- | --- |"]
             lines += [f"| `{n}` | {v} | {d} |" for n, v, d in rows]
@@ -229,7 +220,7 @@ def build():
     index = [
         "# 流程画布算子手册",
         "",
-        "在左侧节点库单击算子，展开右栏的「使用说明与示例」，即可查看对应条目。此处按画布分类收录全部算子，也包含旧画布回放使用的历史节点。",
+        "在左侧节点库单击算子，选择右栏的「使用说明」，即可查看对应条目。此处按画布分类收录全部算子，也包含旧画布回放使用的历史节点。",
         "",
         "| 分类 | 算子数 |",
         "| --- | ---: |",

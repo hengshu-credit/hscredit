@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {starterGraph} from '../src/flow-starters.js'
 import {arrangeNodes,canvasFragment,connectionError,graphLearningCanvas,groupingSelection,groupSelection,inputPorts,labelFields,mergedFields,projectedFields,nodeSize,nodeSummary,normalizeCanvas,outputPorts,portPosition,removeCanvasNodes,selectionPositions,exampleSource,templateGraph} from '../src/flow-graph.js'
 
 test('图建模模板按图类型创建独立算子，保留划分、搜索与报告连线',()=>{
@@ -453,6 +454,32 @@ function exampleCatalog(){
     apply_selection:{...op('frame',['frame','fitted']),input_ports:[{id:'data',types:['frame']},{id:'fitted',types:['fitted']}]},regression_report:op('report',['regression_artifact']),
     evaluate_report:op('report',['artifact']),mine_rules:op('rules',['samples']),combine_rules:op('artifact',['rules'])}
 }
+test('起步流程只绑定明确选定的版本、目标与字段，训练和分析均包含对应报告',()=>{
+  const catalog={...exampleCatalog(),exploration_report:{output:'report',inputs:['frame'],defaults:{}},
+    feature_batch_report:{output:'report',inputs:['frame'],defaults:{},input_ports:[{id:'sample',multiple:true,types:['frame']}]}}
+  const ds={id:'已选',revision:7,default_target:'其他目标',default_features:['其他字段']}
+  for(const [kind,end] of Object.entries({model:'evaluate_report',rules:'evaluate_report',regression:'regression_report',
+    exploration:'exploration_report',features:'feature_batch_report'})){
+    const graph=starterGraph(kind,catalog,ds,{target:'目标',features:['申请金额'],positive:0})
+    assert.equal(graph.nodes[0].params.dataset_id,'已选')
+    assert.equal(graph.nodes[0].params.revision,7)
+    assert.equal(graph.nodes.at(-1).op,end)
+    const label=graph.nodes.find(n=>n.op==='label_definition')
+    assert.equal(label.params.target,'目标')
+    assert.equal(label.params.positive_label,0)
+    assert.equal(label.params.task_type,kind==='regression'?'regression':'classification')
+    const field=graph.nodes.find(n=>n.op==='field_set')
+    assert.deepEqual(field?field.params.fields:graph.nodes.at(-1).params.features,['申请金额'])
+    if(field)assert.equal(new Set(graph.nodes.map(n=>n.y)).size,2)
+    for(const e of graph.edges){
+      const remaining={...graph,edges:graph.edges.filter(edge=>edge!==e)}
+      assert.equal(connectionError(remaining,catalog,e.source,e.target,e.source_port,e.target_port),'',kind)
+    }
+  }
+  const unlabeled=starterGraph('exploration',catalog,ds,{features:['产品']})
+  assert.deepEqual(unlabeled.nodes.map(n=>n.op),['pandas_frame','exploration_report'])
+  assert.equal(unlabeled.edges[0].source_port,'out')
+})
 test('四个示例只使用公开节点、当前参数及具名端口，提示数据集不自动绑定',()=>{
   const catalog=exampleCatalog(),ds={id:'提示',revision:3,default_target:'标签',default_features:['标签','甲','乙']}
   for(const kind of ['datasets','model','selection','rules']){

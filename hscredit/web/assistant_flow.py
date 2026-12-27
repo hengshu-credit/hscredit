@@ -272,7 +272,8 @@ class AssistantFlows:
             result.update({"汇总行数": len(metrics), "汇总指标": metrics[(page - 1) * 30 : page * 30]})
             outputs = data.get("node_outputs", {})
             ops = {n.id: n.op for n in graph.nodes}
-            result["产出节点"] = [{"节点": key, "算子": ops.get(key), "步骤": port["step"]} for key, value in outputs.items() for port in value["ports"].values()][:80]
+            # 一次拆分会登记多个分区端口，同一执行步骤只向助手报告一次。
+            result["产出节点"] = [{"节点": key, "算子": ops.get(key), "步骤": step} for key, value in outputs.items() for step in dict.fromkeys(port["step"] for port in value.get("ports", {}).values())][:80]
         return result
 
     def call(self, name, arguments):

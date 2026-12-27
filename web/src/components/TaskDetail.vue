@@ -16,7 +16,7 @@ import {useReportDataset,useTargetLabels} from '../use-field-labels'
 
 const FlowRunCanvas = defineAsyncComponent(()=>import('./FlowRunCanvas.vue'))
 const {jobDatasetLabel}=useDatasetLabels()
-const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean, tracking:Boolean, liveOnly:Boolean, operators:Object})
+const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean, tracking:Boolean, liveOnly:Boolean, operators:Object, canvasEditor:Boolean})
 const emit = defineEmits(['open','edit','stop','select','loaded','close','progress'])
 const summary = computed(() => props.jobs.find(job => job.id === props.id))
 const refreshTaskList=inject('refreshTaskList',null)
@@ -47,7 +47,7 @@ watch([() => props.id, retry], async ([id], _, onCleanup) => {
     if(props.tracking && output.workbooks)state.artifacts=output.workbooks
     if((!props.tracking && state.flow_execution) || ['progress','status','message'].some(key=>latest.value?.[key]!==state[key])){
       latest.value=state
-      if(props.tracking)emit('progress',state)
+      if(props.tracking||props.canvasEditor)emit('progress',state)
     }
     outputText.value=appendOutput(outputText.value,output)
     if(state.status!=='运行中')preview.value=null
@@ -93,7 +93,7 @@ async function save(file) {
       </div>
       <BatchResultPicker v-if="!liveOnly" :job="job" @select="emit(embedded?'select':'open',$event)"/>
       <TaskOutput :key="id" :job="job" :text="outputText"/>
-      <FlowRunCanvas v-if="!tracking&&job.kind==='flow'&&job.config?.flow_graph" :key="id" :graph="job.config.flow_graph"
+      <FlowRunCanvas v-if="!tracking&&!canvasEditor&&job.kind==='flow'&&job.config?.flow_graph" :key="id" :job="job" :graph="job.config.flow_graph"
         :operators="operators" :source-names="job.dataset_paths" :status="job.status" :execution="job.flow_execution"/>
       <template v-if="job.status==='失败'"><div v-for="(rows,name) in job.result?.tables" :key="name"><h3>{{reportLabel(name)}}</h3><DataTable :rows="rows"/></div></template>
     </section>

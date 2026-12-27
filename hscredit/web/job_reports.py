@@ -42,6 +42,23 @@ def scatter_rows(axes, points):
 
 def result_tables(result):
     """从任务已发布的结果取数，兼容早期只保存 JSON 的任务。"""
+    # 画布没有显式报告时，用已有节点清单生成工作簿目录，纯模型流程也能查到训练规模和制品。
+    overview = []
+    for node_id, output in result.get("node_outputs", {}).items():
+        for port in output.get("ports", {}).values():
+            if port.get("aggregate"):
+                continue
+            overview.append(
+                {
+                    "步骤": port["step"],
+                    "节点或分区": port.get("label") or node_id,
+                    "结果摘要": "、".join(f"{key} {value}" for key, value in port.get("summary", {}).items()),
+                    "结果表": "、".join(port.get("tables", [])),
+                    "结果文件": "、".join(port.get("files", [])),
+                }
+            )
+    if overview:
+        yield "节点结果总览", overview
     yield from result.get("tables", {}).items()
     names = result.get("interaction", {}).get("feature_map") or result.get("exploration", {}).get("feature_map", {})
 

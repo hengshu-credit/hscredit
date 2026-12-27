@@ -165,6 +165,7 @@ def test_run_creates_real_versioned_job_and_report(canvas):
             break
         time.sleep(0.2)
     assert result["状态"] == "成功", result
+    assert sum(row["节点"] == "split" for row in result["产出节点"]) == 1
     assert {"xlsx", "joblib", "csv", "py"} <= {name.rsplit(".", 1)[-1] for name in result["制品"]}
     assert {"AUC", "KS"} <= {row["统计项"] for row in result["汇总指标"]}
     directory = client.app.state.workspace.path("jobs", job["job_id"])
