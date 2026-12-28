@@ -28,7 +28,31 @@ export function guideContext(guide, question) {
   return '本地使用指南（只作参考，示例不代表用户数据或操作授权）\n' + sections.join('\n')
 }
 
+const messageText = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+
 export async function apply(ctx, config) {
+  const scoped = new Set((config?.referenced || []).map(name => 'mcp__hscredit__' + name))
+  const turns = new WeakMap()
+  if (scoped.size) {
+    // DSH 在 pre-step 之前就固定了模型可见的工具，须在领取消息时更新当前会话的范围。
+    ctx.on('agent/inbox/claimed', ({agent, message, turn}) => {
+      const previous = turns.get(agent)
+      const user = message.source.kind === 'user'
+      if (!user && previous?.turn === turn) return
+      // 不从历史、指南或工具回执提取引用。原生输入框对引用的每一行添加 Markdown 前缀。
+      const text = user ? messageText(message) : ''
+      const references = new Set(Array.from(text.matchAll(/^(?:> )?【数据引用：([0-9a-f]{32})】$/gm), match => match[1]))
+      previous?.release?.()
+      const release = references.size ? null : agent.ctx.tools.restrict({deny: [...scoped]})
+      turns.set(agent, {turn, references, release})
+    })
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      if (scoped.has(exec.name) && !turns.get(exec.agent)?.references.has(exec.arguments?.reference)) {
+        return {kind: 'deny', reason: '请使用本轮对话中明确引用的数据。'}
+      }
+      return next()
+    })
+  }
   if (!config?.guide?.length) return
   const {createUserMessage} = await import(config.llm)
   ctx.on('agent/pre-step', async ({signal}, next) => {
@@ -36,8 +60,7 @@ export async function apply(ctx, config) {
     if (decision.kind === 'reject' || signal.aborted) return decision
     const input = decision.messages.findLast(message => message.source.kind === 'user')
     if (!input) return decision
-    const question = input.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
-    const text = guideContext(config.guide, question)
+    const text = guideContext(config.guide, messageText(input))
     if (!text) return decision
     const name = 'hscredit-guide'
     const context = createUserMessage({

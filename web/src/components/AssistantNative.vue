@@ -1,16 +1,13 @@
 <script setup>
-import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue'
+import {onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
 
-const props=defineProps({dataset:Object,visible:Boolean,full:Boolean})
+const props=defineProps({visible:Boolean,full:Boolean})
 const emit=defineEmits(['pick','page','ready','fallback','toggle'])
 const frame=ref(null),url=ref(''),error=ref(''),session=ref('')
 const channel='hscredit-context'
-const binding=computed(()=>JSON.stringify(props.dataset?.id
-  ?{dataset_id:props.dataset.id,revision:props.dataset.revision||1}
-  :{dataset_id:null,revision:null}))
 let controller,initTimer,deadline,origin='',pending
 function stopInit(){
   clearInterval(initTimer)
@@ -40,6 +37,7 @@ function handshake(){
   stopInit()
   if(!origin)return
   session.value=''
+  emit('ready','')
   finishDelivery('工作台已重新加载，请检查输入框后重试。')
   post({type:'init'})
   initTimer=setInterval(()=>post({type:'init'}),500)
@@ -53,7 +51,7 @@ async function connect(){
   controller=new AbortController()
   const {signal}=controller
   try{
-    const result=await api('/assistant/web',{method:'POST',body:binding.value,signal})
+    const result=await api('/assistant/web',{method:'POST',body:JSON.stringify({workspace:true}),signal})
     if(signal.aborted)return
     let target
     try{target=new URL(result.url)}catch{throw new Error('工作台地址无效，请重试。')}
@@ -97,11 +95,10 @@ function deliver(type,text,summary,expectedSession){
 }
 defineExpose({
   quote:(text,summary,expectedSession)=>deliver('quote',text,summary,expectedSession),
-  suggest:text=>deliver('suggest',text),
+  suggest:(text,expectedSession)=>deliver('suggest',text,undefined,expectedSession),
 })
 onMounted(()=>window.addEventListener('message',receive))
-watch(binding,reset,{flush:'sync'})
-watch([()=>props.visible,binding],([visible])=>{if(visible&&!controller)connect()},{immediate:true})
+watch(()=>props.visible,visible=>{if(visible&&!controller)connect()},{immediate:true})
 onBeforeUnmount(()=>{
   window.removeEventListener('message',receive)
   reset()

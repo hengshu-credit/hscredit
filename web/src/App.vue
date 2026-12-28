@@ -10,7 +10,8 @@ import {copyTargetDraft,useTargetConfig} from './target-config'
 import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
-import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,ChatDotRound} from '@element-plus/icons-vue'
+import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook} from '@element-plus/icons-vue'
+import TianshuAiLogo from './components/TianshuAiLogo.vue'
 import {api} from './api'
 import {useExploration,useFieldPreview,runningStatuses} from './exploration'
 import {chosenFormat,columnKind,fieldChoices,pairChoices} from './explore-formats'
@@ -57,9 +58,9 @@ const FlowLibrary=defineAsyncComponent(()=>import('./components/FlowLibrary.vue'
 const flowSection=ref(''), savedFlowId=ref('')
 const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeCanvas=ref(false)
 const flowJobId=ref(''), serviceSource=ref(null)
-const assistantOpen=ref(false),assistantSpace=ref(0),assistantReady=ref(false),businessSource=ref(assistantSource(location.hash))
+const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
 const menus=[{id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'}, {id:'explore',name:'数据探索',icon:DataAnalysis,desc:'从分布、缺失与相关性出发，理解每一个变量。'}, {id:'strategy',name:'策略挖掘',icon:Connection,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'}, {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'}, {id:'flow',name:'流程画布',icon:Connection,desc:'配置并运行模型与策略评估流程。'}, {id:'services',name:'PaaS 服务',icon:Connection,desc:'发布模型与规则 API。'}, {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'}, {id:'tasks',name:'任务管理',icon:List}]
-menus.push({id:'ai',name:'AI 工作台',icon:ChatDotRound})
+menus.push({id:'ai',name:'AI 工作台',icon:TianshuAiLogo})
 const modelTab=ref(readDraft('model-tab')==='compare'?'compare':'experiment'), page=ref('datasets')
 watch(modelTab, value=>writeDraft('model-tab',value))
 const centerModule=ref('explore'), detailId=ref(''), thirdJobId=ref('')
@@ -362,7 +363,7 @@ function schedulePoll(){
 }
 watch(activeCount,schedulePoll)
 onMounted(async()=>{
-  busy.value=true;await refreshCatalog();busy.value=false;assistantReady.value=true
+  busy.value=true;await refreshCatalog();busy.value=false
   document.addEventListener('visibilitychange',pollTasks)
   schedulePoll()
 })
@@ -382,7 +383,9 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           <el-button v-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
           <el-button v-if="activeCount" type="primary" plain size="small" :icon="List" title="查看正在执行的任务" @click="showActiveTask">{{activeCount}} 个任务进行中</el-button>
           <el-tag v-else type="info" effect="plain">工作空间就绪</el-tag>
-          <el-button v-if="page!=='ai'" :icon="ChatDotRound" type="primary" plain :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">AI 助手</el-button>
+          <el-button v-if="page!=='ai'" type="primary" plain :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">
+            <template #icon><TianshuAiLogo animated/></template>AI 助手
+          </el-button>
           <el-button :icon="Setting" text @click="openTheme">主题配置</el-button>
         </div>
       </header>
@@ -517,9 +520,9 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         </template>
         <PlatformFooter/>
       </main>
-      <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab" :initialized="assistantReady"
-        :sidebar-width="theme.layout==='top'?0:sidebarWidth" :dataset="selected" :datasets="datasets" :models="catalog.models"
-        @space="assistantSpace=$event" @select="selectPrimary" @manage="navigate('datasets')"/>
+      <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
+        :sidebar-width="theme.layout==='top'?0:sidebarWidth" :models="catalog.models"
+        @space="assistantSpace=$event" @manage="navigate('datasets')"/>
     </div>
   </div>
   <DatasetSplit v-model="splitOpen" :dataset="splitDataset" :datasets="datasets" :plan-id="splitPlanId" :output-name="splitOutput?.name" @saved="splitSaved"/>

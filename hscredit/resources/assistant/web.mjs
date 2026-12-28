@@ -1,4 +1,4 @@
-// 原生 Web 和 SDK 共享 MCP 连接器。Web 每个表格版本使用独立、持久化的 DSH_HOME。
+// 原生 Web 和 SDK 共享 MCP 连接器。公共工作台使用固定 DSH_HOME，保留旧版快照目录。
 import {spawn} from 'node:child_process'
 import {cp, mkdir, writeFile} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
@@ -48,7 +48,7 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
     {insert: [bridge, ...specialists, {
       id: 'dsh-hscredit-context', name: 'dsh-hscredit-context',
-      config: {guide: input.guide, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}
+      config: {guide: input.guide, referenced: input.referenced, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}
     }]}
   ]
   if (process.env.HSCREDIT_AI_API_KEY) rows.push(

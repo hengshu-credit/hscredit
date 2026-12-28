@@ -39,7 +39,7 @@ export function flowExamples(graph){
 }
 
 export const flowTools={
-  hscredit_flow_catalog:['算子目录','查看当前数据集可用的画布算子，并按分析阶段说明如何搭配。'],
+  hscredit_flow_catalog:['算子目录','查看流程画布的算子目录，按分析阶段说明如何搭配。'],
   hscredit_flow_operator:['算子详情','查询一个适合当前任务的算子，解释输入输出端口、参数及连接方式。'],
   hscredit_flow_template:['生成模板','帮我选择合适的流程模板，核对输入和任务目标后生成可编辑画布。'],
   hscredit_flow_list:['查询画布','列出当前数据版本已保存的流程画布和最近一次运行状态。'],

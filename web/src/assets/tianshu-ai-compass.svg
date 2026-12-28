@@ -1,0 +1,358 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="ts-ai-title ts-ai-desc" shape-rendering="geometricPrecision">
+  <title id="ts-ai-title">天枢 AI 助手 · 星枢罗盘</title>
+  <desc id="ts-ai-desc">融合北斗第一天枢冰晶切割主星、曲面琉璃面罩与灵动张望眨眼星眸、3D近粗远细锥形星轨及沿轨环绕星辰的流光矢量标志。</desc>
+  <style>
+    #still { display: none; }
+    .ts-orbit-a {
+      transform-box: view-box;
+      transform-origin: 50% 50%;
+      animation: ts-sway-a 7s ease-in-out infinite alternate;
+    }
+    .ts-orbit-b {
+      transform-box: view-box;
+      transform-origin: 50% 50%;
+      animation: ts-sway-b 7s ease-in-out infinite alternate;
+    }
+    .ts-star-core {
+      transform-box: view-box;
+      transform-origin: 50% 50%;
+      animation: ts-star-breathe 4s ease-in-out infinite;
+    }
+    .ts-substar {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: ts-twinkle 3.4s ease-in-out infinite;
+    }
+    /* 第一层：面罩惯性微倾跟随（随视线轻轻歪头） */
+    .ts-visor-follow {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: ts-visor-tilt 8.8s cubic-bezier(0.42, 0, 0.25, 1) infinite;
+    }
+    /* 第二层：双眸左右对称好奇张望（左看睁眼停留 -> 右看睁眼停留 -> 回正） */
+    .ts-eyes-gaze {
+      animation: ts-gaze-look 8.8s cubic-bezier(0.34, 1.24, 0.64, 1) infinite;
+    }
+    /* 第三层：转头瞬态轻眨 + 回正后对视俏皮双连眨（不遮挡右看时段） */
+    .ts-eyes-blink {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: ts-cute-blink 8.8s ease-in-out infinite;
+    }
+    /* 第四层：右看停留时四芒星瞳灵光微闪 */
+    .ts-star-pupil {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: ts-pupil-spark 8.8s ease-in-out infinite;
+    }
+
+    @keyframes ts-sway-a {
+      0% { transform: rotate(-33deg); }
+      100% { transform: rotate(-30.5deg); }
+    }
+    @keyframes ts-sway-b {
+      0% { transform: rotate(33deg); }
+      100% { transform: rotate(30.5deg); }
+    }
+    @keyframes ts-star-breathe {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.02); }
+    }
+    @keyframes ts-twinkle {
+      0%, 100% { transform: scale(0.9); opacity: 0.78; }
+      50% { transform: scale(1.12); opacity: 1; }
+    }
+    @keyframes ts-visor-tilt {
+      0%, 11% { transform: translate(0px, 0px) rotate(0deg); }
+      16%, 30% { transform: translate(-0.4px, -0.12px) rotate(-0.9deg); }
+      36%, 52% { transform: translate(0.42px, -0.1px) rotate(0.9deg); }
+      58%, 100% { transform: translate(0px, 0px) rotate(0deg); }
+    }
+    @keyframes ts-gaze-look {
+      0%, 11% { transform: translate(0px, 0px); }
+      16%, 30% { transform: translate(-1.55px, -0.28px); }
+      36%, 52% { transform: translate(1.65px, -0.22px); }
+      58%, 100% { transform: translate(0px, 0px); }
+    }
+    @keyframes ts-cute-blink {
+      0%, 30.5% { transform: scaleY(1); }
+      /* 左看转向右看途中自然轻眨一次 */
+      32.5% { transform: scaleY(0.14); }
+      35%, 59.5% { transform: scaleY(1); }
+      /* 回正面对用户时俏皮双连眨 */
+      61.5% { transform: scaleY(0.1); }
+      64% { transform: scaleY(1.06); }
+      66.5% { transform: scaleY(0.1); }
+      69.5% { transform: scaleY(1.08); }
+      72%, 100% { transform: scaleY(1); }
+    }
+    @keyframes ts-pupil-spark {
+      0%, 39% { transform: scale(1) rotate(0deg); }
+      44% { transform: scale(1.18) rotate(15deg); }
+      50%, 100% { transform: scale(1) rotate(0deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #motion { display: none; }
+      #still { display: inline; }
+    }
+  </style>
+
+  <defs>
+    <!-- 四阶清澈极光动态渐变（冰青 -> 星云蓝 -> 凝液紫 -> 霓虹粉） -->
+    <linearGradient id="tsFlowAnim" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#00F5FF">
+        <animate attributeName="stop-color" values="#00F5FF;#4F6BFF;#8A3FFC;#00F5FF" dur="5.5s" repeatCount="indefinite" />
+      </stop>
+      <stop offset="46%" stop-color="#7B2FFF">
+        <animate attributeName="stop-color" values="#7B2FFF;#C826FF;#00E5FF;#7B2FFF" dur="5.5s" repeatCount="indefinite" />
+      </stop>
+      <stop offset="100%" stop-color="#FF1AD9">
+        <animate attributeName="stop-color" values="#FF1AD9;#00F5FF;#7B2FFF;#FF1AD9" dur="5.5s" repeatCount="indefinite" />
+      </stop>
+    </linearGradient>
+
+    <linearGradient id="tsFlowStatic" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#00F5FF" />
+      <stop offset="46%" stop-color="#7B2FFF" />
+      <stop offset="100%" stop-color="#FF1AD9" />
+    </linearGradient>
+
+    <linearGradient id="tsRimGrad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72" />
+      <stop offset="50%" stop-color="#00F5FF" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#FF47E6" stop-opacity="0.55" />
+    </linearGradient>
+
+    <linearGradient id="tsOrbitGradA" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#00F5FF" />
+      <stop offset="50%" stop-color="#873FF2" />
+      <stop offset="100%" stop-color="#FF1AD9" />
+    </linearGradient>
+
+    <linearGradient id="tsOrbitGradB" x1="100%" y1="50%" x2="0%" y2="50%">
+      <stop offset="0%" stop-color="#FF1AD9" />
+      <stop offset="50%" stop-color="#7B2FFF" />
+      <stop offset="100%" stop-color="#00F5FF" />
+    </linearGradient>
+
+    <!-- 曲面琉璃面罩深空内腔径向渐变 -->
+    <radialGradient id="tsVisorDepth" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#231454" />
+      <stop offset="100%" stop-color="#0C0621" />
+    </radialGradient>
+
+    <!-- 面罩周围镶嵌柔光凹槽晕染 -->
+    <radialGradient id="tsCoreHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0E0726" stop-opacity="0.52" />
+      <stop offset="68%" stop-color="#00F5FF" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#00F5FF" stop-opacity="0" />
+    </radialGradient>
+
+    <filter id="tsSoftGlow" x="-28%" y="-28%" width="156%" height="156%">
+      <feGaussianBlur stdDeviation="5" result="blur" />
+      <feComposite in="blur" in2="SourceGraphic" operator="over" />
+    </filter>
+
+    <!-- 核心几何轮廓定义 -->
+    <path id="tsStarBase" d="M 64 8 C 64 46.5, 81.5 64, 116 64 C 81.5 64, 64 81.5, 64 118 C 64 81.5, 46.5 64, 12 64 C 46.5 64, 64 46.5, 64 8 Z" />
+    <path id="tsSubStarBase" d="M 25 14.5 C 25 21, 27.8 24, 34.5 24 C 27.8 24, 25 27, 25 33.5 C 25 27, 22.2 24, 15.5 24 C 22.2 24, 25 21, 25 14.5 Z" />
+    <!-- 3D 透视近粗(4.4px)远细(1.8px)锥形月牙星轨，左右极点 C1 连续无缝对接 -->
+    <path id="tsOrbitBackBand" d="M 9.6 64 A 54.4 20.9 0 0 1 118.4 64 L 115.6 64 A 51.6 19.1 0 0 0 12.4 64 Z" />
+    <path id="tsOrbitFrontBand" d="M 9.6 64 A 54.4 22.2 0 0 0 118.4 64 L 115.6 64 A 51.6 17.8 0 0 1 12.4 64 Z" />
+
+    <!-- 沿轨运行的四芒亮芯星辰 -->
+    <g id="tsOrbiterStarPink">
+      <circle cx="0" cy="0" r="5.4" fill="#FF1AD9" opacity="0.34" />
+      <path fill="#FF38E0" d="M 0 -5.6 C 0 -1.7, 1.7 0, 5.6 0 C 1.7 0, 0 1.7, 0 5.6 C 0 1.7, -1.7 0, -5.6 0 C -1.7 0, 0 -1.7, 0 -5.6 Z" />
+      <circle cx="0" cy="0" r="1.75" fill="#FFFFFF" />
+    </g>
+    <g id="tsOrbiterStarCyan">
+      <circle cx="0" cy="0" r="5.2" fill="#00F5FF" opacity="0.34" />
+      <path fill="#00F5FF" d="M 0 -5.4 C 0 -1.65, 1.65 0, 5.4 0 C 1.65 0, 0 1.65, 0 5.4 C 0 1.65, -1.65 0, -5.4 0 C -1.65 0, 0 -1.65, 0 -5.4 Z" />
+      <circle cx="0" cy="0" r="1.7" fill="#FFFFFF" />
+    </g>
+    <g id="tsOrbiterBeadMinor">
+      <circle cx="0" cy="0" r="3.8" fill="#B84DFF" opacity="0.32" />
+      <circle cx="0" cy="0" r="2.7" fill="#FF38E0" />
+      <circle cx="0" cy="0" r="1.15" fill="#FFFFFF" />
+    </g>
+
+    <g id="tsStarFacets">
+      <path fill="#FFFFFF" opacity="0.30" d="M 64 8 C 64 27.25, 68.38 41.25, 77.06 50.44 L 64 64 Z" />
+      <path fill="#FFFFFF" opacity="0.15" d="M 116 64 C 98.75 64, 85.75 59.63, 77.06 50.44 L 64 64 Z" />
+      <path fill="#100726" opacity="0.22" d="M 64 118 C 64 99.75, 68.38 86.25, 77.06 77.31 L 64 64 Z" />
+      <path fill="#FFFFFF" opacity="0.22" d="M 12 64 C 29.25 64, 42.25 59.63, 50.94 50.44 L 64 64 Z" />
+      <use href="#tsStarBase" fill="none" stroke="url(#tsRimGrad)" stroke-width="0.95" />
+      <ellipse cx="64" cy="64" rx="19" ry="14" fill="url(#tsCoreHalo)" />
+    </g>
+
+    <!-- 曲面琉璃面罩外壳 -->
+    <g id="tsVisorShell">
+      <rect
+        x="50"
+        y="54.6"
+        width="28"
+        height="18.8"
+        rx="9.4"
+        fill="url(#tsVisorDepth)"
+        stroke="url(#tsOrbitGradA)"
+        stroke-opacity="0.82"
+        stroke-width="1.35"
+      />
+      <!-- 顶部曲面玻璃反光与底部微青环境反光 -->
+      <path d="M 56.5 57.3 Q 64 56.1 71.5 57.3" fill="none" stroke="#FFFFFF" stroke-opacity="0.46" stroke-width="1.05" stroke-linecap="round" />
+      <path d="M 58 71.4 Q 64 72.1 70 71.4" fill="none" stroke="#00F5FF" stroke-opacity="0.25" stroke-width="0.85" stroke-linecap="round" />
+    </g>
+  </defs>
+
+  <!-- 动态流光、灵动双眸微表情与星辰 3D 环绕分支 -->
+  <g id="motion">
+    <!-- 底层柔和极光氛围 -->
+    <g filter="url(#tsSoftGlow)" opacity="0.48">
+      <use href="#tsStarBase" fill="url(#tsFlowAnim)" />
+      <ellipse cx="64" cy="64" rx="53" ry="20" transform="rotate(-32 64 64)" fill="none" stroke="url(#tsOrbitGradA)" stroke-width="3.2" />
+      <ellipse cx="64" cy="64" rx="53" ry="20" transform="rotate(32 64 64)" fill="none" stroke="url(#tsOrbitGradB)" stroke-width="2.8" />
+    </g>
+
+    <!-- 后半环锥形星轨与环绕星辰背影层 -->
+    <g class="ts-orbit-a" transform="rotate(-32 64 64)">
+      <use href="#tsOrbitBackBand" fill="url(#tsOrbitGradA)" opacity="0.46" />
+      <g>
+        <animateMotion path="M 117 64 A 53 20 0 0 1 11 64 A 53 20 0 0 1 117 64" dur="6.8s" begin="-0.7s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0;0.78" keyTimes="0;0.5" calcMode="discrete" dur="6.8s" begin="-0.7s" repeatCount="indefinite" />
+        <g>
+          <animateTransform attributeName="transform" type="scale" values="0.95;1.12;0.95;0.72;0.95" keyTimes="0;0.25;0.5;0.75;1" dur="6.8s" begin="-0.7s" repeatCount="indefinite" />
+          <use href="#tsOrbiterStarPink" />
+        </g>
+      </g>
+    </g>
+
+    <g class="ts-orbit-b" transform="rotate(32 64 64)">
+      <use href="#tsOrbitBackBand" fill="url(#tsOrbitGradB)" opacity="0.42" />
+      <g>
+        <animateMotion path="M 11 64 A 53 20 0 0 0 117 64 A 53 20 0 0 0 11 64" dur="8.4s" begin="-0.84s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0;0.78" keyTimes="0;0.5" calcMode="discrete" dur="8.4s" begin="-0.84s" repeatCount="indefinite" />
+        <g>
+          <animateTransform attributeName="transform" type="scale" values="0.95;1.12;0.95;0.72;0.95" keyTimes="0;0.25;0.5;0.75;1" dur="8.4s" begin="-0.84s" repeatCount="indefinite" />
+          <use href="#tsOrbiterStarCyan" />
+        </g>
+      </g>
+      <g>
+        <animateMotion path="M 11 64 A 53 20 0 0 0 117 64 A 53 20 0 0 0 11 64" dur="8.4s" begin="-5.04s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0;0.82" keyTimes="0;0.5" calcMode="discrete" dur="8.4s" begin="-5.04s" repeatCount="indefinite" />
+        <g>
+          <animateTransform attributeName="transform" type="scale" values="0.95;1.1;0.95;0.76;0.95" keyTimes="0;0.25;0.5;0.75;1" dur="8.4s" begin="-5.04s" repeatCount="indefinite" />
+          <use href="#tsOrbiterBeadMinor" />
+        </g>
+      </g>
+    </g>
+
+    <!-- 左上北斗伴星与右下平衡微星尘 -->
+    <g class="ts-substar">
+      <circle cx="25" cy="24" r="6" fill="#00F5FF" opacity="0.20" />
+      <use href="#tsSubStarBase" fill="#00F5FF" />
+      <circle cx="25" cy="24" r="1.4" fill="#FFFFFF" />
+    </g>
+    <circle cx="104.5" cy="101.5" r="1.45" fill="#FF47E6" opacity="0.65" />
+
+    <!-- 中心天枢主星与四层正交骨骼灵动星眸 -->
+    <g class="ts-star-core">
+      <use href="#tsStarBase" fill="url(#tsFlowAnim)" />
+      <use href="#tsStarFacets" />
+      <g class="ts-visor-follow">
+        <use href="#tsVisorShell" />
+        <g class="ts-eyes-gaze">
+          <g class="ts-eyes-blink">
+            <!-- 左眼：视觉重心居中校准的水润胶囊灵眸 -->
+            <rect x="57.2" y="60.3" width="4" height="7.4" rx="2" fill="#00F5FF" />
+            <circle cx="59.65" cy="62.05" r="0.92" fill="#FFFFFF" />
+            <circle cx="58.3" cy="65.9" r="0.46" fill="#FFFFFF" opacity="0.7" />
+            <!-- 右眼：对称居中校准的天枢四芒星瞳 -->
+            <g class="ts-star-pupil">
+              <path
+                fill="#00F5FF"
+                d="M 69.6 59.4 C 69.6 62.55, 70.9 64, 74.2 64 C 70.9 64, 69.6 65.45, 69.6 68.6 C 69.6 65.45, 68.3 64, 65 64 C 68.3 64, 69.6 62.55, 69.6 59.4 Z"
+              />
+              <circle cx="69.6" cy="64" r="1.12" fill="#FFFFFF" />
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+
+    <!-- 前半环锥形星轨与环绕星辰前景层 -->
+    <g class="ts-orbit-b" transform="rotate(32 64 64)">
+      <use href="#tsOrbitFrontBand" fill="url(#tsOrbitGradB)" />
+      <path d="M 115.6 64 A 51.6 17.8 0 0 1 12.4 64" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="0.75" />
+      <g>
+        <animateMotion path="M 11 64 A 53 20 0 0 0 117 64 A 53 20 0 0 0 11 64" dur="8.4s" begin="-0.84s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="1;0" keyTimes="0;0.5" calcMode="discrete" dur="8.4s" begin="-0.84s" repeatCount="indefinite" />
+        <g>
+          <animateTransform attributeName="transform" type="scale" values="0.95;1.12;0.95;0.72;0.95" keyTimes="0;0.25;0.5;0.75;1" dur="8.4s" begin="-0.84s" repeatCount="indefinite" />
+          <use href="#tsOrbiterStarCyan" />
+        </g>
+      </g>
+      <g>
+        <animateMotion path="M 11 64 A 53 20 0 0 0 117 64 A 53 20 0 0 0 11 64" dur="8.4s" begin="-5.04s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0.96;0" keyTimes="0;0.5" calcMode="discrete" dur="8.4s" begin="-5.04s" repeatCount="indefinite" />
+        <g>
+          <animateTransform attributeName="transform" type="scale" values="0.95;1.1;0.95;0.76;0.95" keyTimes="0;0.25;0.5;0.75;1" dur="8.4s" begin="-5.04s" repeatCount="indefinite" />
+          <use href="#tsOrbiterBeadMinor" />
+        </g>
+      </g>
+    </g>
+
+    <g class="ts-orbit-a" transform="rotate(-32 64 64)">
+      <use href="#tsOrbitFrontBand" fill="url(#tsOrbitGradA)" />
+      <path d="M 115.6 64 A 51.6 17.8 0 0 1 12.4 64" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="0.8" />
+      <g>
+        <animateMotion path="M 117 64 A 53 20 0 0 1 11 64 A 53 20 0 0 1 117 64" dur="6.8s" begin="-0.7s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="1;0" keyTimes="0;0.5" calcMode="discrete" dur="6.8s" begin="-0.7s" repeatCount="indefinite" />
+        <g>
+          <animateTransform attributeName="transform" type="scale" values="0.95;1.12;0.95;0.72;0.95" keyTimes="0;0.25;0.5;0.75;1" dur="6.8s" begin="-0.7s" repeatCount="indefinite" />
+          <use href="#tsOrbiterStarPink" />
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <!-- 静态降级分支（prefers-reduced-motion: reduce） -->
+  <g id="still">
+    <g filter="url(#tsSoftGlow)" opacity="0.44">
+      <use href="#tsStarBase" fill="url(#tsFlowStatic)" />
+    </g>
+    <g transform="rotate(-32 64 64)">
+      <use href="#tsOrbitBackBand" fill="url(#tsOrbitGradA)" opacity="0.46" />
+    </g>
+    <g transform="rotate(32 64 64)">
+      <use href="#tsOrbitBackBand" fill="url(#tsOrbitGradB)" opacity="0.42" />
+      <g transform="translate(107.4 52.5)">
+        <use href="#tsOrbiterBeadMinor" />
+      </g>
+    </g>
+    <circle cx="25" cy="24" r="6" fill="#00F5FF" opacity="0.20" />
+    <use href="#tsSubStarBase" fill="#00F5FF" />
+    <circle cx="25" cy="24" r="1.4" fill="#FFFFFF" />
+    <circle cx="104.5" cy="101.5" r="1.45" fill="#FF47E6" opacity="0.65" />
+    <use href="#tsStarBase" fill="url(#tsFlowStatic)" />
+    <use href="#tsStarFacets" />
+    <use href="#tsVisorShell" />
+    <rect x="57.2" y="60.3" width="4" height="7.4" rx="2" fill="#00F5FF" />
+    <circle cx="59.65" cy="62.05" r="0.92" fill="#FFFFFF" />
+    <circle cx="58.3" cy="65.9" r="0.46" fill="#FFFFFF" opacity="0.7" />
+    <path fill="#00F5FF" d="M 69.6 59.4 C 69.6 62.55, 70.9 64, 74.2 64 C 70.9 64, 69.6 65.45, 69.6 68.6 C 69.6 65.45, 68.3 64, 65 64 C 68.3 64, 69.6 62.55, 69.6 59.4 Z" />
+    <circle cx="69.6" cy="64" r="1.12" fill="#FFFFFF" />
+    <g transform="rotate(32 64 64)">
+      <use href="#tsOrbitFrontBand" fill="url(#tsOrbitGradB)" />
+      <g transform="translate(20.59 75.47)">
+        <use href="#tsOrbiterStarCyan" />
+      </g>
+    </g>
+    <g transform="rotate(-32 64 64)">
+      <use href="#tsOrbitFrontBand" fill="url(#tsOrbitGradA)" />
+      <g transform="translate(107.41 75.47)">
+        <use href="#tsOrbiterStarPink" />
+      </g>
+    </g>
+  </g>
+</svg>

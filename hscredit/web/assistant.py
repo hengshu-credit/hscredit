@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from anyio import CancelScope
 from fastapi import HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ValidationError, conint
+from pydantic import BaseModel, Field, StrictBool, ValidationError, conint
 
 from .assistant_flow import AssistantFlows, FLOW_SKILL
 from .assistant_flow_catalog import FlowCatalog
@@ -51,6 +51,10 @@ _TABLE_INSTRUCTION = """
 不猜测目标、正类和决策时点，排除贷后与标签衍生字段。缺关键信息只追问必要项。
 用 hscredit_skills 查看操作、hscredit_run_skill 做分箱、筛选和规则评估。
 表格由工具展示。"""
+_WORKSPACE_INSTRUCTION = """
+工作台不默认选择数据。实际分析前请用户点「引用数据」，仅使用本轮【数据引用：…】中的编号作为 reference。
+不得沿用历史引用或猜测编号。读取数据需逐轮引用。图数据只用图模板和画布工具。
+"""
 
 
 @lru_cache(maxsize=1)
@@ -114,6 +118,10 @@ class _WebBinding(_StrictRequest):
     revision: Optional[conint(strict=True, ge=1)] = None
 
 
+class _WebStart(_WebBinding):
+    workspace: StrictBool = False
+
+
 class _Turn(_WebBinding):
     messages: Optional[List[_Message]] = None
     tool: Optional[_Tool] = None
@@ -129,6 +137,22 @@ def _definitions(graph=False, bound=True):
         return common
     table = [] if graph else AssistantTools.definitions() + AssistantSkills.definitions()
     return common + table + AssistantFlows.definitions()
+
+
+def _workspace_definitions():
+    """原生工作台逐次解析引用，通用工具和旧版快照工具的参数保持不变。"""
+    tools = _definitions()
+    common = {item["name"] for item in _definitions(bound=False)}
+    for tool in tools:
+        if tool["name"] not in common:
+            schema = tool["inputSchema"]
+            schema["properties"]["reference"] = {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$",
+                "description": "本轮【数据引用：…】中的编号",
+            }
+            schema.setdefault("required", []).append("reference")
+    return tools
 
 
 def _skills(graph=False, bound=True):
@@ -159,21 +183,24 @@ def _instruction(snapshot):
     return text + _snapshot_summary(snapshot)
 
 
-def _presets(snapshot, tools):
+def _presets(snapshot, tools, *, workspace=False):
     """保留原生 standard 会话标识，专用模式只从本快照已开放的工具中选择。"""
     available = [tool["name"] for tool in tools]
     guide = ["hscredit_guide"]
     catalog = guide + ["hscredit_flow_catalog", "hscredit_flow_operator"]
-    table = bool(snapshot) and snapshot.get("kind") != "graph"
+    table = workspace or (bool(snapshot) and snapshot.get("kind") != "graph")
+    context = _WORKSPACE_INSTRUCTION if workspace else _snapshot_summary(snapshot)
     general = "讲解风控与平台用法，按需举例演示。"
-    if snapshot:
+    if workspace:
+        general = "解答问题，按需引用数据进行分析或搭建流程。"
+    elif snapshot:
         general = "解答问题、分析表格、提交任务或搭建流程。" if table else "解答问题、设计和运行图建模流程。"
     modes = [
         {
             "id": "standard",
             "name": "综合助手",
             "description": general,
-            "instruction": _instruction(snapshot),
+            "instruction": _INSTRUCTION + context + _TABLE_INSTRUCTION + _FLOW_INSTRUCTION if workspace else _instruction(snapshot),
             "tools": available,
         }
     ]
@@ -214,18 +241,18 @@ def _presets(snapshot, tools):
             "hs-analysis",
             "数据分析",
             "查字段、算坏率、做分箱、筛特征和评规则。",
-            _snapshot_summary(snapshot) + _TABLE_INSTRUCTION + "仅根据工具返回的汇总解读当前数据。不保存画布，不提交任务。",
+            context + _TABLE_INSTRUCTION + "仅根据工具返回的汇总解读当前数据。不保存画布，不提交任务。",
             guide + ["hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_skills", "hscredit_run_skill"],
         )
-    flow = _snapshot_summary(snapshot)
-    if snapshot:
+    flow = context
+    if snapshot or workspace:
         flow += _FLOW_INSTRUCTION
     if table:
-        flow += "搭建前用 hscredit_fields 和 hscredit_target 核对字段、目标和正类，排除决策时不可用的特征。"
+        flow += "搭建表格流程前用 hscredit_fields 和 hscredit_target 核对字段、目标和正类，排除决策时不可用的特征。"
     add(
         "hs-flow",
         "流程画布",
-        "查算子、搭建画布，按要求保存或运行。" if snapshot else "查算子和端口，演示节点如何连线。",
+        "查算子、搭建画布，按要求保存或运行。" if snapshot or workspace else "查算子和端口，演示节点如何连线。",
         "先简述节点顺序、输入输出与每步目的。" + flow,
         guide + ["hscredit_fields", "hscredit_target"] + [name for name in available if name.startswith("hscredit_flow_")],
     )
@@ -381,11 +408,20 @@ def install_assistant(app, workspace, submit, save_flow, run_flow):
     def guide(query: str = Query("", max_length=100), page: str = Query("", max_length=20)):
         return {"pages": PAGES, "items": guide_items(query, page)}
 
+    @app.post("/api/assistant/reference")
+    def reference(binding: _WebBinding):
+        snapshot = snapshot_for(binding)
+        if not snapshot:
+            raise ValueError("请先选择要引用的数据集和版本")
+        return {"reference": app.state.assistant_web.reference(binding, snapshot.get("kind") == "graph")}
+
     @app.post("/api/assistant/web")
-    def native(binding: _WebBinding, request: Request):
+    def native(binding: _WebStart, request: Request):
         hostname = request.url.hostname
         if hostname not in {"127.0.0.1", "localhost"} or request.url.scheme != "http" or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
             raise HTTPException(403, "原生 DSH Web 仅供本机访问，请使用本机平台链接或切换到平台助手")
+        if binding.workspace and (binding.dataset_id is not None or binding.revision is not None):
+            raise ValueError("公共工作台不绑定数据集，请在对话中引用数据")
         snapshot = snapshot_for(binding)
         graph = snapshot.get("kind") == "graph"
         settings = _settings()
@@ -394,16 +430,26 @@ def install_assistant(app, workspace, submit, save_flow, run_flow):
         if settings["key"] and settings["message"]:
             raise HTTPException(503, settings["message"])
 
+        tools = _workspace_definitions() if binding.workspace else _definitions(graph, bool(snapshot))
+        referenced = [item["name"] for item in tools if "reference" in item["inputSchema"]["properties"]]
+
         def execute(name, arguments):
+            if name in referenced:
+                arguments = dict(arguments)
+                target = app.state.assistant_web.resolve(arguments.pop("reference", None))
+                if target is None:
+                    return {"result": {"提示": "数据引用无效或已过期，请重新引用数据"}, "error": True}
+                selected, is_graph = target
+                return bind(selected, None, is_graph).execute(name, arguments)
             return bind(binding, None, graph).execute(name, arguments)
 
-        tools = _definitions(graph, bool(snapshot))
         config = {
             "model": settings["model"],
             "baseUrl": settings["baseUrl"],
-            "presets": _presets(snapshot, tools),
+            "presets": _presets(snapshot, tools, workspace=binding.workspace),
             "tools": tools,
-            "skills": _skills(graph, bool(snapshot)),
+            "referenced": referenced,
+            "skills": _skills(graph, binding.workspace or bool(snapshot)),
             "guide": prompt_index(),
         }
         return {"url": app.state.assistant_web.open(binding, hostname, settings, config, execute)}

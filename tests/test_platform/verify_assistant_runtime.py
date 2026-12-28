@@ -47,7 +47,7 @@ def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
 
 
 @contextmanager
-def _mock_model(monkeypatch, *, guide=False):
+def _mock_model(monkeypatch, *, guide=False, target=None):
     requests = []
     answered = Event()
 
@@ -64,7 +64,14 @@ def _mock_model(monkeypatch, *, guide=False):
                 self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
 
             send({"role": "assistant"})
-            if guide and len(requests) == 1:
+            if target is not None and len(requests) == 2:
+                fn = {"name": "mcp__hscredit__hscredit_target", "arguments": json.dumps(target)}
+                send({"tool_calls": [{"index": 0, "id": "call_target", "type": "function", "function": fn}]})
+                send({}, "tool_calls")
+            elif target is not None:
+                send({"content": "已核对。"})
+                send({}, "stop")
+            elif guide and len(requests) == 1:
                 fn = {"name": "mcp__hscredit__hscredit_guide", "arguments": json.dumps({"query": "分箱"})}
                 send({"tool_calls": [{"index": 0, "id": "call_guide", "type": "function", "function": fn}]})
                 send({}, "tool_calls")
@@ -98,7 +105,7 @@ def _mock_model(monkeypatch, *, guide=False):
                 send({"content": "已评估。"})
                 send({}, "stop")
             self.wfile.write(b"data: [DONE]\n\n")
-            if len(requests) == 2:
+            if len(requests) == (4 if target is not None else 2):
                 answered.set()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as endpoint:
@@ -152,7 +159,7 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
         assert [n["op"] for n in stored["graph"]["nodes"]] == ["pandas_frame", "label_definition", "field_set", "split_stratified", "LogisticRegression", "evaluate_report"]
 
 
-def _native_prompt(client, question, *, binding=None, preset=None):
+def _native_prompt(client, question, *followups, binding=None, preset=None):
     """使用原生 Web 与浏览器一致的会话接口，独立验证其预设、技能与 MCP 连接。"""
     response = client.post("/api/assistant/web", json=binding or {})
     assert response.status_code == 200
@@ -178,17 +185,44 @@ def _native_prompt(client, question, *, binding=None, preset=None):
             # 首轮发送前切换现有空会话。接口以 agentId 接收该会话的 sessionId。
             assert rpc("agentPresets/select", agentId=session["sessionId"], agentPreset=preset) == preset
             assert rpc("agentPresets/composed", agentId=session["sessionId"]) == preset
-        receipt = rpc(
-            "session/prompt",
-            request={
-                "sessionId": session["sessionId"],
-                "requestId": str(uuid4()),
-                "mode": "queue",
-                "content": [{"type": "text", "text": question}],
-            },
-        )
-        assert receipt["accepted"]
+        for text in (question, *followups):
+            receipt = rpc(
+                "session/prompt",
+                request={
+                    "sessionId": session["sessionId"],
+                    "requestId": str(uuid4()),
+                    "mode": "queue",
+                    "content": [{"type": "text", "text": text}],
+                },
+            )
+            assert receipt["accepted"]
         return roster
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_workspace_reference_only_grants_the_quoted_turn(tmp_path, monkeypatch, matching):
+    """真实原生 MCP 只接受本轮显式引用，其他有效引用和下一轮均不能读取数据。"""
+    target = {"target": "FPD"}
+    with _mock_model(monkeypatch, target=target) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            dataset = client.app.state.workspace.add_dataset(pd.DataFrame({"FPD": [1, 0, 0]}), "样本")
+            binding = {"dataset_id": dataset["id"], "revision": 1}
+            ref = client.post("/api/assistant/reference", json=binding).json()["reference"]
+            target["reference"] = ref if matching else client.post("/api/assistant/reference", json=binding).json()["reference"]
+            question = f"> 样本 · 版本 1\n> 【数据引用：{ref}】\n\n核对 FPD"
+            _native_prompt(client, "你好", question, "讲解坏样本率", binding={"workspace": True})
+            assert answered.wait(30), "模型没有收到工作台工具回执及后续问题"
+            assert len(requests) == 4
+            for (_, _, body), cited in zip(requests, [False, True, True, False]):
+                names = {tool["function"]["name"] for tool in body["tools"]}
+                assert "mcp__hscredit__hscredit_guide" in names
+                assert ("mcp__hscredit__hscredit_target" in names) == cited
+                assert ("mcp__hscredit__hscredit_flow_save" in names) == cited
+            receipt = next(message["content"] for message in requests[2][2]["messages"] if message["role"] == "tool")
+            if matching:
+                assert json.loads(receipt)["坏样本"] == 1
+            else:
+                assert "坏样本" not in receipt and "本轮" in receipt
 
 
 def test_native_switch_to_explain_limits_tools_even_with_a_table(tmp_path, monkeypatch):

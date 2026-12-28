@@ -1,6 +1,7 @@
-"""按平台快照复用原生 DSH Web，使用私有管道处理本机 MCP 调用。"""
+"""复用公共工作台与旧版快照的原生 DSH Web，使用私有管道处理本机 MCP 调用。"""
 
 import json
+import secrets
 import subprocess
 import threading
 from collections import OrderedDict
@@ -78,16 +79,34 @@ class _WebProcess:
 
 
 class HarnessWeb:
-    """在工作台生命周期内保留最近使用的两个快照实例，其他快照下次按原目录恢复。"""
+    """常驻公共工作台。旧版快照共用剩余实例名额，按原目录恢复。"""
 
     def __init__(self, workspace):
         self.root = workspace.root / "assistant"
         self.lock = threading.Lock()
         self.processes = OrderedDict()
+        self.references = OrderedDict()
+        self.reference_lock = threading.Lock()
         self.closed = False
+
+    def reference(self, binding, graph):
+        """仅保留当前平台进程签发的引用，不在对话中传递数据路径或快照内容。"""
+        identifier = secrets.token_hex(16)
+        with self.reference_lock:
+            if len(self.references) >= 1024:
+                self.references.popitem(last=False)
+            self.references[identifier] = (binding, graph)
+        return identifier
+
+    def resolve(self, identifier):
+        # MCP 在子进程读线程中回调，不能与等待子进程退出的 close() 共用进程锁。
+        with self.reference_lock:
+            return self.references.get(identifier) if isinstance(identifier, str) else None
 
     def open(self, binding, hostname, settings, config, execute):
         key = f"{binding.dataset_id}-{binding.revision}" if binding.dataset_id else "general"
+        if binding.workspace:
+            key = "workspace"
         with self.lock:
             if self.closed:
                 raise HTTPException(503, "工作台正在停止")
@@ -97,7 +116,8 @@ class HarnessWeb:
                 instance = None
             if instance is None:
                 if len(self.processes) >= 2:
-                    self.processes.popitem(last=False)[1].close()
+                    oldest = next(name for name in self.processes if name != "workspace")
+                    self.processes.pop(oldest).close()
                 instance = _WebProcess(self.root / key, settings, config, execute)
             self.processes[key] = instance
             return instance.url.replace("http://127.0.0.1:", "http://" + hostname + ":", 1)
@@ -109,3 +129,5 @@ class HarnessWeb:
             for instance in self.processes.values():
                 instance.close()
             self.processes.clear()
+            with self.reference_lock:
+                self.references.clear()

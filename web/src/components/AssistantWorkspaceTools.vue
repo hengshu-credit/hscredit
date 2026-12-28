@@ -55,9 +55,9 @@ const examples={
 function suggest(item){
   const id=item.name==='hscredit_job'&&currentJobs.value.find(queryable)?.id
   const prefix=Object.hasOwn(flowTools,item.name)?'使用 '+item.name+'。':''
-  if(!bound.value&&item.name==='hscredit_flow_catalog')return emit('suggest',prefix+'查看流程画布的算子目录，按分析阶段说明如何搭配。')
   const prompt=prefix+(examples[item.name]?.[1]||'说明 '+item.name+' 的用途和所需参数。')
-  emit('suggest',id?prompt+' 任务编号为 '+id+'。':prompt)
+  const withData=item.name!=='hsguide'&&!assistantToolAvailable(item.name)
+  emit('suggest',id?prompt+' 任务编号为 '+id+'。':prompt,withData)
 }
 async function refresh(){
   if(refreshing.value||!bound.value)return
@@ -105,6 +105,7 @@ async function save(job,file){
         <el-icon><component :is="icon"/></el-icon>{{label}}
       </button>
     </div>
+    <slot/>
     <section v-if="active==='tools'" role="tabpanel" aria-label="技能与工具" class="workspace-scroll">
       <h3 v-if="bound&&!graph">本地快捷工具</h3>
       <div v-if="bound&&!graph" class="shortcut-row">
@@ -112,7 +113,7 @@ async function save(job,file){
       </div>
       <p class="muted" v-if="!bound">可查询使用指南和画布算子。选择数据集后可使用分析工具。</p>
       <p class="muted" v-else-if="graph">图数据集可用流程画布工具。切换到表格数据集可使用本地快捷工具。</p>
-      <p class="muted" v-else>{{config?.ready?'点选下方技能或工具，在对话框中编辑示例。':'快捷工具可直接在平台运行。配置模型后可使用下方对话示例。'}}</p>
+      <p class="muted" v-else>{{config?.ready?'点击下方工具可编辑示例。原生对话中的数据引用仅本轮有效。':'快捷工具可直接在平台运行。配置模型后可使用下方对话示例。'}}</p>
       <template v-for="[title,entries] in catalog" :key="title">
         <h3 v-if="entries?.length">{{title}}<small>{{entries.length}}</small></h3>
         <button v-for="item in entries" :key="item.name" class="entry" type="button" :title="item.description"
@@ -123,7 +124,7 @@ async function save(job,file){
       </template>
     </section>
     <AssistantFlows v-else-if="active==='flows'" role="tabpanel" :dataset="dataset" :busy="busy" :ready="config?.ready"
-      @suggest="emit('suggest',$event)" @open="emit('open')"/>
+      @suggest="emit('suggest',$event,true)" @open="emit('open')"/>
     <section v-else :key="dataset?.id+'/'+revision" role="tabpanel" aria-label="任务与制品" class="workspace-scroll">
       <div v-if="bound" class="summary">
         <span>版本 {{revision}} · {{currentJobs.length}} 个任务<span v-if="activeJobs"> · {{activeJobs}} 个进行中</span></span>
@@ -151,7 +152,7 @@ async function save(job,file){
             {{job.status==='成功'?'查询结果':'查询进度'}}
           </button>
           <button v-if="job.kind==='flow'" type="button" :disabled="busy||!config?.ready"
-            @click="emit('suggest','请使用 hscredit_flow_result 查询流程任务 job_id='+job.id+' 的进度与结果。')">引用流程任务</button>
+            @click="emit('suggest','请使用 hscredit_flow_result 查询流程任务 job_id='+job.id+' 的进度与结果。',true)">引用流程任务</button>
         </div>
         <div v-if="fileJob===job.id&&files.length" class="files">
           <button v-for="file in files.slice(0,fileLimit)" :key="file" type="button" :title="'下载 '+file" :aria-label="'下载 '+file"

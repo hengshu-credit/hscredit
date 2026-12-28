@@ -92,6 +92,75 @@ def test_native_web_requires_local_client_and_platform_authorization(platform):
     assert not client.app.state.assistant_web.processes
 
 
+def test_workspace_reference_authentication_and_version(platform):
+    client, binding = platform
+    path = "/api/assistant/reference"
+    assert client.post(path, json=binding, headers={"Authorization": ""}).status_code == 401
+    assert client.post(path, json=binding, headers={"Origin": "https://example.org"}).status_code == 403
+    for payload in [{}, {"dataset_id": binding["dataset_id"]}, {**binding, "revision": 2}]:
+        assert client.post(path, json=payload).status_code == 400
+    assert client.post(path, json={**binding, "revision": True}).status_code == 422
+    assert client.post(path, json={**binding, "workspace": True}).status_code == 422
+    assert client.post(_CHAT, json={"workspace": True, "tool": _TARGET}).status_code == 422
+
+
+def test_legacy_sessions_do_not_evict_the_shared_workspace(platform, monkeypatch):
+    client, binding = platform
+    pool = client.app.state.assistant_web
+    instances = []
+
+    def start(root, *_):
+        instance = Mock(url=f"http://127.0.0.1:{8000 + len(instances)}/")
+        instance.process.poll.return_value = None
+        instances.append(instance)
+        return instance
+
+    monkeypatch.setattr("hscredit.web.assistant_web._WebProcess", start)
+    public = assistant._WebStart(workspace=True)
+    url = pool.open(public, "localhost", {}, {}, None)
+    pool.open(assistant._WebStart(), "localhost", {}, {}, None)
+    pool.open(assistant._WebStart(**binding), "localhost", {}, {}, None)
+    assert pool.open(public, "localhost", {}, {}, None) == url
+    assert len(instances) == 3 and len(pool.processes) == 2
+    instances[0].close.assert_not_called()
+    instances[1].close.assert_called_once()
+
+
+def test_public_workspace_resolves_each_reference_independently(tmp_path, monkeypatch):
+    app = create_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+        runtime = tmp_path / "node_modules/@deepseek-ai/dsh-web-app/package.json"
+        runtime.parent.mkdir(parents=True)
+        runtime.touch()
+        monkeypatch.setattr(assistant, "_runtime", lambda: tmp_path)
+        monkeypatch.setattr(assistant, "_settings", lambda: dict(node="node", key="", model="test", baseUrl=""))
+        start = Mock(return_value="http://127.0.0.1:1234")
+        monkeypatch.setattr(app.state.assistant_web, "open", start)
+        assert client.post("/api/assistant/web", json={"workspace": True}).status_code == 200
+        _, _, _, config, execute = start.call_args.args
+        schemas = {tool["name"]: tool["inputSchema"] for tool in config["tools"]}
+        for name, schema in schemas.items():
+            assert ("reference" in schema.get("required", [])) == (name not in {"hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"})
+        assert not execute("hscredit_guide", {"query": "分箱"})["error"]
+        assert execute("hscredit_target", _TARGET["arguments"])["error"]
+        assert execute("hscredit_target", {"target": "FPD", "reference": "a" * 32})["error"]
+        assert execute("hscredit_target", {"target": "FPD", "reference": {}})["error"]
+        references = []
+        for bad in [1, 2]:
+            data = app.state.workspace.add_dataset(pd.DataFrame({"FPD": [1] * bad + [0]}), f"样本{bad}")
+            binding = {"dataset_id": data["id"], "revision": 1}
+            assert client.post("/api/assistant/web", json={"workspace": True, **binding}).status_code == 400
+            response = client.post("/api/assistant/reference", json=binding).json()
+            assert set(response) == {"reference"} and data["id"] not in str(response)
+            references.append(response["reference"])
+        assert len(set(references)) == 2
+        for reference, bad in zip(references * 2, [1, 2, 1, 2]):
+            args = {"target": "FPD", "reference": reference}
+            assert execute("hscredit_target", args)["result"]["坏样本"] == bad
+            assert execute("hscredit_target", {**args, **binding})["error"]
+        start.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "payload",
     [
