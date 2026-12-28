@@ -283,6 +283,45 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
             worker.join()
 
 
+def test_workspace_builtin_mcp_switch_and_private_session(tmp_path, monkeypatch):
+    """内置连接器使用原生管理器，停用状态持久化，临时凭据不写入配置。"""
+    for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    home = tmp_path / "assistant/workspace/home"
+    for first in (True, False):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            response = client.post("/api/assistant/web", json={"workspace": True})
+            assert response.status_code == 200
+            url = response.json()["url"]
+            with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
+                assert browser.get(url).status_code == 200
+
+                def rpc(method, **args):
+                    message = {"type": "client-request", "rpcId": str(uuid4()), "method": method, "payload": {"args": args}}
+                    return browser.post("/api/" + method, json=message).json()["result"]
+
+                def probe(enabled):
+                    result = rpc("mcpManager/probe", name="hscredit")
+                    if enabled:
+                        assert result["ok"] and result["value"]["ok"]
+                        assert result["value"]["serverInfo"]["name"] == "hscredit"
+                        assert {"hscredit_guide", "hscredit_target", "hscredit_flow_run"} <= set(result["value"]["toolNames"])
+                    else:
+                        assert not result["ok"] and "unknown server" in result["error"]["message"]
+
+                settings = rpc("settings/describe")["value"]["namespaces"]
+                entry = next(row for row in settings if row["ns"] == "hscredit-connector")
+                assert entry["value"] == {"enabled": first}
+                assert "hscredit" not in next(row for row in settings if row["ns"] == "mcp-manager")["value"]["servers"]
+                probe(first)
+                switch = [{"op": "set", "path": ["enabled"], "value": not first}]
+                result = rpc("settings/mutate", ns=entry["ns"], ops=switch, expectedRevision=entry["revision"])
+                assert result["ok"] and result["value"]["value"] == {"enabled": not first}
+                probe(not first)
+        for path in [home / "hscredit.patch.yml", home / "profiles/web/cordis.patch.yml"]:
+            assert "Authorization" not in path.read_text(encoding="utf-8")
+
+
 def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, monkeypatch):
     """升级保留自定义索引，用户关闭扩展后，下次启动不再强制打开。"""
     for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
@@ -399,3 +438,39 @@ def test_guide_context_and_mcp_without_dataset(tmp_path, monkeypatch, profile):
             assert all(topic[key] for key in ("是什么", "为什么", "怎么做", "演示"))
             assert "分箱" in str(topic)
             assert topic["是什么"] in str(first["messages"])
+
+
+def test_workspace_skill_manager_upgrade_and_preferences(tmp_path, monkeypatch):
+    """旧工作台升级后可在技能管理器检索预设和个人技能，重启保留用户入口与关闭的扩展。"""
+    for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    home = tmp_path / "assistant/workspace/home"
+    manifest = home / "profiles/web/package.json"
+    manifest.parent.mkdir(parents=True)
+    previous = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-client-ui-connectors"]
+    settings = {"name": "dsh-profile-web", "private": True, "dependencies": {}, "dsh": {"profile": {"bundles": previous}}, "hscreditWebDefaults": 1}
+    manifest.write_text(json.dumps(settings), encoding="utf-8")
+    personal = home / "skills/my-example/SKILL.md"
+    personal.parent.mkdir(parents=True)
+    personal.write_text("---\nname: my-example\ndescription: 工作区内的个人技能\n---\n示例内容\n", encoding="utf-8")
+    api = "/api/michengai/dsh-skills-manager/"
+    for first in (True, False):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            response = client.post("/api/assistant/web", json={"workspace": True})
+            assert response.status_code == 200
+            url = response.json()["url"]
+            with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
+                assert browser.get(url).status_code == 200
+                entry = browser.get(api + "sidebar-entry").json()["data"]
+                assert entry["location"] == ("both" if first else "settings")
+                roots = {root["key"]: root for root in browser.get(api + "state").json()["data"]["roots"]}
+                assert {skill["name"] for skill in roots["preset-standard"]["skills"]} == {"hsbin", "hsselect", "hsrule", "hsflow", "hsguide"}
+                assert not roots["preset-standard"]["mutable"]
+                assert {skill["name"] for skill in roots["dsh"]["skills"]} == {"my-example"}
+                if first:
+                    changed = browser.post(api + "sidebar-entry", json={"location": "settings"}, headers={"x-dsh-skills-manager": "1"})
+                    assert changed.json()["data"]["location"] == "settings"
+        bundles = json.loads(manifest.read_text(encoding="utf-8"))["dsh"]["profile"]["bundles"]
+        assert bundles[: len(previous)] == previous
+        assert bundles.count("@michengai/dsh-skills-manager") == 1
+        assert "@deepseek-ai/dsh-experimental-plugin-market-bundle" not in bundles

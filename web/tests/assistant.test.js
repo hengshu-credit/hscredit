@@ -218,7 +218,7 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
   }}
   const host={
     parent,addEventListener:(_,callback)=>{listener=callback},removeEventListener:()=>{listener=null},
-    __ModuleLoader__:{load:plugin=>plugin.factory(()=>react).apply({slots,inject(){}})},
+    __ModuleLoader__:{load:plugin=>plugin.factory(()=>react).apply({slots,inject(){},effect(){}})},
   }
   runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
   const inputActions={
@@ -269,9 +269,9 @@ test('已发送问题只将完整的衡枢页面或控件快照显示为独立�
   const source=readFileSync(new URL('../../hscredit/resources/assistant/plugin/client.js',import.meta.url),'utf8')
   let rule,render
   const context={
+    effect(){},
     inject:(_,register)=>register({
       slots:context.slots,
-      remote:{skills:{}},
       effect:callback=>callback(),
       uiConversation:{userText:{register:value=>{rule=value}}},
     }),
@@ -317,7 +317,7 @@ test('原生输入提示和新会话示例使用原生插槽，选项仅写入�
     register:(spec,render)=>entries.set(spec.name,{spec,render}),
   }
   const primitives={Menu:'原生菜单',IconChevronDownOutlineRegular:'下拉'}
-  const host={parent:{},__ModuleLoader__:{load:plugin=>plugin.factory(name=>name==='react'?react:primitives).apply({slots,inject(){}})}}
+  const host={parent:{},__ModuleLoader__:{load:plugin=>plugin.factory(name=>name==='react'?react:primitives).apply({slots,inject(){},effect(){}})}}
   runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
   assert.deepEqual([...entries.keys()].sort(),['conversation.hero.options','conversation.input.left','conversation.input.placeholder','conversation.user.text.node'])
   const hint=entries.get('conversation.input.placeholder')

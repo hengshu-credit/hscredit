@@ -3,6 +3,7 @@ import {onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
+import {assistantFont,assistantTheme} from '../assistant-theme'
 
 const props=defineProps({visible:Boolean,full:Boolean})
 const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide'])
@@ -33,13 +34,16 @@ function reset(){
 function post(message){
   if(origin&&frame.value?.contentWindow)frame.value.contentWindow.postMessage({channel,...message},origin)
 }
+function syncTheme(){
+  if(origin&&session.value)post({type:'theme',theme:assistantTheme()})
+}
 function handshake(){
   stopInit()
   if(!origin)return
   session.value=''
   emit('ready','')
   finishDelivery('工作台已重新加载，请检查输入框后重试。')
-  const init=()=>post({type:'init',hasPages:true,hasTools:true})
+  const init=()=>post({type:'init',hasPages:true,hasTools:true,theme:assistantTheme()})
   init()
   initTimer=setInterval(init,500)
   deadline=setTimeout(()=>{
@@ -73,8 +77,13 @@ function receive(event){
   if(data.type==='ready'){
     stopInit()
     if(session.value===data.sessionId)return
+    const first=!session.value
     finishDelivery('会话已切换，请确认目标会话后重新引用。')
     session.value=data.sessionId
+    if(first){
+      syncTheme()
+      assistantFont().then(font=>post({type:'font',font})).catch(()=>{/* 保留平台后备字体。 */})
+    }
     error.value=''
     emit('ready',session.value)
   }else if(data.sessionId===session.value){
@@ -98,10 +107,14 @@ defineExpose({
   quote:(text,summary,expectedSession)=>deliver('quote',text,summary,expectedSession),
   suggest:(text,expectedSession)=>deliver('suggest',text,undefined,expectedSession),
 })
-onMounted(()=>window.addEventListener('message',receive))
+onMounted(()=>{
+  window.addEventListener('message',receive)
+  window.addEventListener('hscredit-theme-change',syncTheme)
+})
 watch(()=>props.visible,visible=>{if(visible&&!controller)connect()},{immediate:true})
 onBeforeUnmount(()=>{
   window.removeEventListener('message',receive)
+  window.removeEventListener('hscredit-theme-change',syncTheme)
   reset()
 })
 </script>

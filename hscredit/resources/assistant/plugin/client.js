@@ -17,6 +17,143 @@ window.__ModuleLoader__.load({
       return ''
     }
     let origin = allowedOrigin(document.referrer)
+    let initialized = false
+
+    // 使用宿主的语义色而非复制一份预设色卡，插件页、设置页和浮层继承同一套变量。
+    const themeStyle = `
+      html[data-hs-theme] body {
+        --dsh-font-family-text:var(--hs-app-font)!important;
+        --dsh-font-family-code:var(--hs-code-font)!important;
+        --dsh-content-font-size:var(--hs-font-body)!important;
+        --dsh-code-font-size:var(--hs-font-caption)!important;
+        --dsw-font-family:var(--hs-app-font);
+        --dsw-font-family-brand:var(--hs-app-font);
+        --dsw-radius-xs:var(--hs-radius);--dsw-radius-sm:var(--hs-radius);--dsw-radius-md:var(--hs-radius);
+        --dsw-radius-lg:var(--hs-radius);--dsw-radius-xl:var(--hs-radius);--dsw-radius-panel:var(--hs-radius);
+        --dsw-alias-bg-base:var(--hs-page);--dsw-alias-bg-module-platform:var(--hs-page);
+        --dsw-alias-bg-layer-1:var(--hs-surface);--dsw-alias-bg-layer-2:var(--hs-soft);
+        --dsw-alias-bg-layer-3:var(--hs-surface);--dsw-alias-bg-layer-4:var(--hs-surface);
+        --dsw-alias-bg-mask-1:var(--hs-mask);--dsw-alias-bg-skeleton:var(--hs-hover);
+        --dsw-alias-label-primary:var(--hs-text);--dsw-alias-label-primary-dimmed:var(--hs-text);
+        --dsw-alias-label-secondary:var(--hs-muted);--dsw-alias-label-tertiary:var(--hs-muted);
+        --dsw-alias-label-caption:var(--hs-muted);--dsw-alias-label-dimmed:var(--hs-muted);
+        --dsw-alias-label-disabled:color-mix(in srgb,var(--hs-muted) 65%,var(--hs-surface));
+        --dsw-alias-border-l1:var(--hs-line-soft);--dsw-alias-border-l2:var(--hs-border);
+        --dsw-alias-border-l3:var(--hs-border);--dsw-alias-border-l4:var(--hs-border);
+        --dsw-alias-brand-primary:var(--hs-accent-text);--dsw-alias-brand-text:var(--hs-accent-text);
+        --dsw-alias-brand-primary-new-colorprimary-new-color:var(--hs-accent-text);
+        --dsw-alias-state-business-primary:var(--hs-accent-text);--dsw-alias-link:var(--hs-accent-text);
+        --dsw-alias-state-business-tertiary:var(--hs-accent-soft);
+        --dsw-alias-state-success-primary:var(--hs-success);--dsw-alias-state-success-tertiary:var(--hs-success-bg);
+        --dsw-alias-state-error-primary:var(--hs-danger);--dsw-alias-label-error:var(--hs-danger);
+        --dsw-alias-state-warn-primary:var(--hs-warning);--dsw-alias-state-warn-label:var(--hs-warning);
+        --dsw-alias-state-warn-tertiary:var(--hs-warning-bg);
+        --dsw-alias-button-primary-fill:var(--hs-accent-text);--dsw-alias-label-primary-foreground:var(--hs-on-primary);
+        --dsw-alias-button-primary-hover:color-mix(in srgb,var(--hs-accent-text) 90%,var(--hs-text));
+        --dsw-alias-button-info-fill:var(--hs-accent-text);--dsw-alias-button-info-hover:var(--dsw-alias-button-primary-hover);
+        --dsw-alias-label-on-color:var(--hs-on-primary);--dsw-alias-button-elevated-fill:var(--hs-surface);
+        --dsw-focus-ring-color:var(--hs-accent-text);
+        --dsw-alias-interactive-bg:var(--hs-soft);--dsw-alias-interactive-bg-hover:var(--hs-hover);
+        --dsw-alias-interactive-bg-hover-solid:var(--hs-hover);--dsw-alias-interactive-bg-hover-danger:var(--hs-danger-bg);
+        --dsw-alias-interactive-bg-selected:var(--hs-accent-soft);--dsw-alias-interactive-bg-active:var(--hs-accent-soft);
+        --dsw-specific-sidebar-fill:var(--hs-surface);--dsw-specific-sidebar-nav-item-active:var(--hs-accent-soft);
+        --dsw-specific-sidebar-nav-item-active-accent:var(--hs-accent-soft);
+        --dsw-specific-input-major:var(--hs-surface);--dsw-specific-selector:var(--hs-soft);
+        --dsw-specific-bubble:var(--hs-accent-soft);--dsw-specific-bubble-highlight:var(--hs-hover);
+        --dsw-specific-menu:var(--hs-surface);--dsw-menu-surface-fill:var(--hs-surface);
+        --dsw-alias-markdown-code-block:var(--hs-soft);--dsw-alias-markdown-code-block-banner:var(--hs-surface);
+        --dsw-alias-markdown-inline-code:var(--hs-accent-soft);
+        --dsw-alias-scrollbar-bg-l1:var(--hs-scrollbar-thumb);--dsw-alias-scrollbar-bg-l2:var(--hs-scrollbar-thumb);
+        --dsw-alias-scrollbar-hover-l1:var(--hs-accent-text);--dsw-alias-scrollbar-hover-l2:var(--hs-accent-text);
+        color:var(--hs-text);background-color:var(--hs-page);font-size:var(--hs-font-body);
+      }
+      html[data-hs-theme] body, html[data-hs-theme] body :where(button,input,select,textarea,div,span,a,p,li,label,small,strong,h1,h2,h3,h4,h5,h6,table,th,td) {
+        font-family:var(--hs-app-font)!important;font-variation-settings:var(--hs-variation)!important;
+      }
+      html[data-hs-theme] body :is(pre,code,kbd,samp,.xterm,.monaco-editor),
+      html[data-hs-theme] body :is(pre,code,kbd,samp,.xterm,.monaco-editor) * {
+        font-family:var(--hs-code-font)!important;font-variation-settings:normal!important;
+      }
+      html[data-hs-theme] body * {scrollbar-color:var(--hs-scrollbar-thumb) var(--hs-scrollbar-track)}
+      html[data-hs-theme] body ::selection {background:var(--hs-accent-soft);color:var(--hs-text)}
+      html[data-hs-theme] [data-composer-card] {
+        background:var(--hs-surface)!important;border:1px solid var(--hs-border)!important;
+        border-radius:var(--hs-radius)!important;box-shadow:none!important;
+      }
+      html[data-hs-theme] [data-composer-card]:focus-within {border-color:var(--hs-accent-text)!important}
+      html[data-hs-theme] [data-composer-card] button[class*="_primary"] {
+        --dsw-alias-button-info-fill:var(--hs-brand);--dsw-alias-button-info-hover:var(--hs-brand);
+        --dsw-alias-label-on-color:var(--hs-on-brand);
+      }
+      html[data-hs-theme] [data-composer-card] button[class*="_primary"]:enabled:hover {filter:brightness(1.08)}
+      html[data-hs-theme] .dssm-main-panel {font-size:var(--hs-font-body)}
+      html[data-hs-theme] .dssm-main-panel :is(.dssm-skill-desc,.dssm-source-label) {color:var(--hs-muted)}
+      html[data-hs-theme] :is([role="menu"],[role="listbox"],[data-menu-popup],select,option) {
+        background-color:var(--hs-surface)!important;color:var(--hs-text)!important;border-color:var(--hs-border)!important;
+      }
+      html[data-hs-theme] :is([role="menuitem"],[role="option"]):not([aria-disabled=true]):is(:hover,:focus-visible,[data-highlighted]) {
+        background-color:var(--hs-hover)!important;color:var(--hs-accent-text)!important;
+      }
+      html[data-hs-theme] :is([role="tab"][aria-selected=true],[role="option"][aria-selected=true]) {
+        background:var(--hs-brand)!important;color:var(--hs-on-brand)!important;
+      }
+      html[data-hs-theme] :is([role="tab"],[role="tablist"],[role="dialog"],[data-message-bubble],[data-quote-preview],
+        .hs-source-preview,.hs-source-preview button,.hscredit-context-actions button,.hs-context-tag) {border-radius:var(--hs-radius)!important}
+      html[data-hs-theme] :is(button,a,input,select,textarea):focus-visible {outline-color:var(--hs-accent-text)}
+    `
+
+    function installTheme(ctx) {
+      ctx.effect(() => {
+        let face, style, dark
+        const root = document.documentElement
+        function applyScheme() {
+          if (dark === undefined) return
+          root.dataset.hsTheme = dark ? 'dark' : 'light'
+          root.style.colorScheme = root.dataset.hsTheme
+          document.body.toggleAttribute('data-ds-dark-theme', dark)
+        }
+        function receive(event) {
+          const message = event.data
+          if (event.source !== parent || message?.channel !== channel) return
+          if (!origin && !document.referrer && message.type === 'init') origin = allowedOrigin(event.origin)
+          if (!origin || event.origin !== origin) return
+          if (message.type === 'font' && !face && message.font instanceof ArrayBuffer) {
+            const bytes = message.font
+            if (bytes.byteLength < 4 || bytes.byteLength > 5000000 || new DataView(bytes).getUint32(0) !== 0x774f4632) return
+            face = new FontFace('AlimamaFangYuanTiVF', bytes, {weight:'100 900'})
+            face.load().then(font => {if (font === face) document.fonts.add(font)}).catch(() => {face = null})
+            return
+          }
+          if (!['theme','init'].includes(message.type) || !message.theme?.vars) return
+          const {vars, variation} = message.theme
+          if (!style) {
+            style = document.createElement('style')
+            style.textContent = themeStyle
+            document.head.append(style)
+          }
+          for (const [key,value] of Object.entries({...vars, variation})) {
+            if (!/^[a-z-]{1,30}$/.test(key) || typeof value !== 'string' || value.length > 250 || /[{};@\\]|url\(|var\(|image-set\(/i.test(value)) continue
+            if (key === 'brand' && !/^[a-z0-9#(),. ]+$/i.test(value.replaceAll('-gradient', ''))) continue
+            const property = key === 'brand' ? 'background' : key === 'variation' ? 'font-variation-settings' :
+              key.endsWith('-font') ? 'font-family' : key.startsWith('font-') || key === 'radius' ? 'font-size' : 'color'
+            if (CSS.supports(property, value)) root.style.setProperty('--hs-' + key, value)
+          }
+          dark = message.theme.dark === true
+          applyScheme()
+        }
+        window.addEventListener('message', receive)
+        const off = ctx.on('theme/change', () => queueMicrotask(applyScheme))
+        return () => {
+          window.removeEventListener('message', receive)
+          off()
+          style?.remove()
+          if (face) document.fonts.delete(face)
+          face = null
+          dark = undefined
+          delete root.dataset.hsTheme
+        }
+      }, 'hscredit: platform theme')
+    }
 
     const examples = [
       {id: 'concept', label: '为什么要看 KS 和 AUC？',
@@ -77,6 +214,146 @@ window.__ModuleLoader__.load({
         const label = typeof block.label === 'string' && block.label.trim() || title
         return {data, block, title, label}
       } catch { /* 非结构化引用使用默认渲染。 */ }
+    }
+
+    // 内置 MCP 由 Host 插件注册。这里只读状态、探测工具和修改开关，不向客户端传递地址或认证头。
+    const connectorTools = {
+      guide: '使用指南', fields: '字段查询', target: '标签分布', binning: '分箱统计',
+      skills: '技能目录', run_skill: '执行技能', submit_job: '提交任务', job: '查询任务',
+      flow_catalog: '算子目录', flow_operator: '算子详情', flow_template: '生成模板',
+      flow_list: '画布列表', flow_get: '读取画布', flow_validate: '校验画布',
+      flow_save: '保存画布', flow_run: '运行画布', flow_result: '流程结果',
+    }
+    function CreditConnector({remote}) {
+      const {Button, Switch} = require('@deepseek-ai/dsh-client-ui-primitives/client')
+      const [settings, setSettings] = useState(null)
+      const [status, setStatus] = useState(null)
+      const [tools, setTools] = useState(null)
+      const [busy, setBusy] = useState('')
+      const [message, setMessage] = useState('')
+      const [error, setError] = useState('')
+      const lifetime = useRef(null)
+      const ns = 'hscredit-connector'
+      const enabled = settings?.value.enabled === true
+      useEffect(() => {
+        const controller = new AbortController()
+        lifetime.current = controller
+        const {signal} = controller
+        const stream = remote.$stream({
+          name: '衡枢真信 MCP', open: cancel => remote.mcpManager.watch(cancel),
+          ended: () => Error('连接状态已中断'),
+        })
+        async function follow() {
+          for await (const item of stream) {
+            const row = item.value.find(entry => entry.name === 'hscredit' && entry.configured)
+            if (!signal.aborted) setStatus(row?.status || null)
+            item.accept()
+          }
+        }
+        async function read() {
+          const result = await remote.settings.describe()
+          const entry = result.ok && result.value.namespaces.find(row => row.ns === ns)
+          if (!entry) throw Error('未找到衡枢连接器')
+          if (!signal.aborted) setSettings(previous => previous?.revision > entry.revision ? previous : entry)
+        }
+        function unavailable() {
+          if (!signal.aborted) setError('无法读取内置连接器，请重新打开连接器页。')
+        }
+        const unsubscribe = remote.$on('settings/document-updated', key => {
+          if (key === ns) read().catch(unavailable)
+        })
+        Promise.all([read(), follow()]).catch(unavailable)
+        return () => {controller.abort(); unsubscribe(); void stream.dispose()}
+      }, [remote])
+      useEffect(() => {
+        if (!enabled) {setTools(null); setMessage('')}
+      }, [enabled])
+      async function run(action) {
+        if (busy) return
+        const {signal} = lifetime.current
+        setBusy(action); setMessage(''); setError('')
+        try {
+          if (action === 'toggle') {
+            const result = await remote.settings.mutate(ns, [{op:'set', path:['enabled'], value:!enabled}], settings.revision)
+            if (!result.ok) throw Error('切换失败')
+            if (!signal.aborted) setSettings(previous => previous?.revision > result.value.revision ? previous : result.value)
+            return
+          }
+          const result = await remote.mcpManager.probe('hscredit', signal)
+          if (signal.aborted) return
+          const probe = result.ok && result.value
+          if (!probe?.ok || probe.serverInfo?.name !== 'hscredit' || !probe.toolNames.includes('hscredit_guide')) {
+            throw Error('工具发现失败')
+          }
+          if (action === 'tools') setTools(probe.toolNames)
+          else setMessage('连接成功，发现 ' + probe.toolNames.length + ' 个工具，耗时 ' + probe.durationMs + ' ms。')
+        } catch {
+          if (!signal.aborted) setError(action === 'toggle' ? '切换失败，请重新打开连接器页后重试。' : '连接测试失败，请确认衡枢平台正在运行。')
+        } finally {if (!signal.aborted) setBusy('')}
+      }
+      const state = settings && !enabled ? 'disabled' : status?.state || (!settings && !error ? 'loading' : 'unavailable')
+      const label = {loading:'读取中', disabled:'已停用', connected:'已连接', connecting:'连接中', reconnecting:'正在重连', failed:'连接失败'}[state] || '未连接'
+      return h('section', {className:'hs-connector', 'aria-label':'衡枢内置连接器'},
+        h('style', null, `
+          .hs-connector {color:var(--dsw-alias-label-primary);font-size:var(--hs-font-body,14px);line-height:1.5}
+          .hs-connector h3 {color:var(--dsw-alias-label-secondary);font-size:inherit;font-weight:500;margin:0 0 10px}
+          .hs-connector p {color:var(--dsw-alias-label-secondary);margin:3px 0;font-size:var(--hs-font-caption,13px)}
+          .hs-connector .hs-row,.hs-connector .hs-actions {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+          .hs-connector .hs-server-icon {box-sizing:border-box;width:48px;height:48px;padding:10px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg);color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-selected)}
+          .hs-connector .hs-summary {flex:1 1 220px}
+          .hs-connector .hs-actions {margin-left:auto}
+          .hs-connector .hs-state {margin-left:10px;font-size:var(--hs-font-caption,13px);color:var(--dsw-alias-label-secondary)}
+          .hs-connector [role=alert],.hs-connector [data-state=failed] {color:var(--dsw-alias-state-error-primary)}
+          .hs-connector [data-state=connected] {color:var(--dsw-alias-state-success-primary)}
+          .hs-connector .hs-tools-list {list-style:none;padding:0;margin:10px 0;display:grid;gap:4px 20px;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr))}
+          .hs-connector li {display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
+          .hs-connector code {overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary);font-size:var(--hs-font-caption,13px)}
+        `),
+        h('h3', null, '内置连接器'),
+        h('div', {className:'hs-row'},
+          h('svg', {className:'hs-server-icon', viewBox:'0 0 24 24', 'aria-hidden':true, fill:'none', stroke:'currentColor', strokeWidth:1.6, strokeLinecap:'round'},
+            h('ellipse', {cx:11, cy:5, rx:8, ry:3}),
+            h('path', {d:'M3 5v13c0 1.6 3.6 3 8 3M19 5v7M3 11c0 1.6 3.6 3 8 3q2 0 4-.4M14 18l2.5 2.5L22 15'})),
+          h('div', {className:'hs-summary'},
+            h('strong', null, '衡枢真信 MCP'), h('span', {role:'status', className:'hs-state','data-state':state}, label),
+            h('p', null, '查询指南、分析数据、搭建流程和管理任务。')),
+          h('div', {className:'hs-actions'},
+            h(Button, {size:'sm', variant:'outline', disabled:!enabled || !!busy, 'aria-expanded':!!tools,
+              onClick:() => tools ? setTools(null) : run('tools')}, tools ? '收起工具' : '查看工具'),
+            h(Button, {size:'sm', variant:'outline', disabled:!enabled || !!busy,
+              onClick:() => run('probe')}, busy === 'probe' ? '测试中…' : '测试连接'),
+            h(Switch, {checked:enabled, label:'启用衡枢真信 MCP', disabled:!settings || !!busy, onChange:() => run('toggle')}))),
+        error && h('p', {role:'alert'}, error),
+        message && h('p', {role:'status'}, message),
+        tools && h('p', null, '共 ' + tools.length + ' 个工具。实际可用范围取决于会话模式，读取数据需在本轮引用数据集。'),
+        tools && h('ul', {className:'hs-tools-list'}, ...tools.map(name =>
+          h('li', {key:name}, h('span', null, connectorTools[name.replace(/^hscredit_/, '')] || '平台工具'), h('code', null, name)))))
+    }
+
+    function registerConnector(ctx) {
+      const {createPortal} = require('react-dom')
+      if (!createPortal) return
+      // 官方自定义服务器为独占槽，使用 actions 列表的生命周期挂载内置区域，保留添加、导入和编辑入口。
+      function ConnectorSection({remote}) {
+        const anchor = useRef(null)
+        const [container, setContainer] = useState(null)
+        useEffect(() => {
+          const tab = anchor.current?.closest('[data-connectors]')
+          if (!tab) return
+          const node = document.createElement('div')
+          tab.insertBefore(node, tab.querySelector(':scope > [data-slot="connectors.custom"]'))
+          setContainer(node)
+          return () => node.remove()
+        }, [])
+        return h(require('react').Fragment, null, h('span', {hidden:true, ref:anchor}),
+          container && createPortal(h(CreditConnector, {remote}), container))
+      }
+      ctx.inject(['remote', 'remote.settings', 'remote.mcpManager'], scope => {
+        const remote = scope.remote
+        scope.slots.inject('connectors.actions', () => scope.slots.register({
+          name:'connectors.actions', id:'hscredit-connector', inject:() => ({remote}),
+        }, ConnectorSection))
+      })
     }
 
     function registerMessageTags(ctx) {
@@ -195,69 +472,6 @@ window.__ModuleLoader__.load({
     let runtime
     let hasPages = false
     let hasTools = false
-    let currentSession
-
-    // 读取当前原生会话的目录，和输入框 / 菜单共用 skills/list，避免展示其它模式的技能。
-    function SkillsTab({skills}) {
-      const [rows, setRows] = useState(null)
-      const [search, setSearch] = useState('')
-      const [feedback, setFeedback] = useState('')
-      const [revision, setRevision] = useState(0)
-      useEffect(() => {
-        const controller = new AbortController()
-        const {signal} = controller
-        async function load() {
-          setRows(null)
-          setFeedback('')
-          try {
-            const sessionId = currentSession
-            if (!sessionId) return setRows([])
-            const response = await runtime.sessions.using(sessionId, {source: 'skillCatalog', signal},
-              () => skills.list({sessionId}, signal))
-            if (!signal.aborted) {
-              const priority = item => /^hs(bin|flow|guide|rule|select)$/.test(item.name) ? 0 : 1
-              setRows(response.ok ? [...response.value.skills].sort((a, b) => priority(a) - priority(b)) : false)
-            }
-          } catch {
-            if (!signal.aborted) setRows(false)
-          }
-        }
-        load()
-        return () => controller.abort()
-      }, [revision, skills])
-      async function copy(name) {
-        try {
-          await navigator.clipboard.writeText('/' + name)
-          setFeedback('已复制 /' + name)
-        } catch { setFeedback('请在对话中输入 /' + name) }
-      }
-      const term = search.trim().toLowerCase()
-      const items = rows && rows.filter(item => (item.name + ' ' + item.description).toLowerCase().includes(term))
-      const message = rows === null ? '正在读取技能…' : !rows ? '技能读取失败，请刷新重试。' :
-        !rows.length ? '当前会话没有可用技能，请在新会话中选择综合助手。' : !items.length ? '没有匹配的技能。' : feedback
-      return h('section', {className: 'hs-skills', 'aria-label': '当前会话技能'},
-        h('style', null, `
-          .hs-skills {color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.6}
-          .hs-skills header,.hs-skills article {display:flex;align-items:center;gap:12px}
-          .hs-skills header {margin-bottom:16px}
-          .hs-skills article {padding:14px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
-          .hs-skills p {color:var(--dsw-alias-label-secondary);margin:4px 0;font-size:13px}
-          .hs-skills input,.hs-skills button {padding:6px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;font:inherit;background:transparent;color:inherit}
-          .hs-skills input,.hs-skills article div {flex:1;min-width:0;overflow-wrap:anywhere}
-          .hs-skills button {cursor:pointer;font-size:13px}
-          .hs-skills button:hover {background:var(--dsw-alias-interactive-bg-hover)}
-        `),
-        h('header', null,
-          h('input', {type: 'search', 'aria-label': '搜索技能', placeholder: '搜索技能', value: search,
-            onChange: event => {setSearch(event.target.value);setFeedback('')}}),
-          h('button', {type: 'button', onClick: () => setRevision(value => value + 1)}, '刷新')),
-        h('strong', null, '当前会话技能' + (rows ? ' · ' + rows.length : '')),
-        h('p', null, '在会话中输入 / 选择技能。需要分析数据时，用「衡枢工具」引用数据。'),
-        h('p', {role: 'status'}, message),
-        ...(items || []).map(item => h('article', {key: item.name},
-          h('div', null, h('code', null, '/' + item.name), h('p', null, item.description)),
-          h('button', {type: 'button', onClick: () => copy(item.name), 'aria-label': '复制 /' + item.name}, '复制指令'))))
-    }
     const previewStyle = `
       html body [data-hs-quote] {
         display: inline-flex; max-width: min(100%, 270px); vertical-align: middle;
@@ -478,13 +692,13 @@ window.__ModuleLoader__.load({
         if (origin) parent.postMessage({channel, type, sessionId, requestId}, origin)
       }
       useEffect(() => {
-        if (sessionId) currentSession = sessionId
         function receive(event) {
           const message = event.data
           if (event.source !== parent || message?.channel !== channel) return
           if (!origin && !document.referrer && message.type === 'init') origin = allowedOrigin(event.origin)
           if (!origin || event.origin !== origin || !anchor.current) return
           if (message.type === 'init') {
+            initialized = true
             hasPages = message.hasPages === true
             hasTools = message.hasTools === true
             setPages(hasPages)
@@ -518,7 +732,7 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', shortcut, true)
         window.addEventListener('message', receive)
         // 宿主等到 ready 后才显示 iframe，握手不可依赖元素的布局尺寸。
-        if (sessionId) send('ready')
+        if (initialized && sessionId) send('ready')
         return () => {
           window.removeEventListener('message', receive)
           window.removeEventListener('keydown', shortcut, true)
@@ -564,12 +778,8 @@ window.__ModuleLoader__.load({
         if (parent === window || (document.referrer && !origin)) return
         runtime = ctx
         registerMessageTags(ctx)
-        ctx.inject(['remote','remote.skills'], scope => {
-          const skills = scope.remote.skills
-          scope.slots.inject('plugins.tab', () => scope.slots.register({
-            name: 'plugins.tab', id: 'hscredit-skills', label: () => 'Skills 技能',
-          }, () => h(SkillsTab, {skills})))
-        })
+        installTheme(ctx)
+        registerConnector(ctx)
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left', id: 'dsh-hscredit-context', order: 30,
         }, ContextActions))
