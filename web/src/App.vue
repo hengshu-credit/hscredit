@@ -14,6 +14,7 @@ import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,In
 import TianshuAiLogo from './components/TianshuAiLogo.vue'
 import {api} from './api'
 import {useExploration,useFieldPreview,runningStatuses} from './exploration'
+import {defaultGroupTime} from './explore-fields'
 import {chosenFormat,columnKind,fieldChoices,pairChoices} from './explore-formats'
 import {THEME_KEY,normalizeTheme,applyTheme} from './theme'
 import ThemeSettings from './components/ThemeSettings.vue'
@@ -148,7 +149,7 @@ function selectAllFeatures(){
 }
 watch(()=>reportTarget.sources.slice(),(names,old)=>{form.features=form.features.filter(c=>!names.includes(c)||old.includes(c))},{flush:'sync'})
 const summaryParams=ref({})
-const axes=ref([]),chartGroup=ref(''),histBins=ref(20),timeFreq=ref('M')
+const axes=ref([]),chartGroup=ref(''),groupTime=ref(null),histBins=ref(20),timeFreq=ref('M')
 const formats=reactive(new Map()),pairFormats=reactive(new Map())
 const axisSettings=reactive(new Map())
 const axisOptions=computed(()=>Object.fromEntries(axes.value.flatMap(field=>{
@@ -163,6 +164,7 @@ function applyExploreOptions(values){
 }
 function setExploreFields(next){
   axes.value=next.axes
+  if(next.group!==chartGroup.value)groupTime.value=defaultGroupTime(columns.value,next.group)
   chartGroup.value=next.group
 }
 function kindOf(name){
@@ -171,12 +173,12 @@ function kindOf(name){
 const formatsFor=name=>fieldChoices(kindOf(name))
 const combinations=computed(()=>axes.value.flatMap((x,i)=>axes.value.slice(i+1).map(y=>({key:JSON.stringify([x,y]),name:fieldLabel(x)+' × '+fieldLabel(y),choices:pairChoices([kindOf(x),kindOf(y)])}))))
 const stoppingJobs=ref([])
-const exploreConfig=computed(()=>({dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1,workflow:true,axis_options:axisOptions.value,library_params:summaryParams.value,features:axes.value,feature:axes.value[0]||null,group:chartGroup.value||null,bins:histBins.value??20,freq:timeFreq.value||'M',...summaryTarget.payload,...(sampleContext.value==='summary'?samplePlan.payload:{})}))
+const exploreConfig=computed(()=>({dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1,workflow:true,axis_options:axisOptions.value,library_params:summaryParams.value,features:axes.value,feature:axes.value[0]||null,group:chartGroup.value||null,group_time:groupTime.value,bins:histBins.value??20,freq:timeFreq.value||'M',...summaryTarget.payload,...(sampleContext.value==='summary'?samplePlan.payload:{})}))
 const {eda,loading:edaLoading,following:followingExplore,runningCurrentConfig,jobId:exploreJobId,trackingKey:exploreTrackingKey,currentJob:exploreJob,view:viewExploreJob,chartsCurrent,load:submitExplore,settle,reset:resetExplore}=useExploration({config:exploreConfig,runDatasets,jobDatasetLabel,api,refresh,clearError:()=>{error.value=''},onError:message=>{error.value=message;ElMessage.error(message)}})
 const previewRequest=computed(()=>{
   if(page.value!=='explore'||!selected.value||!axes.value.length)return null
-  const {dataset_id,dataset_revision,features,group,bins,freq}=exploreConfig.value
-  return {path:`/datasets/${dataset_id}/explore-preview`,datasetId:dataset_id,name:datasetLabel(selected.value),body:{revision:dataset_revision,features,group,bins,freq,axis_options:axisOptions.value,library_params:summaryParams.value,labels:summaryTarget.error?{}:summaryTarget.payload}}
+  const {dataset_id,dataset_revision,features,group,group_time,bins,freq}=exploreConfig.value
+  return {path:`/datasets/${dataset_id}/explore-preview`,datasetId:dataset_id,name:datasetLabel(selected.value),body:{revision:dataset_revision,features,group,group_time,bins,freq,axis_options:axisOptions.value,library_params:summaryParams.value,labels:summaryTarget.error?{}:summaryTarget.payload}}
 })
 const completedView=computed(()=>chartsCurrent.value&&eda.value?.interaction?eda.value:null)
 const {view:fieldView,loading:previewLoading,error:previewError,retry:previewRetry}=useFieldPreview({request:previewRequest,completed:completedView,api})
@@ -190,6 +192,7 @@ watch(analysisKey,key=>{
   axes.value=[numeric.value.find(c=>form.features.includes(c.name))?.name||columns.value[0]?.name].filter(Boolean)
   chartGroup.value='';formats.clear();pairFormats.clear();axisSettings.clear()
   const draft=key && readDraft(key)
+  groupTime.value=draft?.groupTime??null
   if (draft) {
     if(draft.reportTarget) copyTargetDraft(reportTarget.draft,draft.reportTarget)
     if(draft.summaryTarget) copyTargetDraft(summaryTarget.draft,draft.summaryTarget)
@@ -213,7 +216,7 @@ watch(analysisKey,key=>{
 })
 watch([exploreJobId,exploreTrackingKey],([id,trackingKey])=>{if(id && analysisKey.value)writeDraft(analysisKey.value+'/explore-result',{id,trackingKey})})
 watch(thirdJobId,id=>{if(id && analysisKey.value)writeDraft(analysisKey.value+'/third-result',id)})
-watch(()=>({form,reportTarget:reportTarget.draft,summaryTarget:summaryTarget.draft,axes:axes.value,group:chartGroup.value,bins:histBins.value,freq:timeFreq.value,summaryParams:summaryParams.value,axisSettings:[...axisSettings],formats:[...formats],pairFormats:[...pairFormats]}),
+watch(()=>({form,reportTarget:reportTarget.draft,summaryTarget:summaryTarget.draft,axes:axes.value,group:chartGroup.value,groupTime:groupTime.value,bins:histBins.value,freq:timeFreq.value,summaryParams:summaryParams.value,axisSettings:[...axisSettings],formats:[...formats],pairFormats:[...pairFormats]}),
   draft=>{if(analysisKey.value) writeDraft(analysisKey.value,draft)}, {deep:true,flush:'post'})
 async function guard(fn){try{error.value='';return await fn()}catch(e){error.value=e.message;ElMessage.error(e.message)}}
 async function refresh(){await guard(async()=>{
@@ -485,7 +488,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
             <ModelWorkbench :sample-plan="samplePlan" @created="registerJob" @settled="updateFinishedJob" :key="selected.id+':'+selected.revision+modelTab" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets" :catalog="catalog" :compare="modelTab==='compare'"/>
           </template>
           <template v-else-if="page==='explore'">
-            <ExploreFieldBoard :key="selected.id+':'+(selected.revision||1)" :columns="columns" :axes="axes" :group="chartGroup" @change="setExploreFields">
+            <ExploreFieldBoard :key="selected.id+':'+(selected.revision||1)" :columns="columns" :axes="axes" :group="chartGroup" v-model:group-time="groupTime" @change="setExploreFields">
               <template #format="{field}"><el-select class="compact-choice shelf-format" :aria-label="field+'的分析图形'" :model-value="chosenFormat(formatsFor(field),formats.get(field))" @update:model-value="formats.set(field,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in formatsFor(field)" :key="id" :value="id" :label="label"/></el-select>
                 <ExploreAxisSettings :key="field" :field="field" :kind="kindOf(field)" :format="chosenFormat(formatsFor(field),formats.get(field))" :options="axisSettings.get(field)" :bins="histBins" :freq="timeFreq" @apply="axisSettings.set(field,$event)"/>
               </template>

@@ -76,7 +76,7 @@ def run(root, identifier):
                 from .exploration import explore_dataset
 
                 progress(10, "正在计算数据探索结果")
-                keys = ("feature", "other", "axis_options", "bins", "targets", "positive_labels", "freq", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
+                keys = ("feature", "other", "axis_options", "bins", "targets", "positive_labels", "freq", "group_time", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
                 axes = config.get("features") if config.get("workflow") else None
                 eda = explore_dataset(workspace, config["dataset_id"], revision=config.get("dataset_revision"), axes=axes, group=config.get("group"), progress=progress, **{k: config[k] for k in keys if k in config})
                 combined = eda.pop("interaction", None)

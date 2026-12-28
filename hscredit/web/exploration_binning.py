@@ -211,6 +211,7 @@ def build_exploration_binning(
     label_config: Dict[str, Any],
     *,
     group: Optional[str] = None,
+    group_labels: Optional[pd.Series] = None,
     freq: str = "M",
     library_params: Optional[Dict[str, Dict[str, Any]]] = None,
     only_label: Optional[str] = None,
@@ -229,16 +230,26 @@ def build_exploration_binning(
     if only_label:
         labels = [item for item in labels if item[0] == only_label]
 
+    # 趋势与交叉图共用时间分组。保留原始列供目标标签、排序和独立的日期维度使用。
+    trend_data, dimension = data, trend_group
+    if labels and group_labels is not None:
+        if date == group:
+            date = None
+        dimension = "__hscredit_time_group__"
+        while dimension in data:
+            dimension += "_"
+        trend_data = data.copy(deep=False)
+        trend_data[dimension] = group_labels.reindex(data.index)
     trend = {"date": date, "group": trend_group, "freq": effective_freq, "items": []}
     if labels and (date or trend_group):
         for feature in features:
             labels_for_feature = []
             for label_name, target in labels:
                 panels, error = _trend_stats(
-                    data,
+                    trend_data,
                     feature,
                     target,
-                    group=trend_group,
+                    group=dimension,
                     date=date,
                     freq=effective_freq,
                     bin_options=bin_options,

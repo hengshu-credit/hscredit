@@ -2,11 +2,14 @@
 import {useFieldLabels} from '../use-field-labels'
 import {computed,ref} from 'vue'
 import {Close,ArrowDown} from '@element-plus/icons-vue'
-import {placeField} from '../explore-fields'
+import {canGroup,placeField} from '../explore-fields'
+import ExploreGroupTime from './ExploreGroupTime.vue'
 import FieldContentPicker from './FieldContentPicker.vue'
 const {fieldLabel}=useFieldLabels()
 
 const props=defineProps({columns:{type:Array,required:true},axes:{type:Array,required:true},group:{type:String,default:''}})
+const groupTime=defineModel('groupTime',{type:String})
+const dateGroup=computed(()=>props.group&&props.columns.find(c=>c.name===props.group)?.kind==='date')
 const emit=defineEmits(['change'])
 const active=ref(0),dragging=ref(''),over=ref(null),message=ref(''),picker=ref(false)
 const roles=[{key:0,name:'X 轴',hint:'选择分析字段'},{key:1,name:'Y 轴',hint:'可选 · 两字段交叉'},{key:2,name:'Z 轴',hint:'可选 · 三字段组合'},{key:'group',name:'分组标签',hint:'可选 · 最多 30 类'}]
@@ -46,7 +49,7 @@ function drop(event,key){
 
 <template>
   <div class="explore-board">
-    <FieldContentPicker v-if="picker" v-model="picker" :fields="active==='group'?columns.filter(c=>c.unique+(c.missing>0?1:0)<=30):columns" :selected="value(active)" :confirm-label="'选为'+activeRole.name" @select="name=>place(active,name)"/>
+    <FieldContentPicker v-if="picker" v-model="picker" :fields="active==='group'?columns.filter(canGroup):columns" :selected="value(active)" :confirm-label="'选为'+activeRole.name" @select="name=>place(active,name)"/>
     <div class="board-main">
       <section class="panel field-layout" aria-label="字段布局">
         <header><h2>字段布局</h2><div class="board-actions"><slot name="actions"/></div></header>
@@ -61,6 +64,9 @@ function drop(event,key){
             </button>
             <button v-if="value(role.key)" type="button" class="remove-field" :aria-label="'移除'+role.name" @click="remove(role.key)"><el-icon><Close/></el-icon></button>
             <div v-if="role.key!=='group'&&value(role.key)" class="shelf-display"><slot name="format" :field="value(role.key)"/></div>
+            <div v-if="role.key==='group'&&dateGroup" class="shelf-display">
+              <ExploreGroupTime v-model="groupTime" size="small"/>
+            </div>
           </div>
         </div>
         <slot name="combinations"/>

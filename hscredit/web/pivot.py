@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from .interactions import _axis_buckets, _axis_values
 from .exploration import target_sample
+from .explore_time import time_group_labels
 from .targets import source_columns, validate_columns
 
 
@@ -75,9 +76,10 @@ def pivot_table(workspace, job, request):
     if request.target is not None:
         fields.extend(source_columns(job["config"]))
     data = workspace.read_dataset(job["dataset_id"], job["dataset_revision"], columns=list(dict.fromkeys(fields)))
+    group_labels = time_group_labels(data, interaction.get("target"), job["config"].get("group_time")) if request.group is not None else None
     if request.target is not None:
         data = target_sample(data, job["config"], request.target, request.population)
-    return frame_pivot(data, interaction, job["config"]["bins"], request)
+    return frame_pivot(data, interaction, job["config"]["bins"], request, group_labels=group_labels)
 
 
 def pivot_fields(interaction, request):
@@ -99,7 +101,7 @@ def pivot_fields(interaction, request):
     return fields
 
 
-def frame_pivot(data, interaction, bins, request):
+def frame_pivot(data, interaction, bins, request, *, group_labels=None):
     dimensions = request.rows + request.columns
     axes = {axis["name"]: axis for axis in interaction["axes"]} if request.buckets else {}
     codes, levels = {}, []
@@ -109,7 +111,8 @@ def frame_pivot(data, interaction, bins, request):
     keys = pd.DataFrame(codes, index=data.index)
     valid = keys.ge(0).all(axis=1)
     if request.group is not None:
-        valid &= data[interaction["target"]].astype("string").fillna("（标签缺失）").eq(request.group)
+        groups = group_labels.reindex(data.index) if group_labels is not None else data[interaction["target"]].astype("string").fillna("（标签缺失）")
+        valid &= groups.eq(request.group)
     keys = keys.loc[valid]
     split = len(request.rows)
     r, r0, row_keys, height = _page(keys.iloc[:, :split], levels[:split], request.page, 30)

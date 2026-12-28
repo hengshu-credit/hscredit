@@ -54,7 +54,7 @@ function explorationKey(config){
     const opts=config.axis_options?.[name]
     return opts&&Object.values(opts).some(v=>v!=null)?[[name,opts.bins??null,opts.freq??null,opts.top_n??null]]:[]
   })
-  return JSON.stringify([summaryKey(config),config.library_params||{},config.feature||null,config.other||null,config.bins??20,config.freq||'M',config.workflow?config.features:null,config.group||null,...axes])
+  return JSON.stringify([summaryKey(config),config.library_params||{},config.feature||null,config.other||null,config.bins??20,config.freq||'M',config.workflow?config.features:null,config.group||null,config.group_time||null,...axes])
 }
 
 export function useExploration({config,api,refresh,onError,clearError,runDatasets,jobDatasetLabel=job=>job.dataset_name}){

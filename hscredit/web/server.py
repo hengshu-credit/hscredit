@@ -23,7 +23,7 @@ from .parameters import OptimalBinning, parameter_catalog, validate_library_para
 from .models import model_catalog
 from .targets import LabelDictionary, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
 from .exploration import bind_psi_dataset, explore_dataset, explore_target_view, preview_exploration, selected_field_summary
-from .explore_time import exploration_offset
+from .explore_time import exploration_offset, time_group_labels
 from .storage import Workspace, now, upload_stream, write_json
 from .processing import DatasetConflict, FUNCTIONS, OPERATORS, compile_rules, parse_expression_text, process_frame, preview_result
 from .profiles import column_profile
@@ -115,6 +115,7 @@ class ExplorePreviewRequest(BaseModel):
     revision: int = Field(ge=1)
     features: List[str] = Field(min_items=1, max_items=3)
     group: Optional[str] = None
+    group_time: Optional[str] = Field(default=None, min_length=1, max_length=32)
     bins: int = Field(default=20, ge=2, le=100)
     freq: str = Field(default="M", min_length=1, max_length=32)
     labels: TargetPreviewRequest = Field(default_factory=TargetPreviewRequest)
@@ -157,6 +158,7 @@ class JobRequest(TargetOptions):
     rule_logic: Literal["or", "and"] = "or"
     rule_name: str = Field(default="规则集", max_length=100)
     group: Optional[str] = None
+    group_time: Optional[str] = Field(default=None, min_length=1, max_length=32)
     dataset_id: str
     dataset_revision: Optional[int] = Field(default=None, ge=1)
     features: List[str] = Field(default_factory=list)
@@ -693,6 +695,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             request.pivot,
             request.dict(exclude_none=True)["axis_options"],
             request.library_params,
+            group_time=request.group_time,
         )
 
     def processing_input(identifier, request, *, preview=False):
@@ -891,6 +894,10 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             config["features"] = [c for c in source.get("default_features", columns) if c not in excluded]
         # 入队仅需标签值、规则试算和数值类型校验。其他字段只核对快照模式。
         fields = [c for c in source_columns(config) if c]
+        if config.get("group_time") is not None:
+            if config["kind"] != "explore" or not config.get("workflow") or not config["features"] or not config.get("group"):
+                raise ValueError("请先选择探索字段和时间分组标签")
+            fields.append(config["group"])
         sample_key = config.get("sample_key")
         if sample_key:
             fields.append(sample_key)
@@ -903,6 +910,9 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             validate_columns(columns, fields)
         data = workspace.read_dataset(source["id"], config["dataset_revision"], columns=fields) if fields else pd.DataFrame(index=pd.RangeIndex(source["rows"]))
         validate_job(data, config, columns)
+        if config.get("group_time") is not None:
+            # 在入队前核对实际分组数；批量运行时各样本可能覆盖不同的日期范围。
+            time_group_labels(data, config["group"], config["group_time"], {c["name"]: c["kind"] for c in source["columns"]})
         if sample_key and data[sample_key].isna().any():
             raise ValueError("样本隔离字段不能有缺失值")
         used_keys = set(data[sample_key].astype("string")) if sample_key else set()

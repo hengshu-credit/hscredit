@@ -4,34 +4,53 @@ import re
 
 import pandas as pd
 
+from hscredit.utils.dates import date_groups, normalize_freq
+
 
 def exploration_offset(freq):
     """兼容月／季度／年的新旧别名，其余交由 pandas 解析。"""
     if not isinstance(freq, str) or not 1 <= len(freq.strip()) <= 32:
         raise ValueError("时间汇总频率需要为 1 到 32 个字符")
-    value = freq.strip()
-    match = re.fullmatch(r"(\d*)(M|ME|Q|QE|Y|YE|A)", value)
     try:
-        if match:
-            number, unit = match.groups()
-            factory = {"M": pd.offsets.MonthEnd, "ME": pd.offsets.MonthEnd, "Q": pd.offsets.QuarterEnd, "QE": pd.offsets.QuarterEnd, "Y": pd.offsets.YearEnd, "YE": pd.offsets.YearEnd, "A": pd.offsets.YearEnd}[unit]
-            offset = factory(int(number or 1))
-        else:
-            offset = pd.tseries.frequencies.to_offset(value)
-        if offset.n <= 0:
-            raise ValueError()
-    except (ValueError, TypeError, OverflowError) as exc:
+        # Q / QE 使用自然年；直接构造 QuarterEnd() 默认按 3 月结束的财年编号。
+        return normalize_freq(freq)
+    except ValueError as exc:
         raise ValueError("时间汇总频率无效，请填写 D、W、M、Q、Y 或 2W、MS、15D 等正向频率") from exc
-    return offset
+
+
+def _utc_dates(series):
+    # pandas 2 支持混合日期格式；旧版逐值解析已接受这些格式。
+    options = {"format": "mixed"} if int(pd.__version__.split(".")[0]) >= 2 else {}
+    return pd.to_datetime(series, errors="coerce", utc=True, **options).dt.tz_convert(None)
+
+
+def time_group_labels(data, group, rule, kinds=None):
+    """在筛选目标样本前固定时间边界，返回与原始行对齐的标签。未配置时保留原值分组。"""
+    if rule is None:
+        return None
+    if not group or group not in data or (kinds is not None and kinds.get(group) != "date"):
+        raise ValueError("时间分组频率或格式只能用于日期时间字段")
+    rule = rule.strip()
+    series = data[group]
+    dates = _utc_dates(series)
+    if "%" in rule:
+        # 仅允许跨平台一致的数字日期指令，拒绝无效指令和控制字符。
+        if not re.fullmatch(r"(?:%[YymdHMSfjwUW]|[- /:._年月日时分秒周第])+", rule):
+            raise ValueError("时间分组格式无效，请使用 %Y-%m、%Y年%m月、%m月 或 %H时 等格式")
+        values = dates.dt.strftime(rule)
+    else:
+        values = date_groups(dates, exploration_offset(rule))
+    labels = values.astype("string").mask(dates.isna() & series.notna(), "（无效日期）").fillna("（标签缺失）")
+    if labels.nunique() > 30:
+        raise ValueError("时间分组最多支持 30 类（含缺失和无效日期），请选择更粗的频率或调整时间格式")
+    return labels
 
 
 def time_distribution(series, freq="M", outcomes=None):
     """按 resample 的边界统计样本数，限制时间段数量以免细粒度导致过量分配。"""
     offset = exploration_offset(freq)
-    # pandas 2 支持混合日期格式；旧版逐值解析已接受这些格式。
-    options = {"format": "mixed"} if int(pd.__version__.split(".")[0]) >= 2 else {}
-    dates = pd.to_datetime(series, errors="coerce", utc=True, **options)
-    valid = dates.dropna().dt.tz_convert(None)
+    dates = _utc_dates(series)
+    valid = dates.dropna()
     missing = int(series.isna().sum())
     invalid = int(dates.isna().sum()) - missing
     points = []

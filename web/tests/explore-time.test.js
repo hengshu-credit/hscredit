@@ -79,3 +79,24 @@ test('修改汇总频率仅使图表失效，并提交新的频率而不复用�
   await state.settle([{id:'3',status:'成功'}])
   assert.equal(state.chartsCurrent.value,true)
 })
+
+test('时间分组可单独改用频率、格式或原值，报告跟随变更且复用概况',async()=>{
+  const config=ref({dataset_id:'source',workflow:true,features:['金额'],group:'放款时间',group_time:'M',freq:'D'})
+  const requests=[]
+  const api=async(path,options)=>{
+    if(path==='/jobs')return {id:String(requests.push(JSON.parse(options.body)))}
+    return {config:requests[Number(path.split('/').at(-1))-1],result:{exploration:{}}}
+  }
+  const state=useExploration({config,api,refresh:async()=>{},onError:message=>assert.fail(message),clearError:()=>{}})
+  for(const value of ['M','2W','%m月',null]){
+    config.value.group_time=value
+    assert.equal(state.chartsCurrent.value,false)
+    if(requests.length)assert.equal(state.summaryCurrent.value,true)
+    await state.load()
+    await state.settle([{id:String(requests.length),status:'成功'}])
+    assert.equal(state.chartsCurrent.value,true)
+  }
+  assert.deepEqual(requests.map(r=>[r.freq,r.group_time]),[['D','M'],['D','2W'],['D','%m月'],['D',null]])
+  delete config.value.group_time
+  assert.equal(state.chartsCurrent.value,true)
+})

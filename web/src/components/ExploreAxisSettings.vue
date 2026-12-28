@@ -3,12 +3,12 @@ import {useFieldLabels} from '../use-field-labels'
 import {computed,ref} from 'vue'
 import {Setting} from '@element-plus/icons-vue'
 import {fieldChoices} from '../explore-formats'
+import {timeFrequencies as frequencies} from '../explore-fields'
 const {fieldLabel}=useFieldLabels()
 
 const props=defineProps({field:String,kind:String,format:String,options:Object,bins:Number,freq:String})
 const emit=defineEmits(['apply'])
 const opened=ref(false),draft=ref({})
-const frequencies={M:'按月',D:'按日',W:'按周',Q:'按季度',Y:'按年',h:'按小时'}
 const title=computed(()=>fieldLabel(props.field)+' · '+fieldChoices(props.kind).find(([id])=>id===props.format)?.[1])
 const usesBins=computed(()=>['numeric','text'].includes(props.kind)&&props.format!=='box')
 function open(){

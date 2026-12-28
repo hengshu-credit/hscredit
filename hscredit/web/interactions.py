@@ -97,7 +97,7 @@ def interaction_axes(data, features, kinds, axis_options=None):
     return axes
 
 
-def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, axis_definitions=None, axis_options=None, outcomes=None):
+def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, axis_definitions=None, axis_options=None, outcomes=None, group_labels=None):
     validate_columns(data, features)
     if len(features) > 3:
         raise ValueError("最多选择三个交互变量")
@@ -105,9 +105,14 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         validate_columns(data, [target])
         if target in features:
             raise ValueError("标签不能同时作为交互变量")
-    groups = data[target].astype("string").fillna("（标签缺失）") if target else pd.Series("全部样本", index=data.index)
-    if outcomes is not None and not target:
+    if group_labels is not None:
+        groups = group_labels.reindex(data.index)
+    elif target:
+        groups = data[target].astype("string").fillna("（标签缺失）")
+    elif outcomes is not None:
         groups = outcomes.map({0: "好样本", 1: "坏样本"})
+    else:
+        groups = pd.Series("全部样本", index=data.index)
     if groups.nunique() > 30:
         raise ValueError("图表标签最多支持 30 个类别，请先加工标签")
     axes = axis_definitions if axis_definitions is not None else interaction_axes(data, features, kinds or {}, axis_options)

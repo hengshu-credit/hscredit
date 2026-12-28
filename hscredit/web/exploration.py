@@ -10,7 +10,7 @@ from uuid import uuid4
 from .parameters import validate_library_params
 from .analysis import explore_charts, explore_summary, numeric_correlation
 from .dictionary_labels import apply_summary_labels, feature_map
-from .explore_time import exploration_offset
+from .explore_time import exploration_offset, time_group_labels
 from .exploration_binning import build_exploration_binning
 from .job_output import preview_table
 from .targets import iter_labels, preview_counts, source_columns, validate_columns
@@ -28,7 +28,7 @@ def bind_psi_dataset(workspace, source, binding, excluded):
     return {"id": comparison["id"], "revision": comparison.get("revision", 1)}, shared
 
 
-def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, library_params=None, axis_options=None, progress=None):
+def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, group_time=None, library_params=None, axis_options=None, progress=None):
     """图表配置不参与摘要缓存键；版本固定后读取，避免新旧数据混用。"""
     exploration_offset(freq)
     if any(value is not None for value in (tag, operator, dpd)):
@@ -106,7 +106,8 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         from .interactions import interactions
 
         kinds = {c["name"]: c["kind"] for c in metadata["columns"]}
-        charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options)
+        group_labels = time_group_labels(data, group, group_time, kinds)
+        charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options, group_labels=group_labels)
         charts["target_counts"] = list(preview_counts(data, dict(config, kind="explore")))
         if progress:
             progress(75, "正在生成分箱统计")
@@ -115,6 +116,7 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
             axes,
             dict(config, kind="explore"),
             group=group,
+            group_labels=group_labels,
             freq=freq,
             library_params=library_params,
         )
@@ -170,7 +172,7 @@ def _trend_fields(library_params):
     return [name for name in (summary.get("date"), summary.get("group"), options.get("trend_plot", {}).get("sort_by")) if name]
 
 
-def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None, library_params=None):
+def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None, library_params=None, group_time=None):
     """仅从指定版本读取当前预览所需的列。"""
     from .interactions import interaction_axes, interactions
     from .pivot import frame_pivot, pivot_fields
@@ -185,6 +187,7 @@ def preview_exploration(workspace, identifier, revision, features, group, bins, 
     data = workspace.read_dataset(identifier, revision, columns=fields)
     label_source = data
     axes = interaction_axes(data, features, kinds, axis_options)
+    group_labels = time_group_labels(data, group, group_time, kinds)
     if pivot is not None:
         target, population = pivot.target, pivot.population
     outcomes = None
@@ -194,13 +197,14 @@ def preview_exploration(workspace, identifier, revision, features, group, bins, 
     if pivot is not None:
         interaction = {"axes": axes, "target": group}
         pivot_fields(interaction, pivot)
-        return frame_pivot(data, interaction, bins, pivot)
-    chart = interactions(data, features, group, bins, freq, axis_definitions=axes, outcomes=outcomes)
+        return frame_pivot(data, interaction, bins, pivot, group_labels=group_labels)
+    chart = interactions(data, features, group, bins, freq, axis_definitions=axes, outcomes=outcomes, group_labels=group_labels)
     binning = build_exploration_binning(
         data,
         features,
         labels,
         group=group,
+        group_labels=group_labels,
         freq=freq,
         library_params=library_params,
         only_label=target,
@@ -249,14 +253,16 @@ def explore_target_view(workspace, job, name=None, population="valid"):
     if name is None:
         return list(preview_counts(data, config))
     outcomes = target_outcomes(data, config, name, population)
+    group_labels = time_group_labels(data, group, config.get("group_time"))
     label_source = data
     filtered = data.loc[outcomes.index]
-    result = interactions(filtered, axes, group, config["bins"], config.get("freq", "M"), axis_definitions=chart["axes"], outcomes=outcomes)
+    result = interactions(filtered, axes, group, config["bins"], config.get("freq", "M"), axis_definitions=chart["axes"], outcomes=outcomes, group_labels=group_labels)
     result["binning"] = build_exploration_binning(
         filtered,
         axes,
         dict(config, kind="explore"),
         group=group,
+        group_labels=group_labels,
         freq=config.get("freq", "M"),
         library_params=config.get("library_params"),
         only_label=name,

@@ -7,6 +7,8 @@ import {taskName} from '../task-center'
 import CodeEditor from './CodeEditor.vue'
 import {modelParametersSchema,taskConfigSchema} from '../editor-context'
 import FieldSelect from './FieldSelect.vue'
+import ExploreGroupTime from './ExploreGroupTime.vue'
+import {canGroup,defaultGroupTime} from '../explore-fields'
 import SavedTaskTargets from './SavedTaskTargets.vue'
 import {parseParameterJson,scopeOptions} from '../parameter-overrides'
 import {featuresAfterTargetChange,reconfiguredTask,taskParameterContext,taskParameterSpecs} from '../workflow-parameters'
@@ -32,6 +34,7 @@ function cancel(){
   emit('close')
 }
 const columns = ref([]), datasetError = ref('')
+const dateGroup=computed(()=>columns.value.find(c=>c.name===draft.value.group)?.kind==='date')
 const source = ref(null)
 provide('fieldPickerDataset',source)
 // 编辑完整配置时沿用最近一次可解析的绑定；输入普通参数时不重新加载数据版本或模型目录。
@@ -90,7 +93,10 @@ watch([() => binding.value.dataset_id, () => binding.value.dataset_revision], as
   if (!id || (advanced.value && id !== props.job.dataset_id && !props.datasets.some(d => d.id === id))) return
   try {
     const data = await api('/datasets/' + encodeURIComponent(id) + (revision == null ? '' : '?revision=' + encodeURIComponent(revision)))
-    if (!stale) {source.value=data;columns.value=data.columns}
+    if (!stale) {
+      source.value=data;columns.value=data.columns
+      if(!advanced.value&&draft.value.kind==='explore'&&!dateGroup.value)draft.value.group_time=null
+    }
   } catch (e) { if (!stale) datasetError.value = e.message }
 }, {immediate:true})
 function selectDataset(id) {
@@ -164,7 +170,8 @@ async function submit() {
       </div>
       <template v-if="job.kind==='explore'&&draft.workflow&&job.config.features?.length">
         <el-form-item label="探索字段（按 X、Y、Z 顺序）" class="full-width"><FieldSelect v-model="draft.features" :fields="columns.filter(c=>c.name!==draft.group)" label="探索字段" multiple :limit="3"/></el-form-item>
-        <el-form-item label="分组标签"><FieldSelect v-model="draft.group" :fields="columns.filter(c=>!draft.features?.includes(c.name)&&c.unique+(c.missing>0?1:0)<=30)" label="分组标签" clearable/></el-form-item>
+        <el-form-item label="分组标签"><FieldSelect v-model="draft.group" :fields="columns.filter(c=>!draft.features?.includes(c.name)&&canGroup(c))" label="分组标签" clearable @change="draft.group_time=defaultGroupTime(columns,$event)"/></el-form-item>
+        <el-form-item v-if="dateGroup" label="时间分组频率或格式"><ExploreGroupTime v-model="draft.group_time"/></el-form-item>
       </template>
       <template v-else-if="job.kind==='explore'">
         <el-form-item v-for="(label,key) in {feature:'探索字段',other:'散点对照字段'}" :key="key" :label="label"><FieldSelect v-model="draft[key]" :fields="columns" :label="label" clearable/></el-form-item>
