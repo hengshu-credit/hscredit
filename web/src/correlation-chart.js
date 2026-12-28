@@ -1,6 +1,15 @@
-// 用同一色阶增强命中格，接近零时逐渐过渡到主题浅色，避免浅色格与背景混在一起。
 import {mix} from './theme.js'
 
+export function correlationAxes({grid,labelWidth},{rows,columns},fieldLabel){
+  const axisLabel={formatter:fieldLabel,interval:0,overflow:'truncate'}
+  return {
+    grid,
+    xAxis:{type:'category',data:columns,axisLabel:{...axisLabel,rotate:90,width:110}},
+    yAxis:{type:'category',inverse:true,data:rows,axisLabel:{...axisLabel,width:labelWidth}},
+  }
+}
+
+// 用同一色阶增强命中格，接近零时逐渐过渡到主题浅色，避免浅色格与背景混在一起。
 export function correlationCells(data,[negative,soft,positive]){
   const neutral=mix(soft,mix(positive,negative,.5),.38)
   return data.map(value=>{

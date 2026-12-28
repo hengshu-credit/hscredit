@@ -1,7 +1,8 @@
 // 两个透视接口均按 30 行 × 12 列取数。窗口按绝对行列定位，滚动时只保留附近的单元格。
-import {computed,onScopeDispose,ref,shallowReactive,shallowRef,watch} from 'vue'
+import {computed,shallowRef,watch} from 'vue'
+import {useMatrixBlocks} from './matrix-blocks.js'
 
-const ROWS=30, COLS=12, CACHE_LIMIT=48, MAX_PENDING=4
+const ROWS=30, COLS=12
 
 function range(count,offset,size,step,block,buffer){
   offset=Math.max(0,offset)
@@ -56,9 +57,8 @@ export function pivotSpan(keys,i,level){
 }
 
 export function usePivotViewport(request,view,api){
-  const meta=shallowRef(null),error=ref('')
-  const cache=shallowReactive(new Map()),pending=new Map()
-  let queue=[]
+  const meta=shallowRef(null)
+  watch(request,()=>{meta.value=null})
   const visible=computed(previous=>{
     if(!meta.value?.samples)return null
     const next=pivotWindow(meta.value,view.value)
@@ -66,82 +66,19 @@ export function usePivotViewport(request,view,api){
       previous.cols.start===next.cols.start && previous.cols.end===next.cols.end)return previous
     return next
   })
-  const grid=computed(()=>visible.value&&joinPivot(visible.value,cache.values()))
-  const busy=computed(()=>{
-    if(!request.value||error.value)return false
-    if(!meta.value)return true
-    return visible.value?.blocks.some(b=>!cache.has(b.key))??false
-  })
-  const first={r:0,c:0,key:'0:0'}
-
-  async function load({r,c,key}){
-    if(cache.has(key)||pending.has(key))return
-    const {path,preview,spec}=request.value
+  // 首块返回样本量和矩阵大小，之后只加载视口附近的数据。
+  const first={blocks:[{r:0,c:0,key:'0:0'}]}
+  const area=computed(()=>meta.value?visible.value:first)
+  const {cache,busy,error,retry}=useMatrixBlocks(request,area,({path,preview,spec},{r,c},signal)=>{
     const pivot={...spec,page:r/ROWS+1,column_page:c/COLS+1}
-    const controller=new AbortController()
-    pending.set(key,controller)
-    try{
-      const body=JSON.stringify(preview?{...preview,pivot}:pivot)
-      const data=await api(path,{method:'POST',body,signal:controller.signal})
-      if(controller.signal.aborted)return
-      cache.set(key,{r,c,data})
-      if(!meta.value){
-        const {samples,total,row_count,column_count}=data
-        meta.value={samples,total,row_count,column_count}
-      }
-      const keep=Math.max(CACHE_LIMIT,visible.value?.blocks.length||0)
-      while(cache.size>keep)cache.delete(cache.keys().next().value)
-    }catch(e){
-      if(!controller.signal.aborted)error.value=e.message
-    }finally{
-      if(!controller.signal.aborted){
-        pending.delete(key)
-        drain()
-      }
-    }
-  }
-
-  // 每次取数都需要在原样本上聚合。限制并发，快速滚动时优先处理最终停留的区域。
-  function drain(){
-    while(queue.length&&pending.size<MAX_PENDING)load(queue.shift())
-  }
-  function cancelOutside(keys){
-    queue=[]
-    for(const [key,controller] of pending){
-      if(keys.has(key))continue
-      controller.abort()
-      pending.delete(key)
-    }
-  }
-  function retry(){
-    error.value=''
-    queue=[...(visible.value?.blocks||[first])]
-    drain()
-  }
-  watch(request,current=>{
-    cancelOutside(new Set())
-    cache.clear()
-    meta.value=null
-    error.value=''
-    if(current)load(first)
-  },{immediate:true})
-  watch(visible,(area,_,cleanup)=>{
-    if(!area)return
-    error.value=''
-    cancelOutside(new Set(area.blocks.map(b=>b.key)))
-    // 复用最近看过的块。拖动滚动条跳转时，跳过快速经过的中间区域。
-    for(const {key} of area.blocks){
-      const hit=cache.get(key)
-      if(hit){cache.delete(key);cache.set(key,hit)}
-    }
-    if(area.blocks.every(({key})=>cache.has(key)||pending.has(key)))return
-    const jump=area.blocks.every(({key})=>!cache.has(key))
-    const timer=setTimeout(()=>{
-      queue=area.blocks.filter(({key})=>!cache.has(key)&&!pending.has(key))
-      drain()
-    },jump?90:25)
-    cleanup(()=>clearTimeout(timer))
+    const body=JSON.stringify(preview?{...preview,pivot}:pivot)
+    return api(path,{method:'POST',body,signal})
   })
-  onScopeDispose(()=>cancelOutside(new Set()))
+  watch(()=>cache.get('0:0'),block=>{
+    if(!block||meta.value)return
+    const {samples,total,row_count,column_count}=block.data
+    meta.value={samples,total,row_count,column_count}
+  },{flush:'sync'})
+  const grid=computed(()=>visible.value&&joinPivot(visible.value,cache.values()))
   return {meta,visible,grid,busy,error,retry}
 }
