@@ -1,15 +1,19 @@
 import {snapshot} from './assistant-snapshot.js'
 
 // 只读取可见的界面标题及控件文案。表单仅允许重建外框，禁止采集选中项、输入值或占位符。
-const excluded=[
+const privateNodes=[
   '.assistant-host','.assistant-drawer','.assistant-workbench','.assistant-picker','.page-footer',
   '[hidden]','[inert]','[aria-hidden="true"]','[data-sensitive]','[contenteditable]','.sr-only','.is-hidden',
   'script','style','noscript','template','iframe','object','embed','svg','canvas','pre','code','.monaco-editor',
   '.selected-names','.el-popper','.el-alert','.el-message','input[type="password"]','input[type="hidden"]','input[type="file"]',
-  'tbody','td','[role="cell"]','[role="gridcell"]','.el-table__body-wrapper','.report-paper','.service-item',
+  '.report-paper','.service-item',
 ].join(',')
+const cells='td,[role="cell"],[role="gridcell"]'
+const excluded=privateNodes+',tbody,.el-table__body-wrapper,'+cells
 const fields='.el-select,.el-input,.el-textarea,.el-input-number,.field-trigger'
-const blocked=[excluded,fields,'input','select','textarea','option','[role="textbox"]','[role="combobox"]'].join(',')
+const inputs=fields+',input,select,textarea,option,[role="textbox"],[role="combobox"]'
+const blocked=excluded+','+inputs
+const assetBlocked=privateNodes+','+inputs
 const structural='h1,h2,h3,h4,h5,h6,[role="heading"],.el-dialog__title,.el-form-item__label,summary,th,[role="columnheader"],[role="tab"],button,[role="button"],.stat-card'
 const selectable=structural+',label,.form-help,.chart-title,.panel-heading,.el-empty__description'
 const sensitive=/密码|口令|令牌|密钥|秘钥|凭据|验证码|身份证|银行卡|手机号|电子邮箱|password|passwd|credential|cookie|token|secret|api[_ -]?key|bearer|authorization|private[_ -]?key|sk-[\w-]{8,}/i
@@ -19,8 +23,8 @@ function clean(text){
   if(sensitive.test(value)||address.test(value)||/[<>]/.test(value))return ''
   return value.replace(/[\w-]{24,}|\d{7,}/g,'•••').slice(0,180)
 }
-function allowed(element,masked=false){
-  if(!element||element.closest(masked?excluded:blocked)||!element.getClientRects().length)return false
+function allowed(element,deny=blocked){
+  if(!element||element.closest(deny)||!element.getClientRects().length)return false
   if(element.checkVisibility&&!element.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false
   const field=element.closest('.el-form-item,label')
   if(field?.querySelector('input[type="password"],[autocomplete*="password"],[data-sensitive]'))return false
@@ -31,24 +35,25 @@ function allowed(element,masked=false){
   }
   return true
 }
-function label(element){
-  if(!allowed(element))return ''
+function label(element,deny=blocked,icon=false){
+  if(!allowed(element,deny))return ''
   // 禁止直接取父节点的 textContent，防止嵌套的隐藏控件或子表格值进入引用。
   let text='',visited=0
   function read(node){
     for(const child of node.childNodes){
       if(++visited>100||text.length>500)return
       if(child.nodeType===3)text+=child.textContent
-      else if(child.nodeType===1&&allowed(child))read(child)
+      else if(child.nodeType===1&&allowed(child,deny))read(child)
     }
   }
   read(element)
+  if(icon&&!text.trim())return clean(element.getAttribute('aria-label')||element.getAttribute('title')||'')
   return clean(text)
 }
 function pageTitle(){
   const page=label(document.querySelector('.header-breadcrumb h1'))||'风控平台'
   const current=document.querySelectorAll('.sidebar [aria-current="page"],main [role="tab"][aria-selected="true"],.el-dialog .el-dialog__title')
-  const trail=[...new Set([page,...Array.from(current,label).filter(Boolean)])]
+  const trail=[...new Set([page,...Array.from(current,node=>label(node)).filter(Boolean)])]
   return trail.join(' / ').slice(0,400)
 }
 function context(title,items){
@@ -75,37 +80,83 @@ const maxSelections=24
 const snapshotLimit=30000
 const fieldSelector=fields+',input,select,textarea'
 const quoteSelector=selectable+','+fieldSelector
+const buttons='button,[role="button"]'
+const graphics='.chart[role="img"],.flow-surface[aria-label]'
+const hints='.panel-heading .muted,p.muted,small.muted,.field-hint,.picker-hint,.filter-title,.sample-help,legend,.el-pagination__total,.el-pager li,.workspace-status'
+const manualSelector=[quoteSelector,hints,graphics,'[role="switch"]','a'].join(',')
+const assets='[data-assistant-assets]'
+const assetControls='.dataset-name,'+buttons
 const tables='.el-table,.wide-preview'
 const surfaces='.panel,.el-empty__image,'+tables
 const headings='th,[role="columnheader"]'
 const privateInput='input[type="password"],[autocomplete*="password"],[data-sensitive],.el-input--password'
-function describe(element){
+// 数据资产是目录，只有主动选择才读取命中的目录项。样本表只记录位置，绝不读取值或 title。
+function tableTarget(node,cell){
+  if(!cell.closest(assets))return cell
+  const control=node.closest(assetControls)
+  if(control)return control
+  // 行操作按钮间的空白不能误选成第一个操作。
+  if(cell.querySelector(buttons))return null
+  return cell.querySelector('.dataset-name')||cell
+}
+function cellDescription(cell,element){
+  if(!allowed(element,assetBlocked))return null
+  const header=cell.closest(tables)?.querySelector('thead tr')?.cells[cell.cellIndex]
+  const heading=label(header)
+  if(cell.closest(assets)){
+    const text=label(element,assetBlocked)
+    if(text){
+      const caption=heading&&(element===cell||heading==='数据字典')?heading+' · '+text:text
+      return {element,text,label:caption.slice(0,48)}
+    }
+  }
+  const row=cell.closest('tr')
+  const index=row?.sectionRowIndex+1
+  const column=Number(cell.getAttribute('aria-colindex'))||cell.cellIndex+1
+  if(!index||!Number.isSafeInteger(column)||column<1)return null
+  const name=heading||'第 '+column+' 列'
+  const text='第 '+index+' 行 · '+name+'（明细已隐藏）'
+  return {element,text,label:text}
+}
+function targetOf(node){
+  const cell=node.closest(cells)
+  if(cell)return tableTarget(node,cell)
+  return node.closest(headings)||node.closest('.el-input-number')||node.closest(fields)||node.closest(manualSelector)
+}
+function describe(element,manual=false){
   if(!element)return null
+  const cell=manual&&element.closest(cells)
+  if(cell)return cellDescription(cell,element)
   if(element.matches('.panel-heading,.el-form-item__label,label')&&element.querySelector(structural))return null
   const masked=element.matches(fieldSelector)
   if(masked){
-    if(!allowed(element,true)||element.querySelector(privateInput)||element.parentElement?.closest(fieldSelector))return null
+    if(!allowed(element,excluded)||element.querySelector(privateInput)||element.parentElement?.closest(fieldSelector))return null
     const item=element.closest('.el-form-item,label')
     const prompt=item?.querySelector('.el-form-item__label')||element.closest('label')
     const name=prompt&&prompt!==element?label(prompt):''
     const type=element.matches('.el-select,select,.field-trigger')?'下拉选择':'输入框'
     return {element,text:type,masked,label:name?name+' · '+type:type}
   }
-  const text=label(element).replace(/^.*?\/\s*(数据预览 · 版本 \d+)$/,'$1').replace(/^字段相关性\s*\/.*$/,'字段相关性')
+  if(manual&&element.matches(graphics+',[role="switch"]')){
+    const text=allowed(element)&&clean(element.getAttribute('aria-label')||'')
+    return text?{element,text,label:text}:null
+  }
+  const text=label(element,blocked,manual&&element.matches(buttons))
+    .replace(/^.*?\/\s*(数据预览 · 版本 \d+)$/,'$1').replace(/^字段相关性\s*\/.*$/,'字段相关性')
   return text?{element,text,label:text.slice(0,48)}:null
 }
 
-// 大表格和代码编辑器直接跳过整个子树，避免逐行测量布局。
-function candidates(root,page=false){
+// 整页引用不扩展点选范围，跳过所有表格明细与代码编辑器。
+function pageCandidates(root){
   const walk=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,{
     acceptNode(node){
       if(node.matches(excluded))return NodeFilter.FILTER_REJECT
-      return node.matches(quoteSelector)||page&&node.matches(surfaces)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP
+      return node.matches(quoteSelector)||node.matches(surfaces)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP
     },
   })
   const rows=[]
   for(let node=walk.nextNode();node;node=walk.nextNode()){
-    if(page&&node.matches(surfaces)){
+    if(node.matches(surfaces)){
       if(allowed(node))rows.push({element:node,surface:true,text:node.matches(tables)?'表格明细已隐藏':''})
       continue
     }
@@ -118,7 +169,7 @@ function candidates(root,page=false){
     }
     const row=describe(node)
     if(!row)continue
-    if(page&&clip)row.clip=clip
+    if(clip)row.clip=clip
     rows.push(row)
     if(rows.length>=400)break
   }
@@ -128,7 +179,7 @@ function candidates(root,page=false){
 export function pageQuotes(){
   const root=document.querySelector('.workspace main')||document.querySelector('main')
   if(!root)return []
-  const rows=candidates(root,true)
+  const rows=pageCandidates(root)
   const {content,truncated}=snapshot(rows,root,snapshotLimit,true)
   return [{application:'hscredit',page:{title:pageTitle(),actualData:content},selection:[],truncated:truncated||rows.length>=400}]
 }
@@ -138,7 +189,7 @@ function selections(items){
   const quotes=[]
   let remaining=snapshotLimit
   for(const item of items){
-    const row=describe(item)
+    const row=describe(item,true)
     if(!row)continue
     const {content}=snapshot([row],item,remaining)
     const quote={application:'hscredit',page:{title},selection:[{label:row.label,...content}],truncated:false}
@@ -151,6 +202,25 @@ function selections(items){
 
 function rectangle(a,b){
   return {left:Math.min(a.x,b.x),top:Math.min(a.y,b.y),right:Math.max(a.x,b.x),bottom:Math.max(a.y,b.y)}
+}
+// 框选只在拖动开始时收集当前视口中的候选项，不受整页快照的数量上限影响。
+function visibleTargets(){
+  function inView(node){
+    const r=node.getBoundingClientRect()
+    return r.width&&r.height&&r.bottom>0&&r.top<window.innerHeight&&r.right>0&&r.left<window.innerWidth
+  }
+  const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT,{
+    acceptNode(node){
+      if(node.matches(privateNodes))return NodeFilter.FILTER_REJECT
+      if(node.matches('tr,tbody,'+tables)&&!inView(node))return NodeFilter.FILTER_REJECT
+      if(node.parentElement?.matches(cells)&&!node.closest(assets))return NodeFilter.FILTER_REJECT
+      if(!node.matches(manualSelector+','+cells+',.dataset-name')||!inView(node))return NodeFilter.FILTER_SKIP
+      return targetOf(node)===node?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP
+    },
+  })
+  const items=[]
+  for(let node=walk.nextNode();node;node=walk.nextNode())items.push(node)
+  return items
 }
 function paint(box,rect){
   box.hidden=!rect
@@ -171,8 +241,8 @@ function beginPick(rich){
     const bar=document.createElement('div'),hint=document.createElement('span'),cancel=document.createElement('button')
     const cleanup=new AbortController(),capture={capture:true,signal:cleanup.signal}
     const previous=document.activeElement
-    let start,frame
-    const guide='点击或框选要引用的控件'
+    let start,frame,cursor,scrollFrame
+    const guide='点击或框选要引用的内容'
     overlay.className='assistant-picker'
     box.className='assistant-picker-box'
     marks.className='assistant-picker-marks'
@@ -190,6 +260,7 @@ function beginPick(rich){
     function finish(result=null,error){
       cleanup.abort()
       if(frame)cancelAnimationFrame(frame)
+      if(scrollFrame)cancelAnimationFrame(scrollFrame)
       overlay.remove()
       cancelPrevious=null
       previous?.focus({preventScroll:true})
@@ -215,21 +286,19 @@ function beginPick(rich){
       const raw=hit(x,y)
       const node=raw?.closest('svg')?.parentElement||raw
       if(!node)return null
-      if(rich){
-        const target=node.closest(headings)||node.closest(fields)||node.closest(quoteSelector)
-        return describe(target)?.element
-      }
+      if(rich)return describe(targetOf(node),true)
       if(node.closest(blocked))return null
       const target=node.closest(selectable)
-      return label(target)?target:null
+      const text=label(target)
+      return text?{element:target,label:text}:null
     }
     function range(bounds){
       const nodes=[]
-      if(!start.items)start.items=rich?candidates(document.body).map(row=>row.element):document.querySelectorAll(selectable)
+      if(!start.items)start.items=rich?visibleTargets():document.querySelectorAll(selectable)
       for(const element of start.items){
         const r=element.getBoundingClientRect()
         if(!r.width||!r.height||r.left<bounds.left||r.right>bounds.right||r.top<bounds.top||r.bottom>bounds.bottom)continue
-        if(element.contains(hit((r.left+r.right)/2,(r.top+r.bottom)/2))&&(rich||label(element)))nodes.push(element)
+        if(element.contains(hit((r.left+r.right)/2,(r.top+r.bottom)/2))&&(rich?describe(element,true):label(element)))nodes.push(element)
         if(nodes.length>=120)break
       }
       return nodes
@@ -260,12 +329,10 @@ function beginPick(rich){
       overlay.setPointerCapture(event.pointerId)
     })
     const dragged=(x,y)=>start&&Math.hypot(x-start.x,y-start.y)>=5
-    overlay.addEventListener('pointermove',event=>{
-      if(event.isPrimary===false||start&&start.id!==event.pointerId)return
-      if(event.target===cancel){box.hidden=tip.hidden=true;return}
-      const x=event.clientX,y=event.clientY,drag=dragged(x,y)
+    function highlight({x,y}){
+      const drag=dragged(x,y)
       const item=drag?null:point(x,y)
-      const rect=drag?rectangle(start,{x,y}):item?.getBoundingClientRect()
+      const rect=drag?rectangle(start,{x,y}):item?.element.getBoundingClientRect()
       box.className='assistant-picker-box'+(drag?' is-range':'')
       paint(box,rect)
       if(drag){
@@ -275,14 +342,46 @@ function beginPick(rich){
         if(!frame)frame=requestAnimationFrame(draw)
       }else{
         if(start?.area){start.area=null;marks.replaceChildren()}
-        tooltip((rich?describe(item)?.label:label(item))||'此处无法引用，请选择标题或控件',x,y)
+        tooltip(item?.label||'此处无法引用，请选择可见文字或控件',x,y)
       }
+    }
+    overlay.addEventListener('pointermove',event=>{
+      if(event.isPrimary===false||start&&start.id!==event.pointerId)return
+      if(event.target===cancel){cursor=null;box.hidden=tip.hidden=true;return}
+      cursor={x:event.clientX,y:event.clientY}
+      highlight(cursor)
     })
+    // 遮罩挡住了内层滚动区。仅转动指针下方能继续滚动的容器，不向业务控件派发事件。
+    overlay.addEventListener('wheel',event=>{
+      if(event.ctrlKey||event.target===cancel)return
+      const unit=event.deltaMode===1?16:event.deltaMode===2?window.innerHeight:1
+      const sideways=event.shiftKey&&!event.deltaX
+      const dx=unit*(sideways?event.deltaY:event.deltaX),dy=sideways?0:unit*event.deltaY
+      cursor={x:event.clientX,y:event.clientY}
+      for(let node=hit(cursor.x,cursor.y);node&&node!==document.body;node=node.parentElement){
+        const style=getComputedStyle(node)
+        const left=/auto|scroll/.test(style.overflowX)?dx:0,top=/auto|scroll/.test(style.overflowY)?dy:0
+        const canX=left<0?node.scrollLeft>0:left>0&&node.scrollLeft+node.clientWidth<node.scrollWidth
+        const canY=top<0?node.scrollTop>0:top>0&&node.scrollTop+node.clientHeight<node.scrollHeight
+        if(!canX&&!canY)continue
+        event.preventDefault()
+        node.scrollBy(left,top)
+        break
+      }
+    },{passive:false})
+    window.addEventListener('scroll',()=>{
+      if(start)start.items=null
+      if(!cursor||scrollFrame)return
+      // 宽表在下一帧替换虚拟列，挂载完成后再重新命中。
+      scrollFrame=requestAnimationFrame(()=>{
+        scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;if(cursor)highlight(cursor)})
+      })
+    },capture)
     overlay.addEventListener('pointerup',event=>{
       if(!start||start.id!==event.pointerId)return
       event.preventDefault()
       const x=event.clientX,y=event.clientY,drag=dragged(x,y)
-      const items=drag?range(rectangle(start,{x,y})):[point(x,y)].filter(Boolean)
+      const items=drag?range(rectangle(start,{x,y})):[point(x,y)?.element].filter(Boolean)
       start=null
       if(items.length&&(!rich||items.length<=maxSelections)){
         try{return finish(rich?selections(items):context(drag?'框选内容':'点选内容',items))}
@@ -290,7 +389,7 @@ function beginPick(rich){
       }
       paint(box,null)
       if(rich)marks.replaceChildren()
-      tooltip(items.length?'超过 '+maxSelections+' 个控件，请缩小选区':'请选择可见标题、按钮或完整框住控件',x,y)
+      tooltip(items.length?'超过 '+maxSelections+' 个控件，请缩小选区':'请点击可见文字或控件，或拖框完整圈住它们',x,y)
     })
   })
 }

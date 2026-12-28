@@ -24,9 +24,16 @@ function fixture(t){
     closest(selector){return selector.split(',').includes(this.tag)?this:this.parentElement?.closest(selector)}
     matches(selector){return selector.split(',').includes(this.tag)}
     contains(other){return this===other||!!other?.parentElement&&this.contains(other.parentElement)}
-    getAttribute(){return null}
-    querySelector(){return null}
-    setAttribute(){}
+    getAttribute(name){return this.attributes?.[name]??null}
+    querySelector(selector){
+      for(const node of this.childNodes){
+        if(node.nodeType!==1)continue
+        const match=node.matches(selector)?node:node.querySelector(selector)
+        if(match)return match
+      }
+      return null
+    }
+    setAttribute(name,value){this.attributes??={};this.attributes[name]=value}
     setPointerCapture(){}
     focus(){}
   }
@@ -35,6 +42,8 @@ function fixture(t){
   const main=new Element('main'),body=new Element('body')
   main.querySelectorAll=()=>items
   globalThis.window=new EventTarget()
+  window.innerWidth=1200
+  window.innerHeight=760
   globalThis.requestAnimationFrame=callback=>{callback();return 1}
   globalThis.cancelAnimationFrame=()=>{}
   globalThis.NodeFilter={SHOW_ELEMENT:1,FILTER_ACCEPT:1,FILTER_REJECT:2,FILTER_SKIP:3}
@@ -156,4 +165,102 @@ test('框选每个控件生成独立标签，支持悬浮提示、反向框选�
   window.dispatchEvent(Object.assign(new Event('keydown'),{key:'Escape'}))
   assert.deepEqual(await cancel,[])
   assert.equal(body.childNodes.length,0)
+})
+
+test('说明文字与标题可分别点选和框选，图标按钮与图表只取安全名称',async t=>{
+  const {pointer,items,Element}=fixture(t)
+  document.documentElement.style['--page']='#0d1322'
+  const heading=new Element('h2','数据资产',15)
+  const hint=new Element('.panel-heading .muted','CSV / Excel / Parquet / Pickle / 图 JSON / 数据库',75)
+  new Element('.panel-heading').append(heading,hint)
+  const icon=new Element('button','',140),svg=new Element('svg','',140)
+  icon.append(svg)
+  icon.setAttribute('aria-label','配置图表')
+  const chart=new Element('.chart[role="img"]','不应读取图中明细',205)
+  chart.setAttribute('aria-label','字段相关性热力图')
+  const unsafe=new Element('button','',270)
+  unsafe.setAttribute('title','https://example.org/link')
+  const hidden=new Element('button','',335)
+  hidden.setAttribute('aria-label','内部工具')
+  new Element('[data-sensitive]').append(hidden)
+  items.splice(0,items.length,heading,hint,svg,icon,chart,unsafe,hidden)
+  for(const [x,text] of [[90,'CSV / Excel / Parquet / Pickle / 图 JSON / 数据库'],[150,'配置图表'],[220,'字段相关性热力图']]){
+    const one=pickQuotes()
+    pointer('down',x)
+    pointer('up',x)
+    window.dispatchEvent(new Event('blur'))
+    const [quote]=await one
+    assert.equal(quote.selection[0].text,text)
+    assert.match(quote.selection[0].css,/body\{background:#0d1322\}/)
+    assert.doesNotMatch(JSON.stringify(quote),/不应读取/)
+  }
+  const many=pickQuotes()
+  pointer('down',0,0)
+  pointer('up',405,45)
+  assert.deepEqual((await many).map(q=>q.selection[0].text),['数据资产','CSV / Excel / Parquet / Pickle / 图 JSON / 数据库','配置图表','字段相关性热力图'])
+})
+
+test('仅主动选择数据资产时引用名称、汇总和操作，预览单元格仅引用位置',async t=>{
+  const {pointer,items,Element}=fixture(t)
+  const assets=new Element('[data-assistant-assets]'),name=new Element('.dataset-name','演示样本',10)
+  const first=new Element('td','',10),stat=new Element('td','970',75),actions=new Element('td','',140)
+  const button=new Element('button','改名',140)
+  first.append(name)
+  actions.append(button)
+  assets.append(first,stat,actions)
+  const row=new Element('tr'),cell=new Element('td','客户明细',205)
+  row.sectionRowIndex=2
+  cell.cellIndex=1
+  cell.setAttribute('aria-colindex','835')
+  cell.setAttribute('title','原始数据')
+  row.append(cell)
+  new Element('.wide-preview').append(row)
+  items.splice(0,items.length,name,first,stat,button,actions,cell)
+  const one=pickQuotes()
+  pointer('down',150)
+  pointer('up',150)
+  window.dispatchEvent(new Event('blur'))
+  assert.equal((await one)[0].selection[0].text,'改名')
+  const many=pickQuotes()
+  pointer('down',0,0)
+  pointer('up',270,45)
+  const quotes=await many
+  assert.deepEqual(quotes.slice(0,3).map(q=>q.selection[0].text),['演示样本','970','改名'])
+  assert.equal(quotes.length,4)
+  assert.match(quotes[3].selection[0].text,/第 3 行.*第 835 列.*已隐藏/)
+  assert.doesNotMatch(JSON.stringify(quotes),/客户明细|原始数据/)
+  assert.doesNotMatch(JSON.stringify(pageQuotes()),/演示样本|970|改名|客户明细|原始数据/)
+})
+
+test('框选可命中长页面第 400 个控件之后的可见元素',async t=>{
+  const {pointer,items,Element}=fixture(t)
+  for(let n=0;n<405;n++)items.unshift(new Element('button','屏幕外',-90))
+  const many=pickQuotes()
+  pointer('down',0,0)
+  pointer('up',135,45)
+  window.dispatchEvent(new Event('blur'))
+  assert.deepEqual((await many).map(q=>q.selection[0].text),['选择特征','配置模型'])
+})
+
+test('遮罩下的宽表可横向和纵向滚动，到边界后允许整页滚动，不拦截浏览器缩放',async t=>{
+  const {body,pointer,items,Element}=fixture(t)
+  const pane=new Element('.wide-preview')
+  pane.append(items[0])
+  pane.style.overflowX=pane.style.overflowY='auto'
+  Object.assign(pane,{scrollWidth:900,clientWidth:300,scrollHeight:350,clientHeight:300,scrollLeft:0,scrollTop:0,
+    scrollBy(x,y){this.scrollLeft+=x;this.scrollTop+=y}})
+  const pending=pickQuotes()
+  function wheel(extra={}){
+    const event=Object.assign(new Event('wheel',{cancelable:true}),{clientX:20,clientY:15,deltaX:0,deltaY:50,...extra})
+    body.childNodes[0].dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  assert.equal(wheel({ctrlKey:true}),false)
+  assert.equal(wheel({shiftKey:true}),true)
+  assert.equal(wheel(),true)
+  assert.equal(wheel(),false)
+  assert.equal(pane.scrollLeft,50)
+  assert.equal(pane.scrollTop,50)
+  pointer('cancel',20)
+  assert.deepEqual(await pending,[])
 })

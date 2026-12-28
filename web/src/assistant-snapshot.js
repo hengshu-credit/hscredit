@@ -56,9 +56,11 @@ export function snapshot(rows,root,limit,page=false){
   const width=Math.max(1,Math.round(frame.width)),height=Math.max(1,Math.round(frame.height))
   const styles=new Map(),parts=[],words=[],actions=[]
   let css=base
+  // 单项预览中的图标名称、脱敏说明可能长于原控件，允许换行并撑高。
+  if(!page)css+='\n.item{white-space:normal;overflow-wrap:anywhere;min-width:fit-content}'
+  const bg=getComputedStyle(document.documentElement).getPropertyValue('--page').trim()
+  if(/^#[a-f0-9]{3,8}$/i.test(bg))css+='\nbody{background:'+bg+'}'
   if(page){
-    const bg=getComputedStyle(document.documentElement).getPropertyValue('--page').trim()
-    if(/^#[a-f0-9]{3,8}$/i.test(bg))css+='\nbody{background:'+bg+'}'
     css+='\nmain{position:relative;overflow:hidden;width:'+width+'px;height:'+height+'px;'+styleOf(root)+'}'
   }
   if(rows.some(row=>row.masked))css+='\n'+fieldStyle
@@ -76,7 +78,7 @@ export function snapshot(rows,root,limit,page=false){
     const key=styles.get(style)||'s'+styles.size
     const id='p'+parts.length
     const geometry=(page?'position:absolute;left:'+px(left-frame.left)+';top:'+px(rect.top-frame.top)+';':'')+
-      'width:'+px(right-left)+';height:'+px(rect.height)
+      'width:'+px(right-left)+';'+(page?'height:':'min-height:')+px(rect.height)
     const rules=(styles.has(style)?'':'\n.'+key+'{'+style+'}')+'\n.'+id+'{'+geometry+'}'
     const description=action?'// '+id+' · '+action+' · '+text:''
     const body=bodyOf(name,text)

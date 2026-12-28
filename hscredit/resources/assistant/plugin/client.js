@@ -514,7 +514,7 @@ window.__ModuleLoader__.load({
     }
 
     // 历史消息可能是手工输入的。预览只保留快照格式允许的标签和类名，不执行引用中的脚本。
-    function webPreview(block, fit) {
+    function webPreview(block, fit, single) {
       const fragment = document.createElement('template')
       fragment.innerHTML = block.html
       for (const node of fragment.content.querySelectorAll('*')) {
@@ -530,7 +530,7 @@ window.__ModuleLoader__.load({
       frame.referrerPolicy = 'no-referrer'
       const css = typeof block.css === 'string' ? block.css.replace(/<\/style/gi, '<\\/style') : ''
       const width = Number(block.width)
-      const canFit = width > 0 && Number.isFinite(width) && CSS.supports('zoom', 'calc(1px / 1px)')
+      const canFit = single || (width > 0 && Number.isFinite(width) && CSS.supports('zoom', 'calc(1px / 1px)'))
       const head = '<!doctype html><html><head><meta charset="utf-8">' +
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
         '<style>body{margin:0;padding:16px;box-sizing:border-box;display:grid;justify-items:safe center;align-items:safe center;min-height:100vh}' +
@@ -540,8 +540,11 @@ window.__ModuleLoader__.load({
       function render(fitted) {
         fit.textContent = fitted ? '原始大小' : '适应宽度'
         fit.onclick = () => render(!fitted)
-        const zoom = fitted ? 'body{zoom:min(1,calc((100vw - 16px) / ' + (width + 32) + 'px))}' : ''
-        frame.srcdoc = head + zoom + tail
+        // 单项说明可能占据整行，窄侧栏中按可用宽度换行，只有整页才等比缩放。
+        const layout = single
+          ? 'body{padding:16px;grid-template-columns:minmax(0,1fr)}body>.item{max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}'
+          : 'body{zoom:min(1,calc((100vw - 16px) / ' + (width + 32) + 'px))}'
+        frame.srcdoc = head + (fitted ? layout : '') + tail
       }
       render(canFit)
       return frame
@@ -587,7 +590,7 @@ window.__ModuleLoader__.load({
           const preview = name === '网页预览'
           fit.hidden = true
           fit.onclick = null
-          const next = preview ? webPreview(block, fit) : element('pre', content)
+          const next = preview ? webPreview(block, fit, data.selection.length > 0) : element('pre', content)
           body.replaceWith(next)
           body = next
           status.textContent = (data.truncated ? '部分内容已截断 · ' : '') +

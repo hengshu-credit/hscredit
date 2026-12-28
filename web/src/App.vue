@@ -430,7 +430,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
             </div>
             <el-empty v-if="!datasets.length" description="导入第一份数据，开始风控分析"><el-button type="primary" @click="uploadOpen=true">导入数据集</el-button></el-empty>
             <TableFrame v-else :max-height="theme.table==='fixed'?420:''" v-slot="{tableSize}">
-              <el-table v-bind="tableSize" ref="assetTable" :data="assetTree" default-expand-all :indent="24" stripe @row-click="clickAsset" @row-dblclick="toggleAssetBranch" row-key="id" :row-class-name="({row})=>row.id===datasetId?'current-row':''">
+              <el-table v-bind="tableSize" ref="assetTable" data-assistant-assets :data="assetTree" default-expand-all :indent="24" stripe @row-click="clickAsset" @row-dblclick="toggleAssetBranch" row-key="id" :row-class-name="({row})=>row.id===datasetId?'current-row':''">
                 <el-table-column label="数据集名称" class-name="dataset-name-cell" min-width="240"><template #default="{row}">
                   <span class="dataset-name" :class="{'dataset-group':row.isGroup||row.group_path}" :title="datasetLabel(row)+(row.children.length?' · 双击展开或折叠':'')"><el-icon><FolderOpened v-if="row.isGroup||row.group_path"/><Coin v-else/></el-icon><span>{{datasetLabel(row)}}</span><small v-if="row.kind==='graph'"> · 图</small></span>
                 </template></el-table-column>
