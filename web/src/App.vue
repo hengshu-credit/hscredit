@@ -10,7 +10,7 @@ import {copyTargetDraft,useTargetConfig} from './target-config'
 import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
-import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook} from '@element-plus/icons-vue'
+import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
 import TianshuAiLogo from './components/TianshuAiLogo.vue'
 import {api} from './api'
 import {useExploration,useFieldPreview,runningStatuses} from './exploration'
@@ -386,11 +386,9 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           <el-button v-if="page==='flow'" :icon="FolderOpened" text @click="navigate(flowSection==='library'?'flow/editor':'flow')">{{flowSection==='library'?'继续编辑':'画布管理'}}</el-button>
           <el-button v-if="taskModules[page]" :icon="List" text @click="openCenter(page)">查看历史任务</el-button>
           <el-button v-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
-          <el-button v-if="activeCount" type="primary" plain size="small" :icon="List" title="查看正在执行的任务" @click="showActiveTask">{{activeCount}} 个任务进行中</el-button>
-          <el-tag v-else type="info" effect="plain">工作空间就绪</el-tag>
-          <el-button v-if="page!=='ai'" type="primary" plain :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">
-            <template #icon><TianshuAiLogo animated/></template>AI 助手
-          </el-button>
+          <el-button v-if="activeCount" :icon="List" text title="查看正在执行的任务" @click="showActiveTask">{{activeCount}} 个任务进行中</el-button>
+          <span v-else class="workspace-status" role="status"><el-icon><CircleCheck/></el-icon>工作空间就绪</span>
+          <el-button v-if="page!=='ai'" :icon="TianshuAiLogo" text :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">AI 助手</el-button>
           <el-button :icon="Setting" text @click="openTheme">主题配置</el-button>
         </div>
       </header>
