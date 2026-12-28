@@ -106,15 +106,16 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         if target in features:
             raise ValueError("标签不能同时作为交互变量")
     if group_labels is not None:
+        # 时间标签已在完整样本上校验汇总后的组数，不能再套用原值限制。
         groups = group_labels.reindex(data.index)
     elif target:
         groups = data[target].astype("string").fillna("（标签缺失）")
+        if groups.nunique() > 30:
+            raise ValueError("图表标签最多支持 30 个类别，请先加工标签")
     elif outcomes is not None:
         groups = outcomes.map({0: "好样本", 1: "坏样本"})
     else:
         groups = pd.Series("全部样本", index=data.index)
-    if groups.nunique() > 30:
-        raise ValueError("图表标签最多支持 30 个类别，请先加工标签")
     axes = axis_definitions if axis_definitions is not None else interaction_axes(data, features, kinds or {}, axis_options)
     encoded, distributions = pd.DataFrame(index=data.index), []
     for axis in axes:

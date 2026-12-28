@@ -23,13 +23,15 @@ export function seriesPalette(count,primary,surface,swatches=__HSCREDIT_SWATCHES
   const dark=contrast('#ffffff',surface)>contrast('#111827',surface)
   const ink=dark?'#ffffff':'#111827',minContrast=dark?4:3
   const candidates=[]
+  // 保留原有 30 组的配色顺序，更多时间分组可使用中间色阶。
+  const weights=count>30?[0,.2,.4,.6,.1,.3,.5,.7]:[0,.2,.4,.6]
   for(const color of new Set([primary,...swatches])){
     // 在深浅主题下补足小图例和散点的对比度，保留原色优先级。
     let base=color
     while(contrast(base,surface)<minContrast)base=mix(base,ink,.12)
-    for(const weight of [0,.2,.4,.6]){
+    for(const [index,weight] of weights.entries()){
       const shade=weight?mix(base,ink,weight):base
-      candidates.push({shade,lab:oklab(shade),derived:weight>0,gap:Infinity})
+      candidates.push({shade,lab:oklab(shade),derived:weight>0,extra:index>=4,gap:Infinity})
     }
   }
   while(colors.length<count){
@@ -37,6 +39,7 @@ export function seriesPalette(count,primary,surface,swatches=__HSCREDIT_SWATCHES
     let best,bestScore=0
     for(const candidate of candidates){
       candidate.gap=Math.min(candidate.gap,distance(candidate.lab,last))
+      if(candidate.extra&&colors.length<30)continue
       // 给衍生色的得分设上限，优先用色差足够大的原卡颜色。
       const score=candidate.derived?Math.min(.105,candidate.gap*.85):candidate.gap
       if(score>bestScore||(score===bestScore&&candidate.gap>(best?.gap||0))){

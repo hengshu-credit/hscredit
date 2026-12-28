@@ -6,6 +6,8 @@ import pandas as pd
 
 from hscredit.utils.dates import date_groups, normalize_freq
 
+MAX_TIME_GROUPS = 100
+
 
 def exploration_offset(freq):
     """兼容月／季度／年的新旧别名，其余交由 pandas 解析。"""
@@ -41,8 +43,8 @@ def time_group_labels(data, group, rule, kinds=None):
     else:
         values = date_groups(dates, exploration_offset(rule))
     labels = values.astype("string").mask(dates.isna() & series.notna(), "（无效日期）").fillna("（标签缺失）")
-    if labels.nunique() > 30:
-        raise ValueError("时间分组最多支持 30 类（含缺失和无效日期），请选择更粗的频率或调整时间格式")
+    if labels.nunique() > MAX_TIME_GROUPS:
+        raise ValueError(f"时间分组最多支持 {MAX_TIME_GROUPS} 组（含缺失和无效日期），请选择更粗的频率或调整时间格式")
     return labels
 
 

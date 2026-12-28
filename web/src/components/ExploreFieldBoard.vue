@@ -12,7 +12,7 @@ const groupTime=defineModel('groupTime',{type:String})
 const dateGroup=computed(()=>props.group&&props.columns.find(c=>c.name===props.group)?.kind==='date')
 const emit=defineEmits(['change'])
 const active=ref(0),dragging=ref(''),over=ref(null),message=ref(''),picker=ref(false)
-const roles=[{key:0,name:'X 轴',hint:'选择分析字段'},{key:1,name:'Y 轴',hint:'可选 · 两字段交叉'},{key:2,name:'Z 轴',hint:'可选 · 三字段组合'},{key:'group',name:'分组标签',hint:'可选 · 最多 30 类'}]
+const roles=[{key:0,name:'X 轴',hint:'选择分析字段'},{key:1,name:'Y 轴',hint:'可选 · 两字段交叉'},{key:2,name:'Z 轴',hint:'可选 · 三字段组合'},{key:'group',name:'分组标签',hint:'原值 ≤30 组 · 时间汇总 ≤100 组'}]
 const value=key=>key==='group'?props.group:props.axes[key]
 const activeRole=computed(()=>roles.find(role=>role.key===active.value))
 function selectRole(key){active.value=key;message.value=''}

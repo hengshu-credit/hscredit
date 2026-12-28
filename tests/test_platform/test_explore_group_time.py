@@ -109,11 +109,29 @@ def test_fortnight_boundaries_survive_target_filter_and_job_replay(client):
     assert client.post(job_url + "/pivot", json=pivot).json()["total"] == 77
 
 
+@pytest.mark.parametrize("setting", ["D", "%Y-%m-%d"])
+def test_hundred_time_groups_include_missing_and_invalid_dates(client, setting):
+    days = pd.date_range("2025-01-01", periods=98).strftime("%Y-%m-%d").tolist()
+    dates = [*days, days[0] + " 12:30", None, "无效"]
+    frame = pd.DataFrame({"时间": dates, "评分": range(len(dates))})
+    identifier = client.app.state.workspace.add_dataset(frame, "时间汇总上限")["id"]
+    fields = {"features": ["评分"], "group": "时间", "group_time": setting}
+    url = f"/api/datasets/{identifier}/explore-preview"
+    preview = client.post(url, json={"revision": 1, **fields})
+    assert preview.status_code == 200, preview.text
+    expected = {**dict.fromkeys(days, 1), days[0]: 2, "（标签缺失）": 1, "（无效日期）": 1}
+    assert _counts(preview.json()) == expected
+    raw = client.post(url, json={"revision": 1, **fields, "group_time": None})
+    assert raw.status_code == 400 and "30" in raw.json()["detail"]
+    job = client.post("/api/jobs", json={"kind": "explore", "workflow": True, "dataset_id": identifier, **fields})
+    assert job.status_code == 202, job.text
+
+
 def test_invalid_time_groups_rejected_before_submission(client):
-    frame = pd.DataFrame({"时间": [*pd.date_range("2025-01-01", periods=30), pd.NaT], "评分": range(31), "渠道": "甲"})
+    frame = pd.DataFrame({"时间": [*pd.date_range("2025-01-01", periods=100), pd.NaT], "评分": range(101), "渠道": "甲"})
     identifier = client.app.state.workspace.add_dataset(frame, "分组校验")["id"]
     url = f"/api/datasets/{identifier}/explore-preview"
-    for group, setting, error in [("时间", "D", "30"), ("时间", "0D", "频率"), ("时间", "%K", "格式"), ("渠道", "M", "时间")]:
+    for group, setting, error in [("时间", "D", "100"), ("时间", "%Y-%m-%d", "100"), ("时间", "0D", "频率"), ("时间", "%K", "格式"), ("渠道", "M", "时间")]:
         fields = {"features": ["评分"], "group": group, "group_time": setting}
         preview = client.post(url, json={"revision": 1, **fields})
         job = client.post("/api/jobs", json={"kind": "explore", "workflow": True, "dataset_id": identifier, **fields})

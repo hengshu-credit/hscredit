@@ -4,7 +4,7 @@ import {swatches} from '../vite.config.js'
 import {contrast,presets,resolveTheme} from '../src/theme.js'
 import {categoryColors,groupNames,seriesColor,seriesPalette} from '../src/chart-palette.js'
 
-test('分组使用品牌色卡，不同主题下 30 个类别不循环用色',()=>{
+test('不同主题下 100 个时间分组不循环用色，前 30 组保留原有配色',()=>{
   assert.equal(swatches.length,15)
   for(const scheme of ['light','dark']){
     for(const config of [...presets.map((_,preset)=>({preset})),{custom:true,primary:'#fe7715'}]){
@@ -15,6 +15,10 @@ test('分组使用品牌色卡，不同主题下 30 个类别不循环用色',()
       assert.ok(colors.every(c=>contrast(c,surface)>=3))
       assert.ok(colors.slice(1,5).some(c=>swatches.includes(c)))
       assert.deepEqual(seriesPalette(5,accentText,surface,swatches),colors.slice(0,5))
+      const timeColors=seriesPalette(100,accentText,surface,swatches)
+      assert.deepEqual(timeColors.slice(0,30),colors)
+      assert.equal(new Set(timeColors.map(c=>c.toUpperCase())).size,100)
+      assert.ok(timeColors.every(c=>contrast(c,surface)>=3))
     }
   }
 })
