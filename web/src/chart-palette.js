@@ -23,7 +23,7 @@ export function seriesPalette(count,primary,surface,swatches=__HSCREDIT_SWATCHES
   const dark=contrast('#ffffff',surface)>contrast('#111827',surface)
   const ink=dark?'#ffffff':'#111827',minContrast=dark?4:3
   const candidates=[]
-  // 保留原有 30 组的配色顺序，更多时间分组可使用中间色阶。
+  // 保留原有 30 组的配色顺序，更多分组可使用中间色阶。
   const weights=count>30?[0,.2,.4,.6,.1,.3,.5,.7]:[0,.2,.4,.6]
   for(const color of new Set([primary,...swatches])){
     // 在深浅主题下补足小图例和散点的对比度，保留原色优先级。
@@ -49,6 +49,18 @@ export function seriesPalette(count,primary,surface,swatches=__HSCREDIT_SWATCHES
     }
     if(!best)break
     colors.push(best.shade)
+  }
+  // 原色阶用完后，按固定间距轮换混合已选颜色，避免对数百个新色反复计算色差。
+  if(colors.length<count){
+    const baseCount=colors.length,used=new Set(colors.map(c=>c.toLowerCase()))
+    for(let step=1;step<baseCount&&colors.length<count;step++){
+      for(let i=0;i<baseCount&&colors.length<count;i++){
+        const shade=mix(colors[i],colors[(i+step)%baseCount],.25)
+        if(used.has(shade)||contrast(shade,surface)<minContrast)continue
+        used.add(shade)
+        colors.push(shade)
+      }
+    }
   }
   return colors
 }

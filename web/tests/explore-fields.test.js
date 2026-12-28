@@ -23,17 +23,19 @@ test('交互布局保持坐标顺序并可将变量与分组标签互换',()=>{
   assert.deepEqual(placeField('multi',['金额','期限'],'渠道','group','期限',fields),{axes:['金额','渠道'],group:'期限'})
   assert.deepEqual(placeField('multi',['金额','期限'],'渠道',1,'渠道',fields),{axes:['金额','渠道'],group:'期限'})
   assert.deepEqual(placeField('multi',['金额','期限'],'渠道',2,'金额',fields),{axes:['期限','金额'],group:'渠道'})
-  assert.ok(placeField('multi',['金额'],'','group','金额',fields).error)
+  assert.deepEqual(placeField('multi',['金额'],'','group','金额',fields),{axes:[],group:'金额'})
 })
 
-test('分组标签允许高基数日期，普通字段仍按含缺失的 30 类限制',()=>{
+test('原值分组含缺失最多 512 组，日期字段在时间汇总后检查',()=>{
   const date={name:'放款时间',kind:'date',unique:5000,missing:2}
-  const category={name:'地区',kind:'category',unique:30,missing:1}
-  const columns=[...fields,date,category]
-  assert.deepEqual(columns.filter(canGroup).map(c=>c.name),['期限','渠道','日期','放款时间'])
+  const category={name:'地区',kind:'category',unique:512,missing:1}
+  const columns=[...fields,date,category,{name:'客户',kind:'numeric',unique:513,missing:0}]
+  assert.deepEqual(columns.filter(canGroup).map(c=>c.name),['金额','期限','渠道','日期','放款时间'])
   assert.deepEqual(placeField('multi',['金额'],'','group','日期',columns),{axes:['金额'],group:'日期'})
   assert.deepEqual(placeField('multi',['放款时间'],'渠道','group','放款时间',columns),{axes:['渠道'],group:'放款时间'})
-  assert.ok(placeField('multi',['金额'],'','group','地区',columns).error)
+  assert.match(placeField('multi',['金额'],'','group','地区',columns).error,/512/)
+  assert.match(placeField('multi',['客户'],'渠道',0,'渠道',columns).error,/512/)
+  assert.equal(canGroup({...category,unique:511,missing:50}),true)
   assert.equal(canGroup({...category,missing:0}),true)
   assert.equal(defaultGroupTime(columns,'放款时间'),'M')
   assert.equal(defaultGroupTime(columns,'渠道'),null)

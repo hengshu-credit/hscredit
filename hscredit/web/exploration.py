@@ -10,7 +10,8 @@ from uuid import uuid4
 from .parameters import validate_library_params
 from .analysis import explore_charts, explore_summary, numeric_correlation
 from .dictionary_labels import apply_summary_labels, feature_map
-from .explore_time import exploration_offset, time_group_labels
+from .explore_time import exploration_offset
+from .interactions import exploration_group_labels, interaction_axes, interactions
 from .exploration_binning import build_exploration_binning
 from .job_output import preview_table
 from .targets import iter_labels, preview_counts, source_columns, validate_columns
@@ -103,10 +104,8 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
             fields = list(dict.fromkeys(c for c in [*axes, group, *_trend_fields(library_params), *source_columns(dict(config, kind="explore"))] if c))
         data = workspace.read_snapshot_columns(metadata, fields)
     if axes:
-        from .interactions import interactions
-
         kinds = {c["name"]: c["kind"] for c in metadata["columns"]}
-        group_labels = time_group_labels(data, group, group_time, kinds)
+        group_labels = exploration_group_labels(data, group, group_time, kinds)
         charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options, group_labels=group_labels)
         charts["target_counts"] = list(preview_counts(data, dict(config, kind="explore")))
         if progress:
@@ -116,7 +115,7 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
             axes,
             dict(config, kind="explore"),
             group=group,
-            group_labels=group_labels,
+            group_labels=group_labels if group_time is not None else None,
             freq=freq,
             library_params=library_params,
         )
@@ -174,7 +173,6 @@ def _trend_fields(library_params):
 
 def preview_exploration(workspace, identifier, revision, features, group, bins, freq, labels, target=None, population="valid", pivot=None, axis_options=None, library_params=None, group_time=None):
     """仅从指定版本读取当前预览所需的列。"""
-    from .interactions import interaction_axes, interactions
     from .pivot import frame_pivot, pivot_fields
 
     exploration_offset(freq)
@@ -187,7 +185,7 @@ def preview_exploration(workspace, identifier, revision, features, group, bins, 
     data = workspace.read_dataset(identifier, revision, columns=fields)
     label_source = data
     axes = interaction_axes(data, features, kinds, axis_options)
-    group_labels = time_group_labels(data, group, group_time, kinds)
+    group_labels = exploration_group_labels(data, group, group_time, kinds)
     if pivot is not None:
         target, population = pivot.target, pivot.population
     outcomes = None
@@ -204,7 +202,7 @@ def preview_exploration(workspace, identifier, revision, features, group, bins, 
         features,
         labels,
         group=group,
-        group_labels=group_labels,
+        group_labels=group_labels if group_time is not None else None,
         freq=freq,
         library_params=library_params,
         only_label=target,
@@ -232,8 +230,6 @@ def target_sample(data, config, name, population):
 
 def explore_target_view(workspace, job, name=None, population="valid"):
     """历史任务也从绑定的数据版本读取，切换标签无需重新提交任务。"""
-    from .interactions import interactions
-
     config = job["config"]
     chart = (job.get("result") or {}).get("interaction")
     if config.get("kind") != "explore" or not chart:
@@ -253,7 +249,7 @@ def explore_target_view(workspace, job, name=None, population="valid"):
     if name is None:
         return list(preview_counts(data, config))
     outcomes = target_outcomes(data, config, name, population)
-    group_labels = time_group_labels(data, group, config.get("group_time"))
+    group_labels = exploration_group_labels(data, group, config.get("group_time"))
     label_source = data
     filtered = data.loc[outcomes.index]
     result = interactions(filtered, axes, group, config["bins"], config.get("freq", "M"), axis_definitions=chart["axes"], outcomes=outcomes, group_labels=group_labels)
@@ -262,7 +258,7 @@ def explore_target_view(workspace, job, name=None, population="valid"):
         axes,
         dict(config, kind="explore"),
         group=group,
-        group_labels=group_labels,
+        group_labels=group_labels if config.get("group_time") is not None else None,
         freq=config.get("freq", "M"),
         library_params=config.get("library_params"),
         only_label=name,

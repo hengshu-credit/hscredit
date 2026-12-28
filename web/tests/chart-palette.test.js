@@ -4,7 +4,7 @@ import {swatches} from '../vite.config.js'
 import {contrast,presets,resolveTheme} from '../src/theme.js'
 import {categoryColors,groupNames,seriesColor,seriesPalette} from '../src/chart-palette.js'
 
-test('不同主题下 100 个时间分组不循环用色，前 30 组保留原有配色',()=>{
+test('不同主题下 512 个分组不循环用色，保留原有 30 组和 100 组配色',()=>{
   assert.equal(swatches.length,15)
   for(const scheme of ['light','dark']){
     for(const config of [...presets.map((_,preset)=>({preset})),{custom:true,primary:'#fe7715'}]){
@@ -19,6 +19,11 @@ test('不同主题下 100 个时间分组不循环用色，前 30 组保留原�
       assert.deepEqual(timeColors.slice(0,30),colors)
       assert.equal(new Set(timeColors.map(c=>c.toUpperCase())).size,100)
       assert.ok(timeColors.every(c=>contrast(c,surface)>=3))
+      const all=seriesPalette(512,accentText,surface,swatches)
+      assert.deepEqual(all.slice(0,100),timeColors)
+      assert.equal(all.length,512)
+      assert.equal(new Set(all.map(c=>c.toUpperCase())).size,512)
+      assert.ok(all.every(c=>contrast(c,surface)>=(scheme==='dark'?4:3)))
     }
   }
 })

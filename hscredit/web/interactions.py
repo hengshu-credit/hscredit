@@ -7,8 +7,24 @@ import pandas as pd
 
 from .analysis import explore_charts, validate_columns
 from .dictionary_labels import feature_map
-from .explore_time import exploration_offset
+from .explore_time import exploration_offset, time_group_labels
 from .storage import records
+
+MAX_GROUPS = 512
+
+
+def exploration_group_labels(data, group, group_time=None, kinds=None):
+    """在筛选目标样本前，按完整样本的实际展示标签统一检查组数。"""
+    labels = time_group_labels(data, group, group_time, kinds)
+    if labels is None:
+        if not group:
+            return None
+        labels = data[group].astype("string").fillna("（标签缺失）")
+    if labels.nunique() > MAX_GROUPS:
+        if group_time is not None:
+            raise ValueError(f"时间分组最多支持 {MAX_GROUPS} 组（含缺失和无效日期），请选择更粗的频率或调整时间格式")
+        raise ValueError(f"分组标签最多支持 {MAX_GROUPS} 组（含缺失值），请选择其他字段或按时间汇总")
+    return labels
 
 
 def _pair_summary(axes, values, a, b, groups, freq):
@@ -106,12 +122,9 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         if target in features:
             raise ValueError("标签不能同时作为交互变量")
     if group_labels is not None:
-        # 时间标签已在完整样本上校验汇总后的组数，不能再套用原值限制。
         groups = group_labels.reindex(data.index)
     elif target:
-        groups = data[target].astype("string").fillna("（标签缺失）")
-        if groups.nunique() > 30:
-            raise ValueError("图表标签最多支持 30 个类别，请先加工标签")
+        groups = exploration_group_labels(data, target)
     elif outcomes is not None:
         groups = outcomes.map({0: "好样本", 1: "坏样本"})
     else:

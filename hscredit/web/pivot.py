@@ -6,9 +6,8 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .interactions import _axis_buckets, _axis_values
+from .interactions import _axis_buckets, _axis_values, exploration_group_labels
 from .exploration import target_sample
-from .explore_time import time_group_labels
 from .targets import source_columns, validate_columns
 
 
@@ -76,7 +75,7 @@ def pivot_table(workspace, job, request):
     if request.target is not None:
         fields.extend(source_columns(job["config"]))
     data = workspace.read_dataset(job["dataset_id"], job["dataset_revision"], columns=list(dict.fromkeys(fields)))
-    group_labels = time_group_labels(data, interaction.get("target"), job["config"].get("group_time")) if request.group is not None else None
+    group_labels = exploration_group_labels(data, interaction.get("target"), job["config"].get("group_time")) if request.group is not None else None
     if request.target is not None:
         data = target_sample(data, job["config"], request.target, request.population)
     return frame_pivot(data, interaction, job["config"]["bins"], request, group_labels=group_labels)
@@ -111,7 +110,7 @@ def frame_pivot(data, interaction, bins, request, *, group_labels=None):
     keys = pd.DataFrame(codes, index=data.index)
     valid = keys.ge(0).all(axis=1)
     if request.group is not None:
-        groups = group_labels.reindex(data.index) if group_labels is not None else data[interaction["target"]].astype("string").fillna("（标签缺失）")
+        groups = group_labels.reindex(data.index) if group_labels is not None else exploration_group_labels(data, interaction["target"])
         valid &= groups.eq(request.group)
     keys = keys.loc[valid]
     split = len(request.rows)

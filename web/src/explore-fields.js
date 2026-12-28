@@ -1,8 +1,9 @@
 export const timeFrequencies={M:'按月',D:'按日',W:'按周',Q:'按季度',Y:'按年',h:'按小时'}
+export const maxGroups=512
 
 // 日期按汇总后的实际组数校验，不能用原时间戳的唯一值数量过滤。
 export function canGroup(column){
-  return column.kind==='date'||column.unique+(column.missing>0?1:0)<=30
+  return column.kind==='date'||column.unique+(column.missing>0?1:0)<=maxGroups
 }
 export function defaultGroupTime(columns,name){
   return columns.find(c=>c.name===name)?.kind==='date'?'M':null
@@ -38,7 +39,7 @@ export function placeField(mode, axes, group, role, field, columns){
   }
   if(label){
     const column=byName.get(label)
-    if(!column||!canGroup(column))return {error:'分组标签最多支持 30 类（包含缺失值）'}
+    if(!column||!canGroup(column))return {error:`分组标签最多支持 ${maxGroups} 组（含缺失值）`}
   }
   return {axes:next,group:label}
 }

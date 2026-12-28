@@ -17,18 +17,23 @@ function draw(){
     axisLabel:{color:text,...(a.kind==='date'?{formatter:v=>new Date(v).toISOString().slice(0,10)}:a.categories?{}:{formatter:plainNumber})},
     nameTextStyle:{color:text},scale:true,
   }))
-  const labels=props.labelled?[...new Set(props.data.points.map(p=>p.label))]:['全部样本']
+  const pointsByGroup=new Map()
+  for(const point of props.data.points){
+    const label=props.labelled?point.label:'全部样本'
+    if(!pointsByGroup.has(label))pointsByGroup.set(label,[])
+    pointsByGroup.get(label).push(point.values)
+  }
   const categories=props.labelled?props.groups:[]
-  const colors=seriesPalette(Math.max(1,categories.length,labels.length),primary,token('--surface'))
+  const colors=seriesPalette(Math.max(1,categories.length,pointsByGroup.size),primary,token('--surface'))
   const groups=categoryColors(categories,colors)
   chart.setOption({
     backgroundColor:'transparent',color:colors,
     tooltip:{renderMode:'richText',valueFormatter:value=>Array.isArray(value)?value.map(plainNumber):plainNumber(value)},
-    legend:{textStyle:{color:text}},xAxis3D:axes[0],yAxis3D:axes[1],zAxis3D:axes[2],
+    legend:{type:'scroll',textStyle:{color:text},pageTextStyle:{color:text},pageIconColor:primary},xAxis3D:axes[0],yAxis3D:axes[1],zAxis3D:axes[2],
     grid3D:{viewControl:{projection:'perspective'},axisPointer:{show:true},splitLine:{show:false},splitArea:{show:false}},
-    series:labels.map((name,i)=>({
+    series:[...pointsByGroup].map(([name,data],i)=>({
       type:'scatter3D',name,itemStyle:{color:seriesColor(name,groups,good,bad)||colors[i]},symbolSize:5,
-      data:props.data.points.filter(p=>!props.labelled||p.label===name).map(p=>p.values),
+      data,
     })),
   },true)
 }

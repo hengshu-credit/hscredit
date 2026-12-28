@@ -110,8 +110,8 @@ def test_fortnight_boundaries_survive_target_filter_and_job_replay(client):
 
 
 @pytest.mark.parametrize("setting", ["D", "%Y-%m-%d"])
-def test_hundred_time_groups_include_missing_and_invalid_dates(client, setting):
-    days = pd.date_range("2025-01-01", periods=98).strftime("%Y-%m-%d").tolist()
+def test_512_time_groups_include_missing_and_invalid_dates(client, setting):
+    days = pd.date_range("2025-01-01", periods=510).strftime("%Y-%m-%d").tolist()
     dates = [*days, days[0] + " 12:30", None, "无效"]
     frame = pd.DataFrame({"时间": dates, "评分": range(len(dates))})
     identifier = client.app.state.workspace.add_dataset(frame, "时间汇总上限")["id"]
@@ -122,16 +122,40 @@ def test_hundred_time_groups_include_missing_and_invalid_dates(client, setting):
     expected = {**dict.fromkeys(days, 1), days[0]: 2, "（标签缺失）": 1, "（无效日期）": 1}
     assert _counts(preview.json()) == expected
     raw = client.post(url, json={"revision": 1, **fields, "group_time": None})
-    assert raw.status_code == 400 and "30" in raw.json()["detail"]
+    assert raw.status_code == 400 and "512" in raw.json()["detail"]
     job = client.post("/api/jobs", json={"kind": "explore", "workflow": True, "dataset_id": identifier, **fields})
     assert job.status_code == 202, job.text
 
 
+def test_512_raw_groups_allowed_but_513_rejected_before_filtering(client):
+    names = [f"地区{i}" for i in range(511)]
+    frame = pd.DataFrame({"地区": [*names, None, None], "客户": range(513), "评分": range(513), "金额": 1, "标签": [1] + [0] * 512})
+    identifier = client.app.state.workspace.add_dataset(frame, "原值分组上限")["id"]
+    url = f"/api/datasets/{identifier}/explore-preview"
+    fields = {"features": ["评分", "金额"], "group": "地区"}
+    preview = client.post(url, json={"revision": 1, **fields})
+    assert preview.status_code == 200, preview.text
+    assert _counts(preview.json()) == {**dict.fromkeys(names, 1), "（标签缺失）": 2}
+    pivot = {"rows": ["评分"], "columns": ["金额"], "group": "（标签缺失）"}
+    assert client.post(url, json={"revision": 1, **fields, "pivot": pivot}).json()["total"] == 2
+    job = {"kind": "explore", "workflow": True, "dataset_id": identifier, **fields}
+    assert client.post("/api/jobs", json=job).status_code == 202
+    body = {"revision": 1, **fields, "group": "客户", "labels": {"targets": ["标签"]}}
+    for response in (
+        client.post(url, json=body),
+        client.post(url, json=body, params={"target": "标签", "population": "bad"}),
+        client.post(url, json={**body, "pivot": {**pivot, "group": "1"}}),
+        client.post("/api/jobs", json={**job, "group": "客户"}),
+    ):
+        assert response.status_code == 400, response.text
+        assert "512" in response.json()["detail"]
+
+
 def test_invalid_time_groups_rejected_before_submission(client):
-    frame = pd.DataFrame({"时间": [*pd.date_range("2025-01-01", periods=100), pd.NaT], "评分": range(101), "渠道": "甲"})
+    frame = pd.DataFrame({"时间": [*pd.date_range("2025-01-01", periods=512), pd.NaT], "评分": range(513), "渠道": "甲"})
     identifier = client.app.state.workspace.add_dataset(frame, "分组校验")["id"]
     url = f"/api/datasets/{identifier}/explore-preview"
-    for group, setting, error in [("时间", "D", "100"), ("时间", "%Y-%m-%d", "100"), ("时间", "0D", "频率"), ("时间", "%K", "格式"), ("渠道", "M", "时间")]:
+    for group, setting, error in [("时间", "D", "512"), ("时间", "%Y-%m-%d", "512"), ("时间", None, "512"), ("时间", "0D", "频率"), ("时间", "%K", "格式"), ("渠道", "M", "时间")]:
         fields = {"features": ["评分"], "group": group, "group_time": setting}
         preview = client.post(url, json={"revision": 1, **fields})
         job = client.post("/api/jobs", json={"kind": "explore", "workflow": True, "dataset_id": identifier, **fields})
