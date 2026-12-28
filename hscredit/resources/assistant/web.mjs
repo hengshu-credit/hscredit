@@ -1,6 +1,6 @@
 // 原生 Web 和 SDK 共享 MCP 连接器。公共工作台使用固定 DSH_HOME，保留旧版快照目录。
 import {spawn} from 'node:child_process'
-import {cp, mkdir, writeFile} from 'node:fs/promises'
+import {cp, mkdir, readFile, writeFile} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
@@ -34,12 +34,40 @@ export async function apply(ctx, {allow, registry}) {
   })
 }
 
+// 综合助手沿用历史会话的 standard 标识。显式发布中文名称，PTC 和极简模式
+// 在未打开“显示代码工作视图”时也可选。实际插件树和条件表达式取自锁定版本。
+const nativeModes = [
+  ['standard', '标准模式', '使用 DSH 原生工具处理代码、文件和资料。'],
+  ['chat', '聊天模式', '对话、检索网页和阅读链接，不读写文件或运行命令。'],
+  ['ptc', 'PTC 模式', '编排多次工具调用，筛选、整理和汇总结果。'],
+  ['minimal', '极简模式', '使用终端、图片读取与上下文压缩。'],
+  ['cordis', '创造模式', '定制 DSH 插件、界面和工作模式。'],
+]
+
+async function nativePresets(runtime, offset) {
+  const {parseDocument} = await import(pathToFileURL(runtime.resolve('yaml')))
+  const modes = await Promise.all(nativeModes.map(async ([key, name, description], i) => {
+    const source = runtime.resolve('@deepseek-ai/dsh-web-app/presets/' + key + '.patch.yml')
+    const doc = parseDocument(await readFile(source, 'utf8'))
+    const row = doc.getIn([0, 'insert', 0])
+    if (doc.errors.length || row?.getIn(['config', 'id']) !== key) throw Error('无法读取 DSH 预设：' + key)
+    row.set('id', 'preset-dsh-' + key)
+    if (key === 'standard') row.setIn(['config', 'id'], 'dsh-standard')
+    row.setIn(['config', 'order'], offset + i + 1)
+    row.setIn(['config', 'name'], name)
+    row.setIn(['config', 'description'], description)
+    return doc.toString()
+  }))
+  return modes.join('\n')
+}
+
 export async function startWeb({input, bridge, provider, send, lines, pending, runtime, stringify}) {
   const {root, model, tools, presets, skills} = input
   const home = join(root, 'home')
-  const workspace = join(root, 'work')
+  const userHome = join(root, 'work')
+  const workspace = input.workspace ? input.workspaceDirectory : userHome
   const patch = join(home, 'hscredit.patch.yml')
-  await mkdir(workspace, {recursive: true})
+  await mkdir(userHome, {recursive: true})
   const plugin = join(home, 'node_modules/dsh-hscredit-context')
   await cp(new URL('./plugin/', import.meta.url), plugin, {recursive: true})
   if (input.workspace) await enableWebExtensions(home, runtime)
@@ -68,15 +96,19 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
     if (id === 'standard') {
       allow.unshift('skill')
       plugins.push(
-        {id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: {customSkillDirs: [skillRoot]}},
+        // 管理插件通过 customSkillDirs 展示只读来源。文件沙箱只能读取工作区，
+        // 由 DSH 自身的 bundledSkillDir 加载工作区外的技能，不开放配置目录。
+        {id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem',
+          config: {customSkillDirs: [skillRoot], ...(managed ? {bundledSkillDir: skillRoot} : {})}},
         {id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill'}
       )
     }
     const config = {id, name, description, order: index + 1, plugins}
     return {id: 'preset-' + id, name: '@deepseek-ai/dsh-agent-preset', config}
   })
+  const hide = input.workspace ? ['workspace', 'fs-sandbox', 'directory-picker'] : []
   const rows = [
-    ...['preset-chat', 'preset-ptc', 'preset-minimal', 'preset-cordis', 'session-log-deepseek',
+    ...[...hide, 'preset-chat', 'preset-ptc', 'preset-minimal', 'preset-cordis', 'session-log-deepseek',
       'session-title-llm', 'open-in-app', 'ui-open-in-app', 'cua-runtime', 'ui-cua'].map(id => ({id, disabled: true})),
     {id: standard.id, config: standard.config},
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
@@ -85,13 +117,24 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
       config: {guide: input.guide, referenced: input.referenced, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}
     }]}
   ]
+  if (input.workspace) rows.push(
+    {insert: [
+      {id: 'hscredit-workspace', name: new URL('./workspace.mjs', import.meta.url).href},
+      {id: 'hscredit-user-skills', name: '@deepseek-ai/dsh-skill-filesystem',
+        config: {providerName: 'hscredit-user', includeDefaultRoots: false, bundledSkillDir: join(home, 'skills')}},
+      {id: 'hscredit-fs', name: new URL('./workspace-fs.mjs', import.meta.url).href},
+      {id: 'hscredit-directory-picker', name: '@deepseek-ai/dsh-host-directory-picker-native'},
+    ]},
+    {id: 'working-directory', config: {defaultDirectory: workspace}},
+  )
   if (process.env.HSCREDIT_AI_API_KEY) rows.push(
     {id: 'llm-pi-ai', config: provider},
     {id: 'agent-default-model', config: {provider: 'hscredit', model}}
   )
-  await writeFile(patch, stringify(rows), {mode: 0o600})
+  const original = input.workspace ? await nativePresets(runtime, presets.length) : ''
+  await writeFile(patch, stringify(rows) + original, {mode: 0o600})
   const cli = join(dirname(runtime.resolve('@deepseek-ai/dsh/package.json')), 'lib/bin.js')
-  const env = {...process.env, DSH_HOME: home, HOME: workspace, USERPROFILE: workspace, DSH_PERMISSION_MODE: 'read-only'}
+  const env = {...process.env, DSH_HOME: home, HOME: userHome, USERPROFILE: userHome, DSH_PERMISSION_MODE: 'read-only'}
   const preload = []
   if (input.workspace) {
     // 在 Harness 读取启动环境前取走临时地址和凭据。原生设置仅持久化连接器开关。

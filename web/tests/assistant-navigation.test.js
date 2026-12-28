@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {assistantSource,businessHash,contextQuote,referencePages} from '../src/assistant-navigation.js'
+import {assistantSource,businessHash,contextQuote,referencePages,referenceTabs} from '../src/assistant-navigation.js'
 import {flowReportUrl} from '../src/task-center.js'
 
 const id='abcdef01'.repeat(4)
@@ -14,6 +14,22 @@ test('点选和引用按当前、最近、常用排列，只保留菜单内的�
   assert.equal(groups[0].items[0].detail,'模型构建')
   assert.equal(groups[0].items[1].current,false)
   assert.ok(!JSON.stringify(groups).includes('private'))
+})
+
+test('页签选择限于宿主提供的模块，优先当前模块且不携带任务编号或查询参数',()=>{
+  const menus=['ai','model','tasks','services','strategy','flow','constructor','datasets'].map(id=>({id,name:id}))
+  const groups=referenceTabs(menus,'#tasks/model/'+id)
+  assert.deepEqual(groups.map(group=>group.name),['tasks','model','services','strategy','flow'])
+  assert.deepEqual(groups[0].items.map(row=>row.hash),['#tasks/flow','#tasks/explore','#tasks/strategy','#tasks/model','#tasks/third_party'])
+  assert.deepEqual(groups[1].items.map(row=>row.tab),['experiment','compare'])
+  assert.deepEqual(groups[2].items.map(row=>row.tab),['test','docs'])
+  assert.deepEqual(groups[3].items.map(row=>row.tab),['single','pair','tree','ruleset'])
+  assert.deepEqual(groups[4].items.map(row=>row.hash),['#flow/library','#flow/editor'])
+  for(const group of groups)for(const item of group.items)assert.equal(item.hash,businessHash(item.hash))
+  assert.ok(!JSON.stringify(groups).includes(id))
+  const subset=referenceTabs(menus.slice(0,2),'#flow/new?token=private')
+  assert.equal(subset.length,1)
+  assert.ok(!JSON.stringify(subset).includes('private'))
 })
 
 test('原生引用区分整页与控件，正文能无损恢复为静态预览',()=>{

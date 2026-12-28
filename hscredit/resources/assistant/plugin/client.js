@@ -18,9 +18,140 @@ window.__ModuleLoader__.load({
     }
     let origin = allowedOrigin(document.referrer)
     let initialized = false
+    let hostSession = ''
+
+    // 插件页或账号菜单打开时输入框可能已卸载，仍只向最近握手的宿主和会话发消息。
+    function sendHostAction(type) {
+      if (!initialized || !origin || !hostSession) return
+      const message = {channel, type, sessionId: hostSession}
+      if (type === 'restart') {
+        const binding = runtime.sessions?.binding(hostSession)
+        if (binding) message.draft = runtime.conversation.input.for(binding.ctx).draftSnapshot
+      }
+      parent.postMessage(message, origin)
+    }
+
+    // 宿主只返回用户确认选择的目录，工作区创建和会话切换继续由 DSH 完成。
+    function installDirectoryFlows(ctx) {
+      function DirectoryFlow({open, onPicked, onCancel}) {
+        const latest = useRef(null)
+        latest.current = {onPicked, onCancel}
+        useEffect(() => {
+          if (!open || !initialized || !hostSession) return
+          const requestId = crypto.randomUUID()
+          const sessionId = hostSession
+          function receive(event) {
+            const reply = event.data
+            if (event.source !== parent || event.origin !== origin || reply?.channel !== channel ||
+                reply.type !== 'directory-result' || reply.requestId !== requestId || reply.sessionId !== sessionId) return
+            window.removeEventListener('message', receive)
+            if (sessionId === hostSession && reply.path) latest.current.onPicked(reply.path)
+            else latest.current.onCancel()
+          }
+          window.addEventListener('message', receive)
+          parent.postMessage({channel, type: 'directory', sessionId, requestId}, origin)
+          return () => window.removeEventListener('message', receive)
+        }, [open])
+        return null
+      }
+      for (const name of ['conversation.hero.workspace.directoryFlow', 'sidebar.workspaces.directoryFlow', 'workspace.picker.directoryFlow']) {
+        ctx.slots.inject(name, () => ctx.slots.register({name}, DirectoryFlow))
+      }
+    }
+    let filesEnabled = false
+
+    function installHeaderControls(ctx) {
+      ctx.effect(() => {
+        // 原生账号菜单没有单项插槽，保留登录/退出登录、设置及其快捷键的原有行为。
+        function updateAccountMenu() {
+          const trigger = document.querySelector('button[data-signed-out][aria-haspopup="menu"][aria-expanded="true"]')
+          if (!trigger) return
+          const settings = document.querySelector('[role="menu"] [data-icon="dsw-icon-settings-outline-regular"]')
+            ?.closest('button[role="menuitem"]')
+          if (!settings) return
+          const menu = settings.closest('[role="menu"]')
+          const feedback = menu.querySelector('[data-icon="dsw-icon-paper-plane-outline-regular"]')?.closest('button[role="menuitem"]')
+          if (feedback && !feedback.disabled) {
+            feedback.disabled = true
+            feedback.parentElement.hidden = true
+            feedback.dataset.hsFeedback = ''
+          }
+          if (menu.querySelector('[data-hs-restart]')) return
+          const row = settings.parentElement.cloneNode(false)
+          row.dataset.hsRestart = ''
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = settings.className
+          button.setAttribute('role', 'menuitem')
+          button.title = '重启 DeepSeek Harness'
+          const icon = document.createElement('span')
+          icon.className = settings.querySelector('[class*="itemIcon"]')?.className || ''
+          icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.52-3.68M13.2 2.6v2.6h-2.6"/></svg>'
+          const label = document.createElement('span')
+          label.className = settings.querySelector('[class*="itemLabel"]')?.className || ''
+          label.textContent = '重启'
+          button.append(icon, label)
+          button.onclick = event => {
+            event.stopPropagation()
+            if (trigger.getAttribute('aria-expanded') === 'true') trigger.click()
+            trigger.focus()
+            sendHostAction('restart')
+          }
+          row.append(button)
+          settings.parentElement.after(row)
+        }
+        // 空白会话没有 utilities 插槽，使用与原生右栏按钮共用的角落，在视图切换后自动恢复。
+        function refresh() {
+          const add = document.querySelector('button[aria-label="添加工作区"],button[aria-label="Add workspace"]')
+          if (add && !add.parentElement.querySelector('[data-hs-files]')) {
+            const files = document.createElement('button')
+            files.type = 'button'
+            files.dataset.hsFiles = ''
+            files.className = add.className
+            files.title = '浏览工作区文件'
+            files.setAttribute('aria-label', files.title)
+            files.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 16V5h7l2 3h8v3M3 20h16l3-9H6z"/></svg>'
+            files.onclick = () => sendHostAction('files')
+            add.before(files)
+          }
+          const corner = document.querySelector('[data-conversation-header-corner]')
+          if (corner && !corner.querySelector('[data-hs-help]')) {
+            const help = document.createElement('button')
+            help.type = 'button'
+            help.dataset.hsHelp = ''
+            help.title = '使用指南与示例'
+            help.setAttribute('aria-label', '使用指南与示例')
+            help.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.15 6.2a1.88 1.88 0 1 1 3.05 1.47C8.5 8.18 8 8.45 8 9.25M8 11.4v.1"/></svg>'
+            help.onclick = () => sendHostAction('help')
+            corner.prepend(help)
+          }
+          updateAccountMenu()
+        }
+        const observer = new MutationObserver(refresh)
+        observer.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded']})
+        refresh()
+        return () => {
+          observer.disconnect()
+          document.querySelectorAll('[data-hs-help],[data-hs-restart],[data-hs-files]').forEach(node => node.remove())
+          document.querySelectorAll('[data-hs-feedback]').forEach(node => {
+            node.disabled = false
+            node.parentElement.hidden = false
+            delete node.dataset.hsFeedback
+          })
+          hostSession = ''
+        }
+      }, 'hscredit: header controls')
+    }
 
     // 使用宿主的语义色而非复制一份预设色卡，插件页、设置页和浮层继承同一套变量。
     const themeStyle = `
+      [class*="_headerActions"]:has(> [data-hs-files]):not([class*="_headerActionsHidden"]) {max-width:92px}
+      [data-conversation-header-corner] {gap:8px}
+      [data-hs-help] {
+        display:grid;place-items:center;width:28px;height:28px;padding:0;cursor:pointer;
+        background:transparent;color:var(--dsw-alias-label-secondary);border:0;border-radius:var(--dsw-radius-sm);
+      }
+      [data-hs-help]:hover,[data-hs-help]:focus-visible {background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-brand-primary)}
       html[data-hs-theme] body {
         --dsh-font-family-text:var(--hs-app-font)!important;
         --dsh-font-family-code:var(--hs-code-font)!important;
@@ -689,6 +820,7 @@ window.__ModuleLoader__.load({
       const [pages, setPages] = useState(hasPages)
       const [tools, setTools] = useState(hasTools)
       function send(type, requestId) {
+        if (type === 'ready' && sessionId && origin && initialized) hostSession = sessionId
         if (origin) parent.postMessage({channel, type, sessionId, requestId}, origin)
       }
       useEffect(() => {
@@ -698,12 +830,27 @@ window.__ModuleLoader__.load({
           if (!origin && !document.referrer && message.type === 'init') origin = allowedOrigin(event.origin)
           if (!origin || event.origin !== origin || !anchor.current) return
           if (message.type === 'init') {
+            if (message.hasFiles && !filesEnabled) {
+              filesEnabled = true
+              installDirectoryFlows(runtime)
+            }
             initialized = true
             hasPages = message.hasPages === true
             hasTools = message.hasTools === true
             setPages(hasPages)
             setTools(hasTools)
             return send('ready')
+          }
+          if (message.type === 'resume' && message.sessionId === sessionId) {
+            if (message.previous !== sessionId) runtime.uiWorkspace.openSession(message.previous)
+            else if (message.draft?.text) {
+              const input = runtime.conversation.input.for(runtime.sessions.binding(sessionId).ctx)
+              if (!input.draftSnapshot.text) {
+                input.setDraft(message.draft)
+                inputActions.persistDraft()
+              }
+            }
+            return
           }
           const {type, text, requestId, summary} = message
           if (!sessionId || message.sessionId !== sessionId || !['quote', 'suggest'].includes(type)) return
@@ -773,13 +920,14 @@ window.__ModuleLoader__.load({
         ]))
     }
     return {
-      inject: ['slots', 'sessions', 'conversation'],
+      inject: ['slots', 'sessions', 'conversation', 'uiWorkspace'],
       apply(ctx) {
         if (parent === window || (document.referrer && !origin)) return
         runtime = ctx
         registerMessageTags(ctx)
         installTheme(ctx)
         registerConnector(ctx)
+        installHeaderControls(ctx)
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left', id: 'dsh-hscredit-context', order: 30,
         }, ContextActions))

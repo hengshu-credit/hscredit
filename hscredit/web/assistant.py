@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from functools import lru_cache
@@ -120,6 +121,7 @@ class _WebBinding(_StrictRequest):
 
 class _WebStart(_WebBinding):
     workspace: StrictBool = False
+    restart: StrictBool = False
 
 
 class _Turn(_WebBinding):
@@ -390,11 +392,29 @@ async def _events(turn, tools, settings):
         await stream.aclose()
 
 
+def ensure_assistant_workspace(path: Optional[Path]) -> Path:
+    """按需创建本次服务的文件工作区，拒绝把链接或 Windows 联接点当作工作区根目录。"""
+    if path is None:
+        raise ValueError("平台数据目录不能位于 AI 工作区内，请更换服务启动目录或数据目录")
+    try:
+        path.mkdir(mode=0o700, exist_ok=True)
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT or path.resolve(strict=True) != path:
+            raise ValueError("AI 工作区必须是启动目录下的独立文件夹，不能使用链接或联接点")
+    except OSError as exc:
+        raise ValueError("无法创建 AI 工作区，请检查服务启动目录下的 hscredit-ai-workspace 文件夹和访问权限") from exc
+    return path
+
+
 def install_assistant(app, workspace, submit, save_flow, run_flow):
     """复用平台访问控制和提交校验，将实时工具回执和答复编码为 NDJSON。"""
+    from .assistant_files import install_file_browser
     from .assistant_web import HarnessWeb
 
     app.state.assistant_web = HarnessWeb(workspace)
+    files = Path.cwd().resolve() / "hscredit-ai-workspace"
+    app.state.assistant_workspace = None if workspace.root.resolve().is_relative_to(files) else files
+    install_file_browser(app)
 
     def bind(binding, connection, graph):
         return _TurnTools(workspace, binding, lambda payload: submit(payload, connection), save_flow, lambda identifier, expected: run_flow(identifier, connection, expected), graph)
@@ -417,6 +437,8 @@ def install_assistant(app, workspace, submit, save_flow, run_flow):
 
     @app.post("/api/assistant/web")
     def native(binding: _WebStart, request: Request):
+        if binding.restart and not binding.workspace:
+            raise ValueError("只能重启公共工作台")
         hostname = request.url.hostname
         if hostname not in {"127.0.0.1", "localhost"} or request.url.scheme != "http" or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
             raise HTTPException(403, "原生 DSH Web 仅供本机访问，请使用本机平台链接打开工作台")
@@ -447,6 +469,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow):
             "model": settings["model"],
             "baseUrl": settings["baseUrl"],
             "workspace": binding.workspace,
+            "workspaceDirectory": str(ensure_assistant_workspace(app.state.assistant_workspace)) if binding.workspace else None,
             "presets": _presets(snapshot, tools, workspace=binding.workspace),
             "tools": tools,
             "referenced": referenced,

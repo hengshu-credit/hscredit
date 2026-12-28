@@ -15,7 +15,7 @@ import {api} from '../api'
 import {taskModule,taskModules,taskName} from '../task-center'
 
 const {datasetLabel,jobDatasetLabel}=useDatasetLabels()
-const props=defineProps({dataset:Object,datasets:Array,fromNode:Object})
+const props=defineProps({dataset:Object,datasets:Array,fromNode:Object,referenceTab:String})
 const fieldSource=ref()
 watch(()=>props.dataset?.id,(id,previous)=>{
   if(fieldSource.value===previous || !props.datasets?.some(row=>row.id===fieldSource.value))fieldSource.value=id
@@ -164,9 +164,9 @@ onMounted(async()=>{
         </section>
       </nav>
     </section>
-    <ServiceConsole v-if="active" :key="active.id" v-model:tab="tab" :service="active" :session="session(active.id)" :source-label="sourceLabel(active)"
+    <ServiceConsole v-if="active" :key="active.id" :tab="referenceTab||tab" @update:tab="tab=$event" :service="active" :session="session(active.id)" :source-label="sourceLabel(active)"
       @calls="callService=active" @toggle="toggleService(active)" @saved="row=>{services=services.map(item=>item.id===row.id?row:item)}"/>
-    <section v-else class="panel"><p class="muted" role="status">{{loading?'正在读取服务…':'还没有已发布的服务。'}}</p></section>
+    <section v-else class="panel" :class="{'no-service':!loading}"><p class="muted" role="status">{{loading?'正在读取服务…':'还没有已发布的服务。'}}</p></section>
   </div>
   <el-dialog v-model="publishing" destroy-on-close :show-close="!busy" :close-on-press-escape="!busy" title="发布推理服务" width="min(760px, 95vw)" :close-on-click-modal="!busy"><el-alert v-if="publishError" :title="publishError" type="error" :closable="false"/>
     <el-form @submit.prevent label-position="top"><div class="form-grid"><el-form-item label="服务名称"><el-input aria-label="服务名称" v-model="name" maxlength="100"/></el-form-item><el-form-item label="发布来源"><el-select aria-label="发布来源" v-model="source"><el-option label="策略／模型任务产物" value="job"/><el-option label="手工上传 hscredit 模型" value="upload"/><el-option label="手写 RuleSet" value="rules"/></el-select></el-form-item>

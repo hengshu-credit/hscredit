@@ -62,12 +62,15 @@ const flowJobId=ref(''), serviceSource=ref(null)
 const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
 const assistantHost=ref(null)
 const recentPages=ref([businessSource.value])
-let referenceTarget=''
+const referenceTarget=ref(null)
+const referenceTab=id=>referenceTarget.value?.hash==='#'+id?referenceTarget.value.tab:''
 const menus=[{id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'}, {id:'explore',name:'数据探索',icon:DataAnalysis,desc:'从分布、缺失与相关性出发，理解每一个变量。'}, {id:'strategy',name:'策略挖掘',icon:Connection,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'}, {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'}, {id:'flow',name:'流程画布',icon:Connection,desc:'配置并运行模型与策略评估流程。'}, {id:'services',name:'PaaS 服务',icon:Connection,desc:'发布模型与规则 API。'}, {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'}, {id:'tasks',name:'任务管理',icon:List}]
 menus.push({id:'ai',name:'AI 工作台',icon:TianshuAiLogo})
 const modelTab=ref(readDraft('model-tab')==='compare'?'compare':'experiment'), page=ref('datasets')
+const visibleModelTab=computed(()=>referenceTab('model')||modelTab.value)
 watch(modelTab, value=>writeDraft('model-tab',value))
 const centerModule=ref('explore'), detailId=ref(''), thirdJobId=ref('')
+const visibleTaskModule=computed(()=>referenceTarget.value?.hash?.startsWith('#tasks/')?referenceTarget.value.hash.split('/')[1]:centerModule.value)
 const current=computed(()=>menus.find(m=>m.id===page.value)),datasets=ref([]),jobs=ref([]),catalog=ref({models:{}}),datasetId=ref(''),busy=ref(false),error=ref(''),drawer=ref(false)
 provide('platformJobs',jobs)
 const strategyContext=ref('strategy')
@@ -120,15 +123,15 @@ function onHash(){
   flowSection.value=['library','saved','new','editor','report'].includes(flowRoute)?flowRoute:''
   flowJobId.value=flowSection.value?'':flowRoute
   savedFlowId.value=flowSection.value==='saved'?(jobId||''):''
-  if(id==='compare')modelTab.value='compare'
+  if(id==='compare'&&!referenceTarget.value)modelTab.value='compare'
   page.value=id==='compare'?'model':menus.some(m=>m.id===id)?id:'datasets'
   if(page.value==='ai')assistantOpen.value=false
-  else if(!referenceTarget||location.hash!==referenceTarget){
+  else if(location.hash!==referenceTarget.value?.hash){
     businessSource.value=assistantSource(location.hash)
     recentPages.value=[businessSource.value,...recentPages.value.filter(hash=>hash!==businessSource.value)].slice(0,6)
   }
   if(page.value==='tasks'){
-    centerModule.value=Object.hasOwn(taskModules,module)?module:'explore'
+    if(location.hash!==referenceTarget.value?.hash)centerModule.value=Object.hasOwn(taskModules,module)?module:'explore'
     detailId.value=jobId||''
   }
 }
@@ -476,16 +479,16 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           <TaskDetail :key="reportId" :id="reportId" :jobs="jobs" :stopping="stoppingJobs" @stop="stopJob" @edit="job=>navigate('flow/'+job.id)"/>
         </template>
         <FlowWorkbench v-else-if="page==='flow'" :key="[flowSection,savedFlowId,flowJobId].join('/')" :resume-canvas="resumeCanvas" :saved-id="savedFlowId" :start-new="flowSection==='new'" :restore-id="flowJobId" :datasets="datasets" :models="catalog.models" :jobs="jobs" :stopping="stoppingJobs" @created="refresh" @stop="stopJob" @open="openFlowReport"/>
-        <TaskCenter v-else-if="page==='tasks'" :key="centerModule" :module="centerModule" :id="detailId" :jobs="jobs" :datasets="datasets" :catalog="catalog.models" :parameter-catalog="catalog.parameters" :stopping="stoppingJobs" :compact="compact" @stop="stopJob" @created="registerJob"/>
+        <TaskCenter v-else-if="page==='tasks'" :key="visibleTaskModule" :module="visibleTaskModule" :id="detailId" :jobs="jobs" :datasets="datasets" :catalog="catalog.models" :parameter-catalog="catalog.parameters" :stopping="stoppingJobs" :compact="compact" @stop="stopJob" @created="registerJob"/>
         <template v-else>
           <SamplePlan :compact="page==='explore'" v-if="page!=='services'" :context="sampleContext" :primary="datasetId" :plan="samplePlan" :tree="assetTree" @primary="selectPrimary"><el-popover v-if="selected?.note" v-model:visible="noteOpen" placement="bottom-end" :width="compact?280:420" trigger="click"><template #reference><el-button class="dataset-note-trigger" text :icon="InfoFilled">数据说明</el-button></template><div class="popover-scroll">{{selected.note}}</div><WindowResizeHandle/></el-popover><el-button link type="primary" @click="navigate('datasets')">管理数据集 <el-icon><ArrowRight/></el-icon></el-button></SamplePlan>
-          <ServiceWorkbench v-if="page==='services'" :from-node="serviceSource" :dataset="selected" :datasets="datasets"/>
+          <ServiceWorkbench v-if="page==='services'" :from-node="serviceSource" :dataset="selected" :datasets="datasets" :reference-tab="referenceTab('services')"/>
           <el-empty v-else-if="selected?.kind==='graph'" description="请在流程画布使用图数据集"><el-button @click="navigate('flow/new')">打开流程画布</el-button></el-empty>
           <p v-else-if="busy && page==='explore' && !selected" class="muted" role="status">正在读取数据集…</p>
           <el-empty v-else-if="!selected"  :description="datasets.length?'请选择用于本次分析的主样本':'请先导入数据集'"><el-button v-if="!datasets.length" type="primary" @click="navigate('datasets');uploadOpen=true">导入数据集</el-button></el-empty>
-          <StrategyWorkbench :catalog="catalog.parameters" :sample-plan="samplePlan" @sample-context="strategyContext=$event" @created="registerJob" @settled="updateFinishedJob" :key="selected.id+':'+selected.revision" v-else-if="page==='strategy'" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets"/>
-          <template v-else-if="page==='model'"><el-tabs v-model="modelTab" class="workbench-tabs"><el-tab-pane label="模型实验配置" name="experiment"/><el-tab-pane label="模型效果对比" name="compare"/></el-tabs>
-            <ModelWorkbench :sample-plan="samplePlan" @created="registerJob" @settled="updateFinishedJob" :key="selected.id+':'+selected.revision+modelTab" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets" :catalog="catalog" :compare="modelTab==='compare'"/>
+          <StrategyWorkbench :catalog="catalog.parameters" :sample-plan="samplePlan" @sample-context="strategyContext=$event" @created="registerJob" @settled="updateFinishedJob" :key="selected.id+':'+selected.revision" v-else-if="page==='strategy'" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets" :reference-tab="referenceTab('strategy')"/>
+          <template v-else-if="page==='model'"><el-tabs :model-value="visibleModelTab" @update:model-value="modelTab=$event" class="workbench-tabs"><el-tab-pane label="模型实验配置" name="experiment"/><el-tab-pane label="模型效果对比" name="compare"/></el-tabs>
+            <ModelWorkbench :sample-plan="samplePlan" @created="registerJob" @settled="updateFinishedJob" :key="selected.id+':'+selected.revision+visibleModelTab" :dataset="selected" :datasets="datasets" :run-datasets="runDatasets" :catalog="catalog" :compare="visibleModelTab==='compare'"/>
           </template>
           <template v-else-if="page==='explore'">
             <ExploreFieldBoard :key="selected.id+':'+(selected.revision||1)" :columns="columns" :axes="axes" :group="chartGroup" v-model:group-time="groupTime" @change="setExploreFields">

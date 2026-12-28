@@ -1,4 +1,4 @@
-import {flowReturnUrl,taskModules} from './task-center.js'
+import {flowReturnUrl,taskModules,taskUrl} from './task-center.js'
 
 const key='hscredit-assistant-source-v1'
 const id=/^[0-9a-f]{32}$/
@@ -61,6 +61,28 @@ export function referencePages(menus,source,recent){
     {name:'最近访问',items:visited},
     {name:'常用页面',items:[...available.values()].map(menu=>({...menu,hash:'#'+menu.id}))},
   ].filter(group=>group.items.length)
+}
+
+// 只列出能够从主菜单直接打开的页签，不读取业务数据、弹窗内容或历史任务编号。
+export function referenceTabs(menus,source){
+  const sections={
+    strategy:{single:'单变量规则挖掘',pair:'双变量规则挖掘',tree:'多变量规则挖掘',ruleset:'规则集评估'},
+    model:{experiment:'模型实验配置',compare:'模型效果对比'},
+    flow:{library:'画布管理',editor:'画布编辑器'},
+    services:{test:'预测调试',docs:'接口文档'},
+    tasks:taskModules,
+  }
+  const current=businessHash(source).slice(1).split(/[/?]/)[0]
+  const active=current==='compare'?'model':current
+  return menus.filter(menu=>Object.hasOwn(sections,menu.id))
+    .sort((a,b)=>Number(b.id===active)-Number(a.id===active))
+    .map(({id,name,icon})=>({
+      name,
+      items:Object.entries(sections[id]).map(([tab,label])=>({
+        name:label,icon,tab,
+        hash:id==='tasks'?taskUrl(tab):id==='flow'?'#flow/'+tab:'#'+id,
+      })),
+    }))
 }
 
 export function contextQuote(data){

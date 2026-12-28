@@ -111,7 +111,7 @@ class HarnessWeb:
             if self.closed:
                 raise HTTPException(503, "工作台正在停止")
             instance = self.processes.pop(key, None)
-            if instance and (instance.process.poll() is not None or not instance.reader.is_alive()):
+            if instance and (binding.restart or instance.process.poll() is not None or not instance.reader.is_alive()):
                 instance.close()
                 instance = None
             if instance is None:

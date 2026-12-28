@@ -1,10 +1,12 @@
 """使用真实 DSH 和 MCP 握手，模型和外接 MCP 服务由本机模拟。由启用 Node 的 CI 单独执行。"""
 
 import json
+import os
 import socket
 from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Event, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -15,6 +17,68 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hscredit.web import create_app
+
+
+@pytest.fixture(autouse=True)
+def _service_directory(tmp_path, monkeypatch):
+    """真实 DSH 测试始终使用本次用例自己的平台启动目录。"""
+    directory = tmp_path / "启动服务"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+
+
+def test_native_workspace_directory_and_presets(tmp_path, monkeypatch):
+    """公共工作区使用服务启动位置，保留原生预设和文件预览，不向工作区公开配置目录。"""
+    for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    app = create_app(tmp_path)
+    root = Path.cwd().resolve() / "hscredit-ai-workspace"
+    assert app.state.assistant_workspace == root
+    monkeypatch.chdir(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+        response = client.post("/api/assistant/web", json={"workspace": True})
+        assert response.status_code == 200
+        url = response.json()["url"]
+        with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
+            assert browser.get(url).status_code == 200
+
+            def rpc(method, **args):
+                message = {"type": "client-request", "rpcId": str(uuid4()), "method": method, "payload": {"args": args}}
+                return browser.post("/api/" + method, json=message).json()["result"]
+
+            default = rpc("workspace/initializeDefault")["value"]["workspace"]
+            assert Path(default["path"]) == root and default["title"] == "default-workspace"
+            assert not list(root.iterdir())
+            folder = root / "分析"
+            folder.mkdir()
+            assert Path(rpc("workspace/create", request={"path": str(folder)})["value"]["workspace"]["path"]) == folder
+            assert rpc("workspace/initializeDefault")["value"]["workspace"]["workspaceId"] == default["workspaceId"]
+            home = tmp_path / "assistant/workspace/home"
+            assert not rpc("workspace/create", request={"path": str(home)})["ok"]
+            session = rpc("session/create", request={})["value"]
+            assert session["agentPreset"] == "standard"
+            sid = session["sessionId"]
+            (folder / "核对.txt").write_text("当前工作区", encoding="utf-8")
+            (root.parent / "其他.txt").write_text("不应返回", encoding="utf-8")
+            assert rpc("workspaceFiles/read", workspaceFileScopeId=sid, path="分析/核对.txt", range={})["value"]["text"] == "当前工作区"
+            for blocked in ["../其他.txt", str(home / "hscredit.patch.yml")]:
+                assert not rpc("workspaceFiles/read", workspaceFileScopeId=sid, path=blocked, range={})["ok"]
+            if os.name != "nt":
+                (root / "链接").symlink_to(root.parent / "其他.txt")
+                assert not rpc("workspaceFiles/read", workspaceFileScopeId=sid, path="链接", range={})["ok"]
+
+            roster = rpc("agentPresets/list")["value"]["presets"]
+            assert [row["id"] for row in roster] == ["standard", "hs-explain", "hs-web", "hs-python", "hs-analysis", "hs-flow", "dsh-standard", "chat", "ptc", "minimal", "cordis"]
+            assert all(row["name"] and row["description"] and not row.get("broken") for row in roster)
+            for row in roster[6:]:
+                assert rpc("agentPresets/select", agentId=sid, agentPreset=row["id"])["value"] == row["id"]
+                assert rpc("agentPresets/composed", agentId=sid)["value"] == row["id"]
+        previous = app.state.assistant_web.processes["workspace"]
+        restarted = client.post("/api/assistant/web", json={"workspace": True, "restart": True})
+        assert restarted.status_code == 200
+        assert previous.process.poll() is not None
+        assert app.state.assistant_web.processes["workspace"] is not previous
+        assert (folder / "核对.txt").read_text(encoding="utf-8") == "当前工作区"
 
 
 def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
@@ -467,6 +531,14 @@ def test_workspace_skill_manager_upgrade_and_preferences(tmp_path, monkeypatch):
                 assert {skill["name"] for skill in roots["preset-standard"]["skills"]} == {"hsbin", "hsselect", "hsrule", "hsflow", "hsguide"}
                 assert not roots["preset-standard"]["mutable"]
                 assert {skill["name"] for skill in roots["dsh"]["skills"]} == {"my-example"}
+
+                def rpc(method, **args):
+                    message = {"type": "client-request", "rpcId": str(uuid4()), "method": method, "payload": {"args": args}}
+                    return browser.post("/api/" + method, json=message).json()["result"]["value"]
+
+                session = rpc("session/create", request={})
+                skills = rpc("skills/list", request={"sessionId": session["sessionId"]})["skills"]
+                assert {"my-example", "hsbin", "hsselect", "hsrule", "hsflow", "hsguide"} <= {skill["name"] for skill in skills}
                 if first:
                     changed = browser.post(api + "sidebar-entry", json={"location": "settings"}, headers={"x-dsh-skills-manager": "1"})
                     assert changed.json()["data"]["location"] == "settings"

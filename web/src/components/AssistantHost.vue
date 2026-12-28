@@ -1,7 +1,7 @@
 <script setup>
 import {computed,inject,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
-import {Close,Connection,FullScreen,Reading} from '@element-plus/icons-vue'
+import {Close,Connection,FolderOpened,FullScreen,Reading} from '@element-plus/icons-vue'
 import TianshuAiLogo from './TianshuAiLogo.vue'
 import {api} from '../api'
 import {pageQuotes,pickQuotes} from '../assistant-context'
@@ -16,6 +16,7 @@ import AssistantPages from './AssistantPages.vue'
 import AssistantDataSource from './AssistantDataSource.vue'
 import AssistantWorkspaceTools from './AssistantWorkspaceTools.vue'
 import AssistantGuide from './AssistantGuide.vue'
+import AssistantFiles from './AssistantFiles.vue'
 
 const props=defineProps({
   modelValue:Boolean,full:Boolean,source:String,modelTab:String,sidebarWidth:Number,menus:Array,recent:Array,
@@ -23,6 +24,21 @@ const props=defineProps({
 const emit=defineEmits(['update:modelValue','manage','space','reference-target'])
 const native=ref(null),session=ref(''),pages=ref(null)
 const toolsOpen=ref(false),guideOpen=ref(false)
+const files=ref(null),restarting=ref(false)
+function openFiles(pick){
+  toolsOpen.value=false
+  files.value.open(pick)
+}
+async function restart(expected,draft){
+  if(restarting.value||busy.value)return
+  restarting.value=true
+  try{
+    await windowMessageBox.confirm('将重新启动本机的 AI 助手，所有窗口中正在生成的回复会中断。已保存的会话、工作区文件和平台分析任务会保留。','重启 DeepSeek Harness',
+      {confirmButtonText:'重启',cancelButtonText:'取消',type:'warning',closeOnClickModal:false})
+    if(expected===session.value&&visible.value)await native.value.restart(draft)
+  }catch(error){if(error instanceof Error)ElMessage.error(error.message)}
+  finally{restarting.value=false}
+}
 const picking=ref(false),writing=ref(false),loading=ref(false),loadError=ref(''),config=ref(null)
 const visible=computed(()=>(props.full||props.modelValue)&&!picking.value)
 const busy=computed(()=>picking.value||writing.value)
@@ -108,7 +124,7 @@ async function citeSaved(){
 }
 
 // 临时借用业务路由。保留用户实际访问的来源，下次返回侧栏时仍回到原页。
-async function visit(hash){
+async function visit(hash,tab){
   if(location.hash!==hash){
     await new Promise(resolve=>{
       window.addEventListener('hashchange',resolve,{once:true})
@@ -122,11 +138,18 @@ async function visit(hash){
   do{
     await new Promise(resolve=>requestAnimationFrame(resolve))
     if(hash==='#ai'||location.hash!==hash)return
-    if(document.querySelector('.workspace main:not(.el-loading-parent--relative)>:not(.page-footer,.el-loading-mask,.error-alert)')){
+    const main=document.querySelector('.workspace main:not(.el-loading-parent--relative)')
+    if(tab&&['#strategy','#model','#services'].includes(hash)){
+      if(main?.querySelector(':scope > .el-empty'))throw new Error('请先选择表格数据集，再引用这个页签。')
+      if(main?.querySelector('.service-workbench > .no-service'))throw new Error('当前没有已发布的服务，无法打开服务页签。')
+      if(!main?.querySelector('[role="tab"][aria-selected="true"][id="tab-'+tab+'"]'))continue
+    }
+    if(main?.querySelector(':scope > :not(.page-footer,.el-loading-mask,.error-alert)')){
       if(mounted)return
       mounted=true
     }
   }while(performance.now()<deadline)
+  if(tab&&hash==='#services')throw new Error('未找到可用的服务页签，请先确认已发布服务。')
   throw new Error('业务页仍在加载，请稍后重试。')
 }
 async function capture(method,expected=session.value,choose=method==='page'){
@@ -135,14 +158,15 @@ async function capture(method,expected=session.value,choose=method==='page'){
   if(!origin)return ElMessage.warning('请从业务页或 AI 工作台发起引用。')
   writing.value=true
   try{
-    const target=choose?await pages.value.open(method):businessHash(props.full?props.source:origin)
+    const choice=choose?await pages.value.open(method):{hash:businessHash(props.full?props.source:origin)}
+    const target=choice?.hash
     if(!target||location.hash!==original||session.value!==expected||!visible.value)return
     const source=target===origin?original:target
     let quotes
     picking.value=true
-    emit('reference-target',target)
+    emit('reference-target',choice)
     try{
-      await visit(source)
+      await visit(source,choice.tab)
       if(location.hash!==source)return
       quotes=method==='pick'?await pickQuotes():pageQuotes()
       if(location.hash!==source)return
@@ -160,7 +184,7 @@ async function capture(method,expected=session.value,choose=method==='page'){
     }
   }catch(error){ElMessage.error(error.message)}
   finally{
-    emit('reference-target','')
+    emit('reference-target',null)
     picking.value=false
     writing.value=false
   }
@@ -231,14 +255,19 @@ onBeforeUnmount(()=>{
       <el-button link :icon="FullScreen" @click="openWorkspace">在工作台打开</el-button>
       <el-button text :icon="Close" aria-label="关闭 AI 助手" @click="close"/>
     </div>
-    <AssistantNative v-show="!guideOpen" ref="native" :visible="visible&&!guideOpen" :full="full"
-      @ready="session=$event" @pick="capture('pick',$event)" @pick-page="capture('pick',$event,true)" @page="capture('page',$event)"
-      @tools="toolsOpen=true" @guide="guideOpen=true" @toggle="toggle"/>
-    <AssistantGuide v-if="guideOpen" :source="source" :model-tab="modelTab" :busy="busy" :ready="!!session" @suggest="suggest" @back="revealChat"/>
+    <AssistantNative ref="native" :visible="visible" :full="full"
+      @ready="session=$event" @pick="capture('pick',$event,true)" @pick-page="capture('pick',$event,true)" @page="capture('page',$event)"
+      @tools="toolsOpen=true" @guide="guideOpen=true" @files="openFiles" @restart="restart" @toggle="toggle"/>
   </section>
+  <AssistantFiles ref="files"/>
+  <el-drawer v-model="guideOpen" title="使用指南与示例" size="min(760px, 100vw)" append-to-body destroy-on-close class="assistant-tool-drawer">
+    <AssistantGuide :source="source" :model-tab="modelTab" :busy="busy" :ready="!!session" @suggest="suggest" @back="revealChat"/>
+    <WindowResizeHandle/>
+  </el-drawer>
   <el-drawer v-model="toolsOpen" title="衡枢工具" size="420px" append-to-body destroy-on-close class="assistant-tool-drawer">
     <template #header="{titleId}">
       <strong :id="titleId">衡枢工具</strong>
+      <el-button link :icon="FolderOpened" @click="openFiles()">工作区文件</el-button>
       <el-button link :icon="Reading" @click="toolsOpen=false;guideOpen=true">使用指南</el-button>
     </template>
     <p v-if="loadError" class="problem" role="alert">{{loadError}} <el-button link @click="load">重试</el-button></p>

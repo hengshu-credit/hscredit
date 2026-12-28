@@ -17,7 +17,7 @@ import StrategyPreview from './StrategyPreview.vue'
 import {matchesStrategyJob} from '../strategy-preview'
 import BatchResultPicker from './BatchResultPicker.vue'
 import {submitDatasetRuns} from '../dataset-runs'
-const props=defineProps({catalog:Object,dataset:Object,datasets:Array,runDatasets:{type:Array,required:true},samplePlan:{type:Object,required:true}})
+const props=defineProps({catalog:Object,dataset:Object,datasets:Array,runDatasets:{type:Array,required:true},samplePlan:{type:Object,required:true},referenceTab:String})
 const loading=ref(false),error=ref(''),job=ref(null),selectedRules=ref([]),dragIndex=ref(null)
 const emit=defineEmits(['sample-context','created','settled'])
 const {output,stop,stopping}=useWorkflowOutput(job,api,message=>{error.value=message},record=>emit('settled',record))
@@ -33,7 +33,12 @@ if(savedRules)selectedRules.value=savedRules
 else if((props.dataset.revision||1)===1){
   try{selectedRules.value=JSON.parse(localStorage.getItem('hscredit-selected-rules:'+props.dataset.id)||'[]')}catch{}
 }
-const mode = ref('single'), treeMode = ref('binary')
+const savedMode = ref('single'), treeMode = ref('binary')
+// 引用页签时临时渲染所选内容，保留用户上次编辑的策略模式。
+const mode = computed({
+  get:()=>props.referenceTab==='tree'?treeMode.value:props.referenceTab||savedMode.value,
+  set:value=>{savedMode.value=value},
+})
 const section = computed({
   get: () => ['binary','multiway'].includes(mode.value) ? 'tree' : mode.value,
   set: value => { mode.value = value === 'tree' ? treeMode.value : value },
@@ -44,7 +49,7 @@ const drafts = reactive(Object.fromEntries(['single','pair','binary','multiway',
   rows:[], jobId:'',
 }])))
 rememberForm(datasetDraftKey(props.dataset,'strategy'),
-  () => ({mode:mode.value, treeMode:treeMode.value, drafts, target:targetConfig.draft}),
+  () => ({mode:savedMode.value, treeMode:treeMode.value, drafts, target:targetConfig.draft}),
   saved => {
     for (const key of Object.keys(drafts)) {
       const data = saved.drafts?.[key]

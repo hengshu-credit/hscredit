@@ -96,7 +96,7 @@ button:focus-visible,a:focus-visible,input:not([class^="el-"],[class*=" el-"]):f
 .el-checkbox.option-toggle:has(input:focus-visible){outline:2px solid var(--accent-text);outline-offset:3px}
 .el-checkbox.option-toggle.is-disabled{background:var(--soft);border-color:var(--line-soft);color:var(--muted);cursor:not-allowed}
 .theme-toggle .option-toggle{flex-shrink:0;margin-left:16px}
-.el-input__wrapper,.el-select__wrapper{min-height:var(--control-height)}
+.el-input__wrapper,.el-select__wrapper,.el-select--small .el-select__wrapper{min-height:var(--control-height)}
 .el-textarea__inner{border-radius:var(--radius)}
 .el-form-item__content{min-width:0}
 .el-alert--info.is-light{color:var(--muted)}

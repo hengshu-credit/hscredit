@@ -6,10 +6,10 @@ import {api} from '../api'
 import {assistantFont,assistantTheme} from '../assistant-theme'
 
 const props=defineProps({visible:Boolean,full:Boolean})
-const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide'])
+const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide','files','restart'])
 const frame=ref(null),url=ref(''),error=ref(''),session=ref('')
 const channel='hscredit-context'
-let controller,initTimer,deadline,origin='',pending
+let controller,initTimer,deadline,origin='',pending,resume
 function stopInit(){
   clearInterval(initTimer)
   clearTimeout(deadline)
@@ -43,7 +43,7 @@ function handshake(){
   session.value=''
   emit('ready','')
   finishDelivery('工作台已重新加载，请检查输入框后重试。')
-  const init=()=>post({type:'init',hasPages:true,hasTools:true,theme:assistantTheme()})
+  const init=()=>post({type:'init',hasPages:true,hasTools:true,hasFiles:true,theme:assistantTheme()})
   init()
   initTimer=setInterval(init,500)
   deadline=setTimeout(()=>{
@@ -51,12 +51,13 @@ function handshake(){
     error.value='未收到工作台插件的连接确认，请重试。'
   },30000)
 }
-async function connect(){
+async function connect(restart=false){
   reset()
+  emit('ready','')
   controller=new AbortController()
   const {signal}=controller
   try{
-    const result=await api('/assistant/web',{method:'POST',body:JSON.stringify({workspace:true}),signal})
+    const result=await api('/assistant/web',{method:'POST',body:JSON.stringify(restart?{workspace:true,restart:true}:{workspace:true}),signal})
     if(signal.aborted)return
     let target
     try{target=new URL(result.url)}catch{throw new Error('工作台地址无效，请重试。')}
@@ -84,11 +85,26 @@ function receive(event){
       syncTheme()
       assistantFont().then(font=>post({type:'font',font})).catch(()=>{/* 保留平台后备字体。 */})
     }
+    // 重启后端口会变，只在本次重连时向原会话交还草稿，不落盘或写入其它会话。
+    if(resume){
+      if(resume.previous===session.value){
+        post({type:'resume',sessionId:session.value,...resume})
+        resume=null
+      }else if(first){
+        post({type:'resume',sessionId:session.value,previous:resume.previous})
+      }else resume=null
+    }
     error.value=''
     emit('ready',session.value)
   }else if(data.sessionId===session.value){
     if(data.type==='consumed'&&pending&&pending.id===data.requestId)finishDelivery()
-    if(props.visible&&['pick','pick-page','page','toggle','tools'].includes(data.type))emit(data.type,session.value)
+    if(!props.visible)return
+    if(data.type==='directory'&&typeof data.requestId==='string'&&data.requestId){
+      emit('files',path=>post({type:'directory-result',requestId:data.requestId,sessionId:data.sessionId,path}))
+    }else if(data.type==='help')emit('guide')
+    else if(data.type==='files')emit('files')
+    else if(data.type==='restart')emit('restart',session.value,data.draft)
+    else if(['pick','pick-page','page','toggle','tools'].includes(data.type))emit(data.type,session.value)
   }
 }
 function deliver(type,text,summary,expectedSession){
@@ -104,6 +120,10 @@ function deliver(type,text,summary,expectedSession){
   })
 }
 defineExpose({
+  restart(draft){
+    resume={previous:session.value,draft}
+    return connect(true)
+  },
   quote:(text,summary,expectedSession)=>deliver('quote',text,summary,expectedSession),
   suggest:(text,expectedSession)=>deliver('suggest',text,undefined,expectedSession),
 })
@@ -125,7 +145,7 @@ onBeforeUnmount(()=>{
       <strong>暂时无法连接 DeepSeek Harness Web</strong>
       <p>{{error}}</p>
       <div>
-        <el-button :icon="Refresh" type="primary" @click="connect">重试</el-button>
+        <el-button :icon="Refresh" type="primary" @click="connect()">重试</el-button>
         <el-button @click="emit('guide')">使用指南</el-button>
       </div>
     </div>
