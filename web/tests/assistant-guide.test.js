@@ -23,6 +23,8 @@ test('首轮只提供匹配主题，限定英文缩写边界，按需附一份�
   const question=guideContext(index,'hscredit 用 Python 演示分箱，目标变量是 FPD，私有信息')
   assert.match(question,/目标变量.*\n.*分箱.*\n示例代码/)
   assert.doesNotMatch(question,/产品入门|私有信息/)
+  const snapshot=['衡枢业务上下文','```json',JSON.stringify({html:'分箱'.repeat(900)}),'```'].map(line=>'> '+line).join('\n')
+  assert.equal(guideContext(index,snapshot+'\n\nＫＳ 的含义'),guideContext(index,'ＫＳ 的含义'))
   assert.match(guideContext(index,'ＫＳ 的含义'),/指标/)
   assert.match(guideContext(index,'怎么搭建画布'),/节点接线说明/)
   assert.doesNotMatch(guideContext(index,'什么是画布'),/节点接线说明/)

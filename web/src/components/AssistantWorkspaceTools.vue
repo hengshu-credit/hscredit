@@ -10,8 +10,8 @@ import {assistantToolAvailable} from '../assistant-guide'
 import AssistantFlows from './AssistantFlows.vue'
 import TaskElapsed from './TaskElapsed.vue'
 
-const props=defineProps({dataset:Object,config:Object,busy:Boolean})
-const emit=defineEmits(['suggest','quick','query','open'])
+const props=defineProps({dataset:Object,config:Object,busy:Boolean,ready:Boolean})
+const emit=defineEmits(['suggest','open'])
 const jobs=inject('platformJobs',ref([]))
 const refreshTasks=inject('refreshTaskList')
 const tabs=[['tools','技能与工具',Tools],['flows','流程画布',Connection],['jobs','任务与制品',FolderOpened]]
@@ -28,7 +28,6 @@ const currentJobs=computed(()=>bound.value?jobs.value.filter(job=>
   job.dataset_id===props.dataset.id&&job.dataset_revision===revision.value&&(!graph.value||job.kind==='flow')):[])
 const visibleJobs=computed(()=>currentJobs.value.slice(0,taskLimit.value))
 const activeJobs=computed(()=>currentJobs.value.filter(job=>runningStatuses.includes(job.status)).length)
-const quick=[['fields','查询字段'],['target','标签分布'],['binning','分箱统计'],['select','IV 筛选'],['rule','规则评估'],['model','模型训练']]
 
 // 普通任务与画布采用不同工具核对授权范围。
 function queryable(job){
@@ -107,23 +106,19 @@ async function save(job,file){
     </div>
     <slot/>
     <section v-if="active==='tools'" role="tabpanel" aria-label="技能与工具" class="workspace-scroll">
-      <h3 v-if="bound&&!graph">本地快捷工具</h3>
-      <div v-if="bound&&!graph" class="shortcut-row">
-        <button v-for="[mode,label] in quick" :key="mode" type="button" :disabled="busy||!config" @click="emit('quick',mode)">{{label}}</button>
-      </div>
       <p class="muted" v-if="!bound">可查询使用指南和画布算子。选择数据集后可使用分析工具。</p>
-      <p class="muted" v-else-if="graph">图数据集可用流程画布工具。切换到表格数据集可使用本地快捷工具。</p>
-      <p class="muted" v-else>{{config?.ready?'点击下方工具可编辑示例。原生对话中的数据引用仅本轮有效。':'快捷工具可直接在平台运行。配置模型后可使用下方对话示例。'}}</p>
+      <p class="muted" v-else-if="graph">图数据集可用流程画布工具。数据引用仅本轮有效。</p>
+      <p class="muted" v-else>点击技能或工具，将示例加入对话草稿。数据引用仅本轮有效。</p>
       <template v-for="[title,entries] in catalog" :key="title">
         <h3 v-if="entries?.length">{{title}}<small>{{entries.length}}</small></h3>
         <button v-for="item in entries" :key="item.name" class="entry" type="button" :title="item.description"
-          :disabled="busy||!config?.ready" @click="suggest(item)">
+          :disabled="busy||!ready" @click="suggest(item)">
           <span><strong>{{examples[item.name]?.[0]||item.name}}</strong><code>{{item.name}}</code></span>
-          <el-icon v-if="config.ready"><EditPen/></el-icon>
+          <el-icon v-if="ready"><EditPen/></el-icon>
         </button>
       </template>
     </section>
-    <AssistantFlows v-else-if="active==='flows'" role="tabpanel" :dataset="dataset" :busy="busy" :ready="config?.ready"
+    <AssistantFlows v-else-if="active==='flows'" role="tabpanel" :dataset="dataset" :busy="busy" :ready="ready"
       @suggest="emit('suggest',$event,true)" @open="emit('open')"/>
     <section v-else :key="dataset?.id+'/'+revision" role="tabpanel" aria-label="任务与制品" class="workspace-scroll">
       <div v-if="bound" class="summary">
@@ -148,10 +143,9 @@ async function save(job,file){
           <button v-if="job.status==='成功'&&job.artifacts?.length" type="button" :aria-expanded="fileJob===job.id" @click="showFiles(job.id)">
             <el-icon><ArrowDown v-if="fileJob===job.id"/><ArrowRight v-else/></el-icon>制品 · {{job.artifacts.length}}
           </button>
-          <button v-if="queryable(job)" type="button" :disabled="busy||!config" @click="emit('query',job.id)">
-            {{job.status==='成功'?'查询结果':'查询进度'}}
-          </button>
-          <button v-if="job.kind==='flow'" type="button" :disabled="busy||!config?.ready"
+          <button v-if="queryable(job)" type="button" :disabled="busy||!ready"
+            @click="emit('suggest','请使用 hscredit_job 查询任务 job_id='+job.id+' 的进度与结果。',true)">引用任务</button>
+          <button v-if="job.kind==='flow'" type="button" :disabled="busy||!ready"
             @click="emit('suggest','请使用 hscredit_flow_result 查询流程任务 job_id='+job.id+' 的进度与结果。',true)">引用流程任务</button>
         </div>
         <div v-if="fileJob===job.id&&files.length" class="files">
@@ -183,8 +177,7 @@ h3{font-size:var(--font-body);margin:18px 0 8px}
 h3:first-child{margin-top:0}
 h3 small,.summary,.stamp,code{font-size:var(--font-caption);color:var(--muted)}
 p{margin:10px 0}
-.shortcut-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.shortcut-row button,.more{background:var(--soft);border:1px solid var(--line-soft);text-align:center;font-size:var(--font-caption);padding:6px 3px}
+.more{background:var(--soft);border:1px solid var(--line-soft);text-align:center;font-size:var(--font-caption);padding:6px 3px}
 .entry{width:100%;border-bottom:1px solid var(--line-soft);padding:9px 6px;justify-content:space-between}
 .entry span{flex-wrap:wrap;column-gap:10px;row-gap:1px;align-items:baseline}
 .entry strong{font-weight:500}
@@ -212,8 +205,5 @@ article{padding:10px;background:var(--soft);border:1px solid var(--line-soft);ma
   .workspace-scroll{padding:10px}
   .workspace-tabs button{font-size:var(--font-caption)}
   .workspace-tabs .el-icon{display:none}
-}
-@container (max-width:250px){
-  .shortcut-row{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 </style>

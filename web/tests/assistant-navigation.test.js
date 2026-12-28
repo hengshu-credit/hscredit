@@ -1,9 +1,30 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {assistantSource,businessHash} from '../src/assistant-navigation.js'
+import {assistantSource,businessHash,contextQuote,referencePages} from '../src/assistant-navigation.js'
 import {flowReportUrl} from '../src/task-center.js'
 
 const id='abcdef01'.repeat(4)
+
+test('点选和引用按当前、最近、常用排列，只保留菜单内的业务页面',()=>{
+  const menus=['datasets','tasks','model','flow','ai'].map(id=>({id,name:id}))
+  const source='#tasks/model/'+id
+  const groups=referencePages(menus,source,['#tasks/flow','#flow/saved/'+id,'#ai','#model?token=private','https://example.org'])
+  assert.deepEqual(groups.map(group=>group.items.map(item=>item.hash)),[[source,'#flow/saved/'+id],['#datasets','#model']])
+  assert.equal(groups[0].items[0].current,true)
+  assert.equal(groups[0].items[0].detail,'模型构建')
+  assert.equal(groups[0].items[1].current,false)
+  assert.ok(!JSON.stringify(groups).includes('private'))
+})
+
+test('原生引用区分整页与控件，正文能无损恢复为静态预览',()=>{
+  for(const selection of [[],[{label:'导入数据集',html:'<button>导入数据集</button>'}]]){
+    const data={application:'hscredit',page:{title:'数据管理'},selection,truncated:false}
+    const {summary,text}=contextQuote(data)
+    assert.equal(summary,selection.length?'导入数据集':'数据管理')
+    assert.deepEqual(JSON.parse(text.split('\n')[2]),data)
+    assert.equal(text.split('\n')[0],'衡枢业务上下文')
+  }
+})
 
 test('工作台刷新后仍返回此前的业务页和具体任务，不跨标签页取值',()=>{
   const store=new Map()

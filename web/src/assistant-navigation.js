@@ -41,3 +41,29 @@ export function assistantSource(hash,storage){
   }
   return current||'#datasets'
 }
+
+// 只使用宿主菜单和当前标签页访问过的业务页。一个模块保留最近的入口，不显示路径或业务编号。
+export function referencePages(menus,source,recent){
+  const available=new Map(menus.filter(menu=>businessHash('#'+menu.id)).map(menu=>[menu.id,menu]))
+  const visited=[]
+  for(const route of [source,...recent]){
+    const hash=businessHash(route)
+    const [page,section]=hash.slice(1).split(/[/?]/)
+    const id=page==='compare'?'model':page
+    const menu=available.get(id)
+    if(!menu)continue
+    const detail=page==='compare'?'模型效果对比':page==='tasks'?taskModules[section]:
+      page==='flow'?({editor:'编辑器',saved:'已保存画布',report:'报告',new:'新建画布'})[section]:''
+    visited.push({...menu,hash,detail,current:route===source})
+    available.delete(id)
+  }
+  return [
+    {name:'最近访问',items:visited},
+    {name:'常用页面',items:[...available.values()].map(menu=>({...menu,hash:'#'+menu.id}))},
+  ].filter(group=>group.items.length)
+}
+
+export function contextQuote(data){
+  const summary=data.selection[0]?.label||data.page.title
+  return {summary,text:'衡枢业务上下文\n```json\n'+JSON.stringify(data)+'\n```'}
+}

@@ -9,5 +9,6 @@ import './style.css'
 import './layout.css'
 import './theme.css'
 import './windows.css'
+import './assistant-picker.css'
 createApp(App).use(ElementPlus,{locale:zhCn}).component('WindowResizeHandle',WindowResizeHandle).mount('#app')
 if (import.meta.env.DEV) import('./dev-reload.js')

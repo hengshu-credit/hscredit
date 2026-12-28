@@ -1,5 +1,6 @@
-// 原生会话与备用对话共用。只在本机匹配本轮文字，既不扫描页面也不访问数据快照。
+// 仅用本轮提问查找指南。整页快照可能比问题长得多，HTML 和样式不参与主题匹配。
 export function guideContext(guide, question) {
+  question = question.replace(/^> 衡枢业务上下文\n> \x60{3}json\n> [^\n]*\n> \x60{3}(?=\s|$)/gm, '')
   const query = question.slice(0, 1600).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
     .replace(/(?<=[a-z0-9]) (?=[一-龥])|(?<=[一-龥]) (?=[a-z0-9])/g, '')
     .replace(/(?<![a-z0-9_])dpd(?=\d)/g, 'dpd ')

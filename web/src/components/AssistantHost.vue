@@ -1,49 +1,43 @@
 <script setup>
-import {computed,h,inject,nextTick,onBeforeUnmount,onMounted,provide,ref,watch} from 'vue'
+import {computed,inject,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
-import {Aim,ArrowLeft,Close,Connection,Document,FullScreen,Tools} from '@element-plus/icons-vue'
+import {Aim,ArrowDown,ArrowLeft,Close,Connection,Document,FullScreen,Tools} from '@element-plus/icons-vue'
 import TianshuAiLogo from './TianshuAiLogo.vue'
 import {api} from '../api'
-import {pageContext,pickContext} from '../assistant-context'
+import {pageQuotes,pickQuotes} from '../assistant-context'
+import {businessHash,contextQuote} from '../assistant-navigation'
 import {canvasPrompt,matchingFlows,sourceCanvas} from '../assistant-flow'
 import {dataReference,useAssistantData} from '../assistant-data'
 import {useDatasetLabels} from '../dataset-labels'
 import {readDraft,writeDraft} from '../form-drafts'
 import {windowMessageBox} from '../window-message-box'
 import AssistantNative from './AssistantNative.vue'
+import AssistantPages from './AssistantPages.vue'
 import AssistantDataSource from './AssistantDataSource.vue'
-import AssistantPanel from './AssistantPanel.vue'
 import AssistantWorkspaceTools from './AssistantWorkspaceTools.vue'
 import AssistantFlows from './AssistantFlows.vue'
 import AssistantGuide from './AssistantGuide.vue'
 
 const props=defineProps({
-  modelValue:Boolean,full:Boolean,source:String,modelTab:String,sidebarWidth:Number,models:Object,
+  modelValue:Boolean,full:Boolean,source:String,modelTab:String,sidebarWidth:Number,menus:Array,recent:Array,
 })
-const emit=defineEmits(['update:modelValue','manage','space'])
-const native=ref(null),local=ref(null),engine=ref('native'),session=ref('')
+const emit=defineEmits(['update:modelValue','manage','space','reference-target'])
+const native=ref(null),session=ref(''),pages=ref(null)
 const view=ref('chat')
 const picking=ref(false),writing=ref(false),loading=ref(false),loadError=ref(''),config=ref(null)
 const visible=computed(()=>(props.full||props.modelValue)&&!picking.value)
-const showNative=computed(()=>visible.value&&engine.value==='native')
-const busy=computed(()=>!!local.value?.busy||picking.value||writing.value)
+const busy=computed(()=>picking.value||writing.value)
 const {datasetLabel}=useDatasetLabels()
 const datasets=inject('platformDatasets')
 const {dataset,selection}=useAssistantData(()=>datasets.value)
-provide('fieldPickerDataset',dataset)
 const savedCanvas=computed(()=>sourceCanvas(props.source))
-const canQuote=computed(()=>!busy.value&&(engine.value==='native'?!!session.value:config.value?.ready))
-const toolConfig=computed(()=>config.value&&{...config.value,ready:!!session.value||config.value.ready})
+const canQuote=computed(()=>!busy.value&&!!session.value)
 const viewport=ref(document.documentElement.clientWidth)
 const available=computed(()=>viewport.value-props.sidebarWidth)
 const overlay=computed(()=>available.value<850)
 const toolsOpen=ref(!overlay.value&&readDraft('assistant-tools')===true)
 const sideData=ref(false)
-const inlineSource=computed(()=>{
-  if(props.full&&toolsOpen.value)return false
-  if(view.value!=='chat')return view.value==='flows'
-  return engine.value==='local'||(!props.full&&sideData.value)
-})
+const inlineSource=computed(()=>!props.full&&(view.value==='flows'||view.value==='chat'&&sideData.value))
 watch(overlay,narrow=>{toolsOpen.value=!narrow&&readDraft('assistant-tools')===true})
 function toggleTools(){
   toolsOpen.value=!toolsOpen.value
@@ -57,7 +51,7 @@ async function load(){
   catch(error){loadError.value=error.message}
   finally{loading.value=false}
 }
-watch(visible,open=>{if(open&&!config.value)load()},{immediate:true})
+watch(()=>props.full&&toolsOpen.value,open=>{if(open&&!config.value)load()},{immediate:true})
 function openWorkspace(){location.hash='ai'}
 function close(){emit('update:modelValue',false)}
 function toggle(){
@@ -69,7 +63,7 @@ function back(){
   location.hash=props.source
 }
 function shortcut(event){
-  if(event.defaultPrevented||event.isComposing||picking.value)return
+  if(event.defaultPrevented||event.isComposing||busy.value)return
   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='j'){
     event.preventDefault()
     if(!event.repeat)toggle()
@@ -91,20 +85,18 @@ watch([()=>props.modelValue,()=>props.full],()=>{
   if(view.value==='flows'||!visible.value)view.value='chat'
 })
 async function suggest(text,withData=false){
+  if(!session.value)return
   revealChat()
   const key=selection.value,expected=session.value
-  const useNative=!!expected&&(engine.value==='native'||!config.value?.ready)
-  engine.value=useNative?'native':'local'
   writing.value=true
   try{
     await nextTick()
     if(key!==selection.value||expected!==session.value)return
-    if(!useNative)return local.value.quote(text)
     if(withData){
       const row=dataset.value
       if(!row)return ElMessage.warning('请先在分析工具中选择数据集。')
       const reference=await dataReference(row,api)
-      if(key!==selection.value||!visible.value||engine.value!=='native')return
+      if(key!==selection.value||!visible.value)return
       const label=datasetLabel(row)+' · 版本 '+(row.revision||1)+' · 仅本轮'
       if(!await native.value.quote(reference,label,expected))return
       sideData.value=false
@@ -129,16 +121,8 @@ async function citeSaved(){
   }catch(error){if(error instanceof Error)ElMessage.error(error.message)}
   finally{writing.value=false}
 }
-async function openLocal(action,arg){
-  engine.value='local'
-  revealChat()
-  if(!action)return
-  await nextTick()
-  if(action==='quick')local.value.quick(arg)
-  else local.value.query(arg)
-}
 
-// 临时借用业务路由展示可选控件；预览确认之前不向原生工作台发送页面文字。
+// 临时借用业务路由。保留用户实际访问的来源，下次返回侧栏时仍回到原页。
 async function visit(hash){
   if(location.hash!==hash){
     await new Promise(resolve=>{
@@ -149,44 +133,52 @@ async function visit(hash){
   await nextTick()
   // 流程画布等页面按需加载，等业务控件实际挂载，不能只截取页头。
   const deadline=performance.now()+5000
+  let mounted=false
   do{
     await new Promise(resolve=>requestAnimationFrame(resolve))
-    if(hash==='#ai'||location.hash!==hash||document.querySelector('.workspace main>:not(.page-footer,.el-loading-mask,.error-alert)'))return
+    if(hash==='#ai'||location.hash!==hash)return
+    if(document.querySelector('.workspace main:not(.el-loading-parent--relative)>:not(.page-footer,.el-loading-mask,.error-alert)')){
+      if(mounted)return
+      mounted=true
+    }
   }while(performance.now()<deadline)
   throw new Error('业务页仍在加载，请稍后重试。')
 }
-async function capture(method,expected=session.value){
+async function capture(method,expected=session.value,choose=method==='page'){
   if(!canQuote.value||!visible.value)return
-  const full=props.full,source=full?props.source:location.hash,key=selection.value
-  const isNative=engine.value==='native'
-  picking.value=true
-  let text,confirmed=false
-  try{
-    await visit(source)
-    if(location.hash!==source)return
-    text=method==='pick'?await pickContext():pageContext()
-    if(!text)return
-    const preview=h('div',[
-      h('p','以下文字将加入当前对话草稿，确认后仍需手动发送。'),
-      h('pre',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere',margin:0}},text),
-    ])
-    await windowMessageBox.confirm(preview,'预览引用内容',{confirmButtonText:'加入草稿',cancelButtonText:'取消',closeOnClickModal:false})
-    confirmed=location.hash===source
-  }catch(error){
-    if(error instanceof Error)ElMessage.error(error.message)
-  }finally{
-    if(full&&location.hash===source)await visit('#ai')
-    picking.value=false
-  }
-  if(!confirmed||(!isNative&&key!==selection.value))return
-  revealChat()
+  const original=location.hash,origin=props.full?'#ai':businessHash(original||'#datasets')
+  if(!origin)return ElMessage.warning('请从业务页或 AI 工作台发起引用。')
   writing.value=true
   try{
+    const target=choose?await pages.value.open(method):businessHash(props.full?props.source:origin)
+    if(!target||location.hash!==original||session.value!==expected||!visible.value)return
+    const source=target===origin?original:target
+    let quotes
+    picking.value=true
+    emit('reference-target',target)
+    try{
+      await visit(source)
+      if(location.hash!==source)return
+      quotes=method==='pick'?await pickQuotes():pageQuotes()
+      if(location.hash!==source)return
+    }finally{
+      if(location.hash===source&&source!==original)await visit(origin)
+    }
+    if(!quotes?.length||session.value!==expected)return
+    picking.value=false
+    revealChat()
     await nextTick()
-    if(isNative)await native.value.quote(text,text.split('\n')[0],expected)
-    else local.value.quote(text)
+    for(const data of quotes){
+      if(!visible.value||session.value!==expected)return
+      const {text,summary}=contextQuote(data)
+      if(!await native.value.quote(text,summary,expected))return
+    }
   }catch(error){ElMessage.error(error.message)}
-  finally{writing.value=false}
+  finally{
+    emit('reference-target','')
+    picking.value=false
+    writing.value=false
+  }
 }
 
 const defaultWidth=496
@@ -257,41 +249,40 @@ onBeforeUnmount(()=>{
       </div>
       <el-button v-else link :icon="ArrowLeft" @click="back">返回业务页侧栏</el-button>
       <div class="engine" role="group" aria-label="助手界面">
-        <button type="button" :aria-pressed="view==='chat'&&engine==='native'" :disabled="busy" @click="revealChat();engine='native'">Harness Web</button>
-        <button type="button" :aria-pressed="view==='chat'&&engine==='local'" :disabled="busy" @click="openLocal()">本地工具</button>
+        <button type="button" :aria-pressed="view==='chat'" :disabled="busy" @click="revealChat">Harness Web</button>
         <button v-if="!full" type="button" :aria-pressed="view==='flows'" @click="view=view==='flows'?'chat':'flows'">流程画布</button>
         <button type="button" :aria-pressed="view==='guide'" @click="toggleGuide">使用指南</button>
       </div>
       <div class="quotes">
-        <el-button v-if="!full&&view==='chat'&&engine==='native'" link :aria-expanded="sideData" @click="sideData=!sideData">分析数据</el-button>
-        <el-button link :icon="Aim" :disabled="!canQuote" title="点选或框选业务界面内容" @click="capture('pick')">点选</el-button>
-        <el-button link :icon="Document" :disabled="!canQuote" title="预览并引用业务页结构" @click="capture('page')">引用页面</el-button>
-        <el-button v-if="savedCanvas" link :icon="Connection" :disabled="!dataset||!toolConfig?.ready||busy"
+        <el-button v-if="!full&&view==='chat'" link :aria-expanded="sideData" @click="sideData=!sideData">分析数据</el-button>
+        <div class="pick-actions">
+          <el-button link :icon="Aim" :disabled="!canQuote" title="单击或框选当前业务页的控件" @click="capture('pick')">点选内容</el-button>
+          <el-button link :icon="ArrowDown" :disabled="!canQuote" aria-label="点选内容页面列表" title="选择其他业务页" @click="capture('pick',session,true)"/>
+        </div>
+        <el-button link :icon="Document" :disabled="!canQuote" title="选择要引用的业务页面" @click="capture('page')">引用页面<el-icon><ArrowDown/></el-icon></el-button>
+        <el-button v-if="savedCanvas" link :icon="Connection" :disabled="!dataset||!canQuote"
           :title="dataset?'仅引用已保存版本':'请先在分析工具中选择画布的数据集'" @click="citeSaved">引用当前画布</el-button>
       </div>
       <el-button v-if="full" text :icon="Tools" :aria-expanded="toolsOpen" aria-controls="assistant-workspace-tools" @click="toggleTools">
         {{toolsOpen?'收起工具':'展开工具'}}
       </el-button>
     </div>
-    <AssistantDataSource v-if="inlineSource" v-model="selection" :busy="busy" :native="engine==='native'" :ready="!!session"
+    <AssistantDataSource v-if="inlineSource" v-model="selection" :busy="busy" :ready="!!session"
       @cite="suggest('',true)" @manage="manage"/>
-    <p v-if="loadError" class="problem" role="alert">{{loadError}} <el-button link @click="load">重试</el-button></p>
+    <p v-if="full&&toolsOpen&&loadError" class="problem" role="alert">{{loadError}} <el-button link @click="load">重试</el-button></p>
     <div class="assistant-content">
-      <div v-show="view==='chat'" class="assistant-conversation">
-        <AssistantNative v-show="engine==='native'" ref="native" :visible="showNative" :full="full"
-          @fallback="openLocal()" @ready="session=$event" @pick="capture('pick',$event)" @page="capture('page',$event)" @toggle="toggle"/>
-        <AssistantPanel v-show="engine==='local'" ref="local" :visible="visible&&view==='chat'&&engine==='local'" :sidebar-tools="full&&toolsOpen&&!overlay"
-          :dataset="dataset" :models="models" :config="config" :loading="loading" @refresh="load" @open="close" @manage="manage" @guide="toggleGuide"/>
-      </div>
-      <AssistantFlows v-if="view==='flows'&&visible" :dataset="dataset" :busy="busy" :ready="toolConfig?.ready" @suggest="suggest($event,true)" @open="close"/>
-      <AssistantGuide v-if="view==='guide'&&visible" :source="source" :model-tab="modelTab" :busy="busy" :ready="toolConfig?.ready" @suggest="suggest" @back="revealChat"/>
-      <AssistantWorkspaceTools v-if="full&&toolsOpen" id="assistant-workspace-tools" :dataset="dataset" :config="toolConfig" :busy="busy"
-        @quick="openLocal('quick',$event)" @query="openLocal('query',$event)" @suggest="suggest" @open="close">
-        <AssistantDataSource v-model="selection" :busy="busy" :native="engine==='native'" :ready="!!session"
+      <AssistantNative v-show="view==='chat'" ref="native" :visible="visible&&view==='chat'" :full="full"
+        @ready="session=$event" @pick="capture('pick',$event)" @pick-page="capture('pick',$event,true)" @page="capture('page',$event)" @toggle="toggle"/>
+      <AssistantFlows v-if="view==='flows'&&visible" :dataset="dataset" :busy="busy" :ready="!!session" @suggest="suggest($event,true)" @open="close"/>
+      <AssistantGuide v-if="view==='guide'&&visible" :source="source" :model-tab="modelTab" :busy="busy" :ready="!!session" @suggest="suggest" @back="revealChat"/>
+      <AssistantWorkspaceTools v-if="full&&toolsOpen" id="assistant-workspace-tools" :dataset="dataset" :config="config" :busy="busy"
+        :ready="!!session" @suggest="suggest" @open="close">
+        <AssistantDataSource v-model="selection" :busy="busy" :ready="!!session"
           @cite="suggest('',true)" @manage="manage"/>
       </AssistantWorkspaceTools>
     </div>
   </section>
+  <AssistantPages ref="pages" :menus="menus" :source="source" :recent="recent"/>
 </template>
 
 <style scoped>
@@ -314,10 +305,11 @@ onBeforeUnmount(()=>{
 .engine button:enabled:hover,.engine button[aria-pressed=true]{color:var(--accent-text);background:var(--accent-soft)}
 .engine button:disabled{cursor:not-allowed}
 .quotes{flex-wrap:wrap}
+.pick-actions{display:flex;align-items:center}
+.pick-actions .el-button:last-child{padding:4px;min-width:22px}
 .assistant-side .quotes{margin-left:auto}
 .problem{margin:0;padding:6px 12px;color:var(--danger);overflow-wrap:anywhere}
-.assistant-content,.assistant-conversation{display:flex;position:relative;min-width:0;min-height:0;flex:1}
-.assistant-conversation{flex-direction:column}
+.assistant-content{display:flex;position:relative;min-width:0;min-height:0;flex:1}
 .assistant-workspace-tools{width:clamp(300px,29%,400px);flex:none}
 @container (max-width:849px){
   .assistant-workspace-tools{position:absolute;inset:0 0 0 auto;width:min(360px,100%);z-index:2;box-shadow:-4px 0 12px var(--shadow)}

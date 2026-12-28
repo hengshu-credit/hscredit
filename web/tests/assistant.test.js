@@ -210,6 +210,7 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
     createElement:(tag,props,...children)=>({tag,props,children}),
     useEffect:callback=>{effect=callback},
     useRef:()=>({current:{}}),
+    useState:value=>[value,()=>{}],
   }
   const slots={inject:(name,register)=>{if(name==='conversation.input.left')register()},register:(spec,render)=>{
     assert.equal(spec.name,'conversation.input.left')
@@ -217,7 +218,7 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
   }}
   const host={
     parent,addEventListener:(_,callback)=>{listener=callback},removeEventListener:()=>{listener=null},
-    __ModuleLoader__:{load:plugin=>plugin.factory(()=>react).apply({slots})},
+    __ModuleLoader__:{load:plugin=>plugin.factory(()=>react).apply({slots,inject(){}})},
   }
   runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
   const inputActions={
@@ -250,9 +251,51 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
   receive('suggest',{text:'分析字段',requestId:'req2'})
   assert.deepEqual(inserted,[['字段信息','分箱'],['分析字段',2]])
   assert.deepEqual(sent.filter(e=>e.payload.type==='consumed').map(e=>e.payload.requestId),['req1','req1','req2'])
+  receive('init',{hasPages:true})
+  const controls=slot({sessionId,inputActions}).children.filter(node=>node.tag==='button')
+  assert.deepEqual(controls.map(node=>node.props['aria-label']),['点选内容','点选内容页面列表','引用页面'])
+  controls[1].props.onClick()
+  assert.equal(sent.at(-1).payload.type,'pick-page')
   assert.ok(sent.every(e=>e.target===origin))
   dispose()
   assert.equal(listener,null)
+})
+
+test('已发送问题只将完整的衡枢页面或控件快照显示为独立预览标签',()=>{
+  const source=readFileSync(new URL('../../hscredit/resources/assistant/plugin/client.js',import.meta.url),'utf8')
+  let rule,render
+  const context={
+    inject:(_,register)=>register({
+      effect:callback=>callback(),
+      uiConversation:{userText:{register:value=>{rule=value}}},
+    }),
+    slots:{
+      inject:(name,register)=>{if(name==='conversation.user.text.node')register()},
+      register:(spec,component)=>{assert.equal(spec.key,rule.id);render=component},
+    },
+  }
+  const react={createElement:(tag,props,...children)=>({tag,props,children})}
+  const host={parent:{},__ModuleLoader__:{load:plugin=>plugin.factory(()=>react).apply(context)}}
+  runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
+  const quote=data=>['衡枢业务上下文','```json',JSON.stringify(data),'```'].map(line=>'> '+line).join('\n')
+  const page={title:'模型构建',actualData:{html:'<main>模型构建</main>'}}
+  const item={label:'比较模型',html:'<button>比较模型</button>'}
+  const full=quote({application:'hscredit',page,selection:[]})
+  const control=quote({application:'hscredit',page:{title:page.title},selection:[item]})
+  for(const other of ['> 【数据引用：abc】',full.replace('hscredit','other'),full.slice(0,-1),quote({application:'hscredit',page:{title:'页面'},selection:[]})]){
+    assert.equal(rule.match(other,0),undefined)
+  }
+  const text='原有文字\n\n'+full+'\n\n'+control+'\n\n我的问题'
+  let from=0
+  for(const [block,label] of [[full,page.title],[control,item.label]]){
+    const node=rule.match(text,from)
+    assert.equal(text.slice(node.start,node.end),block)
+    const tag=render({node}).children[0]
+    assert.equal(tag.props['aria-label'],'预览引用 '+label)
+    assert.deepEqual(tag.children,[label])
+    from=node.end
+  }
+  assert.equal(rule.match(text,from),undefined)
 })
 
 test('原生输入提示和新会话示例使用原生插槽，选项仅写入草稿，保留选中文本且不自动发送',()=>{
@@ -268,9 +311,9 @@ test('原生输入提示和新会话示例使用原生插槽，选项仅写入�
     register:(spec,render)=>entries.set(spec.name,{spec,render}),
   }
   const primitives={Menu:'原生菜单',IconChevronDownOutlineRegular:'下拉'}
-  const host={parent:{},__ModuleLoader__:{load:plugin=>plugin.factory(name=>name==='react'?react:primitives).apply({slots})}}
+  const host={parent:{},__ModuleLoader__:{load:plugin=>plugin.factory(name=>name==='react'?react:primitives).apply({slots,inject(){}})}}
   runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
-  assert.deepEqual([...entries.keys()].sort(),['conversation.hero.options','conversation.input.left','conversation.input.placeholder'])
+  assert.deepEqual([...entries.keys()].sort(),['conversation.hero.options','conversation.input.left','conversation.input.placeholder','conversation.user.text.node'])
   const hint=entries.get('conversation.input.placeholder')
   assert.equal(hint.spec.select({}),null)
   assert.ok(hint.spec.select({sessionId:'新会话'}))

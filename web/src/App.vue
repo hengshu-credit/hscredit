@@ -59,6 +59,8 @@ const flowSection=ref(''), savedFlowId=ref('')
 const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeCanvas=ref(false)
 const flowJobId=ref(''), serviceSource=ref(null)
 const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
+const recentPages=ref([businessSource.value])
+let referenceTarget=''
 const menus=[{id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'}, {id:'explore',name:'数据探索',icon:DataAnalysis,desc:'从分布、缺失与相关性出发，理解每一个变量。'}, {id:'strategy',name:'策略挖掘',icon:Connection,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'}, {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'}, {id:'flow',name:'流程画布',icon:Connection,desc:'配置并运行模型与策略评估流程。'}, {id:'services',name:'PaaS 服务',icon:Connection,desc:'发布模型与规则 API。'}, {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'}, {id:'tasks',name:'任务管理',icon:List}]
 menus.push({id:'ai',name:'AI 工作台',icon:TianshuAiLogo})
 const modelTab=ref(readDraft('model-tab')==='compare'?'compare':'experiment'), page=ref('datasets')
@@ -119,7 +121,10 @@ function onHash(){
   if(id==='compare')modelTab.value='compare'
   page.value=id==='compare'?'model':menus.some(m=>m.id===id)?id:'datasets'
   if(page.value==='ai')assistantOpen.value=false
-  else businessSource.value=assistantSource(location.hash)
+  else if(!referenceTarget||location.hash!==referenceTarget){
+    businessSource.value=assistantSource(location.hash)
+    recentPages.value=[businessSource.value,...recentPages.value.filter(hash=>hash!==businessSource.value)].slice(0,6)
+  }
   if(page.value==='tasks'){
     centerModule.value=Object.hasOwn(taskModules,module)?module:'explore'
     detailId.value=jobId||''
@@ -521,7 +526,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         <PlatformFooter/>
       </main>
       <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
-        :sidebar-width="theme.layout==='top'?0:sidebarWidth" :models="catalog.models"
+        :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
         @space="assistantSpace=$event" @manage="navigate('datasets')"/>
     </div>
   </div>

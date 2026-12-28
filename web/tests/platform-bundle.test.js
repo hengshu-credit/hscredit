@@ -22,3 +22,15 @@ test('安装包仅携带当前入口及其递归引用的前端资源', () => {
   }
   assert.deepEqual(files.filter(name => !reachable.has(name)), [], '存在旧构建资源，请从 web 目录重新构建')
 })
+
+test('工作台和侧栏仅使用 Harness 对话，发布包不再包含本地工具或备用会话入口', () => {
+  const assets = new URL('../../hscredit/resources/platform/assets/', import.meta.url)
+  const scripts = readdirSync(assets).filter(name => name.endsWith('.js'))
+    .map(name => readFileSync(new URL(name, assets), 'utf8')).join('\n')
+  for (const entry of ['Harness Web', '使用指南', '/assistant/web', '/assistant/reference']) {
+    assert.ok(scripts.includes(entry), '缺少助手功能：' + entry)
+  }
+  for (const entry of ['本地工具', '本地快捷工具', 'local-assistant', '/assistant/chat']) {
+    assert.ok(!scripts.includes(entry), '仍在加载旧助手功能：' + entry)
+  }
+})

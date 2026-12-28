@@ -419,7 +419,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow):
     def native(binding: _WebStart, request: Request):
         hostname = request.url.hostname
         if hostname not in {"127.0.0.1", "localhost"} or request.url.scheme != "http" or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
-            raise HTTPException(403, "原生 DSH Web 仅供本机访问，请使用本机平台链接或切换到平台助手")
+            raise HTTPException(403, "原生 DSH Web 仅供本机访问，请使用本机平台链接打开工作台")
         if binding.workspace and (binding.dataset_id is not None or binding.revision is not None):
             raise ValueError("公共工作台不绑定数据集，请在对话中引用数据")
         snapshot = snapshot_for(binding)
