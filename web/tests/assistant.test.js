@@ -319,7 +319,8 @@ test('原生输入提示和新会话示例使用原生插槽，选项仅写入�
   const primitives={Menu:'原生菜单',IconChevronDownOutlineRegular:'下拉'}
   const host={parent:{},__ModuleLoader__:{load:plugin=>plugin.factory(name=>name==='react'?react:primitives).apply({slots,inject(){},effect(){}})}}
   runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
-  assert.deepEqual([...entries.keys()].sort(),['conversation.hero.options','conversation.input.left','conversation.input.placeholder','conversation.user.text.node'])
+  assert.deepEqual([...entries.keys()].sort(),['conversation.chat.user-actions','conversation.hero.options','conversation.input.left','conversation.input.placeholder','conversation.user.text.node'])
+  assert.equal(entries.get('conversation.chat.user-actions').spec.id,'hscredit-history-edit')
   const hint=entries.get('conversation.input.placeholder')
   assert.equal(hint.spec.select({}),null)
   assert.ok(hint.spec.select({sessionId:'新会话'}))

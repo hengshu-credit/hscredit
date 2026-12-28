@@ -1,3 +1,25 @@
+// 普通附件和原生图片使用不同的存储接口。只从当前用户问题解析文件引用，
+// 不接受浏览器指定的文件路径或附件编号，也不向文件工作区开放 DSH_HOME。
+export async function historyFile(ctx, request) {
+  try {
+    const {sessionId, messageId, seq, index} = await request.json()
+    if (typeof sessionId !== 'string' || !sessionId || typeof messageId !== 'string' || !messageId ||
+        !Number.isSafeInteger(seq) || seq < 0 || !Number.isSafeInteger(index) || index < 0) {
+      return new Response('附件参数无效', {status: 400})
+    }
+    const {target} = await ctx.get('sessionQuery').readEvent({sessionId, seq}, request.signal)
+    const part = target.data.content?.[index]
+    if (target.type !== 'user/message' || target.data.source?.kind !== 'user' || target.data.id !== messageId ||
+        part?.type !== 'file' || !part.attachment) return new Response('原附件不存在', {status: 404})
+    const stream = ctx.get('attachments').readFileStream(part.attachment, request.signal)
+    return new Response(ReadableStream.from(stream), {headers: {
+      'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    }})
+  } catch {
+    return new Response('无法读取原附件', {status: 404})
+  }
+}
+
 // 仅用本轮提问查找指南。整页快照可能比问题长得多，HTML 和样式不参与主题匹配。
 export function guideContext(guide, question) {
   question = question.replace(/^> 衡枢业务上下文\n> \x60{3}json\n> [^\n]*\n> \x60{3}(?=\s|$)/gm, '')
@@ -32,6 +54,13 @@ export function guideContext(guide, question) {
 const messageText = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
 
 export async function apply(ctx, config) {
+  // 走 DSH 的已认证 Host 路由，只有工作台所有者可以取回原消息的文件。
+  ctx.inject(['connection', 'sessionQuery', 'attachments'], scope => {
+    scope.connection.fetch.register({
+      path: '/api/hscredit/history-file', methods: ['POST'], requestBody: 'buffered',
+      fetch: request => historyFile(scope, request),
+    })
+  })
   const scoped = new Set((config?.referenced || []).map(name => 'mcp__hscredit__' + name))
   const turns = new WeakMap()
   if (scoped.size) {

@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-hscredit-context',
   factory(require) {
-    const {createElement: h, useEffect, useRef, useState} = require('react')
+    const {createElement: h, Fragment, useEffect, useLayoutEffect, useRef, useState} = require('react')
     const {Menu, IconChevronDownOutlineRegular} = require('@deepseek-ai/dsh-client-ui-primitives/client')
     const channel = 'hscredit-context'
     const consumed = new Set()
@@ -331,6 +331,7 @@ window.__ModuleLoader__.load({
 
     // DSH 原生引用会被序列化为 Markdown。只接管衡枢的页面和控件，普通引用仍由 DSH 渲染。
     const prefix = '衡枢业务上下文'
+    const contextPattern = () => /^> 衡枢业务上下文[^\n]*\n> \x60{3}json\n(?:> [^\n]*\n)+?> \x60{3}(?=\s|$)/gm
     function decodeQuote(text) {
       const clean = text.replace(/^> ?/gm, '')
       const fence = '\n\x60\x60\x60json\n'
@@ -492,7 +493,7 @@ window.__ModuleLoader__.load({
         scope.effect(() => scope.uiConversation.userText.register({
           id: 'hscredit-context', order: -20,
           match(text, from) {
-            const pattern = /^> 衡枢业务上下文[^\n]*\n> \x60{3}json\n(?:> [^\n]*\n)+?> \x60{3}(?=\s|$)/gm
+            const pattern = contextPattern()
             pattern.lastIndex = from
             for (let match; (match = pattern.exec(text));) {
               if (decodeQuote(match[0])) return {id: 'hscredit-context', start: match.index, end: pattern.lastIndex, data: {text: match[0]}}
@@ -502,12 +503,14 @@ window.__ModuleLoader__.load({
       })
       ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
         name: 'conversation.user.text.node', key: 'hscredit-context', priority: 100,
-      }, ({node}) => {
-        const quote = decodeQuote(node.data.text)
-        return quote && h('span', {className: 'hs-context-tag'},
-          h('button', {type: 'button', title: quote.title, 'aria-label': '预览引用 ' + quote.label,
-            onClick: () => previewQuote(quote)}, quote.label))
-      }))
+      }, ({node}) => contextTag(decodeQuote(node.data.text))))
+    }
+
+    function contextTag(quote, remove, disabled) {
+      return quote && h('span', {className: 'hs-context-tag', key: quote.id},
+        h('button', {type: 'button', title: quote.title, 'aria-label': '预览引用 ' + quote.label,
+          onClick: () => previewQuote(quote)}, quote.label),
+        remove && h('button', {type: 'button', 'aria-label': '移除引用 ' + quote.label, onClick: remove, disabled}, '×'))
     }
 
     // 历史消息可能是手工输入的。预览只保留快照格式允许的标签和类名，不执行引用中的脚本。
@@ -604,6 +607,51 @@ window.__ModuleLoader__.load({
     let hasPages = false
     let hasTools = false
     const previewStyle = `
+      .hs-history-editing > :not(.hs-history-editor) {display:none!important}
+      .hs-history-editor {
+        width:100%;max-width:var(--dsh-composer-card-max-width,100%);padding:12px;box-sizing:border-box;
+        background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);text-align:left;
+        border:1px solid var(--dsw-alias-brand-primary);border-radius:var(--dsw-radius-lg);
+      }
+      .hs-history-editor textarea {
+        display:block;width:100%;min-height:56px;box-sizing:border-box;resize:none;padding:6px 4px;
+        color:inherit;background:transparent;outline:none;border:0;font:inherit;line-height:1.6;
+      }
+      .hs-history-editor [role=alert] {color:var(--dsw-alias-state-error-primary);padding:4px;overflow-wrap:anywhere}
+      .hs-history-editor label,.hs-edit-actions,.hs-edit-files,.hs-history-versions {display:flex;align-items:center;gap:8px}
+      .hs-history-editor label {margin:6px 0;font-size:13px;cursor:pointer}
+      .hs-history-editor input[type=checkbox] {accent-color:var(--dsw-alias-brand-primary)}
+      .hs-history-edit,.hs-history-editor button,.hs-history-versions button {
+        display:inline-flex;align-items:center;justify-content:center;cursor:pointer;color:inherit;
+        background:transparent;border:0;padding:0;font:inherit;
+      }
+      .hs-history-edit {width:28px;height:28px;color:var(--dsw-alias-label-secondary)}
+      .hs-history-versions {white-space:nowrap;gap:4px;color:var(--dsw-alias-label-secondary);font-size:12px}
+      .hs-history-versions button {width:24px;height:24px;font-size:19px}
+      [data-clock=start]:has(.hs-history-versions) {opacity:1!important}
+      .hs-history-editor button:disabled,.hs-history-versions button:disabled {opacity:.45;cursor:default}
+      .hs-history-edit:hover,.hs-history-versions button:enabled:hover,.hs-history-editor button:enabled:hover {
+        background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-brand-primary);
+      }
+      .hs-edit-actions {margin-top:8px;flex-wrap:wrap}
+      .hs-edit-actions small {margin-right:auto;font-size:12px;color:var(--dsw-alias-label-secondary)}
+      .hs-edit-actions button {padding:0 14px;height:32px;border:1px solid var(--dsw-alias-border-l2);font-size:13px}
+      .hs-edit-actions button[aria-label] {width:32px;padding:0;border:0}
+      .hs-history-editor .hs-edit-actions .primary {
+        border-color:transparent;background:var(--hs-brand,var(--dsw-alias-button-primary-fill));
+        color:var(--hs-on-brand,var(--dsw-alias-label-primary-foreground));
+      }
+      .hs-edit-files {gap:10px;flex-wrap:wrap;padding-bottom:8px}
+      .hs-edit-file {
+        display:flex;align-items:center;max-width:min(230px,100%);box-sizing:border-box;min-width:0;
+        border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);
+      }
+      .hs-edit-file button:first-child {min-width:0;display:block;text-align:left;padding:6px 10px}
+      .hs-edit-file img {width:44px;height:44px;display:block;object-fit:cover}
+      .hs-edit-file strong {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:13px}
+      .hs-edit-file small {font-size:12px;color:var(--dsw-alias-label-secondary)}
+      .hs-edit-file .hs-remove {flex:none;width:26px;height:26px;margin-right:4px;font-size:17px}
+      @media(max-width:420px){.hs-edit-actions small{font-size:11px}.hs-edit-actions button{padding:0 8px}}
       html body [data-hs-quote] {
         display: inline-flex; max-width: min(100%, 270px); vertical-align: middle;
         margin: 2px 3px 2px 0; white-space: nowrap; user-select: none; cursor: pointer;
@@ -675,6 +723,372 @@ window.__ModuleLoader__.load({
       .hs-source-preview footer { font-size: 13px; color: var(--dsw-alias-label-secondary); border-top: 1px solid var(--dsw-alias-border-l1); }
       .hs-source-preview footer button { color: var(--dsw-alias-brand-primary); }
     `
+
+    // 按消息建立版本关系。这里只缓存标识，正文、附件与分支仍由 Harness 管理。
+    const versionLinks = new Map()
+    const versionKey = (sessionId, messageId) => 'hscredit:versions:' + sessionId + ':' + messageId
+    const versionChanged = 'hscredit:versions-changed'
+
+    function versionsFor(sessionId, messageId) {
+      const key = versionKey(sessionId, messageId)
+      let rows = versionLinks.get(key)
+      if (!rows) {
+        try { rows = JSON.parse(localStorage.getItem(key)) } catch { return [] }
+      }
+      if (!Array.isArray(rows)) return []
+      const {byId} = runtime.sessions.list.getSnapshot()
+      return rows.filter(row => typeof row?.messageId === 'string' && Object.hasOwn(byId, row.sessionId))
+    }
+
+    function rememberEdit(sessionId, messageId, childId, newMessageId) {
+      const versions = versionsFor(sessionId, messageId)
+      if (!versions.some(item => item.sessionId === sessionId)) versions.push({sessionId, messageId})
+      versions.push({sessionId: childId, messageId: newMessageId})
+      for (const row of versions) {
+        const key = versionKey(row.sessionId, row.messageId)
+        versionLinks.set(key, versions)
+        try { localStorage.setItem(key, JSON.stringify(versions)) } catch { /* 当前窗口仍能切换。 */ }
+      }
+      window.dispatchEvent(new Event(versionChanged))
+    }
+
+    const userMessage = event => event.type === 'user/message' && event.data.source?.kind === 'user'
+    const eventsOf = binding => binding.eventSource.getSnapshot().entries.filter(row => row.type === 'event').map(row => row.event)
+
+    // atSeq 包含切点事件。保留上一轮完整回答；首轮在请求入队和开始执行前截断。
+    async function readQuestion(binding, messageId) {
+      let events = eventsOf(binding)
+      let index = events.findIndex(event => userMessage(event) && event.data.id === messageId)
+      if (binding.eventSource.getSnapshot().hasMore &&
+          (index < 0 || !events.slice(0, index).some(event => event.type === 'turn/end'))) {
+        await binding.session.loadThrough(0)
+        events = eventsOf(binding)
+        index = events.findIndex(event => userMessage(event) && event.data.id === messageId)
+      }
+      if (index < 0) throw Error('未找到原问题，请重新打开会话。')
+      const question = events[index]
+      const before = events.slice(0, index)
+      const previous = before.findLast(event => event.type === 'turn/end')
+      const start = before.findLast(event => event.type === 'turn/start')
+      const queued = before.find(event => event.type === 'agent/inbox/spliced' &&
+        event.data.inserted?.some(item => item.id === messageId))
+      const atSeq = previous?.seq ?? Math.min(start?.seq ?? Infinity, queued?.seq ?? Infinity) - 1
+      if (!Number.isSafeInteger(atSeq) || atSeq < 0 || atSeq >= question.seq) {
+        throw Error('无法确定原问题的起点，未发送修改。')
+      }
+      let text = ''
+      const files = [], quotes = [], data = []
+      question.data.content.forEach((part, index) => {
+        if (part.type === 'text') text += part.text
+        else if (part.attachment && ['file', 'image'].includes(part.type)) {
+          files.push({id: crypto.randomUUID(), name: part.attachment.name || '图片', size: part.attachment.bytes,
+            image: part.type === 'image', part, index, seq: question.seq, messageId})
+        } else throw Error('这条问题包含无法重发的内容，请在新消息中提问。')
+      })
+      text = text.replace(contextPattern(), block => {
+        const quote = decodeQuote(block)
+        if (!quote) return block
+        quotes.push({...quote, raw: block, id: crypto.randomUUID()})
+        return ''
+      })
+      // 原生引用在消息里是 Markdown 引用块。重发属于新的一轮，不默认沿用历史数据权限。
+      text = text.replace(/^(?:(?:> )?((?:表格|图)数据 · 版本 \d+)\n)?(?:> )?【数据引用：[a-f0-9]{32}】$/gm, (block, label) => {
+        data.push({block, label: label || '数据集', id: crypto.randomUUID()})
+        return ''
+      })
+      return {atSeq, files, quotes, data, text: quotes.length || data.length ? text.trim() : text}
+    }
+
+    async function readFile(binding, item, signal) {
+      if (item.file) return item.file
+      const {part, name, messageId, seq, index} = item
+      try {
+        if (item.image) {
+          const result = await binding.session.readAttachment(part.attachment)
+          if (!result.ok) throw Error()
+          return new File([result.value.data], name, {type: part.attachment.mediaType})
+        }
+        const response = await fetch(new URL('api/hscredit/history-file', document.baseURI), {
+          method: 'POST', signal, headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sessionId: binding.sessionId, messageId, seq, index}),
+        })
+        if (!response.ok) throw Error()
+        const blob = await response.blob()
+        if (blob.size !== item.size) throw Error()
+        return new File([blob], name, {type: 'application/octet-stream'})
+      } catch {
+        throw Error('无法读取附件「' + name + '」，请移除或重新添加。')
+      }
+    }
+
+    function waitForUploads(store, ids, signal) {
+      if (!ids.length) return
+      return new Promise((resolve, reject) => {
+        const finish = error => {
+          unsubscribe()
+          signal.removeEventListener('abort', cancel)
+          if (error) reject(error)
+          else resolve()
+        }
+        const cancel = () => finish(Error('附件上传已取消或超时。'))
+        const check = () => {
+          const all = store.getSnapshot()
+          const states = ids.map(id => all[id])
+          const failure = states.find(item => item?.status === 'error')
+          if (failure) finish(Error(failure.message || '附件上传失败。'))
+          else if (states.every(item => item?.status === 'ready')) finish()
+        }
+        const unsubscribe = store.subscribe(check)
+        signal.addEventListener('abort', cancel, {once: true})
+        if (signal.aborted) cancel()
+        else check()
+      })
+    }
+
+    // 接收回执早于消息进入事件列表。等到新问题拿到正式 ID 后再关联原版本。
+    function firstQuestion(child, atSeq) {
+      const find = () => eventsOf(child).find(event => event.seq > atSeq && userMessage(event))
+      const existing = find()
+      if (existing) return Promise.resolve(existing)
+      return new Promise(resolve => {
+        const finish = () => {clearTimeout(timer);unsubscribe();resolve(find())}
+        const unsubscribe = child.eventSource.subscribe(() => {if (find()) finish()})
+        const timer = setTimeout(finish, 8000)
+        if (find()) finish()
+      })
+    }
+
+    async function resend(binding, messageId, atSeq, text, attachments, signal, submission) {
+      const {sessions, uiWorkspace, conversation} = runtime
+      const {sessionId} = binding
+      const check = () => {
+        signal.throwIfAborted()
+        if (sessions.binding(sessionId) !== binding || hostSession !== sessionId) throw Error('会话已切换，未发送修改。')
+      }
+      check()
+      const files = await Promise.all(attachments.map(item => readFile(binding, item, signal)))
+      check()
+      const childId = await uiWorkspace.forkSession(sessionId, undefined, {atSeq})
+      await sessions.using(childId, {source: 'draft', facets: {conversation: true}}, async ({binding: child}) => {
+        // 提前排队的提问可能写在上一轮结束之前。只清理新分支继承的待发项，不碰原会话。
+        const inbox = child.session.projections.faceOf('inbox').getSnapshot()
+        for (const item of [...(inbox?.['next-turn'] || []), ...(inbox?.['next-step'] || [])]) {
+          const result = await child.session.updateQueue(item.id, {kind: 'remove'})
+          if (!result.ok) throw Error('无法清理新版本中的排队问题，未发送修改。')
+        }
+        check()
+        // 上传回执只属于生成它的会话，每个文件实例都必须重新上传。
+        const drafts = conversation.createDrafts(childId, files, true)
+        const ids = drafts.map(row => row.id)
+        try {
+          await waitForUploads(conversation.fileUploads, ids, signal)
+          check()
+          const result = await conversation.sendSession(child.session, text, ids, 'queue', signal, () => {
+            submission.accepted = true
+          })
+          if (!submission.accepted && result.kind !== 'success') throw Error('发送失败，请检查模型配置和网络后重试。')
+          submission.accepted = true
+          const first = await firstQuestion(child, atSeq)
+          if (first) rememberEdit(sessionId, messageId, childId, first.data.id)
+        } finally {
+          if (!submission.accepted) conversation.releaseDraftAttachments(drafts)
+        }
+      })
+      if (hostSession === sessionId) uiWorkspace.openSession(childId)
+    }
+
+    function EditAttachment({binding, item, remove, locked}) {
+      const [src, setSrc] = useState('')
+      const [error, setError] = useState('')
+      useEffect(() => {
+        if (!item.image) return
+        const controller = new AbortController()
+        let url
+        readFile(binding, item, controller.signal).then(file => {
+          if (!controller.signal.aborted) {
+            url = URL.createObjectURL(file)
+            setSrc(url)
+          }
+        }).catch(() => {if (!controller.signal.aborted) setError('无法读取原图')})
+        return () => {controller.abort();if (url) URL.revokeObjectURL(url)}
+      }, [binding, item])
+
+      async function preview() {
+        const dialog = document.createElement('dialog')
+        dialog.className = 'hs-source-preview'
+        const header = document.createElement('header'), name = document.createElement('strong')
+        name.textContent = item.name
+        const close = document.createElement('button')
+        close.type = 'button'
+        close.setAttribute('aria-label', '关闭预览')
+        close.textContent = '×'
+        close.onclick = () => dialog.close()
+        header.append(name, close)
+        const body = document.createElement(src ? 'img' : 'pre')
+        dialog.append(header, body)
+        const controller = new AbortController()
+        dialog.onclose = () => {controller.abort(); dialog.remove()}
+        document.body.append(dialog)
+        dialog.showModal()
+        if (src) {
+          body.src = src
+          body.alt = item.name
+          body.style.cssText = 'object-fit:contain;width:100%;min-height:0;flex:1'
+          return
+        }
+        body.textContent = '正在读取…'
+        try {
+          const file = await readFile(binding, item, controller.signal)
+          const content = await file.slice(0, 131072).text()
+          body.textContent = /[\u0000\ufffd]/.test(content) ? '该附件不支持文本预览。' :
+            content + (file.size > 131072 ? '\n\n仅显示前 128 KiB。' : '')
+        } catch (error) { body.textContent = error.message }
+      }
+      return h('div', {className: 'hs-edit-file'},
+        h('button', {type: 'button', onClick: preview, title: item.name, 'aria-label': '预览 ' + item.name},
+          src ? h('img', {src, alt: item.name}) : h(Fragment, null, h('strong', null, item.name),
+            h('small', null, error || (item.size < 1024 ? item.size + ' B' : Math.ceil(item.size / 1024) + ' KiB')))),
+        h('button', {type: 'button', className: 'hs-remove', disabled: locked,
+          'aria-label': '移除附件 ' + item.name, onClick: remove}, '×'))
+    }
+
+    function InlineEditor({initial, close, messageId}) {
+      const [text, setText] = useState(initial.text)
+      const [files, setFiles] = useState(initial.files)
+      const [quotes, setQuotes] = useState(initial.quotes)
+      const [references, setReferences] = useState([])
+      const [sending, setSending] = useState(false)
+      const [error, setError] = useState('')
+      const field = useRef(null), picker = useRef(null), pending = useRef(null)
+      const [sent, setSent] = useState(false)
+      const empty = !text.trim() && !files.length && !quotes.length && !references.length
+      useLayoutEffect(() => {
+        field.current.style.height = 'auto'
+        field.current.style.height = Math.min(field.current.scrollHeight, 320) + 'px'
+      }, [text])
+      useEffect(() => {
+        field.current.focus()
+        field.current.setSelectionRange(initial.text.length, initial.text.length)
+        return () => pending.current?.abort()
+      }, [initial])
+      function add(items) {
+        const added = Array.from(items, file => ({id: crypto.randomUUID(), file, name: file.name,
+          size: file.size, image: file.type.startsWith('image/')}))
+        if (!pending.current) setFiles(old => [...old, ...added])
+      }
+      async function submit() {
+        if (pending.current || sent || empty) return
+        pending.current = new AbortController()
+        const signal = AbortSignal.any([pending.current.signal, AbortSignal.timeout(120000)])
+        const submission = {accepted: false}
+        setSending(true)
+        setError('')
+        try {
+          const content = [text, ...quotes.map(q => q.raw), ...references.map(r => r.block)].filter(Boolean).join('\n\n')
+          await resend(initial.binding, messageId, initial.atSeq, content, files, signal, submission)
+          close()
+        } catch (failure) {
+          // 已接收的请求不能因打开新分支失败而被重复提交。
+          setSent(submission.accepted)
+          setError(submission.accepted ? '问题已发送，请从会话列表查看新版本。' :
+            signal.aborted ? '等待超时，请先核对会话记录再重试。' : failure.message || '重新发送失败。')
+          setSending(false)
+        } finally { pending.current = null }
+      }
+      function keydown(event) {
+        event.stopPropagation()
+        if (event.nativeEvent.isComposing || sending) return
+        if (event.key === 'Escape') {event.preventDefault();close()}
+        if (event.target === field.current && event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault()
+          void submit()
+        }
+      }
+      return h('div', {
+        className: 'hs-history-editor', role: 'group', 'aria-label': '编辑历史问题', onKeyDown: keydown,
+        onDragOver: event => {event.preventDefault();event.stopPropagation()},
+        onDrop: event => {event.preventDefault();event.stopPropagation();add(event.dataTransfer.files)},
+        onPaste: event => {
+          if (event.clipboardData.files.length) {event.stopPropagation();event.preventDefault();add(event.clipboardData.files)}
+        },
+      },
+      (files.length || quotes.length) ? h('div', {className: 'hs-edit-files'},
+        ...files.map(item => h(EditAttachment, {key: item.id, item, binding: initial.binding, locked: sending,
+          remove: () => setFiles(old => old.filter(row => row !== item))})),
+        ...quotes.map(q => contextTag(q, () => setQuotes(old => old.filter(item => item !== q)), sending))) : null,
+      ...initial.data.map(ref => h('label', {key: ref.id},
+        h('input', {type: 'checkbox', disabled: sending, checked: references.includes(ref), onChange: event =>
+          setReferences(event.target.checked ? [...references, ref] : references.filter(item => item !== ref))}),
+        '本轮重新引用' + ref.label)),
+      h('textarea', {ref: field, rows: 2, 'aria-label': '编辑历史问题', value: text, disabled: sending,
+        placeholder: '编辑问题，Shift + Enter 换行', onChange: event => setText(event.target.value)}),
+      error && h('div', {role: 'alert'}, error),
+      h('div', {className: 'hs-edit-actions'},
+        h('input', {type: 'file', ref: picker, hidden: true, multiple: true, onChange: event => {
+          add(event.target.files)
+          event.target.value = ''
+        }}),
+        h('button', {type: 'button', title: '上传附件', 'aria-label': '上传附件', disabled: sending,
+          onClick: () => picker.current.click()}, h('svg', {width: 17, height: 17, viewBox: '0 0 24 24',
+            fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', 'aria-hidden': true},
+            h('path', {d: 'm20 11-8.8 8.8a5.6 5.6 0 0 1-8-8L13 2a4 4 0 0 1 5.6 5.6l-9.4 9.3a2 2 0 0 1-2.8-2.8L15 5.5'}))),
+        h('small', null, '原对话会保留'),
+        h('button', {type: 'button', disabled: sending, onClick: close}, sent ? '关闭' : '取消'),
+        h('button', {type: 'button', disabled: sent || sending || empty, onClick: submit, className: 'primary'}, sent ? '已发送' : sending ? '发送中…' : '发送')))
+    }
+
+    let activeEditor
+    function HistoryEditAction({sessionId, messageId}) {
+      const [editing, setEditing] = useState(null)
+      const [error, setError] = useState('')
+      const [, update] = useState(0)
+      const button = useRef(null)
+      const close = () => {
+        if (activeEditor?.button === button) activeEditor = null
+        setEditing(null)
+      }
+      useEffect(() => {
+        const refresh = () => update(n => n + 1)
+        window.addEventListener(versionChanged, refresh)
+        return () => {
+          window.removeEventListener(versionChanged, refresh)
+          if (activeEditor?.button === button) activeEditor = null
+        }
+      }, [sessionId, messageId])
+      useLayoutEffect(() => {
+        if (!editing) return
+        editing.row.classList.add('hs-history-editing')
+        return () => editing.row.classList.remove('hs-history-editing')
+      }, [editing])
+      async function edit() {
+        const row = button.current.closest('[class*="_userRow"]')
+        const binding = runtime.sessions.binding(sessionId)
+        setError('')
+        try {
+          if (!row || !binding) throw Error('无法定位原问题，请重新打开会话。')
+          if (activeEditor && activeEditor.button !== button) throw Error('请先完成或取消上一次编辑。')
+          const question = await readQuestion(binding, messageId)
+          if (!row.isConnected || hostSession !== sessionId || activeEditor) return
+          activeEditor = {button}
+          setEditing({...question, binding, row})
+        } catch (error) { setError(error.message) }
+      }
+      const versions = versionsFor(sessionId, messageId)
+      const index = versions.findIndex(row => row.sessionId === sessionId)
+      const step = delta => runtime.uiWorkspace.openSession(versions[index + delta].sessionId)
+      return h(Fragment, null,
+        h('button', {type: 'button', className: 'hs-history-edit', ref: button,
+          'aria-label': '编辑并重发', title: '编辑并重发', onClick: edit},
+          h('svg', {width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.7, strokeLinejoin: 'round', strokeLinecap: 'round', 'aria-hidden': true},
+            h('path', {d: 'M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M16 5l3 3M10 17l-3 1 1-4L19 3a2.1 2.1 0 0 1 3 3L10 17Z'}))),
+        error && h('span', {role: 'alert'}, error),
+        index >= 0 && versions.length > 1 && h('span', {className: 'hs-history-versions', 'aria-label': '问题版本'},
+          h('button', {type: 'button', 'aria-label': '上一版问题', disabled: index === 0, onClick: () => step(-1)}, '‹'),
+          h('span', null, (index + 1) + ' / ' + versions.length),
+          h('button', {type: 'button', 'aria-label': '下一版问题', disabled: index === versions.length - 1, onClick: () => step(1)}, '›')),
+        editing && require('react-dom').createPortal(h(InlineEditor, {initial: editing, messageId, close}), editing.row))
+    }
 
     function withoutQuotes(draft, selected) {
       const spans = draft.quotes.filter((_, index) => selected.has(index)).map(quote => ({
@@ -928,6 +1342,9 @@ window.__ModuleLoader__.load({
         installTheme(ctx)
         registerConnector(ctx)
         installHeaderControls(ctx)
+        ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
+          name: 'conversation.chat.user-actions', id: 'hscredit-history-edit', order: 30,
+        }, HistoryEditAction))
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left', id: 'dsh-hscredit-context', order: 30,
         }, ContextActions))
