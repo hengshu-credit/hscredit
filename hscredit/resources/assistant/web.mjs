@@ -4,6 +4,35 @@ import {cp, mkdir, writeFile} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
+import {enableWebExtensions} from './extensions.mjs'
+
+// 仅公共工作台的综合模式使用此 Cordis 注册器。DSH 内置 allow 是静态精确名单，
+// 新增或停用连接器时必须同时更新模型发现和执行范围，且不能顺带开放终端等工具。
+export const inject = ['tools']
+export async function apply(ctx, {allow, registry}) {
+  const {NativeToolRegistry} = await import(registry)
+  const root = new NativeToolRegistry()
+  const builtin = new Set(allow)
+  function connectedServers() {
+    return (ctx.get('mcpManager')?.list() || [])
+      .filter(server => server.configured && server.status.state === 'connected')
+      .map(server => 'mcp__' + server.name + '__')
+  }
+  function allowed(name, servers) {
+    if (builtin.has(name)) return true
+    if (!name.startsWith('mcp__') || name.startsWith('mcp__hscredit__')) return false
+    return (servers || connectedServers()).some(prefix => name.startsWith(prefix))
+  }
+  ctx.tools.setRoot({
+    register: root.register.bind(root),
+    include: root.include.bind(root),
+    get: (name, scope) => allowed(name) ? root.get(name, scope) : undefined,
+    getAll(scope) {
+      const servers = connectedServers()
+      return root.getAll(scope).filter(tool => allowed(tool.name, servers))
+    },
+  })
+}
 
 export async function startWeb({input, bridge, provider, send, lines, pending, runtime, stringify}) {
   const {root, model, tools, presets, skills} = input
@@ -11,6 +40,7 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   const workspace = join(root, 'work')
   const patch = join(home, 'hscredit.patch.yml')
   await mkdir(workspace, {recursive: true})
+  if (input.workspace) await enableWebExtensions(home, runtime)
   await cp(new URL('./plugin/', import.meta.url), join(home, 'node_modules/dsh-hscredit-context'), {recursive: true})
   // 升级前未绑定数据的通用会话中也写入过 hsflow。改用独立目录，不扫描旧的执行指引。
   const bound = tools.some(tool => tool.name === 'hscredit_flow_run')
@@ -27,9 +57,12 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   // 每个原生模式独立挂载指引和工具白名单。综合模式保留全部内嵌技能与旧会话。
   const [standard, ...specialists] = presets.map(({id, name, description, instruction, tools: allowed}, index) => {
     const allow = allowed.map(tool => 'mcp__hscredit__' + tool)
+    const native = '@deepseek-ai/dsh-tool-registry-native'
+    const managed = id === 'standard' && input.workspace
     const plugins = [
       {id: 'persona', name: '@deepseek-ai/dsh-persona', config: {prefix: instruction, complete: true, includeRuntimeContext: false}},
-      {id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native', config: {allow}}
+      {id: 'tool-registry-native', name: managed ? import.meta.url : native,
+        config: managed ? {allow, registry: pathToFileURL(runtime.resolve(native)).href} : {allow}}
     ]
     if (id === 'standard') {
       allow.unshift('skill')

@@ -10,7 +10,7 @@ import {copyTargetDraft,useTargetConfig} from './target-config'
 import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
-import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
+import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,InfoFilled,Upload,ArrowLeft,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
 import TianshuAiLogo from './components/TianshuAiLogo.vue'
 import {api} from './api'
 import {useExploration,useFieldPreview,runningStatuses} from './exploration'
@@ -59,6 +59,7 @@ const flowSection=ref(''), savedFlowId=ref('')
 const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeCanvas=ref(false)
 const flowJobId=ref(''), serviceSource=ref(null)
 const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
+const assistantHost=ref(null)
 const recentPages=ref([businessSource.value])
 let referenceTarget=''
 const menus=[{id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'}, {id:'explore',name:'数据探索',icon:DataAnalysis,desc:'从分布、缺失与相关性出发，理解每一个变量。'}, {id:'strategy',name:'策略挖掘',icon:Connection,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'}, {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'}, {id:'flow',name:'流程画布',icon:Connection,desc:'配置并运行模型与策略评估流程。'}, {id:'services',name:'PaaS 服务',icon:Connection,desc:'发布模型与规则 API。'}, {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'}, {id:'tasks',name:'任务管理',icon:List}]
@@ -381,7 +382,10 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
     <button v-if="compact&&mobileSidebarOpen&&theme.layout==='left'" class="sidebar-backdrop" aria-label="关闭导航" @click="mobileSidebarOpen=false"/>
     <div class="workspace">
       <header class="topbar">
-        <nav class="header-breadcrumb" aria-label="页面路径"><ol><li><el-icon><component :is="current.icon"/></el-icon><h1>{{current.name}}</h1></li></ol></nav>
+        <nav class="header-breadcrumb" aria-label="页面路径"><ol><li>
+          <el-button v-if="page==='ai'" link :icon="ArrowLeft" aria-label="返回业务页侧栏" title="返回业务页侧栏 · Ctrl + J" @click="assistantHost.back()"/>
+          <el-icon><component :is="current.icon"/></el-icon><h1>{{current.name}}</h1>
+        </li></ol></nav>
         <div class="header-right">
           <el-button v-if="page==='flow'" :icon="FolderOpened" text @click="navigate(flowSection==='library'?'flow/editor':'flow')">{{flowSection==='library'?'继续编辑':'画布管理'}}</el-button>
           <el-button v-if="taskModules[page]" :icon="List" text @click="openCenter(page)">查看历史任务</el-button>
@@ -523,7 +527,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         </template>
         <PlatformFooter/>
       </main>
-      <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
+      <AssistantHost ref="assistantHost" v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
         @space="assistantSpace=$event" @manage="navigate('datasets')"/>
     </div>

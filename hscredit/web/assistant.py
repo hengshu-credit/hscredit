@@ -446,6 +446,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow):
         config = {
             "model": settings["model"],
             "baseUrl": settings["baseUrl"],
+            "workspace": binding.workspace,
             "presets": _presets(snapshot, tools, workspace=binding.workspace),
             "tools": tools,
             "referenced": referenced,

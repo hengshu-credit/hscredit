@@ -194,6 +194,70 @@ window.__ModuleLoader__.load({
 
     let runtime
     let hasPages = false
+    let hasTools = false
+    let currentSession
+
+    // 读取当前原生会话的目录，和输入框 / 菜单共用 skills/list，避免展示其它模式的技能。
+    function SkillsTab({skills}) {
+      const [rows, setRows] = useState(null)
+      const [search, setSearch] = useState('')
+      const [feedback, setFeedback] = useState('')
+      const [revision, setRevision] = useState(0)
+      useEffect(() => {
+        const controller = new AbortController()
+        const {signal} = controller
+        async function load() {
+          setRows(null)
+          setFeedback('')
+          try {
+            const sessionId = currentSession
+            if (!sessionId) return setRows([])
+            const response = await runtime.sessions.using(sessionId, {source: 'skillCatalog', signal},
+              () => skills.list({sessionId}, signal))
+            if (!signal.aborted) {
+              const priority = item => /^hs(bin|flow|guide|rule|select)$/.test(item.name) ? 0 : 1
+              setRows(response.ok ? [...response.value.skills].sort((a, b) => priority(a) - priority(b)) : false)
+            }
+          } catch {
+            if (!signal.aborted) setRows(false)
+          }
+        }
+        load()
+        return () => controller.abort()
+      }, [revision, skills])
+      async function copy(name) {
+        try {
+          await navigator.clipboard.writeText('/' + name)
+          setFeedback('已复制 /' + name)
+        } catch { setFeedback('请在对话中输入 /' + name) }
+      }
+      const term = search.trim().toLowerCase()
+      const items = rows && rows.filter(item => (item.name + ' ' + item.description).toLowerCase().includes(term))
+      const message = rows === null ? '正在读取技能…' : !rows ? '技能读取失败，请刷新重试。' :
+        !rows.length ? '当前会话没有可用技能，请在新会话中选择综合助手。' : !items.length ? '没有匹配的技能。' : feedback
+      return h('section', {className: 'hs-skills', 'aria-label': '当前会话技能'},
+        h('style', null, `
+          .hs-skills {color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.6}
+          .hs-skills header,.hs-skills article {display:flex;align-items:center;gap:12px}
+          .hs-skills header {margin-bottom:16px}
+          .hs-skills article {padding:14px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
+          .hs-skills p {color:var(--dsw-alias-label-secondary);margin:4px 0;font-size:13px}
+          .hs-skills input,.hs-skills button {padding:6px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;font:inherit;background:transparent;color:inherit}
+          .hs-skills input,.hs-skills article div {flex:1;min-width:0;overflow-wrap:anywhere}
+          .hs-skills button {cursor:pointer;font-size:13px}
+          .hs-skills button:hover {background:var(--dsw-alias-interactive-bg-hover)}
+        `),
+        h('header', null,
+          h('input', {type: 'search', 'aria-label': '搜索技能', placeholder: '搜索技能', value: search,
+            onChange: event => {setSearch(event.target.value);setFeedback('')}}),
+          h('button', {type: 'button', onClick: () => setRevision(value => value + 1)}, '刷新')),
+        h('strong', null, '当前会话技能' + (rows ? ' · ' + rows.length : '')),
+        h('p', null, '在会话中输入 / 选择技能。需要分析数据时，用「衡枢工具」引用数据。'),
+        h('p', {role: 'status'}, message),
+        ...(items || []).map(item => h('article', {key: item.name},
+          h('div', null, h('code', null, '/' + item.name), h('p', null, item.description)),
+          h('button', {type: 'button', onClick: () => copy(item.name), 'aria-label': '复制 /' + item.name}, '复制指令'))))
+    }
     const previewStyle = `
       html body [data-hs-quote] {
         display: inline-flex; max-width: min(100%, 270px); vertical-align: middle;
@@ -409,10 +473,12 @@ window.__ModuleLoader__.load({
       const anchor = useRef(null)
       const selection = useQuoteSelection(anchor, sessionId)
       const [pages, setPages] = useState(hasPages)
+      const [tools, setTools] = useState(hasTools)
       function send(type, requestId) {
         if (origin) parent.postMessage({channel, type, sessionId, requestId}, origin)
       }
       useEffect(() => {
+        if (sessionId) currentSession = sessionId
         function receive(event) {
           const message = event.data
           if (event.source !== parent || message?.channel !== channel) return
@@ -420,7 +486,9 @@ window.__ModuleLoader__.load({
           if (!origin || event.origin !== origin || !anchor.current) return
           if (message.type === 'init') {
             hasPages = message.hasPages === true
+            hasTools = message.hasTools === true
             setPages(hasPages)
+            setTools(hasTools)
             return send('ready')
           }
           const {type, text, requestId, summary} = message
@@ -468,7 +536,7 @@ window.__ModuleLoader__.load({
         }, path && h('svg', {width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
           strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true},
         h('path', {d: path})), path && h('span', null, label),
-        type !== 'pick' && h(IconChevronDownOutlineRegular, {size: 12}))
+        (type === 'page' || type === 'pick-page') && h(IconChevronDownOutlineRegular, {size: 12}))
       }
       return h('div', {ref: anchor, className: 'hscredit-context-actions'},
         h('style', null, previewStyle + `
@@ -479,7 +547,7 @@ window.__ModuleLoader__.load({
           .hscredit-context-actions .hs-pick:has(+.hs-pick-page) {border-radius:8px 0 0 8px}
           .hscredit-context-actions .hs-pick-page {margin-left:-4px;border-left:0;border-radius:0 8px 8px 0;padding-inline:5px}
           .hscredit-context-actions > button:hover {background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
-          @media (max-width:600px) {.hscredit-context-actions > button > span {display:none}}
+          @media (max-width:850px) {.hscredit-context-actions > button > span {display:none}}
         `),
         ...(selection ? [h('span', {className: 'hs-selection-actions'},
           h('button', {type: 'button', onClick: selection.remove}, '删除选中 (' + selection.count + ')'),
@@ -487,6 +555,7 @@ window.__ModuleLoader__.load({
           button('pick', '点选内容', 'M3 8V4h5m8 0h5v4m-18 8v4h5m3-10 1 11 3-4 4 4 2-2-4-4 4-2z'),
           ...(pages ? [button('pick-page', '点选内容页面列表')] : []),
           button('page', '引用页面', 'M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h4'),
+          ...(tools ? [button('tools', '衡枢工具', 'M3 6a9 3 0 1 0 18 0a9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0')] : []),
         ]))
     }
     return {
@@ -495,6 +564,12 @@ window.__ModuleLoader__.load({
         if (parent === window || (document.referrer && !origin)) return
         runtime = ctx
         registerMessageTags(ctx)
+        ctx.inject(['remote','remote.skills'], scope => {
+          const skills = scope.remote.skills
+          scope.slots.inject('plugins.tab', () => scope.slots.register({
+            name: 'plugins.tab', id: 'hscredit-skills', label: () => 'Skills 技能',
+          }, () => h(SkillsTab, {skills})))
+        })
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left', id: 'dsh-hscredit-context', order: 30,
         }, ContextActions))

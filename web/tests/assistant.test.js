@@ -256,6 +256,10 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
   assert.deepEqual(controls.map(node=>node.props['aria-label']),['点选内容','点选内容页面列表','引用页面'])
   controls[1].props.onClick()
   assert.equal(sent.at(-1).payload.type,'pick-page')
+  receive('init',{hasPages:true,hasTools:true})
+  const tools=slot({sessionId,inputActions}).children.find(node=>node.props?.['aria-label']==='衡枢工具')
+  tools.props.onClick()
+  assert.equal(sent.at(-1).payload.type,'tools')
   assert.ok(sent.every(e=>e.target===origin))
   dispose()
   assert.equal(listener,null)
@@ -266,6 +270,8 @@ test('已发送问题只将完整的衡枢页面或控件快照显示为独立�
   let rule,render
   const context={
     inject:(_,register)=>register({
+      slots:context.slots,
+      remote:{skills:{}},
       effect:callback=>callback(),
       uiConversation:{userText:{register:value=>{rule=value}}},
     }),

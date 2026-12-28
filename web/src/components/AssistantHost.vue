@@ -1,7 +1,7 @@
 <script setup>
 import {computed,inject,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
-import {Aim,ArrowDown,ArrowLeft,Close,Connection,Document,FullScreen,Tools} from '@element-plus/icons-vue'
+import {Close,Connection,FullScreen,Reading} from '@element-plus/icons-vue'
 import TianshuAiLogo from './TianshuAiLogo.vue'
 import {api} from '../api'
 import {pageQuotes,pickQuotes} from '../assistant-context'
@@ -15,7 +15,6 @@ import AssistantNative from './AssistantNative.vue'
 import AssistantPages from './AssistantPages.vue'
 import AssistantDataSource from './AssistantDataSource.vue'
 import AssistantWorkspaceTools from './AssistantWorkspaceTools.vue'
-import AssistantFlows from './AssistantFlows.vue'
 import AssistantGuide from './AssistantGuide.vue'
 
 const props=defineProps({
@@ -23,7 +22,7 @@ const props=defineProps({
 })
 const emit=defineEmits(['update:modelValue','manage','space','reference-target'])
 const native=ref(null),session=ref(''),pages=ref(null)
-const view=ref('chat')
+const toolsOpen=ref(false),guideOpen=ref(false)
 const picking=ref(false),writing=ref(false),loading=ref(false),loadError=ref(''),config=ref(null)
 const visible=computed(()=>(props.full||props.modelValue)&&!picking.value)
 const busy=computed(()=>picking.value||writing.value)
@@ -35,14 +34,6 @@ const canQuote=computed(()=>!busy.value&&!!session.value)
 const viewport=ref(document.documentElement.clientWidth)
 const available=computed(()=>viewport.value-props.sidebarWidth)
 const overlay=computed(()=>available.value<850)
-const toolsOpen=ref(!overlay.value&&readDraft('assistant-tools')===true)
-const sideData=ref(false)
-const inlineSource=computed(()=>!props.full&&(view.value==='flows'||view.value==='chat'&&sideData.value))
-watch(overlay,narrow=>{toolsOpen.value=!narrow&&readDraft('assistant-tools')===true})
-function toggleTools(){
-  toolsOpen.value=!toolsOpen.value
-  if(!overlay.value)writeDraft('assistant-tools',toolsOpen.value)
-}
 async function load(){
   if(loading.value)return
   loading.value=true
@@ -51,13 +42,14 @@ async function load(){
   catch(error){loadError.value=error.message}
   finally{loading.value=false}
 }
-watch(()=>props.full&&toolsOpen.value,open=>{if(open&&!config.value)load()},{immediate:true})
+watch(toolsOpen,open=>{if(open&&!config.value)load()})
 function openWorkspace(){location.hash='ai'}
-function close(){emit('update:modelValue',false)}
+function close(){toolsOpen.value=false;emit('update:modelValue',false)}
 function toggle(){
   if(props.full)back()
   else emit('update:modelValue',!props.modelValue)
 }
+defineExpose({back})
 function back(){
   emit('update:modelValue',true)
   location.hash=props.source
@@ -71,19 +63,13 @@ function shortcut(event){
 }
 function manage(){close();emit('manage')}
 
-// 侧栏与工作台共享实例。窄屏上工具区覆盖会话，选中内容后自动收起。
+// 业务工具仅按需打开，切换来源时保留原生会话和编辑器。
 function measure(){viewport.value=document.documentElement.clientWidth}
 function revealChat(){
-  view.value='chat'
-  if(overlay.value)toolsOpen.value=false
+  toolsOpen.value=false
+  guideOpen.value=false
 }
-function toggleGuide(){
-  view.value=view.value==='guide'?'chat':'guide'
-  if(overlay.value)toolsOpen.value=false
-}
-watch([()=>props.modelValue,()=>props.full],()=>{
-  if(view.value==='flows'||!visible.value)view.value='chat'
-})
+watch(visible,open=>{if(!open)revealChat()})
 async function suggest(text,withData=false){
   if(!session.value)return
   revealChat()
@@ -99,7 +85,6 @@ async function suggest(text,withData=false){
       if(key!==selection.value||!visible.value)return
       const label=datasetLabel(row)+' · 版本 '+(row.revision||1)+' · 仅本轮'
       if(!await native.value.quote(reference,label,expected))return
-      sideData.value=false
     }
     if(text)await native.value.suggest(text,expected)
   }catch(error){ElMessage.error(error.message)}
@@ -241,47 +226,29 @@ onBeforeUnmount(()=>{
       :aria-valuemin="minimum" :aria-valuemax="maximum" :aria-valuenow="width" tabindex="0"
       class="assistant-resizer" title="拖拽调整宽度，双击恢复默认" @pointerdown.prevent="start" @pointermove="move"
       @pointerup="finish()" @pointercancel="cancel" @lostpointercapture="cancel" @keydown="resizeKey" @dblclick="saveWidth(defaultWidth)"/>
-    <div class="host-actions">
-      <div v-if="!full" class="assistant-title">
-        <h2><el-icon><TianshuAiLogo animated/></el-icon>AI 助手</h2>
-        <el-button link :icon="FullScreen" @click="openWorkspace">在工作台打开</el-button>
-        <el-button text :icon="Close" aria-label="关闭 AI 助手" @click="close"/>
-      </div>
-      <el-button v-else link :icon="ArrowLeft" @click="back">返回业务页侧栏</el-button>
-      <div class="engine" role="group" aria-label="助手界面">
-        <button type="button" :aria-pressed="view==='chat'" :disabled="busy" @click="revealChat">Harness Web</button>
-        <button v-if="!full" type="button" :aria-pressed="view==='flows'" @click="view=view==='flows'?'chat':'flows'">流程画布</button>
-        <button type="button" :aria-pressed="view==='guide'" @click="toggleGuide">使用指南</button>
-      </div>
-      <div class="quotes">
-        <el-button v-if="!full&&view==='chat'" link :aria-expanded="sideData" @click="sideData=!sideData">分析数据</el-button>
-        <div class="pick-actions">
-          <el-button link :icon="Aim" :disabled="!canQuote" title="单击或框选当前业务页的控件" @click="capture('pick')">点选内容</el-button>
-          <el-button link :icon="ArrowDown" :disabled="!canQuote" aria-label="点选内容页面列表" title="选择其他业务页" @click="capture('pick',session,true)"/>
-        </div>
-        <el-button link :icon="Document" :disabled="!canQuote" title="选择要引用的业务页面" @click="capture('page')">引用页面<el-icon><ArrowDown/></el-icon></el-button>
-        <el-button v-if="savedCanvas" link :icon="Connection" :disabled="!dataset||!canQuote"
-          :title="dataset?'仅引用已保存版本':'请先在分析工具中选择画布的数据集'" @click="citeSaved">引用当前画布</el-button>
-      </div>
-      <el-button v-if="full" text :icon="Tools" :aria-expanded="toolsOpen" aria-controls="assistant-workspace-tools" @click="toggleTools">
-        {{toolsOpen?'收起工具':'展开工具'}}
-      </el-button>
+    <div v-if="!full" class="assistant-title">
+      <h2><el-icon><TianshuAiLogo animated/></el-icon>AI 助手</h2>
+      <el-button link :icon="FullScreen" @click="openWorkspace">在工作台打开</el-button>
+      <el-button text :icon="Close" aria-label="关闭 AI 助手" @click="close"/>
     </div>
-    <AssistantDataSource v-if="inlineSource" v-model="selection" :busy="busy" :ready="!!session"
-      @cite="suggest('',true)" @manage="manage"/>
-    <p v-if="full&&toolsOpen&&loadError" class="problem" role="alert">{{loadError}} <el-button link @click="load">重试</el-button></p>
-    <div class="assistant-content">
-      <AssistantNative v-show="view==='chat'" ref="native" :visible="visible&&view==='chat'" :full="full"
-        @ready="session=$event" @pick="capture('pick',$event)" @pick-page="capture('pick',$event,true)" @page="capture('page',$event)" @toggle="toggle"/>
-      <AssistantFlows v-if="view==='flows'&&visible" :dataset="dataset" :busy="busy" :ready="!!session" @suggest="suggest($event,true)" @open="close"/>
-      <AssistantGuide v-if="view==='guide'&&visible" :source="source" :model-tab="modelTab" :busy="busy" :ready="!!session" @suggest="suggest" @back="revealChat"/>
-      <AssistantWorkspaceTools v-if="full&&toolsOpen" id="assistant-workspace-tools" :dataset="dataset" :config="config" :busy="busy"
-        :ready="!!session" @suggest="suggest" @open="close">
-        <AssistantDataSource v-model="selection" :busy="busy" :ready="!!session"
-          @cite="suggest('',true)" @manage="manage"/>
-      </AssistantWorkspaceTools>
-    </div>
+    <AssistantNative v-show="!guideOpen" ref="native" :visible="visible&&!guideOpen" :full="full"
+      @ready="session=$event" @pick="capture('pick',$event)" @pick-page="capture('pick',$event,true)" @page="capture('page',$event)"
+      @tools="toolsOpen=true" @guide="guideOpen=true" @toggle="toggle"/>
+    <AssistantGuide v-if="guideOpen" :source="source" :model-tab="modelTab" :busy="busy" :ready="!!session" @suggest="suggest" @back="revealChat"/>
   </section>
+  <el-drawer v-model="toolsOpen" title="衡枢工具" size="420px" append-to-body destroy-on-close class="assistant-tool-drawer">
+    <template #header="{titleId}">
+      <strong :id="titleId">衡枢工具</strong>
+      <el-button link :icon="Reading" @click="toolsOpen=false;guideOpen=true">使用指南</el-button>
+    </template>
+    <p v-if="loadError" class="problem" role="alert">{{loadError}} <el-button link @click="load">重试</el-button></p>
+    <AssistantWorkspaceTools :dataset="dataset" :config="config" :busy="busy" :ready="!!session" @suggest="suggest" @open="close">
+      <AssistantDataSource v-model="selection" :busy="busy" :ready="!!session" @cite="suggest('',true)" @manage="manage"/>
+      <el-button v-if="savedCanvas" link :icon="Connection" :disabled="!dataset||!canQuote"
+        :title="dataset?'仅引用已保存版本':'请先选择画布的数据集'" @click="citeSaved">引用当前画布</el-button>
+    </AssistantWorkspaceTools>
+    <WindowResizeHandle/>
+  </el-drawer>
   <AssistantPages ref="pages" :menus="menus" :source="source" :recent="recent"/>
 </template>
 
@@ -292,37 +259,12 @@ onBeforeUnmount(()=>{
 .assistant-resizer{position:absolute;left:-5px;top:0;bottom:0;width:10px;z-index:2;cursor:ew-resize;touch-action:none}
 .assistant-resizer::before{position:absolute;content:'';top:calc(50% - 23px);left:3px;width:3px;height:46px;background:var(--border)}
 .assistant-resizer:is(:hover,:focus-visible)::before{background:var(--accent-text)}
-.host-actions,.assistant-title,.engine,.quotes{display:flex;align-items:center;gap:8px}
-.host-actions{flex:none;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--line-soft)}
-.assistant-title{width:100%;justify-content:space-between}
+.assistant-title{display:flex;align-items:center;gap:8px;flex:none;padding:6px 12px;border-bottom:1px solid var(--line-soft)}
 .assistant-title h2{flex:1;margin:0}
 .assistant-title .el-icon{color:var(--accent-text)}
-.host-actions .el-button{margin:0;font-size:var(--font-caption)}
-.assistant-workbench .engine{margin-left:auto}
-.engine{gap:0;border:1px solid var(--border);min-width:0}
-.engine button{background:var(--surface);color:var(--text);border:0;padding:5px 9px;font-size:var(--font-caption)}
-.engine button+button{border-left:1px solid var(--border)}
-.engine button:enabled:hover,.engine button[aria-pressed=true]{color:var(--accent-text);background:var(--accent-soft)}
-.engine button:disabled{cursor:not-allowed}
-.quotes{flex-wrap:wrap}
-.pick-actions{display:flex;align-items:center}
-.pick-actions .el-button:last-child{padding:4px;min-width:22px}
-.assistant-side .quotes{margin-left:auto}
+.assistant-title .el-button{margin:0;font-size:var(--font-caption)}
 .problem{margin:0;padding:6px 12px;color:var(--danger);overflow-wrap:anywhere}
-.assistant-content{display:flex;position:relative;min-width:0;min-height:0;flex:1}
-.assistant-workspace-tools{width:clamp(300px,29%,400px);flex:none}
-@container (max-width:849px){
-  .assistant-workspace-tools{position:absolute;inset:0 0 0 auto;width:min(360px,100%);z-index:2;box-shadow:-4px 0 12px var(--shadow)}
-}
-@container (max-width:460px){
-  .assistant-workbench .engine,.assistant-workbench .quotes{order:2}
-  .assistant-workbench .host-actions>.el-button:last-child{margin-left:auto}
-  .host-actions{gap:6px;padding:8px}
-  .engine button{padding:5px 6px}
-  .quotes{margin-left:auto}
-}
-@container (max-width:350px){
-  .engine{width:100%}
-  .engine button{flex:auto;padding:5px 2px;overflow-wrap:anywhere}
-}
+:global(.assistant-tool-drawer.el-drawer){max-width:100vw}
+:global(.assistant-tool-drawer .el-drawer__body){display:flex;flex-direction:column;padding:0;overflow:hidden}
+:global(.assistant-tool-drawer .el-drawer__header){margin:0;padding:14px 16px;color:var(--text);border-bottom:1px solid var(--line-soft)}
 </style>

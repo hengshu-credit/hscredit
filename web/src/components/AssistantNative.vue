@@ -5,7 +5,7 @@ import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
 
 const props=defineProps({visible:Boolean,full:Boolean})
-const emit=defineEmits(['pick','pick-page','page','ready','toggle'])
+const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide'])
 const frame=ref(null),url=ref(''),error=ref(''),session=ref('')
 const channel='hscredit-context'
 let controller,initTimer,deadline,origin='',pending
@@ -39,7 +39,7 @@ function handshake(){
   session.value=''
   emit('ready','')
   finishDelivery('工作台已重新加载，请检查输入框后重试。')
-  const init=()=>post({type:'init',hasPages:true})
+  const init=()=>post({type:'init',hasPages:true,hasTools:true})
   init()
   initTimer=setInterval(init,500)
   deadline=setTimeout(()=>{
@@ -79,7 +79,7 @@ function receive(event){
     emit('ready',session.value)
   }else if(data.sessionId===session.value){
     if(data.type==='consumed'&&pending&&pending.id===data.requestId)finishDelivery()
-    if(props.visible&&['pick','pick-page','page','toggle'].includes(data.type))emit(data.type,session.value)
+    if(props.visible&&['pick','pick-page','page','toggle','tools'].includes(data.type))emit(data.type,session.value)
   }
 }
 function deliver(type,text,summary,expectedSession){
@@ -111,7 +111,10 @@ onBeforeUnmount(()=>{
     <div v-if="error" class="native-state" role="alert">
       <strong>暂时无法连接 DeepSeek Harness Web</strong>
       <p>{{error}}</p>
-      <el-button :icon="Refresh" type="primary" @click="connect">重试</el-button>
+      <div>
+        <el-button :icon="Refresh" type="primary" @click="connect">重试</el-button>
+        <el-button @click="emit('guide')">使用指南</el-button>
+      </div>
     </div>
     <div v-else-if="!session" class="native-state" role="status">
       <el-icon class="is-loading"><Loading/></el-icon>

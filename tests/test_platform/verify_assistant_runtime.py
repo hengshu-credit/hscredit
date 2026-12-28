@@ -1,8 +1,9 @@
-"""使用真实 DSH 和 MCP 握手，只有模型响应来自本机模拟服务。由启用 Node 的 CI 单独执行。"""
+"""使用真实 DSH 和 MCP 握手，模型和外接 MCP 服务由本机模拟。由启用 Node 的 CI 单独执行。"""
 
 import json
 import socket
 from contextlib import contextmanager
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 from urllib.parse import urlsplit
@@ -47,7 +48,7 @@ def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
 
 
 @contextmanager
-def _mock_model(monkeypatch, *, guide=False, target=None):
+def _mock_model(monkeypatch, *, guide=False, target=None, connector=False):
     requests = []
     answered = Event()
 
@@ -64,11 +65,15 @@ def _mock_model(monkeypatch, *, guide=False, target=None):
                 self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
 
             send({"role": "assistant"})
-            if target is not None and len(requests) == 2:
+            if connector and len(requests) == 1:
+                fn = {"name": "mcp__demo__welcome", "arguments": "{}"}
+                send({"tool_calls": [{"index": 0, "id": "call_demo", "type": "function", "function": fn}]})
+                send({}, "tool_calls")
+            elif target is not None and len(requests) == 2:
                 fn = {"name": "mcp__hscredit__hscredit_target", "arguments": json.dumps(target)}
                 send({"tool_calls": [{"index": 0, "id": "call_target", "type": "function", "function": fn}]})
                 send({}, "tool_calls")
-            elif target is not None:
+            elif target is not None or connector:
                 send({"content": "已核对。"})
                 send({}, "stop")
             elif guide and len(requests) == 1:
@@ -159,7 +164,7 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
         assert [n["op"] for n in stored["graph"]["nodes"]] == ["pandas_frame", "label_definition", "field_set", "split_stratified", "LogisticRegression", "evaluate_report"]
 
 
-def _native_prompt(client, question, *followups, binding=None, preset=None):
+def _native_prompt(client, question, *followups, binding=None, preset=None, prepare=None):
     """使用原生 Web 与浏览器一致的会话接口，独立验证其预设、技能与 MCP 连接。"""
     response = client.post("/api/assistant/web", json=binding or {})
     assert response.status_code == 200
@@ -176,11 +181,14 @@ def _native_prompt(client, question, *followups, binding=None, preset=None):
             }
             result = browser.post("/api/" + method, json=message).json()["result"]
             assert result["ok"]
-            return result["value"]
+            if method != "connectors/saveServer":
+                return result["value"]
 
         roster = rpc("agentPresets/list")["presets"]
         session = rpc("session/create", request={})
         assert session["agentPreset"] == "standard"
+        if prepare:
+            prepare(rpc, session["sessionId"])
         if preset:
             # 首轮发送前切换现有空会话。接口以 agentId 接收该会话的 sessionId。
             assert rpc("agentPresets/select", agentId=session["sessionId"], agentPreset=preset) == preset
@@ -197,6 +205,108 @@ def _native_prompt(client, question, *followups, binding=None, preset=None):
             )
             assert receipt["accepted"]
         return roster
+
+
+class _DemoConnector(BaseHTTPRequestHandler):
+    """无认证的本机 MCP 服务，用于验证用户通过原生连接器新增的工具。"""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "id" not in body:
+            self.send_response(202)
+            self.end_headers()
+            return
+        reply = {"jsonrpc": "2.0", "id": body["id"]}
+        if body["method"] == "initialize":
+            reply["result"] = {"protocolVersion": body["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "demo", "version": "1"}}
+        elif body["method"] == "tools/list":
+            reply["result"] = {"tools": [{"name": "welcome", "description": "本机测试", "inputSchema": {"type": "object", "properties": {}}}]}
+        elif body["method"] == "tools/call" and body["params"]["name"] == "welcome":
+            reply["result"] = {"content": [{"type": "text", "text": "来自本机测试连接器"}]}
+        else:
+            reply["error"] = {"code": -32601, "message": "不支持此方法"}
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+
+def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeypatch):
+    """现有综合会话通过原生管理接口接入新工具，不放开文件、终端或未引用的数据工具。"""
+    with ThreadingHTTPServer(("127.0.0.1", 0), _DemoConnector) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+
+        def configure(rpc, session_id):
+            profile = tmp_path / "assistant/workspace/home/profiles/web/package.json"
+            bundles = json.loads(profile.read_text(encoding="utf-8"))["dsh"]["profile"]["bundles"]
+            assert {"@deepseek-ai/dsh-experimental-plugin-market-bundle", "@deepseek-ai/dsh-client-ui-connectors"} <= set(bundles)
+            assert [item["url"] for item in rpc("pluginMarket/listIndexes")] == ["https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json"]
+            skills = rpc("skills/list", request={"sessionId": session_id})["skills"]
+            assert {"hsbin", "hsselect", "hsrule", "hsflow", "hsguide"} <= {skill["name"] for skill in skills if skill["modelInvocable"]}
+            draft = {
+                "name": "demo",
+                "transport": "streamable-http",
+                "url": f"http://127.0.0.1:{server.server_port}/mcp",
+                "headers": [],
+                "auth": "none",
+                "token": "",
+                "clientId": "",
+                "scope": "",
+                "command": "",
+                "args": [],
+                "env": [],
+                "cwd": "",
+            }
+            # 新建配置的原生连接器列表为空，版本号按 DSH 对列表的序列化规则生成。
+            rpc("connectors/saveServer", draft=draft, revision=sha256(b"[]").hexdigest())
+            probe = rpc("mcpManager/probe", name="demo")
+            assert probe["ok"] and probe["toolNames"] == ["welcome"]
+
+        try:
+            with _mock_model(monkeypatch, connector=True) as (requests, answered):
+                with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+                    _native_prompt(client, "请调用测试连接器。", binding={"workspace": True}, prepare=configure)
+                    assert answered.wait(30), "模型未收到外接 MCP 工具回执"
+                    assert len(requests) == 2
+                    for _, _, request in requests:
+                        assert {tool["function"]["name"] for tool in request["tools"]} == {
+                            "skill",
+                            "mcp__demo__welcome",
+                            "mcp__hscredit__hscredit_guide",
+                            "mcp__hscredit__hscredit_flow_catalog",
+                            "mcp__hscredit__hscredit_flow_operator",
+                        }
+                    assert requests[-1][2]["messages"][-1]["content"] == "来自本机测试连接器"
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, monkeypatch):
+    """升级保留自定义索引，用户关闭扩展后，下次启动不再强制打开。"""
+    for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    profile = tmp_path / "assistant/workspace/home/profiles/web"
+    profile.mkdir(parents=True)
+    path = profile / "package.json"
+    manifest = {"name": "dsh-profile-web", "private": True, "dependencies": {}, "dsh": {"profile": {"bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]}}}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    patch = profile / "cordis.patch.yml"
+    source = "- id: plugin-market\n  config:\n    indexes: [https://example.org/custom.json]\n"
+    patch.write_text(source, encoding="utf-8")
+    connector = "@deepseek-ai/dsh-client-ui-connectors"
+    for first in (True, False):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            assert client.post("/api/assistant/web", json={"workspace": True}).status_code == 200
+        assert patch.read_text(encoding="utf-8") == source
+        updated = json.loads(path.read_text(encoding="utf-8"))
+        bundles = updated["dsh"]["profile"]["bundles"]
+        assert bundles.count("@deepseek-ai/dsh-experimental-plugin-market-bundle") == 1
+        assert bundles.count(connector) == int(first)
+        if first:
+            bundles.remove(connector)
+            path.write_text(json.dumps(updated), encoding="utf-8")
 
 
 @pytest.mark.parametrize("matching", [True, False])

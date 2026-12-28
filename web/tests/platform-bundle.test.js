@@ -30,7 +30,7 @@ test('工作台和侧栏仅使用 Harness 对话，发布包不再包含本地�
   for (const entry of ['Harness Web', '使用指南', '/assistant/web', '/assistant/reference']) {
     assert.ok(scripts.includes(entry), '缺少助手功能：' + entry)
   }
-  for (const entry of ['本地工具', '本地快捷工具', 'local-assistant', '/assistant/chat']) {
+  for (const entry of ['本地工具', '本地快捷工具', 'local-assistant', '/assistant/chat', 'host-actions']) {
     assert.ok(!scripts.includes(entry), '仍在加载旧助手功能：' + entry)
   }
 })
