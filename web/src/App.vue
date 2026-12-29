@@ -10,8 +10,9 @@ import {copyTargetDraft,useTargetConfig} from './target-config'
 import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
-import {Coin,FolderOpened,DataAnalysis,Connection,Cpu,DocumentChecked,Setting,InfoFilled,Upload,ArrowLeft,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
+import {Coin,FolderOpened,DataAnalysis,DocumentChecked,Setting,InfoFilled,Upload,ArrowLeft,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
 import TianshuAiLogo from './components/TianshuAiLogo.vue'
+import * as MenuIcons from './menu-icons'
 import {api} from './api'
 import {useExploration,useFieldPreview,runningStatuses} from './exploration'
 import {defaultGroupTime} from './explore-fields'
@@ -67,14 +68,14 @@ const referenceTarget=ref(null)
 const referenceTab=id=>referenceTarget.value?.hash==='#'+id?referenceTarget.value.tab:''
 const menus=[
   {id:'ai',name:'AI 工作台',icon:TianshuAiLogo},
-  {id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'},
-  {id:'explore',name:'数据探索',icon:DataAnalysis,desc:'从分布、缺失与相关性出发，理解每一个变量。'},
-  {id:'strategy',name:'策略挖掘',icon:Connection,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'},
-  {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'},
-  {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'},
-  {id:'flow',name:'流程画布',icon:Connection,desc:'配置并运行模型与策略评估流程。'},
-  {id:'services',name:'PaaS 服务',icon:Connection,desc:'发布模型与规则 API。'},
-  {id:'tasks',name:'任务管理',icon:List},
+  {id:'datasets',name:'数据管理',icon:MenuIcons.Database,desc:'统一管理分析数据，建立可复用的风控数据资产。'},
+  {id:'explore',name:'数据探索',icon:MenuIcons.ChartSearch,desc:'从分布、缺失与相关性出发，理解每一个变量。'},
+  {id:'strategy',name:'策略挖掘',icon:MenuIcons.Target,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'},
+  {id:'model',name:'模型构建',icon:MenuIcons.ModelCube,desc:'训练模型，比较效果与解释预测。'},
+  {id:'third_party',name:'三方测试',icon:MenuIcons.TestFlask,desc:'评估三方变量价值，生成自动特征分析报告。'},
+  {id:'flow',name:'流程画布',icon:MenuIcons.Workflow,desc:'配置并运行模型与策略评估流程。'},
+  {id:'services',name:'PaaS 服务',icon:MenuIcons.CloudApi,desc:'发布模型与规则 API。'},
+  {id:'tasks',name:'任务管理',icon:MenuIcons.Checklist},
 ]
 const modelTab=ref(readDraft('model-tab')==='compare'?'compare':'experiment'), page=ref('datasets')
 const visibleModelTab=computed(()=>referenceTab('model')||modelTab.value)
