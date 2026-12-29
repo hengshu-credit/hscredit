@@ -7,6 +7,7 @@ import {api} from '../api'
 import {groupNames} from '../chart-palette'
 import {correlationColor} from '../correlation-chart'
 import {rememberForm} from '../form-drafts'
+import {restoreExploreLayout} from '../chart-layout'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
 import DataTable from './DataTable.vue'
@@ -24,7 +25,7 @@ const result=shallowRef(props.result),targetError=ref(''),loadingSample=ref(fals
 const groups=computed(()=>groupNames(props.result))
 const appliedTarget=ref(''),appliedPopulation=ref('valid')
 let targetSelectionRestored=false
-const defaults={width:64,top:425,bottom:305,columns:3,chartHeight:280}
+const defaults={top:425,bottom:305,columns:3,chartHeight:280}
 const layout=reactive({...defaults})
 const sizes=ref({})
 const fieldKey=name=>'field:'+name
@@ -33,8 +34,9 @@ const viewKey=props.job?.id||JSON.stringify([props.fieldPreview.path,props.field
 rememberForm('explore-view/'+viewKey,
   ()=>({layout,sizes:sizes.value,filters:[...filters],joint:jointView.value,show3D:show3D.value,labelled:labelled.value}),
   saved=>{
-    Object.assign(layout,saved.layout)
-    sizes.value=saved.sizes||{}
+    const restored=restoreExploreLayout(saved)
+    Object.assign(layout,restored.layout)
+    sizes.value=restored.sizes
     if(!saved.sizes && result.value.axes.length!==2 && layout.chartHeight!==defaults.chartHeight){
       for(const axis of result.value.axes)sizes.value[fieldKey(axis.name)]={height:layout.chartHeight}
       for(const pair of result.value.pairs)sizes.value[pairKey(JSON.stringify(pair.indices.map(i=>result.value.axes[i].name)))]={height:layout.chartHeight}
@@ -109,7 +111,6 @@ const grids=computed(()=>{
   if(margins.length===2&&paired.length){
     const [x,y]=margins
     return [{key:'two',columns:2,items:[paired[0],y,x,{key:'brief',brief:true}],
-      leftPixels:Math.max(sizes.value[x.key]?.width||0,sizes.value[paired[0].key]?.width||0),
       heights:[Math.max(layout.top,(sizes.value[paired[0].key]?.height||0)+116,(sizes.value[y.key]?.height||0)+116),
         Math.max(layout.bottom,(sizes.value[x.key]?.height||0)+100)]}]
   }
@@ -163,7 +164,7 @@ const count=n=>n?.toLocaleString()??'—'
     </details>
     <template v-for="section in grids" :key="section.key">
       <h3 v-if="section.title" class="section-title">{{section.title}}</h3>
-      <ExploreChartGrid v-model="sizes['grid:'+section.key]" :items="section.items" :columns="section.columns" :heights="section.heights" :left-percent="section.key==='two'?layout.width:undefined" :left-pixels="section.leftPixels" v-slot="{item:{pair:item,card,brief}}">
+      <ExploreChartGrid v-model="sizes['grid:'+section.key]" :items="section.items" :columns="section.columns" :heights="section.heights" v-slot="{item:{pair:item,card,brief}}">
         <section v-if="item" class="subplot pair-panel" :aria-label="item.names.join(' × ')+'的交叉结果'">
           <div class="plot-content">
             <header><h4>{{item.names.map(fieldLabel).join(' × ')}}</h4><el-select class="compact-choice" :data-assistant-format="item.choices.find(([id])=>id===item.format)?.[1]" :aria-label="item.names.join(' × ')+'的交叉图形'" :model-value="item.format" @update:model-value="emit('pair-format',item.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in item.choices" :key="id" :value="id" :label="label"/></el-select></header>
@@ -222,6 +223,8 @@ const count=n=>n?.toLocaleString()??'—'
 .plot-content{display:flex;flex-direction:column;flex:1 0 auto;height:calc(var(--plot-height) - 2px);min-width:0;overflow:auto}
 .plot-content,.brief{padding:12px}
 .subplot header,.plot-content>p,.pair-info,.subplot details{flex:none}.subplot h4{font-size:var(--font-section);overflow-wrap:anywhere}
+.subplot header h4{flex:1 1 12em;min-width:0}
+.subplot header .el-select{align-self:flex-start}
 .subplot details{margin:0 12px 12px;border-top:1px solid var(--line-soft)}
 .subplot summary{cursor:pointer;color:var(--accent-text);font-size:var(--font-body);padding-top:10px}
 .subplot header .el-select,.pair-info .el-select{width:145px;max-width:100%}.pair-info,.subplot p{font-size:var(--font-caption);margin:5px 0}

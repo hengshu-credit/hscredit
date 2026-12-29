@@ -1,7 +1,7 @@
 <script setup>
 import {computed,onBeforeUnmount,onMounted,ref} from 'vue'
 
-const props=defineProps({items:{type:Array,required:true},columns:Number,heights:Array,leftPercent:Number,leftPixels:Number})
+const props=defineProps({items:{type:Array,required:true},columns:Number,heights:Array})
 const saved=defineModel({type:Object})
 const root=ref(null),width=ref(0),preview=ref(null)
 const gap=12,minHeight=200
@@ -9,8 +9,7 @@ const count=computed(()=>Math.max(1,Math.min(props.columns,props.items.length,wi
 const rowCount=computed(()=>Math.ceil(props.items.length/count.value))
 const defaults=computed(()=>{
   const n=count.value
-  const ratio=props.leftPixels&&width.value>gap?Math.max(24,Math.min(76,100*(props.leftPixels+26)/(width.value-gap))):props.leftPercent
-  const widths=n===2&&ratio?[ratio,100-ratio]:Array(n).fill(100/n)
+  const widths=Array(n).fill(100/n)
   const heights=Array.from({length:rowCount.value},(_,i)=>Math.max(minHeight,props.heights?.[i]||props.heights?.[0]||350))
   return {widths,heights}
 })

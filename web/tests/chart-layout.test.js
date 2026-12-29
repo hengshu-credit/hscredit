@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as echarts from 'echarts'
-import {categoryLabels,chartLayout} from '../src/chart-layout.js'
+import {categoryLabels,chartLayout,restoreExploreLayout} from '../src/chart-layout.js'
 import {correlationAxes,correlationScale,correlationToken} from '../src/correlation-chart.js'
 import {heatmapLayout} from '../src/correlation-viewport.js'
 import {fieldChart,pairChart} from '../src/explore-formats.js'
+
+test('二变量旧默认列宽恢复为等宽，保留行高、窄屏和手动设置的列宽',()=>{
+  const pair={widths:[64,36],heights:[462,268]}
+  const sizes={'grid:two':{1:{widths:[100],heights:[420]},2:pair}}
+  const restored=restoreExploreLayout({layout:{width:64,top:425},sizes})
+  assert.deepEqual(restored.layout,{top:425})
+  assert.deepEqual(restored.sizes['grid:two'][2],{widths:[50,50],heights:[462,268]})
+  assert.deepEqual(restored.sizes['grid:two'][1],sizes['grid:two'][1])
+  assert.deepEqual(restoreExploreLayout({layout:{width:64}}),{layout:{},sizes:{}})
+  assert.deepEqual(restoreExploreLayout({layout:restored.layout,sizes}).sizes['grid:two'][2].widths,[64,36])
+  const custom={'grid:two':{2:{...pair,widths:[42,58]}}}
+  assert.deepEqual(restoreExploreLayout({layout:{width:64},sizes:custom}).sizes,custom)
+})
 
 const measure=text=>echarts.format.getTextRect(text,'12px sans-serif').width
 const bins=step=>Array.from({length:20},(_,i)=>`(${((i||-.01)*step).toFixed(3)}, ${((i+1)*step).toFixed(3)}]`)

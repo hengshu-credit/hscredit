@@ -1,3 +1,14 @@
+// 旧版即使只调过行高也会保存 64:36。移除旧 width 标记后，用户新拖出的任何比例均原样保留。
+export function restoreExploreLayout(saved){
+  const {width,...layout}=saved.layout||{}
+  const sizes=saved.sizes||{}
+  const grid=sizes['grid:two'],pair=grid?.[2]
+  if(width===64&&pair?.widths?.[0]===64&&pair.widths[1]===36){
+    return {layout,sizes:{...sizes,'grid:two':{...grid,2:{...pair,widths:[50,50]}}}}
+  }
+  return {layout,sizes}
+}
+
 export function chartMeasure(){
   const metrics=document.createElement('canvas').getContext('2d')
   metrics.font='12px '+getComputedStyle(document.documentElement).getPropertyValue('--app-font').trim()
