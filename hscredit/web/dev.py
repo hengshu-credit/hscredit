@@ -3,11 +3,11 @@
 import os
 from uuid import uuid4
 
-from . import create_app
-
 
 def create_dev_app():
-    """每次重载后提供新标识，供开发页面重新读取后端配置。"""
-    app = create_app(data_dir=os.environ.get("HSCREDIT_PLATFORM_DATA_DIR"), token=os.environ.get("HSCREDIT_PLATFORM_TOKEN"))
+    """开发时仅提供接口和重载标识，页面统一由 Vite 提供。"""
+    from .server import create_app
+
+    app = create_app(data_dir=os.environ.get("HSCREDIT_PLATFORM_DATA_DIR"), token=os.environ.get("HSCREDIT_PLATFORM_TOKEN"), serve_frontend=False)
     app.state.dev_instance = uuid4().hex
     return app

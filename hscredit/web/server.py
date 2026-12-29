@@ -415,7 +415,7 @@ def _validate_model_value(model, key, value, entry=None):
         raise ValueError(f"模型参数 {key} 必须为整数")
 
 
-def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_only=None, record_prediction_bodies=None):
+def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_only=None, record_prediction_bodies=None, serve_frontend=True):
     """创建本地工作台应用；同一数据目录同时只允许一个实例。"""
     # Windows 注册表可能将 SVG 登记为 image/svg，浏览器在 nosniff 下无法显示。
     mimetypes.add_type("image/svg+xml", ".svg")
@@ -1213,6 +1213,9 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     from .serving import install_serving
 
     calls = install_serving(app, workspace, local_only=local_only, record_bodies=local_only if record_prediction_bodies is None else record_prediction_bodies)
+    if not serve_frontend:
+        return app
+
     static = Path(__file__).resolve().parent.parent / "resources" / "platform"
     if static.exists():
         app.mount("/", StaticFiles(directory=static, html=True), name="平台页面")

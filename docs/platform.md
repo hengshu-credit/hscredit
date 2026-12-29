@@ -934,7 +934,7 @@ npm.cmd --prefix web ci
 python -m uvicorn hscredit.web.dev:create_dev_app --factory --reload --reload-dir hscredit --host 127.0.0.1 --port 8765
 ```
 
-在第二个终端启动页面。
+在第二个终端启动 Vite 前端。开发模式下，`8765` 仅提供 `/api` 和 `/services` 接口，直接访问根地址会返回 404。常规的 `python -m hscredit web` 仍会同时提供页面和接口。
 
 ```powershell
 npm.cmd --prefix web run dev -- --open
