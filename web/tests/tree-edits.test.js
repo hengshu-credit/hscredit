@@ -1,9 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {appendTreeEdit,beginTreeEdit,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
+import {appendTreeEdit,beginTreeEdit,splitModeGroup,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
 
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
+
+test('节点弹窗的三个互斥选项保留多叉树的调整切点和继续生长操作',()=>{
+  const groups={manual:'manual',feature:'feature',auto:'auto',thresholds:'manual',grow:'auto'}
+  for(const [choice,group] of Object.entries(groups)){
+    const row={...split,splitMode:choice}
+    const payload=treeEditPayload(row,'multiway',fields)
+    assert.equal(payload.split_mode??'manual',choice)
+    assert.equal(splitModeGroup(treeEditRow(payload,0).splitMode),group)
+    assert.equal('thresholds' in payload,group==='manual')
+    assert.equal('feature' in payload,['manual','feature'].includes(choice))
+  }
+})
 
 test('从拟合树选取根节点和跳号子节点，草稿与已应用的调整隔离',()=>{
   const rows=[],applied=[]

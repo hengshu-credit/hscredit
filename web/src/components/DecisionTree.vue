@@ -22,7 +22,11 @@ const view=computed(()=>anchor.value&&anchoredTreeView(layout.value,anchor.value
 function selectNode(event,node){
   if(event.type==='click'&&moved)return
   const target=event.currentTarget
-  selected.value=selected.value?.target===target?null:{node,target}
+  if(selected.value?.target===target){
+    if(event.type!=='contextmenu')dismiss()
+    return
+  }
+  selected.value={node,target}
 }
 function dismiss(){
   selected.value?.target.focus({preventScroll:true})
@@ -121,7 +125,7 @@ function move(event){
     <div class="tree-tools">
       <h3>{{options?.title||'拟合决策树'}}</h3>
       <span class="muted">{{layout.levels}} 层 · {{tree.nodes.length}} 个节点</span>
-      <span class="muted">点击节点可分裂或剪枝</span>
+      <span class="muted">单击或右键点击节点可分裂、剪枝</span>
       <span v-if="manual" class="manual-key">手工调整</span>
       <span v-if="options?.show_stats!==false" class="risk-key">坏样本率低<i/>高</span>
       <el-button-group size="small" aria-label="决策树视图">
@@ -147,7 +151,8 @@ function move(event){
         </g>
         <g v-for="node in layout.nodes" :key="node.node_id" class="tree-node" :class="{leaf:node.is_leaf,manual:node.is_manual}"
            role="button" tabindex="0" :aria-label="'节点 '+node.node_id+'，'+node.condition" :aria-expanded="selected?.node===node" aria-haspopup="dialog"
-           @click="selectNode($event,node)" @keydown.enter.prevent="selectNode($event,node)" @keydown.space.prevent="selectNode($event,node)"
+           @click="selectNode($event,node)" @contextmenu.stop.prevent="selectNode($event,node)"
+           @keydown.enter.prevent="selectNode($event,node)" @keydown.space.prevent="selectNode($event,node)"
            :data-node-id="node.node_id" :transform="'translate('+node.x+' '+node.y+')'">
           <title>节点 {{node.node_id}}{{node.is_manual?'（手工调整）':''}}　{{node.condition}}
 好样本 {{node.good_count.toLocaleString()}}　坏样本 {{node.bad_count.toLocaleString()}}</title>

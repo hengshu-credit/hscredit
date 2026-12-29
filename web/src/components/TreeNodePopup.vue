@@ -26,7 +26,7 @@ function position(){
   // 菜单避开同层节点，表单优先贴在卡片侧边，窄屏时再改为上下排列。
   const gapFromCard=6+4*props.scale
   const side=[1,-1].find(direction=>{
-    const gap=direction===1?Math.min(innerWidth,area.right)-box.right:box.left-Math.max(0,area.left)
+    const gap=direction===1?innerWidth-8-box.right:box.left-Math.max(8,area.left)
     if(gap<w+gapFromCard)return false
     return action.value||!props.layout.nodes.some(other=>other.depth===node.depth&&
       direction*(other.x-node.x)>0&&Math.abs(other.x-node.x)*props.scale<box.width+w+12)
@@ -77,7 +77,7 @@ onBeforeUnmount(()=>{
 </script>
 
 <template>
-  <div ref="popup" class="node-popup" :class="{'node-actions':!action}" :role="action?'dialog':'group'"
+  <div ref="popup" class="node-popup" :class="{'node-actions':!action,'split-popup':action==='split',multiway:editor.mode==='multiway'}" :role="action?'dialog':'group'"
        :aria-label="'节点 '+node.node_id+' '+(action?label:'操作')" @keydown.esc.stop="emit('dismiss')">
     <template v-if="!action">
       <strong>节点 {{node.node_id}}</strong>
@@ -91,13 +91,14 @@ onBeforeUnmount(()=>{
         <el-button link :icon="Close" aria-label="关闭节点配置" @click="emit('dismiss')"/>
       </header>
       <div class="node-body">
-        <TreeSplitFields v-if="draft&&action==='split'" :row="draft.row" :mode="editor.mode" :fields="editor.fields"
+        <TreeSplitFields v-if="draft&&action==='split'" :row="draft.row" :mode="editor.mode" :fields="editor.fields" :node="node"
                          inline :append-to="overlays" :disabled="saving"/>
         <span v-else-if="draft">应用后将移除节点 {{node.node_id}} 的所有下级分支，保留该节点作为叶节点。</span>
-        <p v-if="error" role="alert">{{error}}</p>
+        <p v-if="error&&!draft" role="alert">{{error}}</p>
       </div>
       <footer>
-        <span v-if="parsed.warning" class="muted">{{parsed.warning}}</span>
+        <span v-if="error&&draft" role="alert" :title="error">{{error}}</span>
+        <span v-else-if="parsed.warning" class="muted">{{parsed.warning}}</span>
         <el-button @click="emit('dismiss')">取消</el-button>
         <el-button type="primary" :disabled="!parsed.edit" :loading="saving" @click="apply">应用调整</el-button>
       </footer>
@@ -112,12 +113,15 @@ onBeforeUnmount(()=>{
 .node-actions strong{margin-inline:5px}
 .node-popup .el-button{margin:0}
 .node-popup[role=dialog]{display:flex;flex-direction:column;width:min(380px,100vw - 16px);max-height:calc(100dvh - 16px)}
-header{padding:9px 14px;border-bottom:1px solid var(--line-soft)}
+/* 固定三种模式共用的外框。字段、类别组或校验信息变化时只在内部滚动。 */
+.node-popup.split-popup{width:min(440px,100vw - 16px);height:260px}
+.node-popup.split-popup.multiway{height:372px}
+.split-popup .node-body{flex:1;scrollbar-gutter:stable}
+header{flex:none;padding:9px 14px;border-bottom:1px solid var(--line-soft)}
 header strong{font-size:var(--font-section)}
 .node-popup header .el-button{margin-left:auto}
 .node-body{padding:14px;overflow:auto;overscroll-behavior:contain;min-height:0}
-.node-body p{margin:10px 0 0;color:var(--danger);overflow-wrap:anywhere}
-.node-body p:first-child{margin-top:0}
-footer{padding:10px 14px;justify-content:flex-end;border-top:1px solid var(--line-soft)}
-footer span{flex:1;line-height:1.4}
+[role=alert]{margin:0;color:var(--danger);overflow-wrap:anywhere}
+footer{flex:none;height:60px;padding:8px 14px;justify-content:flex-end;border-top:1px solid var(--line-soft)}
+footer span{flex:1;line-height:1.4;font-size:var(--font-caption);max-height:100%;overflow:auto;overscroll-behavior:contain}
 </style>

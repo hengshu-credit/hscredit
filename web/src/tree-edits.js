@@ -3,6 +3,13 @@ export function usesCategoryGroups(mode, field) {
   return mode === 'multiway' && field && (field.kind !== 'numeric' || /bool/i.test(field.dtype))
 }
 
+// 多叉树的两个附加操作沿用原有请求类型，在节点弹窗中归入相应的主选项。
+export function splitModeGroup(choice) {
+  if(choice==='thresholds')return 'manual'
+  if(choice==='grow')return 'auto'
+  return choice
+}
+
 // 图上的编号属于已应用的树。前面的操作一旦改动，后续节点可能重排或被移除。
 export function beginTreeEdit(rows,applied,{action,node}) {
   const index=applied.length
