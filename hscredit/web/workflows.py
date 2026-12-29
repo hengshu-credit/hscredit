@@ -16,6 +16,7 @@ from .exploration_binning import BIN_METRICS, pair_distributions
 from .parameters import binning_params, library_options
 from .targets import label_map
 from .storage import records, write_json
+from .tree_preview import tree_preview
 from .job_output import preview_table
 
 
@@ -265,6 +266,7 @@ def strategy_preview(data, config):
         extra["marginals"] = pair_distributions(pair, training, training[target])
     else:
         tree = _fit_tree(training, features, target, config)
+        extra["tree"] = tree_preview(tree, mode)
         report = library_options(config, "tree_report")
         table = tree.get_rule_table(training, target=target, leaf_only=report.get("leaf_only", False), apply_rule_filter=report.get("apply_rule_filter", True), round_digits=False)
     if mode in {"single", "pair"}:

@@ -6,6 +6,7 @@ import {strategyChart,useStrategyPreview} from '../strategy-preview'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
 import DataTable from './DataTable.vue'
+import DecisionTree from './DecisionTree.vue'
 import PairBinning from './PairBinning.vue'
 
 const props=defineProps({config:Object,primary:String,legacy:Boolean})
@@ -52,16 +53,18 @@ function format(key,value){
     <el-alert v-else-if="error" type="error" :closable="false">
       <template #title>{{error}} <el-button link type="primary" @click="retry++">重新计算</el-button></template>
     </el-alert>
-    <template v-else-if="rows.length">
+    <template v-else-if="rows.length||result?.tree?.nodes.length">
       <p v-if="legacy&&mode!=='pair'" class="muted">{{treeFields?'当前服务可逐个预览字段分箱，点击「生成分析」查看树节点。':'当前展示探索分箱，完整参数以生成的报告为准。'}}</p>
       <div class="preview-stats">
         <span>有效样本 <strong>{{result.total.toLocaleString()}}</strong></span>
         <span>坏样本 <strong>{{result.bad.toLocaleString()}}</strong></span>
         <span>整体坏样本率 <strong>{{percent(result.bad/result.total)}}</strong></span>
         <span v-if="result.excluded">剔除样本 <strong>{{result.excluded.toLocaleString()}}</strong></span>
-        <span v-if="result.nodes">共 <strong>{{rows.length}}</strong> 个节点<template v-if="!leafOnly">，含 {{result.rows.length}} 个叶节点。父子样本有重叠。</template></span>
+        <span v-if="result.nodes">统计{{leafOnly?'叶节点':'节点'}} <strong>{{rows.length}}</strong> 个<template v-if="!leafOnly">，含 {{result.rows.length}} 个叶节点。父子样本有重叠。</template></span>
       </div>
+      <DecisionTree v-if="result.tree?.nodes.length" :tree="result.tree" :options="config.library_params?.tree_plot"/>
       <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"/>
+      <el-empty v-else-if="!rows.length" description="当前筛选条件下没有可统计的节点" :image-size="52"/>
       <template v-else>
         <ChartFrame :label="title"><Chart :option="chart" :aria-label="title+'样本分布与坏样本率'"/></ChartFrame>
         <DataTable compact continuous :rows="rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="rows.length>10" :aria-label="title+'统计表'"/>
