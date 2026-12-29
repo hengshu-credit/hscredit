@@ -46,6 +46,17 @@ def test_native_workspace_directory_and_presets(tmp_path, monkeypatch):
         url = response.json()["url"]
         with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
             assert browser.get(url).status_code == 200
+            market = browser.get("/dsh-market/status").json()
+            assert market["version"] == "1.89.1"
+            assert market["policy"]["sponsors"] is False and market["policy"]["submitUrl"] is False
+            assert market["anonymousCount"] is False and market["restart"] is False
+            assert market["sidebarEntry"] is False
+            entries = browser.get("/dsh-market/entry-visibility").json()
+            assert entries["pluginsTab"] is True and entries["settingsSection"] is False
+            installed = browser.get("/dsh-market/installed").json()
+            for package in ("dshmarket", "dsh-hscredit-context"):
+                assert package in installed["present"]
+                assert installed["activation"][package]["state"] == "live"
 
             def rpc(method, **args):
                 message = {"type": "client-request", "rpcId": str(uuid4()), "method": method, "payload": {"args": args}}
@@ -201,6 +212,8 @@ def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
             page = browser.get(url)
             assert page.status_code == 200 and "html" in page.headers["content-type"]
         root = tmp_path / "assistant" / (dataset["id"] + "-1") / "home"
+        assert "dshmarket" not in (root / "profiles/web/package.json").read_text(encoding="utf-8")
+        assert not (root / "dsh-market/policy.json").exists()
         assert (root / "node_modules/dsh-hscredit-context/client.js").is_file()
         for name, operation in [("hsbin", "feature_bin_stats"), ("hsrule", "rule_report"), ("hsselect", "selector_fit")]:
             assert operation in (root / "hscredit-skills" / name / "SKILL.md").read_text(encoding="utf-8")
@@ -517,6 +530,12 @@ def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, mon
     patch = profile / "cordis.patch.yml"
     source = "- id: plugin-market\n  config:\n    indexes: [https://example.org/custom.json]\n"
     patch.write_text(source, encoding="utf-8")
+    state = profile / ".dsh-market/state.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({"favorites": ["https://example.org/example"], "region": "global"}), encoding="utf-8")
+    policy = profile.parents[1] / "dsh-market/policy.json"
+    policy.parent.mkdir()
+    policy.write_text(json.dumps({"deny": ["blocked"], "publicCatalog": False}), encoding="utf-8")
     connector = "@deepseek-ai/dsh-client-ui-connectors"
     for first in (True, False):
         with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
@@ -524,11 +543,50 @@ def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, mon
         assert patch.read_text(encoding="utf-8") == source
         updated = json.loads(path.read_text(encoding="utf-8"))
         bundles = updated["dsh"]["profile"]["bundles"]
+        assert bundles.count("dshmarket") == int(first)
+        assert "dshmarket" in updated["dependencies"]
+        preferences = json.loads(state.read_text(encoding="utf-8"))
+        assert preferences["favorites"] == ["https://example.org/example"]
+        assert preferences["sidebarEntry"] is not first
+        rules = json.loads(policy.read_text(encoding="utf-8"))
+        assert rules["deny"] == ["blocked"] and rules["publicCatalog"] is False and rules["sponsors"] is False
         assert bundles.count("@deepseek-ai/dsh-experimental-plugin-market-bundle") == 1
         assert bundles.count(connector) == int(first)
         if first:
+            state.write_text(json.dumps({**preferences, "sidebarEntry": True}), encoding="utf-8")
+            bundles.remove("dshmarket")
             bundles.remove(connector)
             path.write_text(json.dumps(updated), encoding="utf-8")
+
+
+def test_workspace_market_preserves_manual_install_and_uninstall(tmp_path):
+    """手装市场已停用时不替换依赖，不重置损坏的组织策略，卸载后也不再安装。"""
+    home = tmp_path / "assistant/workspace/home"
+    profile = home / "profiles/web"
+    profile.mkdir(parents=True)
+    manifest = profile / "package.json"
+    bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]
+    settings = {
+        "name": "dsh-profile-web",
+        "private": True,
+        "dependencies": {"dshmarket": "1.88.8"},
+        "dsh": {"profile": {"bundles": bundles}},
+        "hscreditWebDefaults": 3,
+    }
+    policy = home / "dsh-market/policy.json"
+    policy.parent.mkdir()
+    policy.write_text('{"allow": [', encoding="utf-8")
+    for installed in (True, False):
+        if not installed:
+            del settings["dependencies"]["dshmarket"]
+        manifest.write_text(json.dumps(settings), encoding="utf-8")
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            assert client.post("/api/assistant/web", json={"workspace": True}).status_code == 200
+        settings = json.loads(manifest.read_text(encoding="utf-8"))
+        assert settings["dependencies"].get("dshmarket") == ("1.88.8" if installed else None)
+        assert "dshmarket" not in settings["dsh"]["profile"]["bundles"]
+        assert not (profile / "node_modules/dshmarket").exists()
+        assert policy.read_text(encoding="utf-8") == '{"allow": ['
 
 
 def test_workspace_loads_builtin_skill_and_delivers_workbook(tmp_path, monkeypatch):

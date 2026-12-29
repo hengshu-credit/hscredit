@@ -390,6 +390,60 @@ window.__ModuleLoader__.load({
       html[data-hs-theme] [data-composer-card] button[class*="_primary"]:enabled:hover {filter:brightness(1.08)}
       html[data-hs-theme] .dssm-main-panel {font-size:var(--hs-font-body)}
       html[data-hs-theme] .dssm-main-panel :is(.dssm-skill-desc,.dssm-source-label) {color:var(--hs-muted)}
+      /* 原生插件页有折叠和测量用的两套页头，同步放宽，保留它自己的吸顶和滚动容器。 */
+      html[data-hs-theme] [data-plugin-panel] {
+        --plugin-page-inset:clamp(14px,2.4vw,40px);--plugin-page-top-inset:20px;
+      }
+      html[data-hs-theme] [data-plugin-body]:has(> [role="tabpanel"]) {gap:16px}
+      html[data-hs-theme] [data-plugin-body] > [data-plugin-bar] > header,
+      html[data-hs-theme] [data-plugin-body] > [role="tabpanel"] {max-width:1680px;min-width:0}
+      html[data-hs-theme] :is([data-dsh-market-root],[data-dsh-market-portal]) {
+        --dsw-alias-settings-card-fill:var(--hs-surface);--dsw-alias-settings-card-stroke:var(--hs-border);
+        --dshm-sticky-bg:var(--hs-page);
+      }
+      /* 策略返回前也不展示赞助及公共收录链接。 */
+      html[data-hs-theme] [data-dsh-market-root] :is(
+        [class*="_sponsorSlot"],[class*="_sponsorWrap"],a[rel~="sponsored"],a[class*="_submitLink"]
+      ) {display:none!important}
+      /* 已在“插件市场”页签中，合并重复标题行，保留右侧仓库和版本入口。 */
+      html[data-hs-theme] [data-dsh-market-plugins-tab="true"]:not([data-dsh-market-fullscreen="true"]) {
+        & > [class*="_head"] {
+          flex-flow:row wrap;align-items:center;justify-content:space-between;
+          border-bottom:1px solid var(--hs-line-soft);padding:4px 8px;margin-inline:0;
+        }
+        & [class*="_headTop"] {order:1;margin-left:auto}
+        & [class*="_headTop"] > [class*="_titleRow"] {display:none}
+        & [class*="_tabs"] {order:-1;margin-inline:-8px auto;gap:6px}
+        & details[class*="_updateChecks"] {margin:4px 0}
+        /* 保留自然换行供市场测量。宽屏缩到侧栏后，收起状态只占一行。 */
+        & [class*="_catsRow"]:has([data-icon*="chevron-down"]) > [class*="_catsWrap"] {
+          max-height:28px;overflow-y:auto;scrollbar-width:thin;
+        }
+        @container (width < 460px) {
+          & [class*="_tabs"] {gap:2px}
+          & [class*="_tabs"] > button {padding-inline:6px}
+          & button[class*="_headMore"] {padding-inline:4px;min-width:28px}
+        }
+        & > [class*="_body"] {padding-block:14px 32px}
+      }
+      html[data-hs-theme] [data-dsh-market-root] {
+        & button[class*="_tab"][class*="_on"] {color:var(--hs-accent-text);font-weight:600}
+        & button[class*="_tab"][class*="_on"]::after {background:var(--hs-brand)}
+        & button[data-chip] {min-height:26px;padding-inline:10px;white-space:nowrap;flex:none}
+        & button:is([data-chip][class*="_active"],[class*="_viewOn"],[class*="_setSegOn"]) {
+          color:var(--hs-on-brand);background:var(--hs-brand);box-shadow:none;
+        }
+        & button[class*="_installBtn"]:enabled {color:var(--hs-accent-text);border:1px solid var(--hs-border);box-shadow:none}
+        & button[class*="_installBtn"]:enabled:is(:hover,:focus-visible) {background:var(--hs-brand);color:var(--hs-on-brand)}
+        & :is([class*="_recentTile"],[class*="_masonryCol"] > div):is(:hover,:focus-within) {border-color:var(--hs-accent-text)}
+        & [class*="_masonry"] {gap:14px}
+        & button:is([data-chip],[class*="_tab"]):focus-visible {outline:2px solid var(--hs-accent-text);outline-offset:1px}
+        & button[data-chip]:not([class*="_active"]):enabled:hover {background:var(--hs-accent-soft);color:var(--hs-accent-text)}
+      }
+      html[data-hs-theme] :is([data-dsh-market-root],[data-dsh-market-portal])
+        :is([class*="_recentRow"],[class*="_cardShots"],[class*="_shots"]) {
+        scrollbar-width:thin;scrollbar-color:var(--hs-scrollbar-thumb) var(--hs-scrollbar-track);
+      }
       html[data-hs-theme] :is([role="menu"],[role="listbox"],[data-menu-popup],select,option) {
         background-color:var(--hs-surface)!important;color:var(--hs-text)!important;border-color:var(--hs-border)!important;
       }

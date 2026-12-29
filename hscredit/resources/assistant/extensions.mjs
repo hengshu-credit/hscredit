@@ -1,5 +1,5 @@
-import {access, cp, mkdir, readFile} from 'node:fs/promises'
-import {dirname, join, relative} from 'node:path'
+import {access, cp, mkdir, readFile, readlink, symlink, unlink} from 'node:fs/promises'
+import {dirname, join, relative, resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 
 // 使用 DSH 随包提供的扩展，保留插件管理页的启停、索引源和连接器配置。
@@ -9,8 +9,47 @@ const defaults = [
 ]
 const skillManager = '@michengai/dsh-skills-manager'
 const context = 'dsh-hscredit-context'
+const market = 'dshmarket'
 // 社区公开目录。仅由 DSH 的发现页读取，安装插件仍需用户在原生界面确认。
 const catalog = 'https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json'
+
+// 市场直接从 profile/node_modules 读取已安装版本。把本地依赖链接到与 DSH 一致的目录。
+async function linkPackage(dir, name, source, previous) {
+  const target = join(dir, 'node_modules', name)
+  const spec = 'link:' + relative(dir, source).replaceAll('\\', '/')
+  if (previous && previous !== spec && !(name === market && previous.startsWith('link:') &&
+      previous.endsWith('/hscredit-dshmarket'))) return previous
+  await mkdir(dirname(target), {recursive: true})
+  try {
+    const existing = resolve(dirname(target), await readlink(target))
+    if (existing === source) return spec
+    // 仅迁移上次锁文件对应的链接，不覆盖用户自行安装的目录或其他链接。
+    if (!previous || existing !== resolve(dir, previous.slice(5))) return previous
+    await unlink(target)
+  } catch (error) {
+    if (error.code === 'EINVAL') return previous
+    if (error.code !== 'ENOENT') throw error
+  }
+  await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir')
+  return spec
+}
+
+async function mergeMarketDefaults(path, defaults, writeFileAtomic) {
+  let current = {}
+  try {
+    current = JSON.parse(await readFile(path, 'utf8'))
+    if (!current || typeof current !== 'object' || Array.isArray(current)) return
+  } catch (error) {
+    // 损坏的策略必须交给市场按原有规则处理，不能用空策略覆盖访问限制。
+    if (error instanceof SyntaxError) return
+    if (error.code !== 'ENOENT') throw error
+  }
+  if (Object.keys(defaults).every(key => Object.hasOwn(current, key))) return
+  const next = {...defaults, ...current}
+  // 旧配置可能明确隐藏了插件页签，此时不能再关闭唯一的侧栏入口。
+  if (next.pluginsTab === false && !next.settingsSection) next.sidebarEntry = true
+  await writeFileAtomic(path, JSON.stringify(next, null, 2) + '\n', {mode: 0o600})
+}
 
 // 插件默认仅在设置页显示。首次启用时由插件生成完整配置，不覆盖用户已有的入口、分组和来源策略。
 async function initializeSkillManager(home, runtime) {
@@ -33,13 +72,13 @@ async function initializeSkillManager(home, runtime) {
 
 export async function enableWebExtensions(home, runtime, workspace) {
   const load = name => import(pathToFileURL(runtime.resolve('@deepseek-ai/' + name)))
-  const {initProfile, resolveProfileDir, readProfileManifest, PROFILE_PATCH_FILENAME} = await load('dsh-app-boot')
+  const {initProfile, resolveProfileDir, readProfileManifest, loadOptionalPatches, PROFILE_PATCH_FILENAME} = await load('dsh-app-boot')
   const {PROFILE_TEMPLATES} = await load('dsh-official-bundles')
   const {withFileLock, writeFileAtomic} = await load('dsh-atomic-write')
   const {saveManifest} = await load('dsh-plugin-manager/operations')
   const dir = resolveProfileDir('web', home)
   await mkdir(dir, {recursive: true})
-  let managedSkills
+  let managedSkills, configureMarket
   await withFileLock(join(dir, 'package.json'), async () => {
     initProfile(dir, PROFILE_TEMPLATES.web.bundles)
     const manifest = readProfileManifest('dsh', dir)
@@ -50,8 +89,34 @@ export async function enableWebExtensions(home, runtime, workspace) {
       await cp(source, join(home, 'node_modules', skillManager), {recursive: true})
       managedSkills = skillManager
     }
-    // 新建和升级只初始化一次，之后尊重用户在原生插件页主动关闭的项目。
-    if (manifest.hscreditWebDefaults >= 3) return
+    manifest.dependencies ??= {}
+    const oldMarket = manifest.dependencies['dsh-market'] || profile.bundles.includes('dsh-market')
+    const originalMarket = manifest.dependencies[market]
+    const contextDir = join(home, 'node_modules', context)
+    if (workspace && (previous < 3 || manifest.dependencies[context])) {
+      await mkdir(contextDir, {recursive: true})
+      await linkPackage(dir, context, contextDir, manifest.dependencies[context])
+    }
+    if (workspace && !oldMarket && (originalMarket || (previous < 4 && !profile.bundles.includes(market)))) {
+      // DSH 优先解析运行时同名包。使用 npm 别名，避免覆盖用户自行安装的市场版本。
+      const source = dirname(runtime.resolve('hscredit-dshmarket/package.json'))
+      const spec = await linkPackage(dir, market, source, originalMarket)
+      if (spec) manifest.dependencies[market] = spec
+      if (!originalMarket && spec) profile.bundles.push(market)
+    }
+    // DSH 的 config 会整段替换。用户为市场指定了策略文件等配置时，保留完整配置。
+    configureMarket = workspace && (manifest.dependencies[market] || profile.bundles.includes(market)) &&
+      ![dir, home].some(root => loadOptionalPatches('dsh', join(root, PROFILE_PATCH_FILENAME))
+        ?.some(row => row.id === 'dsh-market' && row.config))
+    // 新建和升级只初始化一次，之后尊重用户在原生插件页主动关闭或卸载的项目。
+    const version = workspace ? 4 : 3
+    if (previous >= version && originalMarket === manifest.dependencies[market]) return
+    if (workspace && previous < 4) {
+      await mergeMarketDefaults(join(dir, '.dsh-market/state.json'),
+        {pluginsTab: true, sidebarEntry: false, settingsSection: false}, writeFileAtomic)
+      await mergeMarketDefaults(join(home, 'dsh-market/policy.json'),
+        {sponsors: false, submitUrl: false, telemetry: false}, writeFileAtomic)
+    }
     if (workspace && !previous && !profile.bundles.includes(defaults[0])) {
       const {parseDocument, isSeq} = await import(pathToFileURL(runtime.resolve('yaml')))
       const path = join(dir, PROFILE_PATCH_FILENAME)
@@ -70,9 +135,8 @@ export async function enableWebExtensions(home, runtime, workspace) {
       if (workspace && profile.bundles.includes(skillManager)) await initializeSkillManager(home, runtime)
     }
     // DSH 用 dependencies 记录已安装的包，bundles 只记录启用状态。旧版已停用的插件不能重新打开。
-    manifest.dependencies ??= {}
-    manifest.dependencies[context] ??= 'link:' + relative(dir, join(home, 'node_modules', context)).replaceAll('\\', '/')
-    await saveManifest(dir, {...manifest, hscreditWebDefaults: 3})
+    if (previous < 3) manifest.dependencies[context] ??= 'link:' + relative(dir, contextDir).replaceAll('\\', '/')
+    await saveManifest(dir, {...manifest, hscreditWebDefaults: Math.max(version, previous)})
   })
-  return managedSkills
+  return {managedSkills, configureMarket}
 }

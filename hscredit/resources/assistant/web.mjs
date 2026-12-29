@@ -14,7 +14,7 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   const workspace = input.workspace ? input.workspaceDirectory : userHome
   const patch = join(home, 'hscredit.patch.yml')
   await mkdir(userHome, {recursive: true})
-  const managedSkills = await enableWebExtensions(home, runtime, input.workspace)
+  const {managedSkills, configureMarket} = await enableWebExtensions(home, runtime, input.workspace)
   const plugin = await installContext(home, input, runtime, stringify, managedSkills)
 
   // 启动层仅提供两种模式共用的本机隔离、文件边界和模型连接。
@@ -22,6 +22,8 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   const rows = [
     // 旧版 profile 已登记随包的技能管理器，只由上下文插件挂载一次。用户自行安装的版本不受影响。
     ...(managedSkills ? [{id: 'skills-manager', disabled: true}] : []),
+    // 公共工作台由平台管理进程和 MCP 会话，重启走左下角菜单。
+    ...(configureMarket ? [{id: 'dsh-market', config: {allowRestart: false}}] : []),
     {insert: [{id: 'profile-sessions', name: new URL('./profile-sessions.mjs', import.meta.url).href,
       config: {registry: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-agent-preset-registry')).href}}]},
     ...[...hide, 'session-log-deepseek', 'session-title-llm', 'open-in-app', 'ui-open-in-app',
