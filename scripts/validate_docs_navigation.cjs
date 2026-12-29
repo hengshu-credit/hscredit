@@ -277,6 +277,12 @@ async function main() {
                 if (sort) { table.querySelector('button[title="按缺失率排序"]').click(); }
                 const group = table.tHead.rows[0].cells[0];
                 const cells = table.tBodies[0].querySelector("tr:not(.report-spacer)").cells;
+                const ksColumns = Array.from(table.tHead.rows[1].cells).filter(th => th.textContent === "KS");
+                if (ksColumns.length !== 2 || !ksColumns.every(th => {
+                    const cell = cells[th.cellIndex];
+                    const bar = getComputedStyle(cell).backgroundImage;
+                    return cell.textContent === "—" ? bar === "none" : bar.includes("linear-gradient") && cell.textContent.endsWith("%");
+                })) throw new Error("特征摘要的两个 KS 列应显示百分比和数据条，缺失值应保留为空");
                 const left = cell => cell.getBoundingClientRect().left;
                 const positions = () => ({
                     group: left(group),

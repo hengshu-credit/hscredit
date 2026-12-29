@@ -29,6 +29,7 @@ import FlowResultBrowser from './FlowResultBrowser.vue'
 import FlowOutputPaths from './FlowOutputPaths.vue'
 import FlowStart from './FlowStart.vue'
 import TaskDetail from './TaskDetail.vue'
+import TaskRunBar from './TaskRunBar.vue'
 const {datasetLabel}=useDatasetLabels()
 const props=defineProps({datasets:Array,models:Object,jobs:Array,stopping:Array,restoreId:String,savedId:String,startNew:Boolean,resumeCanvas:Boolean})
 const emit=defineEmits(['created','stop','open'])
@@ -505,8 +506,6 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
         </el-select>
         <el-button type="primary" plain :disabled="!graph||submitting" :loading="saving" @click="saveCanvas()">保存</el-button>
         <el-button v-if="file" :disabled="saving||submitting" @click="saveCanvas(true)">另存为</el-button>
-        <el-button v-if="jobId" :icon="Files" @click="viewResults">{{draftChanged?'上次运行':running?'运行详情':'运行结果'}}</el-button>
-        <el-button v-if="graph" type="primary" :icon="VideoPlay" :disabled="saving||checking||!code||!!validation" :loading="submitting" @click="run">运行流程</el-button>
       </div>
     </header>
     <el-alert v-if="error" :title="error" type="error" closable @close="error=''"/>
@@ -598,12 +597,20 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
           </div>
         </div>
       </div>
-      <div class="flow-status" role="status"><span>{{graph.nodes.length}} 个节点 · {{graph.edges.length}} 条连线</span>
-        <el-button v-if="jobId" link type="primary" @click="viewResults">{{draftChanged?'配置已更改 · 上次运行':running?runState.status+' '+(runState.progress||0)+'% · '+(runState.message||''):runState?.status==='成功'?'运行成功 · 查看结果':runState?.status||'查看运行详情'}}</el-button>
-        <span v-if="mode==='code'&&scriptDraft!==null" class="flow-draft-status">脚本已编辑 · 运行流程使用画布配置
-          <el-button link @click="restoreGenerated">恢复生成代码</el-button></span>
-        <span :class="{'flow-error':validation}">{{checking?'正在校验…':validation||(rulesOnly?'标签规则待连接':graph.nodes.length?(executionSource?'流程可运行':'待接入上游数据'):'从左侧添加流程节点')}} <el-button v-if="executionSource&&validation&&!code" link @click="retry++">重试</el-button></span></div>
       <HeightResizeHandle v-model="workspaceHeight" :target="workspaceArea" label="调整画布高度" @commit="value=>writeDraft(heightKey,value)"/>
+      <TaskRunBar class="flow-run">
+        <template #summary>
+          <div class="flow-status" role="status">
+            <span>{{graph.nodes.length}} 个节点 · {{graph.edges.length}} 条连线</span>
+            <span v-if="mode==='code'&&scriptDraft!==null" class="flow-draft-status">脚本已编辑 · 运行流程使用画布配置
+              <el-button link @click="restoreGenerated">恢复生成代码</el-button></span>
+            <span :class="{'flow-error':validation}">{{checking?'正在校验…':validation||(rulesOnly?'标签规则待连接':graph.nodes.length?(executionSource?'流程可运行':'待接入上游数据'):'从左侧添加流程节点')}} <el-button v-if="executionSource&&validation&&!code" link @click="retry++">重试</el-button></span>
+            <span v-if="jobId">{{draftChanged?'配置已更改':running?runState.status+' '+(runState.progress||0)+'% · '+(runState.message||''):runState?.status}}</span>
+          </div>
+        </template>
+        <el-button v-if="jobId" :icon="Files" @click="viewResults">{{draftChanged?'上次运行':running?'运行详情':'运行结果'}}</el-button>
+        <el-button type="primary" :icon="VideoPlay" :disabled="saving||checking||!code||!!validation" :loading="submitting" @click="run">运行流程</el-button>
+      </TaskRunBar>
     </template>
   </section>
   <FlowResultBrowser v-if="resultJob" ref="resultBrowser" :job="resultJob" :graph="graph" :catalog="catalog" locatable @locate="locate"/>
@@ -685,7 +692,8 @@ async function copy(){try{await navigator.clipboard.writeText(scriptText.value);
   .el-radio__label,.el-radio-button__inner,.el-switch__label,.el-form-item__label,.el-form-item__content,.el-button,.el-tag)){
   font-size:var(--font-body)
 }
-.flow-status{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 14px;border-top:1px solid var(--border);color:var(--muted);font-size:12px;justify-content:space-between}.flow-error{color:var(--danger)}
+.flow-run{padding:10px 14px;margin:0;border:0}
+.flow-status{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}.flow-error{color:var(--danger)}
 .flow-code{grid-row:1/-1;min-width:0;min-height:0;overflow:hidden}
 .flow-draft-status{display:inline-flex;align-items:center;gap:8px}
 @container(max-width:540px){.flow-layout{min-height:420px;flex-direction:column;height:var(--flow-workspace-height,max(560px,70dvh))}}

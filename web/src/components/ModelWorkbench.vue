@@ -13,6 +13,7 @@ import {modelParameterSpecs,selectedModelParameters,modelParameterGroups} from '
 import ModelSelection from './ModelSelection.vue'
 import {workflowDefaults,workflowSpecs,running,useWorkflowOutput} from '../workflow-parameters'
 import {matchesJob,featureConsent} from '../job-config'
+import TaskRunBar from './TaskRunBar.vue'
 import WorkflowResults from './WorkflowResults.vue'
 import BatchResultPicker from './BatchResultPicker.vue'
 import {submitDatasetRuns} from '../dataset-runs'
@@ -103,6 +104,14 @@ const currentExplanation=computed(()=>{
   const rows=sampleText.value.split(',').map(v=>Number(v.trim())-1)
   return source&&matchesJob(record,{model_file:modelFile.value,sample_rows:rows,library_params:sampleOverrides.value},[source])?record:null
 })
+// 解释任务运行时把进度放在按钮下方，成功后将新报告追加到已有模型报告末尾。
+const panels=computed(()=>{
+  const model={job:job.value,...output}
+  const explanation={job:currentExplanation.value,...explainOutput}
+  if(!current.value)return []
+  if(!explanation.job)return [model]
+  return explanation.job.status==='成功'?[model,explanation]:[explanation,model]
+})
 let resultRequest=0
 async function run(){
   if(props.samplePlan.error)return
@@ -160,17 +169,8 @@ async function explain(){
     <p v-else-if="(form.features.length||dataset.default_features?.length||columns.length)>200" class="muted">当前选择将整表取数并训练。字段较多时，单模型直接训练可在「特征选择」中启用分批 IV 预筛以降低内存占用。</p>
     <p v-if="form.sample_key" class="muted">按 {{form.sample_key}} 隔离样本，内部留出和验证按组划分。</p>
     <p v-if="form.features.some(c=>targetConfig.sources.includes(c))" class="muted" role="status">已手动勾选标签来源字段，请确认预测时可取得这些字段。</p>
-    <div class="submit-bar">
-      <span class="muted">{{runDatasets.length>1?runDatasets.length+' 份训练样本':datasetLabel(dataset)}} · {{form.models.length}} 个模型</span>
-      <div>
-        <el-button v-if="running(job)" :loading="stopping" @click="stop">{{current?'停止任务':'停止上次任务'}}</el-button>
-        <el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button>
-      </div>
-    </div></el-form>
+    </el-form>
   </section>
-  <el-alert v-if="job&&!current" type="info" :closable="false" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。"/>
-  <BatchResultPicker :job="job" @select="open"/>
-  <WorkflowResults v-if="current" :job="job" v-bind="output"/>
   <section v-if="current&&job?.status==='成功'" class="panel">
     <h2>样本预测解释</h2>
     <div class="form-grid">
@@ -178,10 +178,17 @@ async function explain(){
       <label>样本数据集<el-select v-model="sampleDataset"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)"/></el-select></label>
       <label>样本行号（从1开始，最多10个）<el-input v-model="sampleText" placeholder="1,2,3"/></label>
       <OptionalParameters context="explain" title="解释参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explain')" v-model:overrides="sampleOverrides"/>
-      <el-button :loading="explaining" :disabled="busy||running(currentExplanation)" @click="explain">分析样本 SHAP</el-button>
-      <el-button v-if="running(explainJob)" :loading="stoppingExplain" @click="stopExplain">{{currentExplanation?'停止解释':'停止上次解释'}}</el-button>
     </div>
   </section>
-  <WorkflowResults :job="currentExplanation" v-bind="explainOutput"/>
+  <TaskRunBar>
+    <template #summary>{{runDatasets.length>1?runDatasets.length+' 份训练样本':datasetLabel(dataset)}} · {{form.models.length}} 个模型</template>
+    <el-button v-if="running(explainJob)" :loading="stoppingExplain" @click="stopExplain">{{currentExplanation?'停止解释':'停止上次解释'}}</el-button>
+    <el-button v-if="current&&job?.status==='成功'" :loading="explaining" :disabled="busy||running(currentExplanation)" @click="explain">分析样本 SHAP</el-button>
+    <el-button v-if="running(job)" :loading="stopping" @click="stop">{{current?'停止任务':'停止上次任务'}}</el-button>
+    <el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button>
+  </TaskRunBar>
+  <el-alert v-if="job&&!current" type="info" :closable="false" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。"/>
+  <BatchResultPicker :job="job" @select="open"/>
+  <WorkflowResults v-for="panel in panels" :key="panel.job.id" v-bind="panel"/>
 </template>
 

@@ -87,7 +87,6 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
     <p v-if="result.note" class="muted">{{result.note}}</p>
     <template v-if="job.status==='成功'">
       <div v-if="datasets.length>1" class="result-sample"><label>查看评估样本</label><el-select v-model="dataset" aria-label="查看评估样本"><el-option v-for="label in datasets" :key="label" :value="label" :label="reportLabel(label)"/></el-select></div>
-      <WorkbookReport :key="job.id" :job="job" :preferred-file="workbook" :field-source="fieldSource||null" foldable/>
       <section v-if="comparisons.length">
         <div class="panel-heading"><h3>跨样本指标</h3><el-select v-if="comparisons.length>1" v-model="comparisonName" aria-label="选择模型和评估标签" style="width:min(320px,100%)">
           <el-option v-for="([name]) in comparisons" :key="name" :value="name" :label="reportLabel(name.slice('跨样本指标 / '.length))"/>
@@ -144,6 +143,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
         </el-tab-pane>
       </el-tabs>
       <div v-if="downloads.length" class="download-bar"><el-button v-for="file in downloads" :key="file" @click="save(file)">下载 {{file}}</el-button></div>
+      <WorkbookReport :key="job.id" :job="job" :preferred-file="workbook" :field-source="fieldSource||null" foldable/>
     </template>
   </section>
 </template>

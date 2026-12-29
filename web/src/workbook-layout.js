@@ -1,3 +1,5 @@
+import {isKsMetric,workbookKsBar} from './report-format.js'
+
 // 根据工作表的实际行列和合并范围，把本页内容排成章节、表格和图版。
 export function reportBlocks(page) {
   const lines = new Map()
@@ -63,16 +65,25 @@ export function reportBlocks(page) {
       }
     }
     let grouped = false
-    const headers=new Map()
+    const headers=new Map(),ksKeys=new Set()
     for (const [i,row] of rows.entries()) {
       if (row.header && !rows[i-1]?.header) {
         headers.clear()
+        ksKeys.clear()
         grouped = !!rows[i+1]?.header
       }
       row.groupedHeader = grouped && row.header
+      const ksRow=!row.header&&['统计项','指标'].includes(headers.get(left))&&isKsMetric(row.cells[0]?.text)
       row.cells = row.cells.map(cell => {
         if(row.header&&cell.text)headers.set(cell.col,cell.text)
+        if(row.header&&isKsMetric(cell.text)){
+          for(let i=0;i<cell.colspan;i++)ksKeys.add(cell.col+i)
+        }
         if(!row.header&&headers.has(cell.col))cell={...cell,headerText:headers.get(cell.col)}
+        if(!row.header&&(ksRow||ksKeys.has(cell.col))){
+          const bar=workbookKsBar(cell)
+          if(bar)cell={...cell,bar}
+        }
         // 跨到最底层的字段只是叶标题；真正有下一级的标题才显示分组标记。
         if (row.groupedHeader && cell.text !== '' && rows[i+cell.rowspan]?.header) {
           return {...cell, groupLabel:true, align:'left'}

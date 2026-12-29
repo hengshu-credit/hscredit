@@ -8,6 +8,8 @@ import {isFieldReference,isTargetReference,filterColumns} from '../field-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {filterRows, summaryFields, useTableFilters,valueLabel} from '../table-filters'
 import {reportColumns,featureBinValue} from '../report-columns'
+import {profileValue} from '../column-profile'
+import {isFeatureSummary,isKsMetric,ksColumns,ksStyle} from '../report-format'
 import {headerOptions,sortHeaderRows} from '../header-filters'
 const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,headerFilters:Boolean,totalKey:String,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean})
 const theme=inject('platformTheme',{table:'auto'})
@@ -19,7 +21,8 @@ const {drafts,conditions}=useTableFilters()
 const rawColumns=computed(()=>Object.keys(props.rows[0]||{}).map(name=>({name})))
 // 已配置的列和原始数据预览不走报告表头识别。
 const reportGroups=computed(()=>props.fieldHeaders||props.columnGroups.length?[]:reportColumns(props.rows,reportLabel,props.reportHeaders))
-const compactTable=computed(()=>props.compact||reportGroups.value.length>0)
+const summary=computed(()=>!props.fieldHeaders&&isFeatureSummary(rawColumns.value.map(c=>c.name)))
+const compactTable=computed(()=>props.compact||summary.value||reportGroups.value.length>0)
 const binning=computed(()=>reportGroups.value.some(c=>c.key==='分箱详情'||c.key==='规则详情'))
 const searchColumns=computed(()=>!props.columnGroups.length&&!reportGroups.value.length&&(props.fieldHeaders||rawColumns.value.some(c=>!isFieldReference(c.name)&&aliases.value.has(c.name))))
 const columns=computed(()=>{
@@ -28,6 +31,11 @@ const columns=computed(()=>{
   const shown=searchColumns.value?filterColumns(rawColumns.value,columnSearch.value,aliases.value):rawColumns.value
   return shown.map(({name})=>({key:name,label:props.fieldHeaders?fieldLabel(name):isFieldReference(name)?name:reportLabel(fieldLabel(name))}))
 })
+const ksKeys=computed(()=>props.fieldHeaders?new Set():ksColumns(columns.value))
+const ksCell=(row,key)=>!props.fieldHeaders&&(ksKeys.value.has(key)||isKsMetric(row?.统计项))
+function cellStyle({row,column}){
+  if(ksCell(row,column.property))return ksStyle(row[column.property])
+}
 const references=computed(()=>{
   const result=new Map()
   if(props.fieldHeaders)return result
@@ -54,12 +62,11 @@ const searched=computed(()=>{
   const term=search.value.trim().toLowerCase()
   if(!term)return subset
   const names=references.value
-  const metrics=binning.value?new Map(columns.value.flatMap(c=>c.children||[c]).map(c=>[c.key,c])):null
+  const metrics=new Map(columns.value.flatMap(c=>c.children||[c]).map(c=>[c.key,c]))
   return subset.filter(row=>Object.entries(row).some(([key,v])=>{
     if(String(names.get(key)?.(v)??v).toLowerCase().includes(term))return true
-    if(props.formatValue&&String(props.formatValue(key,v)).toLowerCase().includes(term))return true
-    // 分箱表既支持搜索原始数值，也支持表内显示的百分比和千分位。
-    return typeof v==='number'&&metrics?.has(key)&&String(format(v,metrics.get(key))).includes(term)
+    // 同时支持搜索原始数值及表内显示的百分比、千分位和中文类型。
+    return metrics.has(key)&&String(format(v,metrics.get(key),row)).toLowerCase().includes(term)
   }))
 })
 const headerConditions=shallowRef([]),sort=shallowRef(null)
@@ -92,9 +99,11 @@ watch(()=>props.rows,()=>{
   page.value=1;search.value='';columnSearch.value='';drafts.value=[];headerConditions.value=[]
 })
 watch([search,conditions,headerConditions,sort],()=>page.value=1)
-function format(v,col){
+function format(v,col,row){
   const label=references.value.get(col.key)?.(v)
   if(label!=null&&label!==v)return label
+  if(ksCell(row,col.key)&&typeof v==='number')return profileValue('KS',v)
+  if(summary.value)return profileValue(col.label,v)
   if(props.formatValue)return props.formatValue(col.label,v)
   if(binning.value)return featureBinValue(col.label,v)
   if(v==null)return '—'
@@ -121,18 +130,18 @@ const rowClass=({row})=>props.totalKey&&row[props.totalKey]==='合计'?'total-ro
   </div>
   <p v-if="searchColumns&&!columns.length" role="status" class="muted">没有匹配的字段</p>
   <TableFrame v-else :fill="fill" :max-height="continuous||theme.table==='fixed'?height:''" v-slot="{tableSize}">
-    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compactTable" :row-class-name="totalKey?rowClass:undefined" :scrollbar-always-on="compactTable||continuous" @sort-change="sortChanged"
+    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compactTable" :cell-style="cellStyle" :row-class-name="totalKey?rowClass:undefined" :scrollbar-always-on="compactTable||continuous" @sort-change="sortChanged"
       :scrollbar-tabindex="compactTable?0:undefined" :empty-text="fieldFilters?'没有符合条件的字段':'暂无结果'" style="width:100%">
       <template v-for="c in columns" :key="c.children?'group:'+(c.key||c.label):'column:'+c.key">
         <el-table-column v-if="c.children" :label="c.label" align="center">
           <el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="columnWidth(child)" :align="alignColumn(child.key)" :sortable="headerFilters?'custom':true" show-overflow-tooltip>
             <template v-if="headerFilters" #header><TableHeaderFilter :column="child" :group="c.label" :values="headerValues(child.key)" :options="choices" @apply="applyHeader"/></template>
-            <template #default="{row}">{{format(row[child.key],child)}}</template>
+            <template #default="{row}">{{format(row[child.key],child,row)}}</template>
           </el-table-column>
         </el-table-column>
         <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="columnWidth(c)" :sortable="headerFilters?'custom':true" show-overflow-tooltip>
           <template v-if="headerFilters" #header><TableHeaderFilter :column="c" :values="headerValues(c.key)" :options="choices" @apply="applyHeader"/></template>
-          <template #default="{row}">{{format(row[c.key],c)}}</template>
+          <template #default="{row}">{{format(row[c.key],c,row)}}</template>
         </el-table-column>
       </template>
     </el-table>

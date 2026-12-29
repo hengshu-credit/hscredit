@@ -42,6 +42,7 @@ def _render(skill, table, title, directory):
             "auto_width": True,
             "percent_cols": ["样本占比", "坏样本率", "分档KS值"],
             "condition_cols": ["样本占比", "坏样本率"],
+            "color_cols": ["分档KS值"],
             "custom_cols": ["分档WOE值", "分档IV值", "LIFT值", "指标IV值"],
             "custom_format": "0.0000",
         }

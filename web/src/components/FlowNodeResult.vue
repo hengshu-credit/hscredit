@@ -4,6 +4,8 @@ import {ElMessage} from 'element-plus'
 import {Download,Document,Grid} from '@element-plus/icons-vue'
 import {api,download} from '../api'
 import {fileKind} from '../flow-results'
+import {isFeatureSummary,isKsMetric,ksColumns,ksStyle} from '../report-format'
+import {profileValue} from '../column-profile'
 import {useReportDataset,useTargetLabels} from '../use-field-labels'
 import WorkbookReport from './WorkbookReport.vue'
 import DataTable from './DataTable.vue'
@@ -40,7 +42,17 @@ watch(quickTable,async(name,_,cleanup)=>{
   cleanup(()=>controller.abort())
   try{
     const data=await fetchRows(name,0,5,controller.signal)
-    if(!controller.signal.aborted&&data.rows.length)sample.value={...data,columns:data.columns.slice(0,6),truncated:data.columns.length>6}
+    if(!controller.signal.aborted&&data.rows.length){
+      const columns=data.columns.slice(0,6)
+      const keys=ksColumns(columns.map(key=>({key})))
+      const summary=isFeatureSummary(data.columns)
+      const rows=data.rows.map(row=>columns.map(key=>{
+        const value=row[key],ks=keys.has(key)||isKsMetric(row.统计项)
+        const text=ks||summary?profileValue(ks?'KS':key,value):display(key,value)
+        return {key,text,style:ks?ksStyle(value):undefined}
+      }))
+      sample.value={...data,columns,rows,truncated:data.columns.length>6}
+    }
   }catch{/* 保留完整结果表入口，在用户打开表格时展示错误和重试。 */}
 },{immediate:true})
 function display(column,value){
@@ -84,7 +96,7 @@ async function save(file){
         <table>
           <thead><tr><th v-for="col in sample.columns" :key="col">{{reportLabel(col)}}</th></tr></thead>
           <tbody><tr v-for="(row,index) in sample.rows" :key="index">
-            <td v-for="col in sample.columns" :key="col" :title="String(display(col,row[col]))">{{display(col,row[col])}}</td>
+            <td v-for="cell in row" :key="cell.key" :title="String(cell.text)" :style="cell.style">{{cell.text}}</td>
           </tr></tbody>
         </table>
       </div>

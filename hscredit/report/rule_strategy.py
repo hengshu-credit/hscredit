@@ -1256,6 +1256,7 @@ def _write_swap_table(
         _write_subtitle(writer, worksheet, row, title, start_col)
         row += 2
     percent_cols, count_cols = _format_columns(table)
+    percent_cols.extend(_cf_columns(table, [name for name in scale_names or () if name == "分档KS值"]))
     params = dict(custom_format="#,##0")
     params.update(kwargs)
     params.setdefault("fill", False)

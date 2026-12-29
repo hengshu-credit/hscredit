@@ -34,7 +34,7 @@ import cloudpickle
 import numpy as np
 import pandas as pd
 
-from ..excel.writer import _report_color_styles
+from ..excel.writer import _report_color_styles, _write_feature_summary
 
 from ..utils.overdue import overdue_label, validate_overdue_operator
 from ..core.metrics._semantics import rejection_statistics, validate_amounts
@@ -785,7 +785,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
         "累积坏账改善",
         "分档KS值",
     ]
-    _CONDITION_COLS = ["样本占比", "坏样本率", "LIFT值", "累积LIFT值", "坏账改善", "累积坏账改善"]
+    _CONDITION_COLS = ["样本占比", "坏样本率", "LIFT值", "累积LIFT值", "坏账改善", "累积坏账改善", "分档KS值"]
 
     _performance_title = "模型性能验证指标"
     _supports_tabular_shap = True
@@ -4615,6 +4615,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
             start_row=end_row + 1,
             index=True,
             percent_rows=["KS", "AUC", "坏样本率"],
+            color_rows=["KS"],
             custom_rows=["样本总数"],
             custom_format="#,##0",
         )
@@ -4642,6 +4643,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     sheet_name=ws,
                     start_row=end_row + 1,
                     percent_cols=["坏样本率", "KS", "AUC"],
+                    color_cols=["KS"],
                 )
                 section_idx += 1
 
@@ -4887,16 +4889,13 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                 features_summary = features_summary.copy(deep=False)
                 features_summary.insert(1, "中文名称", features_summary["特征名"].map(feature_map).fillna(""))
             features_summary_start_row = end_row + 1
-            end_row, _ = dataframe2excel(
+            end_row, _ = _write_feature_summary(
                 features_summary,
                 writer,
-                sheet_name=ws,
+                ws,
                 start_row=features_summary_start_row,
-                decimal=None,
-                custom_cols=["特征重要性"],
-                custom_format="0.0000",
+                speed="fast",
                 left_cols=[0],
-                percent_cols=["特征重要性%", "累积特征重要性%", "缺失率", "KS", "PSI", "众数占比", "零值率", "负值率", "重复率"],
                 **_report_color_styles(["特征重要性%", "IV", "KS"]),
             )
             feature_name_col = 2 + features_summary.columns.get_loc("特征名")
@@ -5548,6 +5547,7 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
                     start_row=end_row,
                     decimal=None,
                     percent_cols=["坏样本率", "累计好样本占比", "累计坏样本占比", "KS"],
+                    color_cols=["KS"],
                 )
                 param_section += 1
 
@@ -6251,6 +6251,7 @@ def compare_models(
             index=True,
             decimal=None,
             percent_cols=_summary_percent_cols(result.columns),
+            color_cols=[column for column in result.columns if column[0] == "KS"],
         )
         if save_path is not None:
             save_report_workbook(writer, save_path, close=owned)

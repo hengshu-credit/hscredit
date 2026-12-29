@@ -22,7 +22,7 @@ from openpyxl.utils import get_column_letter, range_boundaries
 from openpyxl.worksheet._reader import WorkSheetParser
 
 from hscredit.excel import ExcelWriter, dataframe2excel
-from hscredit.excel.writer import _metric_color_role, _report_color_styles
+from hscredit.excel.writer import _metric_color_role, _report_color_styles, _write_feature_summary
 from .workbook_formats import cell_format, sheet_formats, window_formats
 
 
@@ -141,13 +141,17 @@ def _bin_headers(keys):
     return {}
 
 
-def _write_result_table(writer, ws, rows, headers=None):
+def _write_result_table(writer, ws, rows, headers=None, *, feature_summary=False):
     frame = pd.DataFrame([{key: _report_value(value) for key, value in row.items()} for row in rows], dtype=object)
     if headers and headers.keys() == set(frame.columns):
         frame = frame.loc[:, list(headers)]
         frame.columns = pd.MultiIndex.from_tuples(list(headers.values()))
     else:
         frame.columns = [_report_value(key) for key in frame.columns]
+    # 历史任务里的跨样本评估表以统计项为行，色阶只覆盖 KS 行的数据列。
+    ks_row = len(frame.columns) > 1 and frame.columns[0] == "统计项" and frame["统计项"].eq("KS").any() and frame["统计项"].is_unique
+    if ks_row:
+        frame = frame.set_index("统计项")
     left_cols, right_cols = [], []
     for position, (_, column) in enumerate(frame.items()):
         kind = pd.api.types.infer_dtype(column, skipna=True)
@@ -155,10 +159,16 @@ def _write_result_table(writer, ws, rows, headers=None):
             right_cols.append(position)
         else:
             left_cols.append(position)
-    metrics = [frame.columns[i] for i in right_cols if _metric_color_role(frame.columns[i])]
-    ratios = [name for name in metrics if _metric_color_role(name) in {"missing", "share", "bad_share", "good_share", "risk", "good_rate", "hit_rate", "ks"}]
-    decimals = [name for name in metrics if _metric_color_role(name) in {"iv", "auc", "psi", "woe"}]
-    dataframe2excel(frame, writer, sheet_name=ws, start_row=1, start_col=1, index=False, decimal=None, left_cols=left_cols, right_cols=right_cols, auto_width=True, percent_cols=ratios, custom_cols=decimals, custom_format="0.0000", **_report_color_styles(metrics))
+    metrics = [] if ks_row else [frame.columns[i] for i in right_cols if _metric_color_role(frame.columns[i])]
+    options = dict(start_row=1, start_col=1, index=ks_row, left_cols=left_cols, right_cols=right_cols, auto_width=True, **_report_color_styles(metrics))
+    if ks_row:
+        dataframe2excel(frame, writer, sheet_name=ws, decimal=None, percent_rows=["KS"], color_rows=["KS"], **options)
+    elif feature_summary:
+        _write_feature_summary(frame, writer, ws, psi_percent=False, **options)
+    else:
+        ratios = [name for name in metrics if _metric_color_role(name) in {"missing", "share", "bad_share", "good_share", "risk", "good_rate", "hit_rate", "ks"}]
+        decimals = [name for name in metrics if _metric_color_role(name) in {"iv", "auc", "psi", "woe"}]
+        dataframe2excel(frame, writer, sheet_name=ws, decimal=None, percent_cols=ratios, custom_cols=decimals, custom_format="0.0000", **options)
     # 任务结果中的公式样文本和 Excel 错误码均是原始字段值。
     for row in ws.iter_rows():
         for cell in row:
@@ -173,14 +183,15 @@ def write_result_workbook(directory, result, filename="report.xlsx"):
     with ExcelWriter().set_filename(str(destination)) as writer:
         for title, rows in result_tables(result):
             if rows:
+                summary = any(part in {"字段概况", "特征摘要", "变量综合统计"} for part in title.split(" / "))
                 headers = result.get("table_headers", {}).get(title)
                 if headers:
                     headers = {key: (_report_value(group), _report_value(label)) for key, (group, label) in headers.items()}
-                elif title == "字段概况":
+                elif summary:
                     headers = _summary_headers(result)
                 elif result.get("strategy_mode") and title.endswith((" / 单变量分箱表", " / 金额口径分箱表", " / 2D分箱表", " / 多变量分箱表")):
                     headers = _bin_headers(rows[0].keys())
-                _write_result_table(writer, _report_sheet(writer, title), rows, headers)
+                _write_result_table(writer, _report_sheet(writer, title), rows, headers, feature_summary=summary)
         for picture in result.get("images", []):
             ws = _report_sheet(writer, picture["title"])
             writer.insert_value2sheet(ws, "A1", _report_value(picture["title"]), style="header", auto_width=True)

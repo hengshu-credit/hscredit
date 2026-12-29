@@ -112,7 +112,6 @@ async function save(file) {
     <section v-if="job.status==='成功'&&tuningTables.length" class="panel"><h2>超参数搜索结果</h2>
       <details v-for="[name,rows] in tuningTables" :key="name" :open="name.endsWith(' / 最佳参数')"><summary>{{reportLabel(name)}}</summary><DataTable :rows="rows"/></details>
     </section>
-    <WorkbookReport v-if="!liveOnly&&job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job" :field-source="fieldSource||null"/>
     <section v-if="!embedded" class="panel"><el-collapse v-model="panels">
       <el-collapse-item v-if="job.status==='成功'&&files.some(f=>f.endsWith('.png'))" title="报告图表" name="images">
         <div v-if="chartError" role="alert">{{chartError}} <el-button link type="primary" @click="chartRetry++">重新加载</el-button></div>
@@ -132,6 +131,7 @@ async function save(file) {
         <el-button v-for="file in files.filter(f=>!f.endsWith('.xlsx')&&!f.endsWith('.png'))" :key="file" @click="save(file)">{{file}}</el-button></div></el-collapse-item>
       <el-collapse-item title="本次运行配置" name="config"><pre v-if="panels.includes('config')">{{JSON.stringify(job.config,null,2)}}</pre></el-collapse-item>
     </el-collapse></section>
+    <WorkbookReport v-if="!liveOnly&&job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job" :field-source="fieldSource||null"/>
   </template>
   <p v-else-if="!error" class="panel muted" role="status">正在读取任务详情…</p>
 </template>

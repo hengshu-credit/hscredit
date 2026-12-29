@@ -876,7 +876,7 @@ def _write_pair(writer, sheet, row, title, left, right, description, figures=Non
                 start_col=col,
                 amount_basis=basis == "金额维度",
                 percent_cols=percent,
-                **_report_color_styles(["命中率", "样本占比", "坏样本率", "金额坏率", "LIFT值", "坏账改善"]),
+                **_report_color_styles(["命中率", "样本占比", "坏样本率", "金额坏率", "LIFT值", "坏账改善", "KS", "分档KS值"]),
                 decimal=None,
                 left_cols=["指标含义", "组合策略"],
                 merge_columns=merge_columns,
@@ -1015,7 +1015,7 @@ def _write_feature_binning(
             start_col=col,
             title=title,
             percent_cols=["坏样本率", "样本占比", "好样本占比", "坏样本占比", "坏账改善"],
-            **_report_color_styles(["LIFT值", "指标IV值"]),
+            **_report_color_styles(["LIFT值", "指标IV值", "KS", "分档KS值"]),
             decimal=None,
             merge_columns=metadata_names if wide else None,
         )

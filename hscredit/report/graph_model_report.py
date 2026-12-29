@@ -910,7 +910,8 @@ class GraphModelReport(ModelReport):
         for number, (title, table) in enumerate(sections, 1):
             percent_cols = [c for c in table if c.removesuffix("（加权）").removeprefix("宏平均") in ratio_names]
             loss_cols = [c for c in table if c.removesuffix("（加权）") in {"Brier", "LogLoss"}]
-            row, _ = dataframe2excel(table, writer, sheet_name=sheet, start_row=row, start_col=2, title=f"{number}、{title}", index=False, speed="fast", decimal=None, percent_cols=percent_cols, custom_cols=loss_cols, custom_format="0.0000", auto_width=table is not settings, left_cols=["说明"] if table is settings else None)
+            ks_cols = [c for c in percent_cols if c.removesuffix("（加权）").removeprefix("宏平均") == "KS"]
+            row, _ = dataframe2excel(table, writer, sheet_name=sheet, start_row=row, start_col=2, title=f"{number}、{title}", index=False, speed="fast", decimal=None, percent_cols=percent_cols, color_cols=ks_cols, custom_cols=loss_cols, custom_format="0.0000", auto_width=table is not settings, left_cols=["说明"] if table is settings else None)
             if table is settings:
                 for line in range(row - len(settings) - 1, row):
                     sheet.merge_cells(start_row=line, end_row=line, start_column=3, end_column=8)

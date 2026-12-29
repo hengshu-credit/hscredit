@@ -50,6 +50,7 @@ import ExploreBinning from './components/ExploreBinning.vue'
 import ExploreAxisSettings from './components/ExploreAxisSettings.vue'
 import ExploreFieldBoard from './components/ExploreFieldBoard.vue'
 import BatchResultPicker from './components/BatchResultPicker.vue'
+import TaskRunBar from './components/TaskRunBar.vue'
 import WorkbookReport from './components/WorkbookReport.vue'
 import {submitDatasetRuns} from './dataset-runs'
 import {datasetDraftKey,readDraft,writeDraft} from './form-drafts'
@@ -527,20 +528,22 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
               <template #combinations><div v-if="combinations.length" class="combination-formats"><strong>交叉图形</strong><label v-for="p in combinations" :key="p.key">{{p.name}} <el-select class="compact-choice" :aria-label="p.name+'的布局图形'" :model-value="chosenFormat(p.choices,pairFormats.get(p.key))" @update:model-value="pairFormats.set(p.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in p.choices" :key="id" :value="id" :label="label"/></el-select></label></div></template>
               <template #actions>
                 <OptionalParameters context="explore" row-editor title="基础字段统计参数" :specs="exploreOptions" :values="exploreConfig" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams" @apply="applyExploreOptions"/>
-                <el-button v-if="followingExplore&&exploreJobId" @click="stopJob({id:exploreJobId})">停止</el-button>
-                <el-button type="primary" :loading="runningCurrentConfig" :disabled="!axes.length||!!summaryTarget.error" @click="loadExplore">运行分析</el-button>
               </template>
               <template #settings>
                 <TargetConfig :config="summaryTarget" :dataset="selected"/>
               </template>
-              <BatchResultPicker :job="exploreJob" @select="viewExploreJob"/>
-              <TaskDetail v-if="followingExplore&&exploreJobId" :key="exploreJobId" :id="exploreJobId" :jobs="jobs" :stopping="stoppingJobs" embedded tracking live-only @open="job=>openCenter('explore',job.id)"/>
-
               <p v-if="previewError" role="alert">字段预览失败：{{previewError}} <el-button link @click="previewRetry++">重试</el-button></p>
               <div v-if="!fieldView&&!previewError" class="panel board-placeholder" role="status"><el-icon><DataAnalysis/></el-icon>{{previewLoading?'正在读取所选字段的分布…':'将字段放入分析位置后，在这里查看分布图。'}}</div>
               <InteractionExplorer v-if="fieldView&&!summaryTarget.error" :key="fieldView.job?.id||fieldView.source" :result="fieldView.interaction" :job="fieldView.job" :field-preview="fieldView.preview" :updating="previewLoading" :theme-key="themeKey" :formats="formats" :axis-settings="axisSettings" :pair-formats="pairFormats" @format="(name,value)=>formats.set(name,value)" @pair-format="(key,value)=>pairFormats.set(key,value)"/>
               <ExploreBinning v-if="fieldView?.binning&&!summaryTarget.error" :key="`binning:${fieldView.job?.id||fieldView.source}`" :data="fieldView.binning" :label-config="fieldView.job?.config||fieldView.preview?.body.labels" :theme-key="themeKey"/>
               <ExploreFieldStatistics v-if="fieldView&&!summaryTarget.error" :view="fieldView" :psi="exploreConfig.psi_dataset" :parameters="summaryParams"/>
+              <TaskRunBar>
+                <template #summary>{{runDatasets.length>1?runDatasets.length+' 份样本':datasetLabel(selected)}} · {{axes.length}} 个分析字段</template>
+                <el-button v-if="followingExplore&&exploreJobId" @click="stopJob({id:exploreJobId})">停止</el-button>
+                <el-button type="primary" :loading="runningCurrentConfig" :disabled="!axes.length||!!summaryTarget.error" @click="loadExplore">运行分析</el-button>
+              </TaskRunBar>
+              <BatchResultPicker :job="exploreJob" @select="viewExploreJob"/>
+              <TaskDetail v-if="followingExplore&&exploreJobId" :key="exploreJobId" :id="exploreJobId" :jobs="jobs" :stopping="stoppingJobs" embedded tracking live-only @open="job=>openCenter('explore',job.id)"/>
               <el-alert v-if="eda&&!chartsCurrent&&!edaLoading&&exploreJob?.status==='成功'" :title="axes.length?'配置已变更，点击「运行分析」生成当前报告。':'请先选择分析字段。'" type="info" :closable="false" class="explore-stale"/>
               <WorkbookReport v-if="chartsCurrent&&exploreJob?.status==='成功'" :key="exploreJob.id" :job="exploreJob" foldable/>
             </ExploreFieldBoard>
@@ -553,9 +556,12 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                   <el-form-item label="分析特征" class="full-width" required><div class="feature-field"><FieldSelect v-model="form.features" :fields="availableFeatures" multiple label="分析特征" placeholder="选择参与分析的字段"/><el-button @click="selectAllFeatures">全选</el-button><el-button @click="form.features=[]">清空</el-button></div><span class="form-help">已选择 {{form.features.length}} 个特征。标签来源默认不勾选，可手动选回。</span></el-form-item>
                 </div>
                 <OptionalParameters context="third_party" :key="selected.id+':'+selected.revision" :specs="reportOptions" :extensions="scopeOptions(catalog.parameters,'third_party')" v-model:overrides="form.library_params" :values="form" @change="(k,v)=>form[k]=v"/>
-                <div class="submit-bar"><span class="muted">{{runDatasets.length>1?runDatasets.length+' 份样本':datasetLabel(selected)}} · {{form.features.length}} 个特征</span><el-button type="primary" size="large" :loading="submitting" :disabled="!form.features.length||!!reportTarget.error" @click="submit">生成三方测试报告 <el-icon><ArrowRight/></el-icon></el-button></div>
               </el-form>
             </section>
+            <TaskRunBar>
+              <template #summary>{{runDatasets.length>1?runDatasets.length+' 份样本':datasetLabel(selected)}} · {{form.features.length}} 个特征</template>
+              <el-button type="primary" :loading="submitting" :disabled="!form.features.length||!!reportTarget.error" @click="submit">生成三方测试报告 <el-icon><ArrowRight/></el-icon></el-button>
+            </TaskRunBar>
           </template>
           <el-alert v-if="page==='third_party'&&thirdJobId&&!thirdCurrent" title="配置已变更，请重新生成三方测试报告。" type="info" :closable="false"/>
           <TaskDetail v-if="page==='third_party'&&thirdJobId&&thirdCurrent" embedded :key="thirdJobId" :id="thirdJobId" :jobs="jobs" :stopping="stoppingJobs" @stop="stopJob" @open="job=>openCenter('third_party',job.id)" @select="thirdJobId=$event.id"/>

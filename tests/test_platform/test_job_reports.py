@@ -204,6 +204,8 @@ def test_explore_field_summary_keeps_grouped_headers_in_download_and_preview(job
     page = client.get(route, params={"sheet": "字段概况"}).json()
     assert [(c["text"], c["colspan"]) for c in page["cells"] if c["row"] == 1] == [(g, 2) for g, _ in groups]
     assert page["rows"][1] == ["特征名", "样本数", "IV", "KS", "IV", "KS"]
+    assert page["rows"][2] == ["变量0", "100", "0.1000", "20.00%", "0.3000", "40.00%"]
+    assert {c["col"]: c["bar"]["to"] for c in page["cells"] if c["row"] == 3 and "bar" in c} == {4: 20, 6: 40}
     continuation = client.get(route, params={"sheet": "字段概况", "page": 2}).json()["header_context"]
     assert (continuation["first_row"], continuation["last_row"]) == (1, 2)
     with BytesIO(client.get(url + "/files/report.xlsx").content) as stream:
@@ -212,9 +214,53 @@ def test_explore_field_summary_keeps_grouped_headers_in_download_and_preview(job
         assert {str(r) for r in ws.merged_cells.ranges} == {"A1:B1", "C1:D1", "E1:F1"}
         assert ws.freeze_panes == "A3" and ws.max_row == 53
         assert [c.value for c in ws[3]] == ["变量0", 100, 0.1, 0.2, 0.3, 0.4]
+        assert {str(cf.sqref) for cf in ws.conditional_formatting if cf.rules[0].type == "dataBar"} == {"D3:D53", "F3:F53"}
         assert book["普通表"]["A1"].value == "名称 / 备注"
         book.close()
     assert path.read_bytes() == original
+
+
+def test_summary_formats_only_metrics_and_keeps_raw_precision(jobs):
+    from hscredit.web.job_reports import write_result_workbook
+
+    client, record = jobs
+    directory, url = record(["report.xlsx"], kind="explore")
+    rows = [
+        {"特征名": "评分", "样本数": 12345, "零值率": 0.0123, "重复率": 0.6, "IV": 0.132456789, "KS": 0.12789, "AUC": 0.653214, "平均值": 1.23456, "50%": 2.34567},
+        {"特征名": "额度", "KS": 0.37},
+        {"特征名": "类别", "KS": None},
+    ]
+    write_result_workbook(directory, {"tables": {"字段概况": rows, "普通表": [{"tasks": 1, "样本数": 12345, "50%": 2.34567}, {"tasks": 2}]}})
+    page = client.get(url + "/workbooks/report.xlsx").json()
+    assert page["rows"][1] == ["评分", "12,345", "1.23%", "60.00%", "0.1325", "12.79%", "0.6532", "1.2346", "2.3457"]
+    cells = {c["row"]: c for c in page["cells"] if c["col"] == 6}
+    assert cells[2]["fill"] == "#ffffff" and cells[3]["fill"] == "#e52dd0"
+    assert page["rows"][3][5] == "" and "fill" not in cells.get(4, {})
+    book = load_workbook(BytesIO(client.get(url + "/files/report.xlsx").content))
+    assert [c.value for c in book["字段概况"][2]] == list(rows[0].values())
+    assert not book["普通表"].conditional_formatting
+    assert all(c.number_format == "General" for c in book["普通表"][2])
+    book.close()
+
+
+def test_legacy_model_ks_rows_and_prefixed_summary_keep_their_scope(jobs):
+    client, record = jobs
+    tables = {
+        "模型 / 评估指标": [{"统计项": "KS", "训练集": 0.421, "测试集": 0.2}, {"统计项": "样本数", "训练集": 400, "测试集": 180}],
+        "步骤 / 字段概况": [{"统计详情 / 特征名": "评分", "统计详情 / 样本数": 1500, "标签 / KS": 0.321}],
+        "模型对比": [{"模型名称": "逻辑回归", "KS / 训练集": 0.41, "AUC / 训练集": 0.69}],
+    }
+    _, url = record([], {"tables": tables}, kind="model")
+    book = load_workbook(BytesIO(client.get(url + "/files/report.xlsx").content))
+    metrics, summary, comparison = book.worksheets
+    assert [cell.value for cell in metrics[1]] == ["统计项", "训练集", "测试集"]
+    assert [str(cf.sqref) for cf in metrics.conditional_formatting] == ["B2:C2"]
+    assert metrics["B2"].number_format == "0.00%" and metrics["C3"].number_format == "General"
+    assert summary["B2"].number_format == "#,##0" and summary["C2"].number_format == "0.00%"
+    for sheet, address in [(summary, "C2"), (comparison, "B2")]:
+        assert any(address in cf.sqref for cf in sheet.conditional_formatting)
+        assert sheet[address].number_format == "0.00%"
+    book.close()
 
 
 @pytest.mark.parametrize("status", ["排队中", "运行中", "停止中", "已停止", "失败"])

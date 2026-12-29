@@ -12,6 +12,7 @@ import {api} from '../api'
 import OptionalParameters from './OptionalParameters.vue'
 import {workflowDefaults,workflowSpecs,running,useWorkflowOutput} from '../workflow-parameters'
 import {scopeOptions} from '../parameter-overrides'
+import TaskRunBar from './TaskRunBar.vue'
 import WorkflowResults from './WorkflowResults.vue'
 import StrategyPreview from './StrategyPreview.vue'
 import {matchesStrategyJob} from '../strategy-preview'
@@ -184,27 +185,24 @@ onBeforeUnmount(()=>{request++})
     <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="draftEdits.map(row=>row.error)"
       :pending="pendingEdits" @apply="applyEdits" @discard="discardEdits"/>
     <section v-if="mode==='ruleset'"><div class="form-grid"><label>规则集名称<el-input v-model="form.rule_name"/></label><label>组合逻辑<el-select v-model="form.rule_logic"><el-option label="任一命中（或）" value="or"/><el-option label="全部命中（且）" value="and"/></el-select></label></div><p class="muted">拖拽行调整顺序，也可使用上移／下移。调整后重新评估累积命中与增量效果。</p><div v-for="(rule,i) in selectedRules" :key="ruleKey(rule)" class="rule-row" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="move(dragIndex,i)"><span>{{i+1}}</span><el-input v-model="rule.name" aria-label="规则命名"/><CodeEditor v-model="rule.expression" :expression-context="{fields:features}" label="规则表达式" language="expression" :rows="1"/><el-button :disabled="i===0" @click="move(i,i-1)">上移</el-button><el-button :disabled="i===selectedRules.length-1" @click="move(i,i+1)">下移</el-button><el-button @click="selectedRules.splice(i,1)">移除</el-button></div><el-button @click="selectedRules.push({name:'手写规则 '+(selectedRules.length+1),expression:''})">添加手写规则</el-button></section>
-    <div class="submit-bar">
-      <div class="strategy-actions">
-        <el-button :disabled="!ready||pendingEdits||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
-        <el-button v-if="running(job)" :loading="stopping" @click="stop">{{report?'停止任务':'停止上次任务'}}</el-button>
-      </div>
-      <span v-if="mode!=='ruleset'" class="muted">
-        {{mode==='pair'&&form.features.length===1?'再选择一个字段即可预览二维分箱。':'选好字段后自动预览拟合样本，点击「生成分析」获取完整报告和候选规则。'}}
-      </span>
-    </div>
   </section>
+  <StrategyPreview v-if="preview" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview" :tree-editor="treeEditor"/>
+  <TaskRunBar>
+    <template #summary>
+      <span v-if="mode==='ruleset'">已选 {{selectedRules.length}} 条规则</span>
+      <span v-else-if="pendingEdits">请先应用或放弃树节点调整。</span>
+      <span v-else>{{mode==='pair'&&form.features.length===1?'再选择一个字段即可预览二维分箱。':'选好字段后自动预览拟合样本，点击「生成分析」获取完整报告和候选规则。'}}</span>
+    </template>
+    <el-button v-if="running(job)" :loading="stopping" @click="stop">{{report?'停止任务':'停止上次任务'}}</el-button>
+    <el-button :disabled="!ready||pendingEdits||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
+  </TaskRunBar>
   <el-alert v-if="job&&!report" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。" type="info" :closable="false"/>
   <BatchResultPicker :job="job" @select="open"/>
   <WorkflowResults :job="report" v-bind="output" :selectable="mode!=='ruleset'" @select="addRules"/>
-  <StrategyPreview v-if="preview" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview" :tree-editor="treeEditor"/>
-
 </template>
 <style scoped>
 .rule-row{display:grid;grid-template-columns:auto minmax(120px,18%) minmax(0,1fr) repeat(3,auto);gap:8px;align-items:start;margin:10px 0;padding:10px;border:1px solid var(--border);background:var(--surface)}
 .rule-row>span{line-height:var(--control-height);color:var(--muted)}.rule-row>.el-button{margin:0}
 .form-grid label{display:grid;gap:8px}.workflow-results{margin-top:16px}
-.submit-bar{flex-wrap:wrap}.submit-bar .muted{font-size:var(--font-caption)}
-.strategy-actions{display:flex;gap:12px;flex-wrap:wrap}.strategy-actions .el-button{margin:0}
 @media(max-width:900px){.rule-row{grid-template-columns:auto auto auto minmax(0,1fr)}.rule-row .el-input{grid-column:2/-1}.rule-row .code-editor{grid-column:1/-1}}
 </style>

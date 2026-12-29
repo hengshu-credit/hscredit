@@ -1,5 +1,8 @@
 // 表头悬浮详情的图表与数值展示，计算结果保持服务端 summary 原值。
 import {binLabel,plainNumber} from './chart-labels.js'
+import {isKsMetric} from './report-format.js'
+const integer=new Intl.NumberFormat('zh-CN')
+const decimal=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:4,maximumFractionDigits:4})
 export const profileTypes={numeric:'数值',category:'文本',date:'时间',boolean:'布尔'}
 export function profileChart(profile){
   const points=profile.distribution||[],counts=points.map(p=>p.count)
@@ -12,10 +15,16 @@ export function profileChart(profile){
 }
 export function profileValue(name,value){
   if(value===null||value===undefined)return '—'
+  name=name.split(' / ').at(-1)
   if(name==='趋势')return {ascending:'递增',descending:'递减',peak:'峰形',valley:'谷形',categorical:'类别',flat:'平坦',unknown:'未知'}[value]||value
-  if(name==='字段类型')return {numerical:'数值',categorical:'类别',datetime:'时间',constant:'常量',id:'标识'}[value]||value
+  if(name==='字段类型')return {numerical:'数值',numeric:'数值',categorical:'类别',datetime:'时间',constant:'常量',id:'标识'}[value]||value
   if(typeof value==='boolean')return value?'真':'假'
-  if(typeof value==='number')return /率$|占比$/.test(name)?`${plainNumber((value*100).toFixed(2))}%`:Number.isInteger(value)?value.toLocaleString():plainNumber(Number(value.toPrecision(6)))
+  if(typeof value==='number'){
+    if(!Number.isFinite(value))return '—'
+    if(isKsMetric(name)||/(率|占比|重要性%)$/.test(name))return (value*100).toFixed(2)+'%'
+    if(/^(IV|AUC|PSI|平均值|标准差|最小值|最大值|\d+%)$/.test(name)||name.endsWith('重要性'))return decimal.format(value)
+    return Number.isInteger(value)?integer.format(value):plainNumber(Number(value.toPrecision(6)))
+  }
   if(typeof value==='object')return JSON.stringify(value)
   return String(value)
 }

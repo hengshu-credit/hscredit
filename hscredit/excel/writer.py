@@ -43,7 +43,7 @@ from openpyxl import load_workbook, Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.utils.dataframe import dataframe_to_rows
-from openpyxl.formatting.rule import ColorScaleRule
+from openpyxl.formatting.rule import ColorScaleRule, DataBarRule
 from openpyxl.utils import get_column_letter, column_index_from_string, range_boundaries
 from openpyxl.styles import NamedStyle, Border, Side, Alignment, PatternFill, Font
 
@@ -3880,7 +3880,10 @@ def _metric_color_role(column):
             return "missing"
         if name.endswith("风险拒绝比"):
             return "risk_ratio"
-        for role in ("ks", "iv", "auc", "psi", "woe"):
+        # 普通字段 tasks、WLKS 等也以 KS 结尾，不能被当作区分度。
+        if re.search(r"(?<![A-Z])KS值?$", name) or (not isinstance(column, tuple) and name.startswith("KS / ")):
+            return "ks"
+        for role in ("iv", "auc", "psi", "woe"):
             if name.endswith((role.upper(), role.upper() + "值")):
                 return role
         if name.endswith("命中率"):
@@ -4010,6 +4013,10 @@ def _write_metric_formats(writer, sheet, data, top, left, condition_cols, color_
             if not numbers.empty:
                 custom = _resolve_condition_value(condition_color, metric, writer._condition_color)
                 if not custom and numbers.nunique() < 2 and _metric_color_role(metric) is not None:
+                    # 单个或相同的 KS 无法生成相对色阶，改用 0–1 固定标尺显示实际比例。
+                    if _metric_color_role(metric) == "ks":
+                        bar = DataBarRule(start_type="num", start_value=0, end_type="num", end_value=1, color=colors[-1], minLength=0, maxLength=100)
+                        sheet.conditional_formatting.add(f"{start}:{end}", bar)
                     return
                 colors = _metric_scale_colors(metric, writer.theme_color, condition_color, writer._condition_color)
                 rule = _build_color_scale_rule(numbers, colors, center_zero=_metric_color_role(metric) in {"improvement", "woe"})
@@ -4047,6 +4054,24 @@ def _write_metric_formats(writer, sheet, data, top, left, condition_cols, color_
     for i, metric, kind in selected(data.index, condition_rows, color_rows, centered_bar_rows):
         row = top + i
         apply(metric, data.iloc[i], f"{get_column_letter(left)}{row}", f"{get_column_letter(left + len(data.columns) - 1)}{row}", kind)
+
+
+def _write_feature_summary(data, writer, worksheet, *, start_col=2, psi_percent=True, **kwargs):
+    """按摘要的末级指标格式化数值，分位点列名中的百分号不代表单元格单位。"""
+    rates, decimals, counts = [], [], []
+    for offset, column in enumerate(data.columns):
+        name = str(column[-1]) if isinstance(column, tuple) else str(column).rsplit(" / ", 1)[-1]
+        if name.endswith(("率", "占比", "重要性%")) or name == "KS" or (name == "PSI" and psi_percent):
+            rates.append(column)
+        elif name in {"样本数", "缺失数", "唯一值数", "众数频数", "零值数", "负值数", "重复数"}:
+            counts.append(get_column_letter(start_col + offset))
+        elif name in {"IV", "AUC", "PSI", "平均值", "标准差", "最小值", "最大值"} or name.endswith("重要性") or re.fullmatch(r"\d+%", name):
+            decimals.append(column)
+    end_row, end_col = dataframe2excel(data, writer, sheet_name=worksheet, start_col=start_col, decimal=None, percent_cols=rates, custom_cols=decimals, custom_format="0.0000", **kwargs)
+    if not data.empty:
+        for letter in counts:
+            writer.set_number_format(worksheet, f"{letter}{end_row - len(data)}:{letter}{end_row - 1}", "#,##0")
+    return end_row, end_col
 
 
 def dataframe2excel(

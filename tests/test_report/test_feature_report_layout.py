@@ -537,6 +537,13 @@ def test_auto_feature_analysis_numbers_titles_and_formats_feature_summary(monkey
         for cell_range in conditional_range.sqref.ranges:
             color_scale_headers.add(ws.cell(header_row, cell_range.min_col).value)
     assert color_scale_headers == set()
+    # 单个 KS 仍以固定 0–1 标尺展示，避免整列铺满色阶。
+    bin_header = next(cell for row in ws.iter_rows() for cell in row if cell.value == "分档KS值")
+    for cell in (ws.cell(data_row, header_columns["KS"]), ws.cell(bin_header.row + 1, bin_header.column)):
+        assert cell.number_format == "0.00%"
+        bar = next(rule.dataBar for cf in ws.conditional_formatting if cell.coordinate in cf.sqref for rule in cf.rules if rule.type == "dataBar")
+        assert [point.val for point in bar.cfvo] == [0, 1]
+        assert bar.color.rgb[-6:] == "E52DD0"
 
 
 def test_auto_feature_analysis_uses_metric_colors_by_default(monkeypatch, tmp_path):

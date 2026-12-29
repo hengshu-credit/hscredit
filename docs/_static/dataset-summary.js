@@ -15,8 +15,10 @@
   const search = view.querySelector("input");
   const typeSelect = view.querySelector(".report-type");
   const typeCol = headers.indexOf("字段类型");
+  const types = {numerical: "数值", categorical: "类别", constant: "常量"};
+  const trends = {ascending: "递增", descending: "递减", peak: "峰形", valley: "谷形", categorical: "类别", unknown: "未知"};
   for (const type of [...new Set(rows.map(row => row[typeCol]))].sort()) {
-    typeSelect.add(new Option(type, type));
+    typeSelect.add(new Option(types[type] ?? type, type));
   }
   const prev = view.querySelector(".report-prev");
   const next = view.querySelector(".report-next");
@@ -88,7 +90,17 @@
         freezeCell(td, i);
         if (Array.isArray(v)) td.append(line(v));
         else if (typeof v === "number") td.textContent = v === 0 && formats[i].endsWith(";0") ? "0" : formatters[i].format(v);
+        else if (i === typeCol) td.textContent = types[v] ?? v ?? "—";
+        else if (headers[i] === "趋势") td.textContent = trends[v] ?? v ?? "—";
         else td.textContent = v ?? "—";
+        // 两个标签共用 0–1 标尺，筛选、排序与滚动不会改变同一数值的条长。
+        if (headers[i] === "KS" && Number.isFinite(v)) {
+          const width = Math.min(100, Math.max(0, v * 100));
+          td.style.backgroundImage = `linear-gradient(to right, #e52dd04d ${width}%, transparent ${width}%)`;
+          td.style.backgroundSize = "100% 68%";
+          td.style.backgroundPosition = "center";
+          td.style.backgroundRepeat = "no-repeat";
+        }
         if (i === 0) td.title = td.textContent;
       });
       fragment.append(tr);
@@ -149,7 +161,8 @@
   function filterAndSort() {
     const term = search.value.trim().toLowerCase();
     matches = rows.filter(row => (!typeSelect.value || row[typeCol] === typeSelect.value) &&
-      (String(row[0]).toLowerCase().includes(term) || String(row[typeCol]).toLowerCase().includes(term)));
+      (String(row[0]).toLowerCase().includes(term) || String(row[typeCol]).toLowerCase().includes(term) ||
+        types[row[typeCol]]?.includes(term)));
     if (sortCol >= 0) matches.sort((a, b) => {
       const x = a[sortCol], y = b[sortCol];
       if (x == null || y == null) return Number(x == null) - Number(y == null);

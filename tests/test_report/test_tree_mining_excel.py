@@ -559,6 +559,8 @@ def test_feature_summary_is_wide_and_ks_is_not_binning_maximum(tmp_path):
     assert sheet["F6"].value == pytest.approx(0.5)
     assert sheet["H6"].value == pytest.approx(0.75)
     assert sheet["F6"].number_format == "0.00%"
+    for coordinate in ("F6", "G6"):
+        assert any(coordinate in cf.sqref for cf in sheet.conditional_formatting)
     assert sheet["H6"].number_format == "0.0000"
     # 两个等宽箱的坏率相同，分档 KS 为 0；汇总 KS 必须来自原始特征。
     table = next(iter(sheet.tables.values()))
@@ -568,4 +570,6 @@ def test_feature_summary_is_wide_and_ks_is_not_binning_maximum(tmp_path):
     rows = list(sheet.iter_rows(min_row=top, max_row=bottom, min_col=left, max_col=right, values_only=True))
     detail = pd.DataFrame(rows[1:], columns=rows[0])
     assert detail["分档KS值"].max() == 0
+    bin_ks = sheet.cell(top + 1, left + detail.columns.get_loc("分档KS值"))
+    assert any(bin_ks.coordinate in cf.sqref for cf in sheet.conditional_formatting)
     book.close()

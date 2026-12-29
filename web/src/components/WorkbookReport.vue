@@ -7,6 +7,7 @@ import {ROWS, useWorkbookViewport} from '../workbook-viewport'
 import ReportImage from './ReportImage.vue'
 import {useFieldLabels,useReportDataset,useTargetLabels} from '../use-field-labels'
 import {isFieldReference,isTargetReference} from '../field-labels'
+import {profileValue} from '../column-profile'
 import TableFrame from './TableFrame.vue'
 
 const props = defineProps({job:{type:Object,required:true}, foldable:Boolean, preferredFile:String, fieldSource:Object})
@@ -26,6 +27,7 @@ function cellStyle(cell){
   return style
 }
 function cellLabel(cell,row){
+  if(!row.header&&['字段类型','趋势'].includes(cell.headerText))return profileValue(cell.headerText,cell.text)
   if((row.header||isFieldReference(cell.headerText))&&aliases.value.has(cell.text))return fieldLabel(cell.text)
   if(row.header||isTargetReference(cell.headerText)||isTargetReference(row.cells[0]?.text)){
     const title=reportLabel(cell.text)

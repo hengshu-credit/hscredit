@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from ..excel.writer import _report_color_styles
+from ..excel.writer import _report_color_styles, _write_feature_summary
 
 from ..utils.overdue import make_overdue_target, overdue_label, validate_overdue_operator
 from ..core.binning import OptimalBinning, OptimalBinning2D
@@ -4004,15 +4004,14 @@ def _auto_feature_analysis_impl(
 
     feature_summary_start_row = end_row
     summary_section_title, _ = _next_section_title("变量综合统计")
-    feature_summary_percent_cols = [column for column in feature_summary.columns if column in {"KS", "PSI"} or "占比" in str(column) or str(column).endswith("率")]
     feature_summary_color_cols = [column for column in ("KS", "IV", "AUC", "缺失率", "PSI") if column in feature_summary.columns]
-    end_row, end_col = dataframe2excel(
+    end_row, end_col = _write_feature_summary(
         feature_summary,
         writer,
         worksheet,
         start_row=feature_summary_start_row,
+        start_col=start_col,
         title=summary_section_title,
-        percent_cols=feature_summary_percent_cols,
         color_cols=feature_summary_color_cols,
         condition_color=condition_color,
         left_cols=[0],
@@ -4063,6 +4062,23 @@ def _auto_feature_analysis_impl(
     )
     feature_detail_number = 0
 
+    def report_bins(table):
+        """标题宽度和明细使用相同的列，兼容按指标名或完整的多级列名选列。"""
+        if table is None or not return_cols:
+            return table
+        metadata = [("分箱详情", c) for c in merge_columns] if table.columns.nlevels > 1 and not isinstance(merge_columns[0], tuple) else merge_columns
+        selected = [c for c in table.columns if c in return_cols or (isinstance(c, tuple) and c[-1] in return_cols)]
+        return table[metadata + selected]
+
+    bin_formats = dict(
+        percent_cols=["样本占比", "好样本占比", "坏样本占比", "坏样本率", "LIFT值", "坏账改善", "累积LIFT值", "累积坏账改善", "分档KS值"],
+        **_report_color_styles(["样本占比", "坏样本率", "LIFT值", "坏账改善", "累积坏账改善", "分档KS值"]),
+        condition_color=condition_color,
+        merge_column=["指标名称", "指标含义"],
+        merge=True,
+        fill=True,
+    )
+
     for position, feature_result in enumerate(feature_results):
         col = feature_result["feature"]
         notify(71 + 25 * position // total, f"正在写入{'图表与' if pictures else ''}分箱明细（{position + 1}/{total}） · {col}")
@@ -4091,22 +4107,10 @@ def _auto_feature_analysis_impl(
             )
 
         if sample_table is not None:
-            sample_title_columns_len = len(sample_table.columns)
-            amount_title_columns_len = len(amount_table.columns) if (use_amount and amount_table is not None) else 0
-
-            if return_cols:
-                if sample_table.columns.nlevels > 1 and not isinstance(merge_columns[0], tuple):
-                    _merge_cols_for_title = [("分箱详情", c) for c in merge_columns]
-                else:
-                    _merge_cols_for_title = merge_columns
-                sample_title_columns_len = len(_merge_cols_for_title + [c for c in sample_table.columns if (isinstance(c, (tuple, list)) and c[-1] in return_cols) or (not isinstance(c, (tuple, list)) and c in return_cols) or (isinstance(return_cols[0], (tuple, list)) and isinstance(c, (tuple, list)) and c in return_cols)])
-
-                if use_amount and amount_table is not None:
-                    if amount_table.columns.nlevels > 1 and not isinstance(merge_columns[0], tuple):
-                        _merge_cols_amt_for_title = [("分箱详情", c) for c in merge_columns]
-                    else:
-                        _merge_cols_amt_for_title = merge_columns
-                    amount_title_columns_len = len(_merge_cols_amt_for_title + [c for c in amount_table.columns if (isinstance(c, (tuple, list)) and c[-1] in return_cols) or (not isinstance(c, (tuple, list)) and c in return_cols) or (isinstance(return_cols[0], (tuple, list)) and isinstance(c, (tuple, list)) and c in return_cols)])
+            sample_bins = report_bins(sample_table)
+            amount_bins = report_bins(amount_table) if use_amount else None
+            sample_title_columns_len = len(sample_bins.columns)
+            amount_title_columns_len = len(amount_bins.columns) if amount_bins is not None else 0
 
             if plot_feature:
                 if "bin" in pictures:
@@ -4217,7 +4221,7 @@ def _auto_feature_analysis_impl(
                             figsize=(600, 350),
                         )
 
-            has_amount_table = use_amount and amount_table is not None
+            has_amount_table = amount_bins is not None
             effective_gap_rows = max(image_table_gap_rows, 1) if has_amount_table else image_table_gap_rows
             table_start_row = end_row + effective_gap_rows
             if has_amount_table:
@@ -4229,55 +4233,8 @@ def _auto_feature_analysis_impl(
                     end_space=(table_start_row - 1, start_col + sample_title_columns_len - 1),
                     align={"horizontal": "left"},
                 )
-            if return_cols:
-                if sample_table.columns.nlevels > 1 and not isinstance(merge_columns[0], tuple):
-                    sample_merge_cols = [("分箱详情", c) for c in merge_columns]
-                else:
-                    sample_merge_cols = merge_columns
-                end_row, end_col = dataframe2excel(
-                    sample_table[sample_merge_cols + [c for c in sample_table.columns if (isinstance(c, (tuple, list)) and c[-1] in return_cols) or (not isinstance(c, (tuple, list)) and c in return_cols) or (isinstance(return_cols[0], (tuple, list)) and isinstance(c, (tuple, list)) and c in return_cols)]],
-                    writer,
-                    worksheet,
-                    percent_cols=[
-                        "样本占比",
-                        "好样本占比",
-                        "坏样本占比",
-                        "坏样本率",
-                        "LIFT值",
-                        "坏账改善",
-                        "累积LIFT值",
-                        "累积坏账改善",
-                    ],
-                    **_report_color_styles(["样本占比", "坏样本率", "LIFT值", "坏账改善", "累积坏账改善"]),
-                    condition_color=condition_color,
-                    merge_column=["指标名称", "指标含义"],
-                    merge=True,
-                    fill=True,
-                    start_row=table_start_row,
-                )
-            else:
-                end_row, end_col = dataframe2excel(
-                    sample_table,
-                    writer,
-                    worksheet,
-                    percent_cols=[
-                        "样本占比",
-                        "好样本占比",
-                        "坏样本占比",
-                        "坏样本率",
-                        "LIFT值",
-                        "坏账改善",
-                        "累积LIFT值",
-                        "累积坏账改善",
-                    ],
-                    **_report_color_styles(["样本占比", "坏样本率", "LIFT值", "坏账改善", "累积坏账改善"]),
-                    condition_color=condition_color,
-                    merge_column=["指标名称", "指标含义"],
-                    merge=True,
-                    fill=True,
-                    start_row=table_start_row,
-                )
 
+            end_row, end_col = dataframe2excel(sample_bins, writer, worksheet, start_row=table_start_row, start_col=start_col, **bin_formats)
             if has_amount_table:
                 amount_start_col = end_col + 1
                 writer.insert_value2sheet(
@@ -4288,56 +4245,7 @@ def _auto_feature_analysis_impl(
                     end_space=(table_start_row - 1, amount_start_col + amount_title_columns_len - 1),
                     align={"horizontal": "left"},
                 )
-                if return_cols:
-                    if amount_table.columns.nlevels > 1 and not isinstance(merge_columns[0], tuple):
-                        amount_merge_cols = [("分箱详情", c) for c in merge_columns]
-                    else:
-                        amount_merge_cols = merge_columns
-                    dataframe2excel(
-                        amount_table[amount_merge_cols + [c for c in amount_table.columns if (isinstance(c, (tuple, list)) and c[-1] in return_cols) or (not isinstance(c, (tuple, list)) and c in return_cols) or (isinstance(return_cols[0], (tuple, list)) and isinstance(c, (tuple, list)) and c in return_cols)]],
-                        writer,
-                        worksheet,
-                        percent_cols=[
-                            "样本占比",
-                            "好样本占比",
-                            "坏样本占比",
-                            "坏样本率",
-                            "LIFT值",
-                            "坏账改善",
-                            "累积LIFT值",
-                            "累积坏账改善",
-                        ],
-                        **_report_color_styles(["样本占比", "坏样本率", "LIFT值", "坏账改善", "累积坏账改善"]),
-                        condition_color=condition_color,
-                        merge_column=["指标名称", "指标含义"],
-                        merge=True,
-                        fill=True,
-                        start_row=table_start_row,
-                        start_col=amount_start_col,
-                    )
-                else:
-                    dataframe2excel(
-                        amount_table,
-                        writer,
-                        worksheet,
-                        percent_cols=[
-                            "样本占比",
-                            "好样本占比",
-                            "坏样本占比",
-                            "坏样本率",
-                            "LIFT值",
-                            "坏账改善",
-                            "累积LIFT值",
-                            "累积坏账改善",
-                        ],
-                        **_report_color_styles(["样本占比", "坏样本率", "LIFT值", "坏账改善", "累积坏账改善"]),
-                        condition_color=condition_color,
-                        merge_column=["指标名称", "指标含义"],
-                        merge=True,
-                        fill=True,
-                        start_row=table_start_row,
-                        start_col=amount_start_col,
-                    )
+                dataframe2excel(amount_bins, writer, worksheet, start_row=table_start_row, start_col=amount_start_col, **bin_formats)
 
     notify(96, "正在整理报告目录和表格格式")
     _adjust_title_merges()

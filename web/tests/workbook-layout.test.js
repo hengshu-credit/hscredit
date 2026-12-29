@@ -3,6 +3,23 @@ import assert from 'node:assert/strict'
 import {reportBlocks} from '../src/workbook-layout.js'
 
 const cell = (row,col,text,options={}) => ({row,col,text,bold:false,numeric:false,rowspan:1,colspan:1,...options})
+test('旧报告的 KS 行、分档列和跨页父表头补数据条，保留原工作簿的色阶与空值',()=>{
+  const head=(r,c,text,colspan=1)=>cell(r,c,text,{bold:true,colspan})
+  const [table]=reportBlocks({first_row:51,rows:[[]],header_context:{first_row:4,last_row:5,cells:[
+    head(4,1,'模型'),head(4,2,'KS',2),head(4,4,'AUC'),head(4,5,'分档KS值'),
+    head(5,1,'模型名称'),head(5,2,'训练'),head(5,3,'测试'),head(5,4,'训练'),
+  ]},cells:[
+    cell(51,1,'逻辑回归'),cell(51,2,'0.25',{numeric:true}),cell(51,3,'19.50%',{numeric:true}),
+    cell(51,4,'0.7',{numeric:true}),cell(51,5,'0.33',{numeric:true,fill:'#ffccff'}),
+  ]})
+  assert.deepEqual(table.rows.at(-1).cells.map(c=>c.bar?.to),[undefined,25,19.5,undefined,undefined])
+  const [metrics]=reportBlocks({first_row:1,rows:[[],[],[]],cells:[
+    head(1,1,'统计项'),head(1,2,'训练'),head(1,3,'验证'),cell(2,1,'KS'),cell(2,2,'30%',{numeric:true}),
+    cell(3,1,'AUC'),cell(3,2,'60%',{numeric:true}),
+  ]})
+  assert.deepEqual(metrics.rows[1].cells.map(c=>c.bar?.to),[undefined,30,undefined])
+  assert.equal(metrics.rows[2].cells[1].bar,undefined)
+})
 test('报告目录合并标题、跨行列的表头、图版按原顺序呈现', () => {
   const page = {first_row:1, rows:Array(12).fill([]), pictures:[{row:11,col:2,index:0}],
     cells:[cell(2,2,'评估报告',{bold:true,colspan:4}),cell(4,2,'指标',{bold:true,rowspan:2}),

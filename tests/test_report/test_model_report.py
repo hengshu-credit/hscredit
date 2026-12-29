@@ -1556,6 +1556,9 @@ class TestModelReportRegression:
         bad_rate_cell = next(cell for row in performance.iter_rows() for cell in row if cell.value == "坏样本率")
 
         assert performance.cell(ks_cell.row, ks_cell.column + 1).number_format == "0.00%"
+        assert any(performance.cell(ks_cell.row, ks_cell.column + 1).coordinate in cf.sqref for cf in performance.conditional_formatting)
+        bin_ks = next(cell for row in performance.iter_rows() for cell in row if cell.value == "分档KS值")
+        assert any(performance.cell(bin_ks.row + 1, bin_ks.column).coordinate in cf.sqref for cf in performance.conditional_formatting)
         assert performance.cell(auc_cell.row, auc_cell.column + 1).number_format == "0.00%"
         assert performance.cell(bad_rate_cell.row, bad_rate_cell.column + 1).number_format == "0.00%"
         assert performance.cell(sample_cell.row, sample_cell.column + 1).number_format == "#,##0"
@@ -1580,6 +1583,11 @@ class TestModelReportRegression:
         assert result.loc[("LR", "target"), ("坏样本率", "训练集")] == 0.5
 
         sheet = load_workbook(output)["Sheet1"]
+        ks_header = next(cell for row in sheet.iter_rows() for cell in row if cell.value == "KS")
+        for col in [ks_header.column, ks_header.column + 1]:
+            cell = sheet.cell(ks_header.row + 2, col)
+            assert cell.number_format == "0.00%"
+            assert any(cell.coordinate in cf.sqref for cf in sheet.conditional_formatting)
         bad_rate_header = next(cell for row in sheet.iter_rows() for cell in row if cell.value == "坏样本率")
         train_header = next(sheet.cell(bad_rate_header.row + 1, col) for col in range(bad_rate_header.column, sheet.max_column + 1) if sheet.cell(bad_rate_header.row + 1, col).value == "训练集")
         data_cell = sheet.cell(train_header.row + 1, train_header.column)
