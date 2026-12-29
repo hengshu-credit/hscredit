@@ -4,6 +4,7 @@ import json
 import math
 import re
 from copy import deepcopy
+from datetime import datetime
 
 from jsonschema import Draft202012Validator
 
@@ -46,8 +47,29 @@ _MODEL_OPTIONS = {
     "selector": {"type": "string", "enum": ["none", "iv", "null"], "description": "训练折内筛选方法，默认 none"},
     "selector_threshold": {"type": "number", "minimum": 0, "maximum": 1},
     "cv": {"type": "integer", "minimum": 2, "maximum": 10, "description": "交叉验证折数，默认关闭"},
+    "threshold": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.5, "description": "预测正类的概率阈值"},
+    "random_state": {"type": "integer", "minimum": 0, "maximum": 2147483647, "default": 42},
+    "pdo": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000, "description": "概率转评分时赔率翻倍分差，默认 20"},
+    "base_score": {"type": "number", "minimum": -100000, "maximum": 100000, "description": "概率转评分时的基准分，默认 600"},
+}
+_REPORT_OPTIONS = {
+    "date": {**_FIELD, "description": "特征分析报告的日期字段"},
+    "amount": {**_FIELD, "description": "特征分析报告的金额字段"},
+    "freq": {"type": "string", "enum": ["D", "W", "M", "Q"], "description": "报告日期分组周期，默认按月"},
+    "corr": {"type": "boolean", "description": "生成特征分析报告的相关性分析"},
 }
 _KINDS = {"model": "模型训练", "strategy": "策略挖掘", "explore": "数据探索", "third_party": "特征分析报告"}
+JOB_NAMES = {**_KINDS, "flow": "流程画布", "interaction": "多变量交互", "ruleset": "规则集评估", "explain": "样本预测解释"}
+_JOB_OPTIONS = {
+    "kind": {"type": "string", "enum": list(_KINDS)},
+    "features": {"type": "array", "items": _FIELD, "minItems": 1, "maxItems": JOB_FEATURE_LIMIT, "uniqueItems": True},
+    **_LABEL,
+    **_BINS,
+    **_MODEL_OPTIONS,
+    **_REPORT_OPTIONS,
+}
+_PAGE = {"type": "integer", "minimum": 1, "maximum": 100000, "default": 1}
+_STATUS = ["排队中", "运行中", "停止中", "已停止", "成功", "失败"]
 _STATS = ["分箱", "分箱标签", "样本总数", "好样本数", "坏样本数", "样本占比", "坏样本率", "分档WOE值", "分档IV值", "LIFT值", "分档KS值"]
 
 
@@ -62,7 +84,7 @@ _TOOLS = [
         "分页查询当前数据版本的字段名、类型、缺失数及唯一值数。可按名称或字典中文名搜索，不返回样本值。",
         {
             "query": {"type": "string", "maxLength": 128},
-            "page": {"type": "integer", "minimum": 1, "maximum": 100000, "default": 1},
+            "page": _PAGE,
             "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
         },
     ),
@@ -75,23 +97,35 @@ _TOOLS = [
         "target",
     ),
     _tool(
-        "hscredit_submit_job",
-        "用户明确要求执行时提交后台任务。model 训练或对比，strategy 单/双变量挖掘，explore 全表概况和 1~3 个字段探索，third_party 特征分析报告。仅用决策时可用的特征。提交后用 job_id 查询进度，勿重复提交。",
-        {
-            "kind": {"type": "string", "enum": list(_KINDS)},
-            "features": {"type": "array", "items": _FIELD, "minItems": 1, "maxItems": JOB_FEATURE_LIMIT, "uniqueItems": True},
-            **_LABEL,
-            **_BINS,
-            **_MODEL_OPTIONS,
-        },
+        "hscredit_plan_job",
+        "配置普通任务并用当前版本真实预检，返回可复用的提交参数，不创建任务。model 训练或对比，strategy 单/双变量，explore 全表概况和 1~3 个字段探索，third_party 特征分析报告。",
+        _JOB_OPTIONS,
         "kind",
         "features",
         "target",
     ),
     _tool(
+        "hscredit_submit_job",
+        "用户明确要求执行时按 hscredit_plan_job 相同参数提交普通任务。仅用决策时可用的特征。提交后用 job_id 查询进度，勿重复提交。",
+        _JOB_OPTIONS,
+        "kind",
+        "features",
+        "target",
+    ),
+    _tool(
+        "hscredit_jobs",
+        "按创建时间倒序查询当前版本独立运行的普通任务，可按类型、状态筛选。用返回的 job_id 查询配置摘要、进度和结果。",
+        {
+            "kind": {"type": "string", "enum": list(_KINDS)},
+            "status": {"type": "string", "enum": _STATUS},
+            "page": _PAGE,
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+        },
+    ),
+    _tool(
         "hscredit_job",
-        "查询当前数据版本的任务状态、报告和模型制品及可用的汇总指标。任务未完成时请告知用户稍后查询。",
-        {"job_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32}},
+        "查询当前版本的任务状态、失败排查建议、报告和模型制品及可用的汇总指标。每页 6 个模型、20 条规则或 20 个字段。未完成时告知进度，勿反复轮询。",
+        {"job_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32}, "page": _PAGE},
         "job_id",
     ),
 ]
@@ -181,7 +215,7 @@ def _binning(data, labels, feature, method="quantile", bins=5):
     return {"字段": feature, "标签": name, "方法": METHOD_NAMES[method], "指标IV值": float(table["指标IV值"].iloc[0]), "分箱统计": records(table[_STATS])}
 
 
-def _job_options(args):
+def _job_options(args, metadata):
     kind = args["kind"]
     features = args["features"]
     config = {"kind": kind, "features": features, "workflow": True, **_label_config(args)}
@@ -200,28 +234,145 @@ def _job_options(args):
         config.update({key: args[key] for key in _MODEL_OPTIONS if key in args})
         if "selector_threshold" in args and args.get("selector", "none") == "none":
             raise ValueError("请先指定特征筛选方法再设置阈值")
+        if {"pdo", "base_score"} & args.keys() and not args.get("scorecard"):
+            raise ValueError("设置 PDO 或基准分时请先启用概率转评分")
         models = config.setdefault("models", ["logistic"])
         if any(not model_catalog().get(key, {}).get("available") for key in models):
             raise ValueError("所选模型依赖不可用，请在平台查看可用模型")
         config["model_mode"] = "compare" if len(models) > 1 else "experiment"
     elif _MODEL_OPTIONS.keys() & args.keys():
         raise ValueError("仅训练任务可以配置模型参数")
+    if kind == "third_party":
+        config.update({key: args[key] for key in _REPORT_OPTIONS if key in args})
+        if "freq" in args and "date" not in args:
+            raise ValueError("请先选择报告日期字段再设置周期")
+        dimensions = [args[key] for key in ("date", "amount") if key in args]
+        validate_features(metadata, dimensions, args["target"])
+        types = {column["name"]: column["kind"] for column in metadata["columns"]}
+        if "amount" in args and types[args["amount"]] != "numeric":
+            raise ValueError("报告金额字段应为数值类型")
+        if "date" in args and types[args["date"]] != "date":
+            raise ValueError("请选择日期类型的报告日期字段")
+    elif _REPORT_OPTIONS.keys() & args.keys():
+        raise ValueError("日期、金额、时间周期和相关性仅用于特征分析报告")
     return config
 
 
+def _plan_summary(workspace, metadata, args, config):
+    """在入队预检后复用训练时的留出划分，检查小样本和交叉验证是否可行。"""
+    target = args["target"]
+    data = workspace.read_snapshot_columns(metadata, [target])
+    result = {
+        "任务类型": _KINDS[config["kind"]],
+        "数据版本": config["dataset_revision"],
+        "预检": "通过，尚未提交",
+        "标签分布": next(preview_counts(data, config)),
+        "特征数": len(args["features"]),
+    }
+    # 只回显助手工具接受的参数，避免回传带内部标识和整套平台默认值的 JobRequest。
+    submit = dict(args)
+    if "dpd" not in args:
+        submit.setdefault("positive_label", 1)
+    if config["kind"] != "explore":
+        submit.update(method=config["method"], bins=config["max_n_bins"])
+    if config["kind"] == "model":
+        from .analysis import _bind_training_label, training_partition
+
+        clean, _, name, _ = _bind_training_label(data, config)
+        train, test = training_partition(clean, name, config)
+        for label, rows in (("训练集", train), ("留出测试集", test)):
+            counts = clean.loc[rows, name].value_counts()
+            if len(counts) != 2:
+                raise ValueError("训练和留出测试样本均须包含两类标签，请调整留出比例或补充样本")
+            if label == "训练集" and config["cv"] and counts.min() < config["cv"]:
+                raise ValueError("每类训练样本数必须不少于交叉验证折数，请减少折数或补充样本")
+            result[label] = {"样本数": len(rows), "坏样本数": int(counts[1])}
+        for key in ("models", "test_size", "threshold", "random_state", "selector", "scorecard"):
+            submit[key] = config[key]
+        if config["selector"] != "none":
+            submit["selector_threshold"] = config["selector_threshold"]
+        if config["scorecard"]:
+            submit.update(base_score=config["base_score"], pdo=config["pdo"])
+    if len(json.dumps(submit, ensure_ascii=False)) <= 17000:
+        result["提交参数"] = submit
+    else:
+        result["提交说明"] = "参数较长，请按本次预检的原始参数提交，保留全部特征。"
+    return result
+
+
+def job_visible(job, dataset_id, revision):
+    """任务目录和详情仅返回单一快照内的普通任务。"""
+    config = job.get("config") or {}
+    if job.get("kind") not in _KINDS or config.get("kind") != job["kind"]:
+        return False
+    if job.get("dataset_id") != dataset_id or job.get("dataset_revision") != revision:
+        return False
+    if config.get("dataset_id", dataset_id) != dataset_id or config.get("dataset_revision", revision) != revision:
+        return False
+    return not any(config.get(key) for key in ("test_dataset", "evaluation_datasets", "psi_dataset"))
+
+
+def brief_job(job):
+    """只返回定位和查询所需字段，不带任务配置、运行消息或文件名。"""
+    item = {"job_id": job["id"], "任务类型": JOB_NAMES[job["kind"]], "状态": job["status"], "进度": job.get("progress", 0)}
+    if job.get("created_at"):
+        try:
+            item["创建时间"] = datetime.fromisoformat(job["created_at"].replace("Z", "+00:00")).isoformat()
+        except ValueError:
+            pass
+    return item
+
+
+def _failure_hint(message):
+    """仅披露与平台错误匹配的排查建议，原文可能包含样本取值或路径。"""
+    hints = (
+        (("交叉验证折数", "n_splits"), "核对训练集最少类别的样本数，减少交叉验证折数或补充样本。"),
+        (("两类标签", "两个非空类别", "坏样本取值", "only one class"), "检查标签定义、坏样本取值和留出划分，确保训练集和测试集都有好坏样本。"),
+        (("缺少字段", "字段不存在", "不存在的字段"), "核对数据版本和所选字段名，检查是否有字段被改名或移除。"),
+        (("IV 阈值", "未选中任何特征", "没有可用特征"), "核对训练样本的缺失率、IV 和筛选阈值，确认仍有入选特征。"),
+        (("内存", "out of memory", "allocate"), "检查可用内存和并发任务数，考虑分批筛选特征。"),
+        (("依赖", "No module named", "cannot import"), "检查所选模型和报告的运行依赖。"),
+        (("进程异常退出", "服务重启"), "检查任务进程是否被中断，以及运行时的资源占用。"),
+    )
+    for keywords, hint in hints:
+        if any(word.casefold() in message.casefold() for word in keywords):
+            return hint
+    return "仅凭汇总无法确认原因，请在任务管理中核对该任务的失败日志。"
+
+
 def _numbers(row, keys):
-    return {k: v for k, v in row.items() if k in keys and isinstance(v, (int, float)) and math.isfinite(v)}
+    return {k: v for k, v in row.items() if k in keys and type(v) in (int, float) and math.isfinite(v)}
 
 
-def _aggregate_metrics(result, config):
+def _job_inputs(config, metadata):
+    """给出排查所需的输入字段和少量数值选项，不回显自定义标签字典、原始类别值或模型参数。"""
+    fields = {column["name"] for column in metadata["columns"]}
+    features = config.get("features", [])
+    info = {"特征数": len(features), "前20个特征": [field[:128] for field in features[:20] if field in fields]}
+    if config.get("label_mode") == "overdue":
+        info["逾期字段"] = [field[:128] for field in config.get("overdue", [])[:10] if field in fields]
+        info["逾期阈值"] = [dpd for dpd in config.get("dpds", []) if type(dpd) in (int, float)]
+        if config.get("overdue_operator") in {">", ">=", "<", "<="}:
+            info["逾期比较符"] = config["overdue_operator"]
+    elif isinstance(config.get("target"), str) and config["target"] in fields:
+        info["标签字段"] = config["target"][:128]
+        if type(config.get("positive_label")) in (bool, int, float):
+            info["坏样本取值"] = config["positive_label"]
+    elif config.get("targets"):
+        info["标签字段"] = [field[:128] for field in config["targets"][:10] if field in fields]
+    return info
+
+
+def _aggregate_metrics(result, config, page):
     """只选取固定表头下的数值，排除样本、配置、日志和模型预测明细。"""
     tables = result.get("tables", {})
+    start = (page - 1) * 20
     if config["kind"] == "model":
         metrics = []
-        for key in config.get("models", [])[:6]:
-            if key not in _MODELS:
-                continue
-            name = model_catalog()[key]["name"]
+        catalog = model_catalog()
+        models = [key for key in config.get("models", []) if key in catalog]
+        for key in models[(page - 1) * 6 : page * 6]:
+            name = catalog[key]["name"]
             rows = tables.get(f"{name} / 评估指标", [])
             for row in rows:
                 if row.get("统计项") not in {"样本数", "坏样本率", "KS", "AUC", "PSI"}:
@@ -229,31 +380,37 @@ def _aggregate_metrics(result, config):
                 values = _numbers(row, {"训练集", "测试集"})
                 if values:
                     metrics.append({"模型": name, "统计项": row["统计项"], "训练集": values.get("训练集"), "测试集": values.get("测试集")})
-        summary = {"评估指标": metrics, "划分留出集": config.get("use_holdout", True)}
-        if result.get("best_model") in _MODELS:
-            summary["选定模型"] = model_catalog()[result["best_model"]]["name"]
+        summary = {"评估指标": metrics, "划分留出集": config.get("use_holdout", True), "页码": page, "可查模型数": len(models)}
+        if result.get("best_model") in models:
+            summary["选定模型"] = catalog[result["best_model"]]["name"]
+        validation = _numbers(result.get("validation_scores", {}), models)
+        if validation:
+            summary["选模依据"] = "训练集交叉验证 AUC" if config.get("cv") else "训练内单次验证 AUC"
+            summary["验证AUC"] = {catalog[key]["name"]: value for key, value in validation.items()}
+        if not summary["划分留出集"]:
+            summary["评估口径"] = "测试列复用了训练样本，不能视为独立验证。"
+        else:
+            summary["训练减测试"] = [{"模型": row["模型"], "统计项": row["统计项"], "差值": row["训练集"] - row["测试集"]} for row in metrics if row["统计项"] in {"KS", "AUC"} and row["训练集"] is not None and row["测试集"] is not None]
         return summary
     if config["kind"] == "strategy":
         candidates = result.get("candidates", [])
         hits = []
-        for index, candidate in enumerate(candidates[:20], 1):
+        for index, candidate in enumerate(candidates[start : start + 20], start + 1):
             hit = next(iter(candidate.get("metrics", {}).values()), {})
             hits.append({"规则序号": index, **_numbers(hit, {"样本总数", "样本占比", "坏样本率", "LIFT值"})})
-        return {"候选规则数": len(candidates), "命中统计": hits}
+        return {"候选规则数": len(candidates), "页码": page, "命中统计": hits}
     fields = set(config.get("features", []))
     summary = []
     for row in tables.get("变量综合统计" if config["kind"] == "third_party" else "字段概况", []):
         if row.get("特征名") in fields:
             values = _numbers(row, {"样本数", "缺失率", "IV", "KS", "AUC"})
             summary.append({"特征名": row["特征名"][:128], **values})
-            if len(summary) == 20:
-                break
-    return {"字段概况": summary} if summary else {}
+    return {"字段概况": summary[start : start + 20], "可查字段数": len(summary), "页码": page} if summary else {}
 
 
 def _job_summary(job):
     files = [item for item in job.get("artifacts", []) if re.fullmatch(r"[a-zA-Z0-9_-]{1,96}\.(?:xlsx|joblib)", item)]
-    return {"job_id": job["id"], "任务类型": _KINDS[job["kind"]], "状态": job["status"], "进度": job.get("progress", 0), "制品": files[:24]}
+    return {**brief_job(job), "制品": files[:24]}
 
 
 class AssistantTools:
@@ -265,6 +422,7 @@ class AssistantTools:
     :param dataset_id: 页面绑定的数据集标识。
     :param revision: 固定的数据版本。
     :param submit_job: 将受限配置交给平台校验并入队的回调。
+    :param plan_job: 仅运行平台入队预检并返回任务元数据的回调。
 
     **属性**
 
@@ -276,11 +434,12 @@ class AssistantTools:
     >>> tools.call("hscredit_fields", {"query": "评分"})  # doctest: +SKIP
     """
 
-    def __init__(self, workspace, dataset_id, revision, submit_job):
+    def __init__(self, workspace, dataset_id, revision, submit_job, plan_job=None):
         self.workspace = workspace
         self.dataset_id = dataset_id
         self.revision = revision
         self.submit_job = submit_job
+        self.plan_job = plan_job
 
     @staticmethod
     def definitions():
@@ -301,16 +460,23 @@ class AssistantTools:
         meta = table_snapshot(self.workspace, self.dataset_id, self.revision)
         if name == "hscredit_fields":
             return _fields(meta, **arguments)
+        if name == "hscredit_jobs":
+            return self._jobs(**arguments)
         if name == "hscredit_job":
-            return self._job(arguments["job_id"])
+            return self._job(meta, **arguments)
         target = arguments["target"]
         features = [arguments["feature"]] if name == "hscredit_binning" else arguments.get("features", [])
         validate_features(meta, features, target)
         selected = set(features)
         if any(column["kind"] == "date" and column["name"] in selected for column in meta["columns"]):
             raise ValueError("请选择数值或类别特征")
-        if name == "hscredit_submit_job":
-            payload = {"dataset_id": self.dataset_id, "dataset_revision": self.revision, **_job_options(arguments)}
+        if name in {"hscredit_plan_job", "hscredit_submit_job"}:
+            payload = {"dataset_id": self.dataset_id, "dataset_revision": self.revision, **_job_options(arguments, meta)}
+            if name == "hscredit_plan_job":
+                if self.plan_job is None:
+                    raise ValueError("当前环境未连接平台任务预检")
+                config = self.plan_job(payload)["config"]
+                return _plan_summary(self.workspace, meta, arguments, config)
             return _job_summary(self.submit_job(payload))
         labels = _label_config(arguments)
         if meta["rows"] * (len(features) + 1) > 5_000_000:
@@ -325,20 +491,47 @@ class AssistantTools:
             result["字段含义"] = names
         return result
 
-    def _job(self, job_id):
+    def _jobs(self, kind=None, status=None, page=1, page_size=10):
+        start = (page - 1) * page_size
+        count, rows = 0, []
+        for job in self.workspace.list("jobs"):
+            if not job_visible(job, self.dataset_id, self.revision):
+                continue
+            if (kind and job["kind"] != kind) or (status and job["status"] != status):
+                continue
+            if start <= count < start + page_size:
+                rows.append(brief_job(job))
+            count += 1
+        return {"数据版本": self.revision, "匹配数": count, "页码": page, "还有更多": start + page_size < count, "任务列表": rows}
+
+    def _job(self, metadata, job_id, page=1):
         try:
             job = self.workspace.get("jobs", job_id)
         except FileNotFoundError as exc:
             raise ValueError("当前数据版本下未找到该任务") from exc
-        config = job["config"]
-        if job["kind"] not in _KINDS or job.get("dataset_id") != self.dataset_id or job.get("dataset_revision") != self.revision or any(config.get(key) for key in ("test_dataset", "evaluation_datasets", "psi_dataset")):
+        if not job_visible(job, self.dataset_id, self.revision):
             raise ValueError("当前数据版本下未找到该任务")
+        config = job["config"]
         summary = _job_summary(job)
+        summary.update(数据版本=self.revision, **_job_inputs(config, metadata))
+        if job["kind"] == "model":
+            catalog = model_catalog()
+            summary["模型列表"] = [key for key in config.get("models", []) if key in catalog]
+            params = _numbers(config, {"cv", "threshold", "random_state"})
+            if config.get("use_holdout", True):
+                params.update(_numbers(config, {"test_size"}))
+            if config.get("selector") in {"iv", "iv_batch", "null"}:
+                params.update(selector=config["selector"], **_numbers(config, {"selector_threshold"}))
+            summary["训练参数"] = params
+        if job["status"] == "失败":
+            summary["排查建议"] = _failure_hint(job.get("message", ""))
         if job["status"] != "成功":
             return summary
         result_file = self.workspace.path("jobs", job_id) / "result.json"
         # 避免为了几个指标反序列化大体积图表、工作簿和样本结果。
         if result_file.is_file() and result_file.stat().st_size <= 16 * 1024**2:
             result = json.loads(result_file.read_text(encoding="utf-8"))
-            summary.update(_aggregate_metrics(result, config))
+            summary.update(_aggregate_metrics(result, config, int(page)))
+        else:
+            summary["结果提示"] = "结果文件缺失或超过 16 MiB，请在任务管理中查看报告。"
         return summary

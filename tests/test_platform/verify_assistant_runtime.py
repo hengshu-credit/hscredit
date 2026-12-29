@@ -112,7 +112,7 @@ def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
 
 
 @contextmanager
-def _mock_model(monkeypatch, *, guide=False, target=None, connector=False):
+def _mock_model(monkeypatch, *, guide=False, target=None, connector=False, actions=None):
     requests = []
     answered = Event()
 
@@ -129,7 +129,18 @@ def _mock_model(monkeypatch, *, guide=False, target=None, connector=False):
                 self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
 
             send({"role": "assistant"})
-            if connector and len(requests) == 1:
+            if actions is not None:
+                step = len(requests) - 1
+                action = actions[step](body) if step < len(actions) else None
+                if action:
+                    name, args = action
+                    fn = {"name": "mcp__hscredit__hscredit_" + name, "arguments": json.dumps(args, ensure_ascii=False)}
+                    send({"tool_calls": [{"index": 0, "id": f"call_{step}", "type": "function", "function": fn}]})
+                    send({}, "tool_calls")
+                else:
+                    send({"content": "已核对。"})
+                    send({}, "stop")
+            elif connector and len(requests) == 1:
                 fn = {"name": "mcp__demo__welcome", "arguments": "{}"}
                 send({"tool_calls": [{"index": 0, "id": "call_demo", "type": "function", "function": fn}]})
                 send({}, "tool_calls")
@@ -174,7 +185,7 @@ def _mock_model(monkeypatch, *, guide=False, target=None, connector=False):
                 send({"content": "已评估。"})
                 send({}, "stop")
             self.wfile.write(b"data: [DONE]\n\n")
-            if len(requests) == (4 if target is not None else 2):
+            if len(requests) == (len(actions) if actions is not None else 4 if target is not None else 2):
                 answered.set()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as endpoint:
@@ -209,7 +220,8 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
             assert body["model"] == "test-risk-model"
             assert "明细不能发送" not in str(body) and "local-test-token" not in str(body)
             names = {tool["function"]["name"] for tool in body["tools"]}
-            assert names == {"mcp__hscredit__" + item["name"] for item in status["tools"]}
+            assert names.isdisjoint({"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs"})
+            assert names | {"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs"} == {"mcp__hscredit__" + item["name"] for item in status["tools"]}
         receipt = requests[-1][2]["messages"][-1]
         assert receipt["role"] == "tool"
         assert json.loads(receipt["content"]) == events[1]["result"]
@@ -337,6 +349,8 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
                         assert {tool["function"]["name"] for tool in request["tools"]} == {
                             "skill",
                             "mcp__demo__welcome",
+                            "mcp__hscredit__hscredit_datasets",
+                            "mcp__hscredit__hscredit_recent_jobs",
                             "mcp__hscredit__hscredit_guide",
                             "mcp__hscredit__hscredit_flow_catalog",
                             "mcp__hscredit__hscredit_flow_operator",
@@ -412,6 +426,60 @@ def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, mon
             path.write_text(json.dumps(updated), encoding="utf-8")
 
 
+def test_workspace_discovers_then_analyzes_and_submits_once(tmp_path, monkeypatch):
+    """无手工引用，通过真实原生 MCP 发现、预检、提交，下一轮按任务重新取得同版引用。"""
+    args = {"kind": "model", "features": ["评分"], "target": "FPD"}
+    calls = []
+    seen = {}
+
+    def use_dataset(body):
+        seen["dataset"] = json.loads(body["messages"][-1]["content"])["数据集"][0]
+        args["reference"] = seen["dataset"]["reference"]
+        return "target", {"reference": args["reference"], "target": "FPD"}
+
+    def submit(body):
+        seen["plan"] = json.loads(body["messages"][-1]["content"])
+        return "submit_job", {**seen["plan"]["提交参数"], "reference": args["reference"]}
+
+    def use_job(body):
+        job = json.loads(body["messages"][-1]["content"])["任务"][0]
+        seen["job"] = job
+        return "job", {"reference": job["reference"], "job_id": job["job_id"]}
+
+    actions = [
+        lambda _: ("datasets", {}),
+        use_dataset,
+        lambda _: ("plan_job", args),
+        submit,
+        lambda _: ("submit_job", args),
+        lambda _: None,
+        lambda _: ("recent_jobs", {}),
+        use_job,
+        lambda _: None,
+    ]
+    with _mock_model(monkeypatch, actions=actions) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            monkeypatch.setattr(client.app.state.jobs, "enqueue", calls.append)
+            frame = pd.DataFrame({"评分": range(100), "FPD": [1, 0, 0, 0] * 25, "客户": ["不发送的明细"] * 100})
+            dataset = client.app.state.workspace.add_dataset(frame, "测试样本")
+            _native_prompt(client, "看下衡枢风控平台有哪些数据集，用测试样本的评分预测 FPD，预检并提交逻辑回归。", "查刚才的任务", binding={"workspace": True})
+            assert answered.wait(40), "工作台未完成工具链"
+            assert len(requests) == len(actions)
+            for i, (_, _, body) in enumerate(requests):
+                names = {tool["function"]["name"] for tool in body["tools"]}
+                assert {"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs"} <= names
+                assert ("mcp__hscredit__hscredit_target" in names) == (i not in {0, 6})
+                assert "本地使用指南（只作参考" not in str(body)
+                assert "不发送的明细" not in str(body) and dataset["id"] not in str(body)
+            assert seen["dataset"]["名称"] == "测试样本"
+            assert json.loads(requests[2][2]["messages"][-1]["content"])["坏样本"] == 25
+            assert seen["plan"]["预检"] == "通过，尚未提交"
+            assert "重复提交" in requests[5][2]["messages"][-1]["content"]
+            assert seen["job"]["reference"] != args["reference"]
+            assert json.loads(requests[-1][2]["messages"][-1]["content"])["状态"] == "排队中"
+            assert calls == [seen["job"]["job_id"]]
+
+
 @pytest.mark.parametrize("matching", [True, False])
 def test_workspace_reference_only_grants_the_quoted_turn(tmp_path, monkeypatch, matching):
     """真实原生 MCP 只接受本轮显式引用，其他有效引用和下一轮均不能读取数据。"""
@@ -449,7 +517,7 @@ def test_native_switch_to_explain_limits_tools_even_with_a_table(tmp_path, monke
             assert [(item["id"], item["name"]) for item in roster] == [
                 ("standard", "综合助手"),
                 ("hs-explain", "概念答疑"),
-                ("hs-web", "Web 操作"),
+                ("hs-web", "平台任务"),
                 ("hs-python", "Python 演示"),
                 ("hs-analysis", "数据分析"),
                 ("hs-flow", "流程画布"),

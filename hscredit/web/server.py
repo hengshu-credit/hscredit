@@ -1071,7 +1071,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     from .assistant import install_assistant
 
-    install_assistant(app, workspace, lambda payload, connection: submit(JobRequest(**payload), connection), save_flow, run_saved_flow)
+    def plan_job(payload):
+        request = JobRequest(**payload)
+        return prepare_submission(request, [(request.dataset_id, request.dataset_revision)], False)[0]
+
+    install_assistant(app, workspace, lambda payload, connection: submit(JobRequest(**payload), connection), save_flow, run_saved_flow, plan_job)
 
     @app.get("/api/jobs")
     def jobs(request: Request):

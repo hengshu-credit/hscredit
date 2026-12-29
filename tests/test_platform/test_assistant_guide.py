@@ -149,7 +149,7 @@ def test_native_and_sdk_advertise_only_their_actual_handlers(bound, graph):
     assert ("hscredit_target" in names) == (bound and not graph)
     assert not tools.execute("hscredit_guide", {"query": "图模型"})["error"]
     if not bound:
-        assert names == {"hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"}
+        assert names == {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"}
         assert tools.execute("hscredit_flow_run", {})["error"]
 
 
@@ -172,15 +172,19 @@ def test_native_modes_limit_tools_and_context_by_snapshot(kind):
         assert "样本字段名" not in mode["instruction"]
         if mode["id"] != "standard":
             assert mode["name"] in mode["instruction"]
-            assert "hscredit_submit_job" not in mode["tools"]
+            assert ("hscredit_submit_job" in mode["tools"]) == (kind == "table" and mode["id"] == "hs-web")
     guide = {"hscredit_guide"}
-    catalog = guide | {"hscredit_flow_catalog", "hscredit_flow_operator"}
-    for key in ("hs-explain", "hs-python", "hs-web"):
-        assert set(by_id[key]["tools"]) == (catalog if key == "hs-web" else guide)
+    catalog = guide | {"hscredit_flow_catalog", "hscredit_flow_operator"} | ({"hscredit_datasets", "hscredit_recent_jobs"} if kind == "general" else set())
+    for key in ("hs-explain", "hs-python"):
+        assert set(by_id[key]["tools"]) == guide
         assert "版本 3" not in by_id[key]["instruction"]
     assert ("hs-analysis" in by_id) == (kind == "table")
     if kind == "table":
-        assert set(by_id["hs-analysis"]["tools"]) == guide | {"hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_skills", "hscredit_run_skill"}
+        read = guide | {"hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_skills", "hscredit_run_skill", "hscredit_jobs", "hscredit_job", "hscredit_profile", "hscredit_trend", "hscredit_rule_compare"}
+        assert set(by_id["hs-analysis"]["tools"]) == read
+        assert set(by_id["hs-web"]["tools"]) == read | {"hscredit_plan_job", "hscredit_submit_job"}
+    else:
+        assert set(by_id["hs-web"]["tools"]) == catalog
     flow = set(by_id["hs-flow"]["tools"])
     assert catalog <= flow
     assert ("hscredit_flow_save" in flow) == bool(snapshot)

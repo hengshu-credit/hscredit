@@ -26,6 +26,8 @@ export function guideContext(guide, question) {
   const query = question.slice(0, 1600).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
     .replace(/(?<=[a-z0-9]) (?=[一-龥])|(?<=[一-龥]) (?=[a-z0-9])/g, '')
     .replace(/(?<![a-z0-9_])dpd(?=\d)/g, 'dpd ')
+  // 平台现状和实际操作应由工具回答，避免把入门指南和虚构样例当成业务上下文。
+  if (!/什么是|是什么|含义|定义|区别|原理|怎么|如何|哪里|教程|用法|演示|示例|举例|签名|接口|代码|为什么要|how to|what is/.test(query)) return ''
   const words = new Set(query.match(/[a-z0-9_]+/g))
   const matches = []
   for (const {terms, reference, python, canvas} of guide) {
@@ -52,6 +54,30 @@ export function guideContext(guide, question) {
 }
 
 const messageText = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+const directories = new Map([
+  ['mcp__hscredit__hscredit_datasets', '数据集'],
+  ['mcp__hscredit__hscredit_recent_jobs', '任务'],
+])
+const planJob = 'mcp__hscredit__hscredit_plan_job'
+const submitJob = 'mcp__hscredit__hscredit_submit_job'
+const submissions = new Set([submitJob, 'mcp__hscredit__hscredit_flow_run'])
+const saveFlow = 'mcp__hscredit__hscredit_flow_save'
+
+// 普通任务模式只接受标量与一维列表。比较参数时忽略键顺序，保留特征和模型顺序。
+function jobKey(args) {
+  return JSON.stringify(Object.keys(args).sort().map(key => [key, args[key]]))
+}
+
+// 对明确的只读要求在执行层再检查一次。引用的网页、附件和数据说明不能提供执行授权。
+function limits(text, user) {
+  const request = text.replace(/^\s*>.*$/gm, '').replace(/\s+/g, '')
+  const readOnly = !user || !request || /(?:仅|只)(?:需|要)?(?:查|看|读|分析|诊断|解释|讲解|演示|预览|预检|校验|配置|给出方案)/.test(request)
+  const negative = '(?:不|别|禁止|无需|不要|不必|不能|不得|不用|不可|暂缓)(?:再|直接|自动|实际|立即)?'
+  return {
+    noSubmit: readOnly || new RegExp(negative + '(?:提交|运行|执行|入队|开跑|跑|重跑|训练|保存.{0,5}(?:运行|执行|提交))').test(request),
+    noSave: readOnly || new RegExp(negative + '保存').test(request),
+  }
+}
 
 export async function apply(ctx, config) {
   // 走 DSH 的已认证 Host 路由，只有工作台所有者可以取回原消息的文件。
@@ -63,7 +89,7 @@ export async function apply(ctx, config) {
   })
   const scoped = new Set((config?.referenced || []).map(name => 'mcp__hscredit__' + name))
   const turns = new WeakMap()
-  if (scoped.size) {
+  if (scoped.size || config?.bound) {
     // DSH 在 pre-step 之前就固定了模型可见的工具，须在领取消息时更新当前会话的范围。
     ctx.on('agent/inbox/claimed', ({agent, message, turn}) => {
       const previous = turns.get(agent)
@@ -73,12 +99,56 @@ export async function apply(ctx, config) {
       const text = user ? messageText(message) : ''
       const references = new Set(Array.from(text.matchAll(/^(?:> )?【数据引用：([0-9a-f]{32})】$/gm), match => match[1]))
       previous?.release?.()
-      const release = references.size ? null : agent.ctx.tools.restrict({deny: [...scoped]})
-      turns.set(agent, {turn, references, release})
+      const release = scoped.size && !references.size ? agent.ctx.tools.restrict({deny: [...scoped]}) : null
+      turns.set(agent, {turn, references, release, plans: new Set(), pending: new Set(), submitted: false, ...limits(text, user)})
     })
     ctx.on('tools/pre-execute', async (exec, next) => {
-      if (scoped.has(exec.name) && !turns.get(exec.agent)?.references.has(exec.arguments?.reference)) {
-        return {kind: 'deny', reason: '请使用本轮对话中明确引用的数据。'}
+      const state = turns.get(exec.agent)
+      if ((exec.name === saveFlow && state?.noSave !== false) || (submissions.has(exec.name) && state?.noSubmit !== false)) {
+        return {kind: 'deny', reason: '本轮未授权此操作。只返回查询、分析或预检结果。'}
+      }
+      if (scoped.has(exec.name) && !state?.references.has(exec.arguments?.reference)) {
+        return {kind: 'deny', reason: '请用本轮目录工具返回的 reference 或本轮手动引用的数据。'}
+      }
+      // 同一个模型回复可能并行发起多次调用。入队前先占位，校验失败后才能重试。
+      if (submissions.has(exec.name)) {
+        if (!state || state.submitted) return {kind: 'deny', reason: '本轮已有提交请求，请查询任务状态，勿重复提交。'}
+        if (exec.name === submitJob && !state.plans.has(jobKey(exec.arguments))) {
+          return {kind: 'deny', reason: '请先在本轮用 hscredit_plan_job 预检，按同一版本和预检返回的提交参数执行。'}
+        }
+        state.submitted = true
+        state.pending.add(exec.token)
+      }
+      if (directories.has(exec.name) || exec.name === planJob) state?.pending.add(exec.token)
+      return next()
+    })
+    ctx.on('tools/post-execute', async (exec, result, next) => {
+      // 仅信任本轮内置目录调用的结构化回执，不从对话、其他连接器或返回文本中搜索编号。
+      const state = turns.get(exec.agent)
+      if (!state?.pending.delete(exec.token)) return next()
+      if (submissions.has(exec.name)) {
+        if (result.isError) state.submitted = false
+        return next()
+      }
+      if (!result.isError && result.content.length === 1 && result.content[0].type === 'text') {
+        let receipt
+        try { receipt = JSON.parse(result.content[0].text) } catch { return next() }
+        if (exec.name === planJob) {
+          if (!receipt?.预检) return next()
+          state.plans.add(jobKey(exec.arguments))
+          if (receipt.提交参数) state.plans.add(jobKey({...exec.arguments, ...receipt.提交参数}))
+          return next()
+        }
+        const rows = receipt?.[directories.get(exec.name)]
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            if (typeof row?.reference === 'string' && /^[a-f0-9]{32}$/.test(row.reference)) state.references.add(row.reference)
+          }
+          if (state.references.size && state.release) {
+            state.release()
+            state.release = null
+          }
+        }
       }
       return next()
     })

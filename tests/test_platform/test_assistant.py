@@ -140,7 +140,8 @@ def test_public_workspace_resolves_each_reference_independently(tmp_path, monkey
         _, _, _, config, execute = start.call_args.args
         schemas = {tool["name"]: tool["inputSchema"] for tool in config["tools"]}
         for name, schema in schemas.items():
-            assert ("reference" in schema.get("required", [])) == (name not in {"hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"})
+            assert ("reference" in schema.get("required", [])) == (name not in {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"})
+        assert execute("hscredit_datasets", {})["result"] == {"匹配数": 0, "页码": 1, "还有更多": False, "数据集": []}
         assert not execute("hscredit_guide", {"query": "分箱"})["error"]
         assert execute("hscredit_target", _TARGET["arguments"])["error"]
         assert execute("hscredit_target", {"target": "FPD", "reference": "a" * 32})["error"]
@@ -158,6 +159,13 @@ def test_public_workspace_resolves_each_reference_independently(tmp_path, monkey
             args = {"target": "FPD", "reference": reference}
             assert execute("hscredit_target", args)["result"]["坏样本"] == bad
             assert execute("hscredit_target", {**args, **binding})["error"]
+        directory = execute("hscredit_datasets", {})["result"]
+        assert directory["匹配数"] == 2
+        for row in directory["数据集"]:
+            assert row["reference"] not in references
+            args = {"target": "FPD", "reference": row["reference"]}
+            assert execute("hscredit_target", args)["result"]["坏样本"] == int(row["名称"][-1])
+            assert execute("hscredit_profile", {"reference": row["reference"]})["result"]["样本数"] == row["样本数"]
         start.assert_called_once()
 
 

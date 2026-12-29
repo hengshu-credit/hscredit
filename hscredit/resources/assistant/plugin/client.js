@@ -351,34 +351,52 @@ window.__ModuleLoader__.load({
       }, 'hscredit: platform theme')
     }
 
-    const examples = [
+    const tasks = [
+      {id: 'datasets', label: '查看平台数据集',
+        prompt: '帮我查一下平台有哪些数据集，列出名称、类型、版本和规模。只查目录，不读取样本。'},
+      {id: 'profile', label: '诊断数据质量',
+        prompt: '帮我检查数据质量。先定位表格数据集，多个候选时让我选择。找出缺失严重、取值单一或可能泄漏标签的字段，给出统计依据和处理建议。'},
+      {id: 'trend', label: '按月排查坏率波动',
+        prompt: '帮我按月分析坏样本率的变化。先核对数据集、日期字段和坏样本定义，再对比每月样本量、有效标签数和坏率，指出值得排查的月份和原因。'},
+      {id: 'plan', label: '配置模型对比任务',
+        prompt: '帮我配置逻辑回归和 WOE 评分卡的对比任务。查数据集和字段，核对标签、决策时可用的特征和留出比例，预检配置并说明还缺哪些信息。先不提交。'},
+      {id: 'run', label: '执行已确认的任务',
+        prompt: '请执行我已确认的任务方案。先核对数据版本和参数，预检通过后只提交一次，返回任务编号和状态。方案不明确、版本有变或已提交过时，先向我确认。'},
+      {id: 'jobs', label: '跟踪最近任务和结果',
+        prompt: '请查平台最近的任务，列出编号、状态和进度。帮我分析最近一项已结束的任务，根据实际结果解读关键指标或排查失败原因，不要重跑。'},
+      {id: 'flow', label: '搭建评分卡流程画布',
+        prompt: '帮我搭建 WOE 评分卡流程画布。先核对数据版本、标签和特征，再生成流程并校验连线，说明如何隔离训练集和测试集。先不保存或运行。'},
+    ]
+    const tutorials = [
       {id: 'concept', label: '为什么要看 KS 和 AUC？',
         prompt: 'KS 和 AUC 分别衡量什么？用一个简单例子说明为什么要对照测试集看。'},
       {id: 'web', label: '在 Web 上查看分箱坏率',
         prompt: '请演示在 HSCredit Web 上怎样查看分箱坏样本率。说明菜单、按钮和结果核对方法，只演示，不运行任务。'},
       {id: 'python', label: '用 Python 评估一条规则',
         prompt: '请用虚构数据给一个可运行的 HSCredit Python 示例，演示用 Rule.report 评估评分低于 600 的规则，解释命中占比和坏样本率。'},
-      {id: 'flow', label: '搭建评分卡流程画布',
-        prompt: '请演示评分卡流程画布需要哪些节点、如何连线，以及为什么要隔离训练集和测试集。只讲解，不保存或运行。'},
     ]
-    function ExampleQuestions({inputActions, useInput}) {
+    // 菜单和工具抽屉都在选区末尾分行插入，保留用户填写的参数、引用和草稿版本校验。
+    function insertPrompt(inputActions, prompt) {
+      const span = inputActions.captureInsertion()
+      const text = (span.end ? '\n' : '') + prompt
+      return inputActions.insertText(text, {...span, start: span.end})
+    }
+    function TaskMenu({inputActions, useInput}) {
       const [open, setOpen] = useState(false)
       const locked = useInput(state => state.phase !== 'plain')
       function choose(id) {
         setOpen(false)
-        const item = examples.find(row => row.id === id)
+        const item = tasks.find(row => row.id === id) || tutorials.find(row => row.id === id)
         if (locked || !item) return
-        // 在选区末尾插入，保留已有文字、引用和版本校验。发送仍由用户确认。
-        const span = inputActions.captureInsertion()
-        const text = (span.end ? '\n' : '') + item.prompt
-        if (inputActions.insertText(text, {...span, start: span.end})) inputActions.persistDraft()
+        if (insertPrompt(inputActions, item.prompt)) inputActions.persistDraft()
       }
       return h(Menu, {
-        open, items: [{type: 'label', id: 'tip', text: '选择后填入草稿'}, ...examples], onSelect: choose,
+        open, items: [{type: 'label', id: 'tip', text: '选择后填入草稿'}, ...tasks,
+          {type: 'label', id: 'learn', text: '答疑与演示'}, ...tutorials], onSelect: choose,
         onClose: () => setOpen(false), side: 'bottom', align: 'end', portal: true, dense: true,
         anchor: h('button', {
           type: 'button', className: 'hscredit-examples', disabled: locked,
-          'aria-label': '示例提问', title: '示例提问', 'aria-haspopup': 'menu', 'aria-expanded': open,
+          'aria-label': '常用任务', title: '选择常用任务或示例，填入草稿', 'aria-haspopup': 'menu', 'aria-expanded': open,
           onClick: () => setOpen(!open),
         },
         h('style', null, `
@@ -390,7 +408,7 @@ window.__ModuleLoader__.load({
           .hscredit-examples:disabled {opacity:.55;cursor:not-allowed}
           @media (max-width:460px) {.hscredit-examples span {display:none}}
         `),
-        '示例', h('span', null, '提问'), h(IconChevronDownOutlineRegular, {size: 12})),
+        h('span', null, '常用'), '任务', h(IconChevronDownOutlineRegular, {size: 12})),
       })
     }
 
@@ -415,8 +433,10 @@ window.__ModuleLoader__.load({
 
     // 内置 MCP 由 Host 插件注册。这里只读状态、探测工具和修改开关，不向客户端传递地址或认证头。
     const connectorTools = {
+      datasets: '平台数据集', profile: '数据质量诊断', trend: '分期趋势分析', rule_compare: '规则对比',
+      recent_jobs: '最近任务', jobs: '当前版本任务', plan_job: '任务配置预检',
       guide: '使用指南', fields: '字段查询', target: '标签分布', binning: '分箱统计',
-      skills: '技能目录', run_skill: '执行技能', submit_job: '提交任务', job: '查询任务',
+      skills: '技能目录', run_skill: '执行技能', submit_job: '提交任务', job: '任务进度与结果',
       flow_catalog: '算子目录', flow_operator: '算子详情', flow_template: '生成模板',
       flow_list: '画布列表', flow_get: '读取画布', flow_validate: '校验画布',
       flow_save: '保存画布', flow_run: '运行画布', flow_result: '流程结果',
@@ -513,7 +533,7 @@ window.__ModuleLoader__.load({
             h('path', {d:'M3 5v13c0 1.6 3.6 3 8 3M19 5v7M3 11c0 1.6 3.6 3 8 3q2 0 4-.4M14 18l2.5 2.5L22 15'})),
           h('div', {className:'hs-summary'},
             h('strong', null, '衡枢真信 MCP'), h('span', {role:'status', className:'hs-state','data-state':state}, label),
-            h('p', null, '查询指南、分析数据、搭建流程和管理任务。')),
+            h('p', null, '查数据集、诊断风险、搭建流程、配置和执行任务。')),
           h('div', {className:'hs-actions'},
             h(Button, {size:'sm', variant:'outline', disabled:!enabled || !!busy, 'aria-expanded':!!tools,
               onClick:() => tools ? setTools(null) : run('tools')}, tools ? '收起工具' : '查看工具'),
@@ -522,7 +542,9 @@ window.__ModuleLoader__.load({
             h(Switch, {checked:enabled, label:'启用衡枢真信 MCP', disabled:!settings || !!busy, onChange:() => run('toggle')}))),
         error && h('p', {role:'alert'}, error),
         message && h('p', {role:'status'}, message),
-        tools && h('p', null, '共 ' + tools.length + ' 个工具。实际可用范围取决于会话模式，读取数据需在本轮引用数据集。'),
+        tools && h('p', null, '共 ' + tools.length + ' 个工具，可用范围取决于会话模式。' +
+          (tools.includes('hscredit_datasets') && tools.includes('hscredit_recent_jobs')
+            ? '综合助手可直接查数据集和任务，分析时也可用 @ 指定数据版本。' : '本次连接未提供完整的平台目录查询。')),
         tools && h('ul', {className:'hs-tools-list'}, ...tools.map(name =>
           h('li', {key:name}, h('span', null, connectorTools[name.replace(/^hscredit_/, '')] || '平台工具'), h('code', null, name)))))
     }
@@ -1354,7 +1376,7 @@ window.__ModuleLoader__.load({
             const title = context?.title || (typeof message.title === 'string' && message.title) || label
             const accepted = type === 'quote'
               ? inputActions.insertQuote(text, label ? {label: '引用', title, body: label} : undefined)
-              : inputActions.insertText(text, inputActions.captureInsertion())
+              : insertPrompt(inputActions, text)
             if (!accepted) return
             consumed.add(key)
             if (consumed.size > 512) consumed.delete(consumed.values().next().value)
@@ -1430,10 +1452,10 @@ window.__ModuleLoader__.load({
         }, ContextActions))
         ctx.slots.inject('conversation.input.placeholder', () => ctx.slots.register({
           name: 'conversation.input.placeholder', id: 'hscredit-prompt', select: owner => owner.sessionId ? owner : null,
-        }, () => '输入 @ 引用数据集或页面，问 HSCredit 用法或请我演示分箱、建模…'))
+        }, () => '查数据集、分析风险、配置并执行任务，输入 @ 引用数据集或页面…'))
         ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
           name: 'conversation.hero.options', id: 'hscredit-examples', order: 30,
-        }, ExampleQuestions))
+        }, TaskMenu))
       },
     }
   },

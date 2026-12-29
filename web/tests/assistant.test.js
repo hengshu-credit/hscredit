@@ -223,8 +223,8 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
   runInNewContext(source,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL})
   const inputActions={
     insertQuote:(text,summary)=>{if(accepted)inserted.push([text,summary.body]);return accepted},
-    captureInsertion:()=>({position:2}),
-    insertText:(text,span)=>{inserted.push([text,span.position]);return true},
+    captureInsertion:()=>({start:0,end:2,draftRev:3}),
+    insertText:(text,span)=>{inserted.push([text,{...span}]);return true},
     persistDraft(){},
   }
   const actions=slot({sessionId,inputActions})
@@ -249,7 +249,7 @@ test('原生工作台插件绑定父窗口、来源和会话，成功写入草�
   receive('quote',quote)
   receive('quote',quote)
   receive('suggest',{text:'分析字段',requestId:'req2'})
-  assert.deepEqual(inserted,[['字段信息','分箱'],['分析字段',2]])
+  assert.deepEqual(inserted,[['字段信息','分箱'],['\n分析字段',{start:2,end:2,draftRev:3}]])
   assert.deepEqual(sent.filter(e=>e.payload.type==='consumed').map(e=>e.payload.requestId),['req1','req1','req2'])
   receive('init',{hasPages:true})
   const controls=slot({sessionId,inputActions}).children.filter(node=>node.tag==='button')
@@ -304,7 +304,7 @@ test('已发送问题只将完整的衡枢页面或控件快照显示为独立�
   assert.equal(rule.match(text,from),undefined)
 })
 
-test('原生输入提示和新会话示例使用原生插槽，选项仅写入草稿，保留选中文本且不自动发送',()=>{
+test('原生输入和新会话优先提供常用任务，保留答疑与演示，选项只写入草稿并保留选中文本',()=>{
   const source=readFileSync(new URL('../../hscredit/resources/assistant/plugin/client.js',import.meta.url),'utf8')
   const entries=new Map(),inserted=[]
   let saved=0,opened=false,phase='plain',accepted=true
@@ -324,7 +324,7 @@ test('原生输入提示和新会话示例使用原生插槽，选项仅写入�
   const hint=entries.get('conversation.input.placeholder')
   assert.equal(hint.spec.select({}),null)
   assert.ok(hint.spec.select({sessionId:'新会话'}))
-  assert.match(hint.render(),/HSCredit.*演示.*分箱/)
+  assert.match(hint.render(),/查数据集.*分析风险.*配置并执行任务.*@.*页面/)
   const inputActions={
     captureInsertion:()=>({start:1,end:3,draftRev:7}),
     insertText:(text,span)=>{inserted.push([text,{...span}]);return accepted},
@@ -333,26 +333,32 @@ test('原生输入提示和新会话示例使用原生插槽，选项仅写入�
   }
   const menu=()=>entries.get('conversation.hero.options').render({inputActions,useInput:select=>select({phase})})
   assert.equal(menu().tag,'原生菜单')
-  assert.equal(menu().props.anchor.props['aria-label'],'示例提问')
+  assert.equal(menu().props.anchor.props['aria-label'],'常用任务')
   menu().props.anchor.props.onClick()
   assert.equal(menu().props.open,true)
   assert.equal(inserted.length,0)
   const rows=menu().props.items.filter(row=>!row.type)
-  assert.deepEqual(Array.from(rows,row=>row.id),['concept','web','python','flow'])
+  assert.deepEqual(Array.from(rows,row=>row.id),['datasets','profile','trend','plan','run','jobs','flow','concept','web','python'])
+  assert.match(rows[0].prompt,/平台有哪些数据集.*只查目录/)
+  assert.match(rows[3].prompt,/预检配置.*先不提交/)
+  assert.match(rows[4].prompt,/已确认.*数据版本.*预检通过后只提交一次.*编号和状态/)
+  assert.match(rows[5].prompt,/最近的任务.*失败原因.*不要重跑/)
+  assert.match(rows[6].prompt,/生成流程.*先不保存或运行/)
+  assert.match(rows[8].prompt,/演示.*不运行任务/)
   for(const row of rows){
     menu().props.onSelect(row.id)
     assert.equal(menu().props.open,false)
     assert.deepEqual(inserted.at(-1),['\n'+row.prompt,{start:3,end:3,draftRev:7}])
   }
-  assert.equal(saved,4)
+  assert.equal(saved,10)
   phase='sending'
   assert.equal(menu().props.anchor.props.disabled,true)
-  menu().props.onSelect('web')
+  menu().props.onSelect('run')
   phase='plain'
   menu().props.onSelect('未知选项')
-  assert.equal(inserted.length,4)
+  assert.equal(inserted.length,10)
   accepted=false
   menu().props.onSelect('flow')
-  assert.equal(inserted.length,5)
-  assert.equal(saved,4)
+  assert.equal(inserted.length,11)
+  assert.equal(saved,10)
 })

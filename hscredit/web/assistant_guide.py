@@ -30,7 +30,7 @@ PAGES = {
 GUIDE_SKILL = {
     "name": "hsguide",
     "operation": "hscredit_guide",
-    "description": "解释 HSCredit 原理、Web 操作和 Python 用法，按需演示。无需选择数据集。",
+    "description": "仅用于概念、操作教学和 Python 签名。查实际数据集、任务或分析问题请用业务工具。",
     "guide": """本地使用指南已命中时直接回答。缺细节用 mcp__hscredit__hscredit_guide，
 如 {"query":"分箱"} 或 {"api":"Rule.report"}。只传主题或接口名。
 按问题选取定义、原因、操作或示例，先说结论。Web 给出真实菜单、按钮与核对方法，
@@ -38,7 +38,7 @@ Python 先确认接口和参数。示例使用虚构数据，仅供演示，不�
 }
 _TOOL = {
     "name": "hscredit_guide",
-    "description": "查本机 HSCredit 的概念、Web 步骤、演示和公开 Python 签名。无需数据，不执行代码。无参数查入门。",
+    "description": "仅查概念、操作教程和 Python 签名。无法查平台数据集、任务、参数现状或实际结果。",
     "inputSchema": {
         "type": "object",
         "additionalProperties": False,

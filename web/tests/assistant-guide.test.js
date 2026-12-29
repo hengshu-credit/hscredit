@@ -103,7 +103,7 @@ test('指南搜索合并连续输入，按字面量传递关键词并限制长�
   assert.equal(state.topic.value,undefined)
 })
 
-test('无数据会话只允许提问、查询指南和算子，切换表格或图数据后隔离草稿与历史',async t=>{
+test('未绑定会话可以查询平台目录、指南和算子，禁止直接调用版本工具，切换数据后隔离草稿与历史',async t=>{
   const scope=effectScope(),data=ref(null),sent=[]
   t.after(()=>scope.stop())
   const state=scope.run(()=>useAssistant(()=>data.value,async payload=>{
@@ -116,19 +116,27 @@ test('无数据会话只允许提问、查询指南和算子，切换表格或�
   await state.send('查指南',guide)
   assert.deepEqual(sent[1],{tool:guide})
   for(const name of ['hscredit_flow_catalog','hscredit_flow_operator'])await state.send('查算子',{name,arguments:{}})
-  for(const name of ['hscredit_fields','hscredit_binning','hscredit_submit_job','hscredit_flow_save','hscredit_flow_run']){
+  for(const name of ['hscredit_datasets','hscredit_recent_jobs']){
+    const tool={name,arguments:{}}
+    await state.send('查目录',tool)
+    assert.deepEqual(sent.at(-1),{tool})
+  }
+  for(const name of ['hscredit_fields','hscredit_binning','hscredit_profile','hscredit_trend','hscredit_rule_compare',
+    'hscredit_plan_job','hscredit_submit_job','hscredit_jobs','hscredit_job','hscredit_flow_save','hscredit_flow_run']){
     await state.send('不应执行',{name,arguments:{}})
   }
-  assert.equal(sent.length,4)
+  assert.equal(sent.length,6)
   state.current.value.draft='未选数据的草稿'
   data.value={id,revision:2,kind:'graph'}
   assert.equal(state.current.value.draft,'')
+  await state.send('不可跨版本查数据集',{name:'hscredit_datasets',arguments:{}})
   await state.send('图数据指南',guide)
-  assert.deepEqual(sent[4],{dataset_id:id,revision:2,tool:guide})
+  assert.deepEqual(sent[6],{dataset_id:id,revision:2,tool:guide})
   data.value={id,revision:3}
+  await state.send('不可跨版本查任务',{name:'hscredit_recent_jobs',arguments:{}})
   await state.send('表格数据')
-  assert.deepEqual(sent[5].messages,[{role:'user',content:'表格数据'}])
+  assert.deepEqual(sent[7].messages,[{role:'user',content:'表格数据'}])
   data.value=null
   assert.equal(state.current.value.draft,'未选数据的草稿')
-  assert.equal(state.current.value.turns.length,4)
+  assert.equal(state.current.value.turns.length,6)
 })

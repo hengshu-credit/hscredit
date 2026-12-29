@@ -1,0 +1,60 @@
+import {flowTools} from './assistant-flow.js'
+import {assistantToolAvailable} from './assistant-guide.js'
+
+// 按用户要做的事分组。只展示后端实际提供的工具，菜单顺序不依赖 MCP 注册顺序。
+const sections=[
+  ['数据与风险',{
+    hscredit_datasets:['查看平台数据集','列出平台数据集的名称、类型、版本和规模。只查目录，不读取样本。'],
+    hscredit_profile:['诊断数据质量','检查全表字段的缺失、取值单一和疑似标签泄漏问题，给出统计依据和优先处理建议。'],
+    hscredit_trend:['按月分析风险','核对日期字段与坏样本定义，按月对比样本量、有效标签数和坏率，找出变化大的月份，区分证据和推测。'],
+    hscredit_fields:['查询字段','核对字段类型、缺失数和唯一值数，指出需要排查的标签泄漏风险。'],
+    hscredit_target:['分析标签分布','核对目标字段和坏样本定义，计算有效样本数、剔除样本数和坏样本率。'],
+    hscredit_binning:['分析分箱效果','核对贷前变量和标签后做等频分箱，解读坏样本率、WOE 和 IV，检查风险趋势是否单调。'],
+    hscredit_rule_compare:['对比规则','核对规则条件、顺序和标签，比较各规则独立命中和按顺序新增命中的效果。如指定金额字段，单独对比金额指标。'],
+  }],
+  ['平台任务',{
+    hscredit_plan_job:['配置并预检任务','配置逻辑回归和 WOE 评分卡对比。核对标签、决策时可用的特征和留出比例，预检后给出配置和待确认项，不提交任务。'],
+    hscredit_submit_job:['执行已确认的方案','核对我已确认的任务方案和数据版本，预检通过后只提交一次，返回编号和状态。方案不明确、版本变化或已提交过时，先向我确认。'],
+    hscredit_recent_jobs:['查看平台最近任务','列出平台最近任务的编号、类型、状态和进度。标出需要排查的失败任务，不要重跑。'],
+    hscredit_jobs:['查看此版本的任务','查询该数据版本的任务列表，给出编号、状态和进度，区分进行中、成功和失败的任务。'],
+    hscredit_job:['解读结果或排查失败','查询普通任务的进度和制品。没有编号时列出近期任务供我选择。成功时解读关键指标，失败时根据实际回执排查原因，不要重跑。'],
+  }],
+  ['内嵌技能',{
+    hsbin:['单变量分箱','核对分析字段和标签后，对贷前数值字段做 5 箱等频分箱，解释各箱的坏样本率和 IV。'],
+    hsselect:['特征筛选','核对候选字段和目标标签，排除贷后信息。对贷前数值特征做 IV 筛选，阈值设为 0.02。'],
+    hsrule:['规则评估','核对字段、比较符、阈值和标签后，评估一条阈值规则的命中率、坏样本率与 LIFT。'],
+    hsflow:['流程画布','核对任务和输入，搭建可编辑的流程画布并校验连线，先不保存或运行。'],
+    hscredit_skills:['查看技能目录','列出可调用的 HSCredit 技能、操作和需要提供的参数。'],
+    hscredit_run_skill:['运行技能','核对目标标签和候选字段，选用合适的内嵌技能筛选特征，解读入选与剔除结果。'],
+  }],
+  ['画布工具',flowTools],
+  ['答疑与演示',{
+    hsguide:['使用指南','说明 HSCredit 和 Web 平台分别适合什么场景，举一个从导入数据到查看结果的例子。只演示，不执行。'],
+    hscredit_guide:['查询使用指南','查一下分箱，简要说明用途、Web 操作步骤和 Python 示例。只演示，不执行。'],
+  }],
+]
+
+export function workspaceActions(config,dataset){
+  const available=new Map([...(config?.tools||[]),...(config?.skills||[])].map(item=>[item.name,item]))
+  return sections.map(([title,items])=>{
+    const actions=[]
+    for(const [name,[label,request]] of Object.entries(items)){
+      if(!available.has(name))continue
+      const scoped=name!=='hsguide'&&!assistantToolAvailable(name)
+      const flow=name==='hsflow'||Object.hasOwn(flowTools,name)
+      if(scoped&&dataset?.kind==='graph'&&!flow)continue
+      if(scoped&&!dataset?.id&&!available.has('hscredit_datasets'))continue
+      // 仅原生工作台可先查目录再调用版本工具。选定版本时随草稿附引用，不把名称或编号拼进指令。
+      const withData=scoped&&!!dataset?.id
+      const locate=scoped&&!withData&&name!=='hscredit_job'?'若未指定数据集，先查平台目录，有多个候选时请让我选择。':''
+      actions.push({name,label,description:available.get(name).description,withData,prompt:locate+'使用 '+name+'。'+request})
+    }
+    return [title,actions]
+  }).filter(([,actions])=>actions.length)
+}
+
+export function taskPrompt(job){
+  if(!/^[a-f0-9]{32}$/.test(job.id))throw new Error('任务编号无效，请刷新后重试。')
+  const name=job.kind==='flow'?'hscredit_flow_result':'hscredit_job'
+  return '请用 '+name+' 查询任务 job_id='+job.id+' 的状态和进度。成功时解读关键指标，失败时排查原因并给出处理建议。不要重跑。'
+}

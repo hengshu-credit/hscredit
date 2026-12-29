@@ -32,7 +32,7 @@ def tools(tmp_path):
 
 def test_definitions_are_valid_and_detached():
     definitions = AssistantTools.definitions()
-    assert {item["name"] for item in definitions} == {"hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_submit_job", "hscredit_job"}
+    assert {item["name"] for item in definitions} == {"hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_plan_job", "hscredit_submit_job", "hscredit_jobs", "hscredit_job"}
     for item in definitions:
         Draft202012Validator.check_schema(item["inputSchema"])
         assert item["inputSchema"]["additionalProperties"] is False

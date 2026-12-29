@@ -114,7 +114,7 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
     {insert: [...(input.workspace ? [] : [bridge]), ...specialists, {
       id: 'dsh-hscredit-context', name: 'dsh-hscredit-context',
-      config: {guide: input.guide, referenced: input.referenced, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}
+      config: {guide: input.guide, referenced: input.referenced, bound, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}
     }]}
   ]
   if (input.workspace) rows.push(
