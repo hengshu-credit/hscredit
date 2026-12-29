@@ -7,6 +7,7 @@ import PairFeaturePanels from './PairFeaturePanels.vue'
 import DeferredPanel from './DeferredPanel.vue'
 import DataTable from './DataTable.vue'
 import ReportImage from './ReportImage.vue'
+import {chartImages} from '../use-image'
 import WorkbookReport from './WorkbookReport.vue'
 import TaskOutput from './TaskOutput.vue'
 import {taskStatusType} from '../task-center'
@@ -66,7 +67,8 @@ const images=computed(()=>[
   ...(result.value.images||[]).filter(standalone),
   ...Object.values(result.value.visuals||{}).flatMap(v=>(v.images||[]).filter(standalone).map(img=>({...img,title:v.name+' / '+img.title}))),
 ])
-const reportImages=computed(()=>images.value.filter(img=>matchesDataset(img.title)))
+const reportImages=computed(()=>chartImages(props.job.id,images.value.filter(img=>matchesDataset(img.title)),reportLabel))
+const primaryImages=computed(()=>chartImages(props.job.id,images.value.filter(i=>i.title==='树图'||i.title===dataset.value+' / 2D分箱图'),reportLabel))
 async function save(file){try{await download(props.job.id,file)}catch(e){ElMessage.error(e.message)}}
 </script>
 <template>
@@ -115,7 +117,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
         <div class="download-bar"><el-button :disabled="!chosen.length" @click="emit('select',chosen.map(r=>({...r})))">逐条加入规则集</el-button><el-button :disabled="!chosen.length" @click="emit('select',[{name:chosen.map(r=>r.name).join(' 或 ').slice(0,100),expression:chosen.map(r=>'('+r.expression+')').join(' | ')}])">合并选中分箱并命名</el-button></div>
       </section>
       <section v-if="primaryTable">
-        <div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>i.title==='树图'||i.title===dataset+' / 2D分箱图')" lazy :key="job.id+img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
+        <div class="report-visual-grid"><ReportImage v-for="(img,index) in primaryImages" lazy :key="job.id+img.file" :images="primaryImages" :index="index"/></div>
         <PairFeaturePanels v-if="gridTable&&result.pair_distributions?.[dataset]?.length===2" :marginals="result.pair_distributions[dataset]" :grid="gridTable"/>
         <h3>{{result.strategy_mode==='pair'?'合并分箱表':tableLabel(primaryTable)}}</h3>
         <DataTable data-assistant-stats :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]" :report-headers="result.table_headers?.[primaryTable]"/>
@@ -138,7 +140,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
           <DataTable :continuous="tableName.includes('分箱')" :rows="activeRows" :report-headers="result.table_headers?.[tableName]"/>
         </el-tab-pane>
         <el-tab-pane v-if="reportImages.length" label="分布、趋势与解释图" lazy>
-          <div class="report-visual-grid"><ReportImage v-for="img in reportImages" lazy :key="img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
+          <div class="report-visual-grid"><ReportImage v-for="(img,index) in reportImages" lazy :key="img.file" :images="reportImages" :index="index"/></div>
         </el-tab-pane>
       </el-tabs>
       <div v-if="downloads.length" class="download-bar"><el-button v-for="file in downloads" :key="file" @click="save(file)">下载 {{file}}</el-button></div>

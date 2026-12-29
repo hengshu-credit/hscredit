@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {effectScope,nextTick,ref} from 'vue'
+import {imageBounds,imageFilename,moveImage} from '../src/image-preview.js'
+
+const frame={width:800,height:600}
+const image={width:2000,height:800}
+const bounds=imageBounds(image,frame,0)
+const original={x:0,y:0,scale:1}
+
+test('按旋转后的宽高完整显示横图、竖图、超宽树图，小图不拉伸',()=>{
+  assert.equal(bounds.fit,0.4)
+  for(const angle of [-90,90,270]){
+    const rotated=imageBounds(image,frame,angle)
+    assert.equal(rotated.fit,0.3)
+    assert.equal(rotated.width,800)
+    assert.equal(rotated.height,2000)
+  }
+  assert.deepEqual(imageBounds(image,frame,180),bounds)
+  assert.equal(imageBounds({width:100,height:50},frame,0).fit,1)
+  const tree=imageBounds({width:40000,height:300},frame,0)
+  assert.equal(tree.fit,0.02)
+  assert.equal(moveImage(original,tree,frame,tree.fit).scale,tree.fit)
+})
+
+test('指针下的像素在缩放前后位置相同，拖动按屏幕像素移动，缩放与平移都有边界',()=>{
+  const anchor={x:100,y:-75}
+  const shifted=moveImage(original,bounds,frame,1,undefined,{x:25,y:15})
+  assert.deepEqual(shifted,{scale:1,x:25,y:15})
+  const enlarged=moveImage(shifted,bounds,frame,2,anchor)
+  assert.deepEqual(enlarged,{scale:2,x:-50,y:105})
+  assert.deepEqual(moveImage(enlarged,bounds,frame,1,anchor),shifted)
+  assert.equal(moveImage(original,bounds,frame,0).scale,0.1)
+  assert.equal(moveImage(original,bounds,frame,100).scale,16)
+  const edge=moveImage(original,bounds,frame,1,undefined,{x:5000,y:-5000})
+  assert(edge.x-image.width/2<frame.width/2)
+  assert(edge.y+image.height/2>-frame.height/2)
+})
+
+test('下载保留独立文件的原名，工作表图片按媒体类型使用正确后缀',()=>{
+  assert.equal(imageFilename({file:'实测图.jpeg'},'image/jpeg'),'实测图.jpeg')
+  for(const [type,ext] of [['image/jpeg','jpg'],['image/gif','gif'],['image/png','png'],['image/webp','webp']]){
+    assert.equal(imageFilename({title:'客户/分组 · 图 1'},type),'客户-分组 · 图 1.'+ext)
+  }
+})
+
+test('图集按需鉴权加载，跳过过期响应，重试与关闭只释放自身持有的图片',async t=>{
+  globalThis.location={hash:''}
+  globalThis.sessionStorage={getItem:()=> '测试令牌'}
+  const requests=[],released=[],scope=effectScope()
+  t.after(()=>{scope.stop();delete globalThis.location;delete globalThis.sessionStorage})
+  t.mock.method(globalThis,'fetch',(url,options)=>new Promise(resolve=>requests.push({url,options,resolve})))
+  t.mock.method(URL,'revokeObjectURL',src=>released.push(src))
+  t.mock.method(URL,'createObjectURL',blob=>'blob:'+blob.size)
+  const {chartImages,useImage}=await import('../src/use-image.js')
+  const images=chartImages('abc',[{file:'a.png',title:'一'},{file:'b #.png',title:'二'}],v=>'图'+v)
+  assert.equal(images[1].title,'图二')
+  const thumbnail={src:'blob:原图',path:images[0].path}
+  const key=ref(thumbnail.path)
+  const {image,error,retry}=scope.run(()=>useImage(()=>key.value,thumbnail))
+  assert.equal(image.value,thumbnail)
+  assert.equal(requests.length,0)
+  key.value=images[1].path
+  await nextTick()
+  assert.equal(requests[0].url,'/api/jobs/abc/files/b%20%23.png')
+  assert.equal(requests[0].options.headers.Authorization,'Bearer 测试令牌')
+  key.value='/jobs/abc/workbooks/表.xlsx/images/6?sheet=分析'
+  await nextTick()
+  assert(requests[0].options.signal.aborted)
+  const settle=()=>new Promise(resolve=>setImmediate(resolve))
+  requests[1].resolve(Response.json({detail:'读取失败'},{status:503}))
+  await settle()
+  assert.equal(error.value,'读取失败')
+  retry()
+  await nextTick()
+  requests[2].resolve(new Response('abcd',{headers:{'Content-Type':'image/png'}}))
+  await settle()
+  requests[0].resolve(new Response('过期图片'))
+  await settle()
+  assert.equal(error.value,'')
+  assert.equal(image.value.type,'image/png')
+  assert.equal(image.value.src,'blob:4')
+  assert.deepEqual(released,[])
+  scope.stop()
+  assert.deepEqual(released,['blob:4'])
+})

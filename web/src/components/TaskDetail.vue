@@ -11,6 +11,7 @@ import BatchResultPicker from './BatchResultPicker.vue'
 import TaskOutput from './TaskOutput.vue'
 import WorkbookReport from './WorkbookReport.vue'
 import ReportImage from './ReportImage.vue'
+import {chartImages} from '../use-image'
 import DataTable from './DataTable.vue'
 import {useReportDataset,useTargetLabels} from '../use-field-labels'
 
@@ -65,8 +66,10 @@ const {reportLabel}=useTargetLabels(()=>job.value?.config,()=>fieldSource.value,
 const tuningTables=computed(()=>job.value?.kind==='flow'?Object.entries(job.value.result?.tables||{}).filter(([name])=>name.endsWith(' / 最佳参数')||name.endsWith(' / 搜索试验')):[])
 const panels=ref([]), images=shallowRef(null), chartError=ref(''), chartRetry=ref(0)
 const showCharts=computed(()=>panels.value.includes('images'))
-const chartOptions=computed(()=>(images.value||[]).map((image,index)=>({value:index,label:(index+1)+' · '+reportLabel(chartTitle(image.title))})))
-watch([showCharts,chartRetry],async([show],_,cleanup)=>{
+const charts=computed(()=>chartImages(props.id,images.value||[],title=>reportLabel(chartTitle(title))))
+const chartOptions=computed(()=>charts.value.map((image,index)=>({value:index,label:(index+1)+' · '+image.title})))
+watch([showCharts,chartRetry,()=>props.id],async([show,,id],previous,cleanup)=>{
+  if(id!==previous[2]){images.value=null;imageIndex.value=0;chartError.value=''}
   if(!show||images.value)return
   const controller=new AbortController()
   cleanup(()=>controller.abort())
@@ -122,7 +125,7 @@ async function save(file) {
             <span class="muted">{{imageIndex+1}} / {{images.length}}</span>
             <el-button :disabled="imageIndex===images.length-1" @click="imageIndex++">下一张</el-button>
           </div>
-          <ReportImage :job="id" :file="images[imageIndex].file" :title="reportLabel(chartTitle(images[imageIndex].title))"/>
+          <ReportImage :images="charts" :index="imageIndex" @select="imageIndex=$event"/>
         </template>
       </el-collapse-item>
       <el-collapse-item v-if="files.some(f=>!f.endsWith('.xlsx')&&!f.endsWith('.png'))" title="其他产物"><div class="download-bar">

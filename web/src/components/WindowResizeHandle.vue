@@ -4,16 +4,15 @@ import {onMounted, ref, shallowRef} from 'vue'
 const anchor = ref(null), panel = shallowRef(null)
 const emit = defineEmits(['resize-start'])
 let drag = null
-onMounted(() => { panel.value = anchor.value.closest('.el-dialog, .el-drawer, .el-message-box, .el-image-viewer__wrapper, .el-popover, .picker-float') })
+onMounted(() => { panel.value = anchor.value.closest('.el-dialog, .el-drawer, .el-message-box, .el-popover, .picker-float') })
 
 function geometry(handle) {
   const box = panel.value
   const rect = box.getBoundingClientRect()
   const floating = box.matches('.el-popover, .picker-float')
   const drawer = box.matches('.el-drawer.rtl')
-  const viewer = box.matches('.el-image-viewer__wrapper')
-  const centered = viewer || box.matches('.is-align-center, .el-message-box')
-  const sideGap = drawer || viewer ? 0 : 12
+  const centered = box.matches('.is-align-center, .el-message-box')
+  const sideGap = drawer ? 0 : 12
   const bottomGap = drawer ? 0 : 8
   const body = box.querySelector(':scope > .el-dialog__body, :scope > .el-drawer__body')
   const minHeight = body ? Math.max(160, rect.height - body.offsetHeight + 64) : 160

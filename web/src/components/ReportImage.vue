@@ -1,11 +1,13 @@
 <script setup>
 import {computed,nextTick,ref,watch,onMounted,onBeforeUnmount} from 'vue'
 import {Minus, Plus, ScaleToOriginal} from '@element-plus/icons-vue'
-import {apiBlob,artifactBlob} from '../api'
 import ChartFrame from './ChartFrame.vue'
-const props=defineProps({job:String,file:String,title:String,path:String,lazy:Boolean,tree:Boolean})
-const isTree=computed(()=>props.tree||props.title==='树图'||props.title?.startsWith('报告预览 / tree_report.xlsx / '))
-const zoom=ref(100), viewport=ref(null), aspect=ref(1)
+import ImageThumbnail from './ImageThumbnail.vue'
+const props=defineProps({images:Array,index:Number,lazy:Boolean,tree:Boolean})
+const emit=defineEmits(['select'])
+const title=computed(()=>props.images[props.index].title)
+const isTree=computed(()=>props.tree||title.value==='树图'||title.value.startsWith('报告预览 / tree_report.xlsx / '))
+const zoom=ref(100), viewport=ref(null), aspect=ref(null)
 const minZoom=25, maxZoom=400
 async function setZoom(value){
   const el=viewport.value
@@ -26,23 +28,13 @@ onMounted(()=>{
   },{rootMargin:'240px'})
   observer.observe(host.value)
 })
-const src=ref(''),error=ref('');let revision=0
-watch(()=>[props.job,props.file,props.path,visible.value],async()=>{
-  if(!visible.value)return
-  const rev=++revision
-  if(src.value)URL.revokeObjectURL(src.value)
-  src.value='';error.value='';zoom.value=100;aspect.value=1
-  try{
-    const blob=await (props.path?apiBlob(props.path):artifactBlob(props.job,props.file))
-    if(rev===revision)src.value=URL.createObjectURL(blob)
-  }catch(e){if(rev===revision)error.value=e.message}
-},{immediate:true})
-onBeforeUnmount(()=>{revision++;observer?.disconnect();if(src.value)URL.revokeObjectURL(src.value)})
+watch(()=>props.images[props.index].path,()=>{zoom.value=100;aspect.value=null})
+onBeforeUnmount(()=>observer?.disconnect())
 </script>
 <template>
   <div ref="host" class="report-image" :class="{'tree-figure':isTree}">
     <div class="figure-heading"><h3>{{title}}</h3>
-      <div class="figure-zoom" :class="{'zoom-pending':!src}" role="group" :aria-label="title+'缩放'">
+      <div class="figure-zoom" :class="{'zoom-pending':!aspect}" role="group" :aria-label="title+'缩放'">
         <button type="button" aria-label="缩小图片" title="缩小图片" :disabled="zoom===minZoom" @click="setZoom(zoom-25)"><Minus aria-hidden="true"/></button>
         <button type="button" aria-label="放大图片" title="放大图片" :disabled="zoom===maxZoom" @click="setZoom(zoom+25)"><Plus aria-hidden="true"/></button>
         <span class="zoom-value">{{zoom}}%</span>
@@ -51,18 +43,15 @@ onBeforeUnmount(()=>{revision++;observer?.disconnect();if(src.value)URL.revokeOb
         </button>
       </div>
     </div>
-    <ChartFrame v-if="src" :label="title" style="--chart-height:auto">
-      <div ref="viewport" class="figure-viewport" tabindex="0" :aria-label="title" :style="{'--figure-scale':zoom/100,'--image-aspect':aspect}">
-        <el-image :src="src" :preview-src-list="[src]" :alt="title" fit="contain" @load="aspect=$event.target.naturalWidth/$event.target.naturalHeight">
-          <template #viewer><WindowResizeHandle/></template>
-        </el-image>
+    <ChartFrame v-if="visible" :label="title" style="--chart-height:auto">
+      <div ref="viewport" class="figure-viewport" tabindex="0" :aria-label="title" :style="{'--figure-scale':zoom/100,'--image-aspect':aspect||1}">
+        <ImageThumbnail :images="images" :index="index" @load="aspect=$event.naturalWidth/$event.naturalHeight" @select="emit('select',$event)"/>
       </div>
     </ChartFrame>
-    <el-alert v-else-if="error" :title="error" type="error"/><el-skeleton v-else :rows="5" animated/>
+    <el-skeleton v-else :rows="5" animated/>
   </div>
 </template>
 <style scoped>
-.report-image :deep(.el-image-viewer__btn){background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);opacity:1}
 .report-image{--figure-height:min(58vh,560px);min-width:0}
 .tree-figure{grid-column:1/-1}
 .figure-heading{container-type:inline-size;display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;margin-bottom:8px}
@@ -79,6 +68,6 @@ onBeforeUnmount(()=>{revision++;observer?.disconnect();if(src.value)URL.revokeOb
 .zoom-fit::before{content:'';position:absolute;left:0;height:14px;border-left:1px solid var(--line-soft)}
 @container (max-width:340px){.zoom-fit span{display:none}.figure-zoom .zoom-fit{padding-inline:6px}}
 .figure-viewport{overflow:auto;height:var(--frame-height,auto);max-height:var(--frame-height,var(--figure-height))}
-.figure-viewport .el-image{display:block;width:calc(min(100%,var(--frame-height,var(--figure-height)) * var(--image-aspect)) * var(--figure-scale));margin-inline:auto}
-.figure-viewport :deep(.el-image__inner){display:block;height:auto}
+.figure-viewport .image-thumbnail{width:calc(min(100%,var(--frame-height,var(--figure-height)) * var(--image-aspect)) * var(--figure-scale));margin-inline:auto}
+.figure-viewport :deep(img){height:auto;background:#fff}
 </style>

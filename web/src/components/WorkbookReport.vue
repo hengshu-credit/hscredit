@@ -55,6 +55,13 @@ const {meta:preview,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,
 )
 const sheets=computed(()=>preview.value?.sheets||[])
 const activeSheet=computed(()=>preview.value?.sheet)
+// 图集按整张工作表编号，未滚入视口的图片也能按需打开。
+const sheetImages=computed(()=>{
+  const title=reportTitle(activeSheet.value), sheet=encodeURIComponent(activeSheet.value)
+  return Array.from({length:preview.value.image_count},(_,index)=>({
+    path:path.value+'/images/'+index+'?sheet='+sheet,title:title+' · 图 '+(index+1),
+  }))
+})
 const sheetFilter=ref(''), sheetList=ref(null), rowInput=ref(''), selectedRow=ref(null)
 const matchingSheets=computed(()=>{
   const query=sheetFilter.value.trim().toLowerCase()
@@ -251,7 +258,7 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
                 <template v-else>{{reportTitle(block.cell.text)}}</template>
               </p>
               <div v-else-if="block.type==='pictures'" class="report-figures" :style="blockStyle(block)" :data-row="block.row" :data-row-match="selectedRow===block.row||undefined">
-                <ReportImage v-for="p in block.pictures" :key="p.index+'-'+p.col+'-'+p.row" lazy :tree="file==='tree_report.xlsx'" :path="path+'/images/'+p.index+'?sheet='+encodeURIComponent(preview.sheet)" :title="reportTitle(preview.sheet)+' · 图 '+(p.index+1)"/>
+                <ReportImage v-for="p in block.pictures" :key="p.index+'-'+p.col+'-'+p.row" lazy :tree="file==='tree_report.xlsx'" :images="sheetImages" :index="p.index"/>
               </div>
               <div v-else class="report-tables" :class="{parallel:block.tables}">
               <div v-for="part in (block.tables || [block])" :key="part.left" class="report-table-scroll" :style="tableStyle(part,block)" tabindex="0" role="region" :aria-label="reportTitle(preview.sheet)+'表格'">

@@ -1,12 +1,13 @@
 <script setup>
-import {computed,onBeforeUnmount,ref,shallowRef} from 'vue'
+import {computed,ref,shallowRef} from 'vue'
 import {ElMessage} from 'element-plus'
 import {ArrowLeft,Delete,Document,DocumentAdd,Edit,Folder,FolderAdd,Refresh,Search,Upload,Download} from '@element-plus/icons-vue'
 import {api,apiBlob,downloadBlob} from '../api'
 import {windowMessageBox} from '../window-message-box'
+import ImageThumbnail from './ImageThumbnail.vue'
 
 const visible=ref(false),busy=ref(false),folder=shallowRef(null),current=shallowRef(null)
-const filter=ref(''),editing=ref(false),draft=ref(''),image=ref(''),pick=shallowRef(null)
+const filter=ref(''),editing=ref(false),draft=ref(''),pick=shallowRef(null)
 const base='/assistant/files'
 const parts=computed(()=>folder.value?.path.split('/').filter(Boolean)||[])
 const items=computed(()=>folder.value?.items.filter(row=>row.name.toLowerCase().includes(filter.value.trim().toLowerCase()))||[])
@@ -16,13 +17,10 @@ const formatSize=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KiB':(n/104857
 const modified=row=>new Date(row.modified).toLocaleString()
 const uploader=ref(null)
 function reset(){
-  if(image.value)URL.revokeObjectURL(image.value)
-  image.value=''
   draft.value=''
   editing.value=false
   current.value=null
 }
-onBeforeUnmount(reset)
 async function execute(action){
   if(busy.value)return
   busy.value=true
@@ -44,7 +42,6 @@ async function load(path=''){
   }else{
     current.value=row
     if(row.kind==='text')draft.value=row.text
-    if(row.kind==='image')image.value=URL.createObjectURL(await apiBlob(base+'/download'+url(path)))
   }
 }
 function visit(path){
@@ -179,7 +176,7 @@ function download(){
             </div>
             <small v-if="current.partial">仅预览前 1 MiB，下载后可查看完整文件。</small>
             <textarea v-if="current.kind==='text'" v-model="draft" :readonly="!editing" aria-label="文件内容" spellcheck="false"/>
-            <img v-else-if="current.kind==='image'&&image" :src="image" :alt="current.name"/>
+            <ImageThumbnail v-else-if="current.kind==='image'" :images="[{title:current.name,file:current.name,path:base+'/download'+url(current.path)}]"/>
             <template v-else-if="current.kind==='sheet'">
               <small>{{current.sheet}} · 最多预览前 100 行、30 列</small>
               <div class="sheet"><table><tbody><tr v-for="(row,i) in current.rows" :key="i"><td v-for="(cell,j) in row" :key="j">{{cell}}</td></tr></tbody></table></div>
@@ -223,7 +220,7 @@ section{padding:12px;overflow:auto}
 .preview-head strong,.preview-head small{display:block;overflow-wrap:anywhere}
 textarea{min-height:100px;flex:1;resize:none;background:var(--soft);color:var(--text);font:var(--font-body)/1.6 var(--code-font);border:1px solid var(--line-soft);padding:10px}
 textarea:not([readonly]){background:var(--surface);border-color:var(--accent-text)}
-img{flex:1;min-height:0;object-fit:contain}
+.image-thumbnail{flex:1;min-height:0}
 .placeholder{justify-content:center;align-items:center}
 .placeholder .el-icon{font-size:40px}
 table{border-collapse:collapse;white-space:nowrap}

@@ -1,0 +1,174 @@
+<script setup>
+import {computed,ref,watch} from 'vue'
+import {ArrowLeft,ArrowRight,Download,FullScreen,Refresh,RefreshLeft,RefreshRight,ScaleToOriginal,ZoomIn,ZoomOut} from '@element-plus/icons-vue'
+import {imageBounds,imageFilename,moveImage} from '../image-preview'
+import {useImage} from '../use-image'
+
+const props=defineProps({images:Array,index:Number,thumbnail:Object})
+const emit=defineEmits(['close'])
+// 全屏阅读 Excel 时，弹窗必须是全屏元素的后代。
+const target=document.fullscreenElement||document.body
+const index=ref(props.index)
+const item=computed(()=>props.images[index.value])
+const {image,error,retry}=useImage(()=>item.value?.path,props.thumbnail)
+const stage=ref(null), frame=ref(null), size=ref(null), angle=ref(0), view=ref(null)
+const bounds=computed(()=>size.value&&frame.value&&imageBounds(size.value,frame.value,angle.value))
+const current=computed(()=>view.value||{scale:bounds.value?.fit||1,x:0,y:0})
+const transform=computed(()=>{
+  const {x,y,scale}=current.value
+  return `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${angle.value}deg) scale(${scale})`
+})
+const pointers=new Map()
+function reset(){
+  pointers.clear()
+  angle.value=0
+  view.value=null
+}
+watch(image,()=>{
+  // 切图时工具按钮会禁用或卸载，保留键盘焦点以支持连续翻图。
+  stage.value?.focus({preventScroll:true})
+  size.value=null
+  reset()
+})
+watch(stage,(element,_,cleanup)=>{
+  if(!element)return
+  const observer=new ResizeObserver(([{contentRect}])=>{
+    if(!contentRect.width||!contentRect.height)return
+    frame.value=contentRect
+    if(view.value)zoom(view.value.scale)
+  })
+  observer.observe(element)
+  cleanup(()=>observer.disconnect())
+})
+function loaded({target}){
+  size.value={width:target.naturalWidth,height:target.naturalHeight}
+}
+function zoom(scale,anchor,delta){
+  if(bounds.value)view.value=moveImage(current.value,bounds.value,frame.value,scale,anchor,delta)
+}
+function rotate(degrees){
+  angle.value=(angle.value+degrees)%360
+  if(view.value)view.value={scale:view.value.scale,x:0,y:0}
+}
+function point(event){
+  const box=stage.value.getBoundingClientRect()
+  return {x:event.clientX-box.left-box.width/2,y:event.clientY-box.top-box.height/2}
+}
+function wheel(event){
+  if(event.deltaY)zoom(current.value.scale*(event.deltaY<0?1.2:1/1.2),point(event))
+}
+function toggleZoom(event){
+  if(!bounds.value)return
+  if(view.value)view.value=null
+  else zoom(bounds.value.fit<1?1:2,point(event))
+}
+function start(event){
+  if(!bounds.value||event.button!==0||pointers.size>=2)return
+  stage.value.setPointerCapture(event.pointerId)
+  pointers.set(event.pointerId,point(event))
+}
+function move(event){
+  const last=pointers.get(event.pointerId)
+  if(!last)return
+  const next=point(event)
+  pointers.set(event.pointerId,next)
+  const dx=next.x-last.x, dy=next.y-last.y
+  if(pointers.size===1)return zoom(current.value.scale,undefined,{x:dx,y:dy})
+  const other=[...pointers.values()].find(p=>p!==next)
+  const distance=p=>Math.hypot(p.x-other.x,p.y-other.y)
+  if(distance(last)>0)zoom(current.value.scale*distance(next)/distance(last),other)
+}
+function step(delta){
+  const next=index.value+delta
+  if(next>=0&&next<props.images.length)index.value=next
+}
+function keyboard(event){
+  if(event.ctrlKey||event.metaKey||event.altKey)return
+  switch(event.key){
+    case 'ArrowLeft':step(-1);break
+    case 'ArrowRight':step(1);break
+    case '+':case '=':case 'ArrowUp':zoom(current.value.scale*1.25);break
+    case '-':case 'ArrowDown':zoom(current.value.scale/1.25);break
+    case '0':reset();break
+    default:return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+}
+</script>
+<template>
+  <el-dialog :model-value="true" :append-to="target" align-center class="image-preview" width="94vw"
+    @keydown="keyboard" @closed="emit('close',size?index:props.index)">
+    <template #header="{titleId}">
+      <div class="preview-bar">
+        <strong :id="titleId" :title="item.title" aria-live="polite">{{item.title}}</strong>
+        <span v-if="size" class="dimensions">{{size.width}} × {{size.height}}</span>
+        <div v-if="images.length>1" class="preview-paging">
+          <button type="button" aria-label="上一张" title="上一张（←）" :disabled="index===0" @click="step(-1)"><ArrowLeft/></button>
+          <span>{{index+1}} / {{images.length}}</span>
+          <button type="button" aria-label="下一张" title="下一张（→）" :disabled="index===images.length-1" @click="step(1)"><ArrowRight/></button>
+        </div>
+        <a :href="!error&&image?image.src:undefined" :download="imageFilename(item,image?.type)" title="下载原图" aria-label="下载原图">
+          <Download/><span>下载原图</span>
+        </a>
+      </div>
+    </template>
+    <div ref="stage" class="preview-stage" tabindex="-1" @wheel.prevent="wheel" @dblclick="toggleZoom"
+      @pointerdown="start" @pointermove="move" @lostpointercapture="pointers.delete($event.pointerId)">
+      <div v-if="error" role="alert">{{error}} <el-button link type="primary" @click="retry">重新加载</el-button></div>
+      <span v-else-if="!bounds" role="status">正在加载图片…</span>
+      <img v-if="image&&!error" :key="image.src" :src="image.src" :alt="item.title" draggable="false"
+        :style="{transform,visibility:bounds?'visible':'hidden'}" @load="loaded" @error="error='图片无法显示'"/>
+    </div>
+    <div class="preview-tools" role="group" aria-label="图片操作">
+      <span class="preview-hint">滚轮缩放 · 拖动平移 · 双击切换比例</span>
+      <button type="button" title="缩小（−）" aria-label="缩小" :disabled="!bounds||current.scale<=bounds.min" @click="zoom(current.scale/1.25)"><ZoomOut/></button>
+      <output>{{bounds?Math.round(current.scale*100)+'%':'—'}}</output>
+      <button type="button" title="放大（+）" aria-label="放大" :disabled="!bounds||current.scale>=bounds.max" @click="zoom(current.scale*1.25)"><ZoomIn/></button>
+      <i/>
+      <button type="button" title="原图大小（1:1）" aria-label="原图大小" :disabled="!bounds" @click="view={scale:1,x:0,y:0}"><ScaleToOriginal/><span>原图</span></button>
+      <button type="button" title="适应窗口" aria-label="适应窗口" :disabled="!bounds" @click="view=null"><FullScreen/><span>适应窗口</span></button>
+      <i/>
+      <button type="button" title="向左旋转 90°" aria-label="向左旋转" :disabled="!bounds" @click="rotate(-90)"><RefreshLeft/></button>
+      <button type="button" title="向右旋转 90°" aria-label="向右旋转" :disabled="!bounds" @click="rotate(90)"><RefreshRight/></button>
+      <button type="button" title="重置（0）" aria-label="重置" :disabled="!bounds" @click="reset"><Refresh/><span>重置</span></button>
+    </div>
+    <WindowResizeHandle/>
+  </el-dialog>
+</template>
+<style>
+.el-dialog.image-preview{height:92dvh;padding:0;container-type:inline-size}
+.image-preview>.el-dialog__header{margin:0;padding:6px 48px 6px 16px}
+.image-preview .el-dialog__headerbtn{height:46px}
+.image-preview>.el-dialog__body{display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto}
+.image-preview :is(button:enabled,a):is(:hover,:focus-visible){background:var(--accent-soft);color:var(--accent-text)}
+.image-preview button:disabled{color:var(--muted);opacity:.45;cursor:default}
+</style>
+<style scoped>
+.preview-bar,.preview-tools,.preview-paging{display:flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums;color:var(--text)}
+.preview-bar{gap:12px;min-height:34px;font-size:var(--font-body)}
+.preview-bar strong{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--font-section)}
+.preview-bar .dimensions{color:var(--muted);font-size:var(--font-caption)}
+.preview-bar a,.preview-bar button,.preview-tools button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;min-width:34px;padding:0 7px;border:0;background:none;color:inherit;text-decoration:none}
+.preview-bar a{color:var(--accent-text);white-space:nowrap}
+.preview-bar a:not([href]){visibility:hidden}
+.preview-paging{white-space:nowrap}
+.preview-bar svg,.preview-tools svg{width:17px;height:17px;fill:currentColor}
+.preview-stage{position:relative;display:grid;place-items:center;overflow:hidden;flex:1;min-height:0;background:var(--page);touch-action:none;user-select:none;overscroll-behavior:contain;outline:none}
+.preview-stage img{position:absolute;left:50%;top:50%;width:auto;height:auto;max-width:none;max-height:none;background:#fff;cursor:grab}
+.preview-stage img:active{cursor:grabbing}
+.preview-tools{position:relative;justify-content:center;flex:none;border-top:1px solid var(--border);padding:7px 0;font-size:var(--font-body)}
+.preview-hint{display:none;position:absolute;left:16px;font-size:var(--font-caption);color:var(--muted)}
+@container (min-width:1000px){.preview-hint{display:block}}
+.preview-tools output{width:6ch;text-align:center}
+.preview-tools i{height:16px;border-left:1px solid var(--border);margin:0 6px}
+@container (max-width:600px){
+  .preview-tools span,.preview-bar a span,.preview-bar .dimensions{display:none}
+  .preview-bar,.preview-tools{gap:2px}
+  .preview-tools i{margin:0 2px}
+}
+@container (max-width:340px){
+  .preview-tools i{display:none}
+  .preview-tools button,.preview-bar button{padding:0;min-width:28px}
+}
+</style>

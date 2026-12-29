@@ -49,7 +49,10 @@ export function downloadBlob(blob,file){
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
 export async function artifactBlob(job,file){
-  return apiBlob(`/jobs/${job}/files/${encodeURIComponent(file)}`)
+  return apiBlob(artifactPath(job,file))
+}
+export function artifactPath(job,file){
+  return `/jobs/${job}/files/${encodeURIComponent(file)}`
 }
 export async function apiBlob(path, options={}){
   const response=await request(path,options,'下载失败，请稍后重试')

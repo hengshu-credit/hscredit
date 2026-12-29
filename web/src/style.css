@@ -109,8 +109,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--page);padding:1
 .report-visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
 .report-image{padding:12px;border:1px solid var(--border);border-radius:var(--radius)}
 .report-image h3{font-size:14px}
-.report-image .el-image{width:100%;background:#fff}
-.report-image img{width:100%}
 @media(max-width:800px){
 .report-visual-grid{grid-template-columns:1fr}}
 .model-metric-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:20px}
