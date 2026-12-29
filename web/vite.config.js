@@ -17,5 +17,5 @@ export default defineConfig({
     assetFileNames:asset=>asset.names.includes('hengshucredit_logo.svg')?'assets/hscredit-logo.svg':'assets/[name]-[hash][extname]',
     manualChunks:{charts:['echarts'], ui:['element-plus','@element-plus/icons-vue']},
   }}},
-  server:{proxy:{'/api':backend,'/services':backend}},
+  server:{proxy:{'/api':backend,'/services':backend,'/share/':backend}},
 })

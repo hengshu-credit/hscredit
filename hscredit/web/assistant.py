@@ -357,12 +357,14 @@ def ensure_assistant_workspace(path: Optional[Path]) -> Path:
 def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None):
     """复用平台访问控制和提交校验，将实时工具回执和答复编码为 NDJSON。"""
     from .assistant_files import install_file_browser
+    from .assistant_shares import install_shares
     from .assistant_web import HarnessWeb
 
     app.state.assistant_web = HarnessWeb(workspace)
     files = Path.cwd().resolve() / "hscredit-ai-workspace"
     app.state.assistant_workspace = None if workspace.root.resolve().is_relative_to(files) else files
     install_file_browser(app)
+    install_shares(app, workspace)
 
     def issue(meta):
         selected = _WebBinding(dataset_id=meta["id"], revision=meta.get("revision", 1))

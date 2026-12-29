@@ -315,7 +315,7 @@ window.__ModuleLoader__.load({
         }
         scope.effect(() => menus.register({
           id: 'hscredit.session', target: 'session', order: 460,
-          resolve({sessionId}) {
+          resolve({sessionId, displayTitle}) {
             const exports = header(sessionId, (_, items) => items.filter(item => exportIds.includes(item.id)))
             return [
               ...exports.map(({id, label, icon, disabled}) => ({
@@ -326,41 +326,21 @@ window.__ModuleLoader__.load({
                   else menus.notify('当前无法导出，请稍后重试')
                 }),
               })),
-              {id: 'share', label: share, icon: {key: 'hscredit.share'}, run: () => openShare(sessionId, menus)},
-              ...(ctx.get?.('remote.liveshareShares') ? [expiryMenu(sessionId, menus)] : []),
+              {id: 'share', label: share, icon: {key: 'hscredit.share'}, run: () => openShare(sessionId, displayTitle, menus)},
             ]
           },
         }), 'hscredit: session actions')
         scope.slots.inject('contextMenu.icon', () => scope.slots.register({
           name: 'contextMenu.icon', key: 'hscredit.share',
         }, IconShareOutlineRegular))
-        // 原生分享窗口属于会话页头。只标记所在会话，切换完成后由原生按钮打开同一个窗口。
         scope.slots.inject('conversation.session.header.utilities', () => scope.slots.register({
-          name: 'conversation.session.header.utilities', id: 'hscredit.share-target',
-        }, ({sessionId}) => h('span', {hidden:true, 'data-hs-share-session':sessionId})))
+          name: 'conversation.session.header.utilities', id: 'hscredit.share', order: -8,
+        }, ({sessionId, useSessions}) => {
+          const title = useSessions(state => state.byId[sessionId]?.displayTitle)
+          return h('button', {type:'button', 'data-hs-share-session':sessionId, title:share, 'aria-label':share,
+            onClick:() => openShare(sessionId, title, menus)}, h(IconShareOutlineRegular, {size:16}), '分享')
+        }))
       })
-    }
-
-    // 原生创建表单默认永不过期。仅通过原生权限接口变更期限，保留会话权限、分叉和插件设置。
-    function expiryMenu(sessionId, menus) {
-      return {
-        id: 'expiry', label: '设置分享有效期',
-        children: [['1 小时', 60], ['24 小时', 1440], ['7 天', 10080], ['永不过期', null]].map(([label, ttlMinutes]) => ({
-          id: String(ttlMinutes), label,
-          run: async () => {
-            const shares = runtime.get('remote.liveshareShares')
-            if (!shares) return menus.notify('请在插件中启用 DSH LiveShare')
-            const result = await shares.list()
-            if (!result.ok) return menus.notify('无法读取分享，请检查分享服务连接')
-            const matches = result.value.shares.filter(item => item.sessionId === sessionId || item.sessionIds?.includes(sessionId))
-            if (!matches.length) return menus.notify('请先在「分享给外部」中创建分享')
-            if (matches.length > 1) return menus.notify('该会话有多条链接，请先在「管理分享」中确认要保留的链接')
-            const saved = await shares.updatePermissions({shareId: matches[0].shareId, ttlMinutes})
-            if (!saved.ok) return menus.notify('修改分享有效期失败，请检查分享状态')
-            menus.notify('分享有效期已设为' + label, true)
-          },
-        })),
-      }
     }
 
     function installHeaderControls(ctx) {
@@ -451,6 +431,12 @@ window.__ModuleLoader__.load({
       [data-conversation-header-corner] {gap:8px}
       /* 仅替换会话头的「更多」，会话行、页签以及消息评价仍用各自的原生菜单。 */
       [class*="_headerUtilities"]:has([data-hs-share-session]) > [data-slot-factory="contextMenu.button"] {display:none!important}
+      [class*="_headerUtilities"]:has([data-hs-share-session]) [data-plugin="@deepseek-ai/dsh-experimental-liveshare"] > button {display:none!important}
+      [data-hs-share-session] {
+        display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;cursor:pointer;border-radius:var(--hs-radius);
+        background:transparent;border:1px solid var(--hs-border);color:var(--hs-text);font-size:var(--hs-font-caption);
+      }
+      [data-hs-share-session]:is(:hover,:focus-visible) {background:var(--hs-hover);color:var(--hs-accent-text)}
       [data-hs-help] {
         display:grid;place-items:center;width:28px;height:28px;padding:0;cursor:pointer;
         background:transparent;color:var(--dsw-alias-label-secondary);border:0;border-radius:var(--dsw-radius-sm);
@@ -1025,10 +1011,81 @@ window.__ModuleLoader__.load({
       return node
     }
 
+    // 旧 LiveShare 链接由原生服务管理。只给本次已握手的弹窗返回展示字段和受限操作。
+    function liveHistory(port, targetSessionId, menus) {
+      const ids = new Set()
+      const release = track(() => port.close())
+      port.onmessage = async ({data}) => {
+        const {action, requestId, id, minutes} = data
+        if (action === 'close') return release()
+        if (action === 'open') {
+          openNativeShare(targetSessionId, menus)
+          return release()
+        }
+        const shares = runtime.get('remote.liveshareShares')
+        const respond = (value, error) => port.postMessage({requestId, value, error})
+        try {
+          if (!shares) return respond(null, '原生 LiveShare 已停用')
+          if (action === 'list') {
+            const result = await shares.list()
+            if (!result.ok) return respond(null, '无法读取 LiveShare 记录')
+            ids.clear()
+            return respond(result.value.shares.map(item => {
+              ids.add(item.shareId)
+              return {id:item.shareId, excerpt:item.sessionTitle, url:item.link, live:true,
+                created_at:item.createdAt, expires_at:item.expiresAt, online:item.online}
+            }))
+          }
+          if (!ids.has(id)) return respond(null, '请刷新分享记录')
+          if (action === 'stop') {
+            const result = await shares.stop({shareId:id})
+            if (!result.ok) return respond(null, '停止 LiveShare 失败，请重试')
+            ids.delete(id)
+            return respond({pending:result.value.relay === 'unreachable'})
+          }
+          if (action === 'expiry' && [60, 1440, 10080, null].includes(minutes)) {
+            const result = await shares.updatePermissions({shareId:id, ttlMinutes:minutes})
+            if (!result.ok) return respond(null, '修改 LiveShare 有效期失败')
+            return respond({expires_at:result.value.expiresAt})
+          }
+          respond(null, '无效的分享操作')
+        } catch { respond(null, 'LiveShare 暂时不可用') }
+      }
+      return release
+    }
+
     let cancelShare
-    function openShare(sessionId, menus) {
-      if (disposed || !sessionId) return
+    async function openShare(targetSessionId, title, menus) {
+      if (disposed || !targetSessionId) return
+      if (!initialized || !hostSession || !origin) return menus.notify('工作台连接中，请稍后重试')
       cancelShare?.()
+      const sessionId = hostSession
+      const controller = new AbortController()
+      const release = track(() => controller.abort())
+      cancelShare = release
+      const message = {channel, type:'share-preview', sessionId, targetSessionId, title}
+      try {
+        const url = new URL('api/hscredit/share-preview', document.baseURI)
+        url.searchParams.set('sessionId', targetSessionId)
+        url.searchParams.set('format', 'timeline')
+        const response = await fetch(url, {signal:controller.signal})
+        if (!response.ok) throw Error()
+        message.events = (await response.json()).events
+      } catch {
+        message.error = '无法读取当前会话，仍可管理历史分享。'
+      }
+      if (controller.signal.aborted) return
+      release()
+      if (disposed || sessionId !== hostSession) return
+      if (runtime.get('remote.liveshareShares')) {
+        const {port1, port2} = new MessageChannel()
+        cancelShare = liveHistory(port1, targetSessionId, menus)
+        parent.postMessage({...message, livePort:port2}, origin, [port2])
+      } else parent.postMessage(message, origin)
+    }
+
+    // 原生协作窗口仍由 LiveShare 提供。只有用户明确选择协作时才切换到对应会话。
+    function openNativeShare(sessionId, menus) {
       if (!runtime.get('remote.liveshareShares')) return menus.notify('请在插件中启用 DSH LiveShare')
       const selector = '[data-hs-share-session="' + CSS.escape(sessionId) + '"]'
       function open() {
@@ -1043,7 +1100,7 @@ window.__ModuleLoader__.load({
       const observer = new MutationObserver(open)
       const timer = setTimeout(() => {
         cancelShare()
-        menus.notify('未能打开分享，请在目标会话右上角点击「分享」')
+        menus.notify('未能打开 LiveShare，请切换到目标会话重试')
       }, 6000)
       cancelShare = track(() => { observer.disconnect(); clearTimeout(timer); cancelShare = undefined })
       observer.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['data-hs-share-session']})

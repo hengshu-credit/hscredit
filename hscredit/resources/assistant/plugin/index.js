@@ -1,3 +1,5 @@
+import {shareEvents} from './share-events.js'
+
 // 普通附件和原生图片使用不同的存储接口。只从当前用户问题解析文件引用，
 // 不接受浏览器指定的文件路径或附件编号，也不向文件工作区开放 DSH_HOME。
 export async function historyFile(ctx, request) {
@@ -55,7 +57,7 @@ export function guideContext(guide, question) {
 
 const messageText = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
 
-// 外发副本只从选中会话提取用户正文和每轮最终答复。原生 Markdown 和 ZIP 还包含日志、路径及工具参数。
+// 旧客户端使用纯文本问答预览。新版从同一份 DSH 快照中提取按时间排列的可见事件。
 function shareText(message) {
   return messageText(message).replace(/\r\n?/g, '\n')
     .replace(/^(?:> )?衡枢业务上下文[^\n]*\n(?:> )?\x60{3}json\n[\s\S]*?^(?:> )?\x60{3}(?=\s|$)/gm, '')
@@ -64,11 +66,15 @@ function shareText(message) {
 }
 
 export async function sharePreview(ctx, request) {
-  const sessionId = new URL(request.url).searchParams.get('sessionId')
+  const params = new URL(request.url).searchParams
+  const sessionId = params.get('sessionId')
   if (!sessionId?.trim()) return new Response('请选择要分享的会话', {status: 400})
   try {
     const {events} = await ctx.get('sessionQuery').readSession(sessionId)
     request.signal.throwIfAborted()
+    if (params.get('format') === 'timeline') {
+      return Response.json({events: shareEvents(events)}, {headers: {'cache-control': 'no-store'}})
+    }
     const lines = []
     let reply = ''
     for (const {type, surfaceOp, data} of events) {

@@ -3,7 +3,7 @@ import {ref,watch,onBeforeUnmount} from 'vue'
 import {ArrowRight,DArrowLeft,DArrowRight} from '@element-plus/icons-vue'
 import BrandLockup from './BrandLockup.vue'
 import {SIDEBAR_MIN_WIDTH,SIDEBAR_MAX_WIDTH,SIDEBAR_DEFAULT_WIDTH,clampSidebarWidth} from '../layout'
-const props=defineProps({menus:Array,active:String,width:Number,collapsed:Boolean,resizable:Boolean,top:Boolean})
+const props=defineProps({menus:Array,active:String,width:Number,collapsed:Boolean,resizable:Boolean,top:Boolean,workspaceLabel:{type:String,default:'本地工作空间'}})
 const emit=defineEmits(['navigate','toggle','resize','resize-end'])
 const resizing=ref(false)
 let drag=null
@@ -48,8 +48,9 @@ onBeforeUnmount(()=>finishResize(true))
       <button v-for="menu in menus" :key="menu.id" type="button" :class="{active:active===menu.id}" :title="menu.name" :aria-label="menu.name" :aria-current="active===menu.id?'page':undefined" @click="emit('navigate',menu.id)">
         <el-icon><component :is="menu.icon"/></el-icon><span>{{menu.name}}</span><el-icon v-if="active===menu.id" class="nav-arrow"><ArrowRight/></el-icon>
       </button>
+      <slot/>
     </nav>
-    <div v-if="!top" class="sidebar-footer"><span class="status-dot"/>本地工作空间</div>
+    <div v-if="!top" class="sidebar-footer"><span class="status-dot"/>{{workspaceLabel}}</div>
     <button v-if="!top" type="button" class="sidebar-collapse" :aria-label="collapsed?'展开侧边栏':'收起侧边栏'" :title="collapsed?'展开侧边栏':'收起侧边栏'" :aria-expanded="!collapsed" aria-controls="platform-sidebar" @click="emit('toggle')">
       <el-icon><DArrowRight v-if="collapsed"/><DArrowLeft v-else/></el-icon>
     </button>

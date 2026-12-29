@@ -1,5 +1,5 @@
 <script setup>
-import {onBeforeUnmount,onMounted,ref,watch} from 'vue'
+import {onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
@@ -7,10 +7,12 @@ import {assistantFont,assistantTheme} from '../assistant-theme'
 import {useAssistantFrame} from '../assistant-frame'
 import {mentionResults} from '../assistant-mentions'
 import {readVisuals} from '../assistant-visuals'
+import AssistantShare from './AssistantShare.vue'
 
 const props=defineProps({visible:Boolean,full:Boolean,mentions:Object})
 const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide','files','restart','mention'])
 const frame=ref(null),url=ref(''),error=ref('')
+const share=shallowRef(null)
 let controller,deadline,pending,resume
 let choices=new Map()
 const {loaded,session,reset:resetFrame,onLoad,receive,post}=useAssistantFrame(frame,{
@@ -25,6 +27,7 @@ function finishDelivery(message){
 }
 function disconnect(){
   resume=null
+  share.value=null
   choices.clear()
   finishDelivery('工作区已切换，请确认当前会话后重新引用。')
   emit('ready','')
@@ -87,6 +90,12 @@ function message(data,reply){
   if(data.type==='consumed'&&pending&&pending.id===data.requestId)finishDelivery()
   if(data.type==='stale'&&pending&&pending.id===data.requestId)finishDelivery('草稿已变更，请重新输入 @ 选择引用。')
   if(!props.visible)return
+  if(data.type==='share-preview'&&!share.value&&typeof data.targetSessionId==='string'&&
+      /^[a-zA-Z0-9_-]{1,160}$/.test(data.targetSessionId)){
+    share.value={id:data.targetSessionId,title:typeof data.title==='string'?data.title:'',
+      events:Array.isArray(data.events)?data.events:[],livePort:data.livePort,error:data.error}
+    return
+  }
   if(data.type==='preview-visuals'&&typeof data.requestId==='string'){
     readVisuals(data.key).then(images=>reply({type:'preview-images',requestId:data.requestId,sessionId:data.sessionId,images}))
     return
@@ -154,7 +163,8 @@ onBeforeUnmount(()=>{
       <strong>正在启动 DeepSeek Harness Web…</strong>
     </div>
     <iframe v-if="url" :class="{'is-hidden':!loaded||error}" ref="frame" :src="url" title="DeepSeek Harness Web"
-      referrerpolicy="no-referrer" allow="clipboard-read; clipboard-write; web-share" @load="frameLoaded"/>
+      referrerpolicy="no-referrer" allow="clipboard-read; clipboard-write" @load="frameLoaded"/>
+    <AssistantShare v-if="share" :preview="share" @close="share=null"/>
   </section>
 </template>
 
