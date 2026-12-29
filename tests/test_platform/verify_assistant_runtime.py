@@ -74,6 +74,11 @@ def test_native_workspace_directory_and_presets(tmp_path, monkeypatch):
             session = rpc("session/create", request={})["value"]
             assert session["agentPreset"] == "standard"
             sid = session["sessionId"]
+            # 使用 DSH 原生分享管理接口。未配置 Relay 时只允许查询，不应产生本地伪链接。
+            assert rpc("liveshareShares/list")["value"]["shares"] == []
+            refused = rpc("liveshareShares/create", request={"sessionId": sid, "sessionMode": "view", "ttlMinutes": 60})
+            assert not refused["ok"] and refused["error"]["code"] == "liveshareShares/relay-url-required"
+            assert rpc("liveshareShares/list")["value"]["shares"] == []
             (folder / "核对.txt").write_text("当前工作区", encoding="utf-8")
             (root.parent / "其他.txt").write_text("不应返回", encoding="utf-8")
             assert rpc("workspaceFiles/read", workspaceFileScopeId=sid, path="分析/核对.txt", range={})["value"]["text"] == "当前工作区"
@@ -213,6 +218,7 @@ def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
             assert page.status_code == 200 and "html" in page.headers["content-type"]
         root = tmp_path / "assistant" / (dataset["id"] + "-1") / "home"
         assert "dshmarket" not in (root / "profiles/web/package.json").read_text(encoding="utf-8")
+        assert "dsh-experimental-liveshare" not in (root / "profiles/web/package.json").read_text(encoding="utf-8")
         assert not (root / "dsh-market/policy.json").exists()
         assert (root / "node_modules/dsh-hscredit-context/client.js").is_file()
         for name, operation in [("hsbin", "feature_bin_stats"), ("hsrule", "rule_report"), ("hsselect", "selector_fit")]:
@@ -543,6 +549,7 @@ def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, mon
         assert patch.read_text(encoding="utf-8") == source
         updated = json.loads(path.read_text(encoding="utf-8"))
         bundles = updated["dsh"]["profile"]["bundles"]
+        assert bundles.count("@deepseek-ai/dsh-experimental-liveshare") == int(first)
         assert bundles.count("dshmarket") == int(first)
         assert "dshmarket" in updated["dependencies"]
         preferences = json.loads(state.read_text(encoding="utf-8"))
@@ -554,6 +561,7 @@ def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, mon
         assert bundles.count(connector) == int(first)
         if first:
             state.write_text(json.dumps({**preferences, "sidebarEntry": True}), encoding="utf-8")
+            bundles.remove("@deepseek-ai/dsh-experimental-liveshare")
             bundles.remove("dshmarket")
             bundles.remove(connector)
             path.write_text(json.dumps(updated), encoding="utf-8")

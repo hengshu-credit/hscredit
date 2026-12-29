@@ -10,6 +10,7 @@ const defaults = [
 const skillManager = '@michengai/dsh-skills-manager'
 const context = 'dsh-hscredit-context'
 const market = 'dshmarket'
+const liveShare = '@deepseek-ai/dsh-experimental-liveshare'
 // 社区公开目录。仅由 DSH 的发现页读取，安装插件仍需用户在原生界面确认。
 const catalog = 'https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json'
 
@@ -136,7 +137,13 @@ export async function enableWebExtensions(home, runtime, workspace) {
       }
     }
     // 新建和升级只初始化一次，之后尊重用户在原生插件页主动关闭或卸载的项目。
-    const version = workspace ? 4 : 3
+    const version = workspace ? 5 : 3
+    if (workspace && previous < 5 && !profile.bundles.includes(liveShare) && !manifest.dependencies[liveShare]) {
+      // DSH 也允许在用户补丁中手动挂载 LiveShare，避免重复注册同一个 Host。
+      const configured = [dir, home].some(root => loadOptionalPatches('dsh', join(root, PROFILE_PATCH_FILENAME))
+        ?.some(row => row.id === 'liveshare-share-host' || row.insert?.some(entry => entry.name === liveShare)))
+      if (!configured) profile.bundles.push(liveShare)
+    }
     if (previous >= version && originalMarket === manifest.dependencies[market] && previousSource === manifest.hscreditGlobalSkillSource) return
     if (workspace && !previous && !profile.bundles.includes(defaults[0])) {
       const {parseDocument, isSeq} = await import(pathToFileURL(runtime.resolve('yaml')))
