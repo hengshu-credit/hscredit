@@ -1,5 +1,23 @@
 // Matplotlib 已按子树宽度排好列。这里按网页字号换行，逐层留出卡片和分支标签的空间。
 const lineHeight=17, margin=16
+
+// 以选中卡片的中心为锚点。剪枝后内容可能比视口还窄，给画布补足留白；
+// 分裂时往左或往上扩出的部分则通过滚动保留下来，仍能浏览整棵树。
+export function anchoredTreeView(layout,anchor){
+  const node=layout.nodes.find(n=>n.node_id===anchor.id)
+  if(!node)return null
+  function axis(position,center,scroll,size){
+    const delta=position+scroll-center*anchor.scale
+    const offset=scroll+Math.max(0,-delta)
+    return {padding:Math.max(0,delta),scroll:offset,min:Math.ceil(offset+size)}
+  }
+  const x=axis(anchor.x,node.x,anchor.left,anchor.width)
+  const y=axis(anchor.y,node.y+node.height/2,anchor.top,anchor.height)
+  return {left:x.scroll,top:y.scroll,style:{
+    width:'max-content',minWidth:x.min+'px',minHeight:y.min+'px',
+    paddingLeft:x.padding+'px',paddingTop:y.padding+'px',
+  }}
+}
 function wrap(value,width,measure,limit){
   let text=String(value).replace(/\s+/g,' ').trim()
   const lines=[]

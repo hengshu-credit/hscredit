@@ -3,12 +3,12 @@ import {computed,ref,shallowRef,onMounted,onBeforeUnmount,nextTick} from 'vue'
 import {FullScreen,Minus,Plus,ScaleToOriginal} from '@element-plus/icons-vue'
 import {ElMessage} from 'element-plus'
 import {chartMeasure} from '../chart-layout'
-import {decisionTreeLayout} from '../decision-tree'
+import TreeNodePopup from './TreeNodePopup.vue'
+import {anchoredTreeView,decisionTreeLayout} from '../decision-tree'
 
-const props=defineProps({tree:{type:Object,required:true},options:Object})
-const emit=defineEmits(['edit'])
-const root=ref(null),viewport=ref(null),fullscreen=ref(false)
-const selected=shallowRef(null),actions=ref(null)
+const props=defineProps({tree:{type:Object,required:true},options:Object,editor:Object,applyEdit:Function})
+const root=ref(null),viewport=ref(null),overlays=ref(null),fullscreen=ref(false)
+const selected=shallowRef(null),anchor=shallowRef(null)
 const layout=computed(()=>decisionTreeLayout(props.tree,chartMeasure(),props.options))
 const manual=computed(()=>props.tree.nodes.some(node=>node.is_manual))
 const zoom=ref(null),width=ref(0)
@@ -16,71 +16,54 @@ const fit=computed(()=>Math.min(1,width.value/layout.value.width))
 const scale=computed(()=>zoom.value==='fit'?fit.value:zoom.value??Math.max(.8,fit.value))
 const pannable=computed(()=>layout.value.width*scale.value>width.value)
 const canExpand=document.fullscreenEnabled
-let observer,drag,moved=false
+let observer,drag,moved=false,pageTop
 
-async function selectNode(event,node){
+const view=computed(()=>anchor.value&&anchoredTreeView(layout.value,anchor.value))
+function selectNode(event,node){
   if(event.type==='click'&&moved)return
-  const anchor=event.currentTarget
-  if(selected.value?.anchor===anchor){dismiss();return}
-  const {scrollLeft,scrollTop}=viewport.value
-  selected.value={node,anchor,scrollLeft,scrollTop}
-  await nextTick()
-  const menu=actions.value
-  if(!menu)return
-  const box=anchor.getBoundingClientRect(),area=root.value.getBoundingClientRect()
-  const {offsetWidth:w,offsetHeight:h}=menu
-  // 优先用节点侧边的空白，保留分支标签。相邻卡片过近时再放到下方或上方。
-  const side=[1,-1].find(direction=>{
-    const gap=direction===1?area.right-box.right:box.left-area.left
-    return gap>=w+10&&!layout.value.nodes.some(other=>other.depth===node.depth&&
-      direction*(other.x-node.x)>0&&Math.abs(other.x-node.x)*scale.value<box.width+w+12)
-  })
-  const left=side===1?box.right+8:side===-1?box.left-w-8:box.left+(box.width-w)/2
-  const bottom=Math.min(innerHeight,area.bottom)
-  const top=side?box.top+(box.height-h)/2:box.bottom+h+8<=bottom?box.bottom+8:box.top-h-8
-  menu.style.left=Math.max(0,Math.min(area.width-w,left-area.left))+'px'
-  menu.style.top=Math.max(0,Math.max(0,Math.min(bottom-h,top))-area.top)+'px'
-  menu.querySelector('button').focus({preventScroll:true})
-}
-function onScroll(){
-  // 浏览器为点击目标自动滚动后，scroll 事件可能排在 click 后到达。
-  const current=selected.value
-  if(current&&(current.scrollLeft!==viewport.value.scrollLeft||current.scrollTop!==viewport.value.scrollTop))selected.value=null
+  const target=event.currentTarget
+  selected.value=selected.value?.target===target?null:{node,target}
 }
 function dismiss(){
-  selected.value?.anchor.focus({preventScroll:true})
+  selected.value?.target.focus({preventScroll:true})
   selected.value=null
 }
-function closeOutside(event){
-  if(selected.value&&!actions.value?.contains(event.target)&&!selected.value.anchor.contains(event.target))selected.value=null
+async function apply(edit,signal,commit){
+  await props.applyEdit(edit,signal,()=>{
+    // 只在拟合成功时捕获当前实际位置，等待响应期间的滚动也应保留。
+    const el=viewport.value,area=el.getBoundingClientRect()
+    const card=selected.value.target.getBoundingClientRect()
+    commit()
+    zoom.value=scale.value
+    anchor.value={id:edit.node,scale:scale.value,
+      left:el.scrollLeft,top:el.scrollTop,width:el.clientWidth,height:el.clientHeight,
+      x:card.left+card.width/2-area.left-el.clientLeft,
+      y:card.top+card.height/2-area.top-el.clientTop}
+    nextTick(()=>{
+      if(!viewport.value||!view.value)return
+      el.scrollLeft=view.value.left
+      el.scrollTop=view.value.top
+      // 上方列表已展开或旧报告收起时，补偿其高度变化。
+      const shift=el.getBoundingClientRect().top-area.top
+      if(!fullscreen.value&&Math.abs(shift)>1)window.scrollBy(0,shift)
+      dismiss()
+    })
+  })
 }
-async function edit(action){
-  const {node_id}=selected.value.node
-  selected.value=null
-  if(document.fullscreenElement===root.value)await expand()
-  emit('edit',{action,node:node_id})
-}
-function reveal(node){
-  const card=viewport.value.querySelector('[data-node-id="'+node+'"]')
-  if(!card)return
-  card.focus({preventScroll:true})
-  card.scrollIntoView({block:'center',inline:'nearest'})
-}
-defineExpose({reveal})
 
 // 默认保留可读字号。宽树从根节点开始浏览，手动缩放保留当前横向中心。
 async function resize(){
   const el=viewport.value
   if(!el||width.value===el.clientWidth)return
-  selected.value=null
   width.value=el.clientWidth
   await nextTick()
-  if(!el.contains(document.activeElement))el.scrollLeft=(el.scrollWidth-el.clientWidth)/2
+  if(!view.value&&!el.contains(document.activeElement))el.scrollLeft=(el.scrollWidth-el.clientWidth)/2
 }
 async function setZoom(value){
   const el=viewport.value
   const center=(el.scrollLeft+el.clientWidth/2)/el.scrollWidth
   const top=el.scrollTop/el.scrollHeight
+  anchor.value=null
   zoom.value=value
   await nextTick()
   el.scrollLeft=center*el.scrollWidth-el.clientWidth/2
@@ -89,23 +72,28 @@ async function setZoom(value){
 async function expand(){
   try{
     if(fullscreen.value)await document.exitFullscreen()
-    else await root.value.requestFullscreen()
+    else{
+      pageTop=window.scrollY
+      await root.value.requestFullscreen()
+    }
   }catch{ElMessage.error('浏览器未能切换决策树全屏显示')}
 }
 function onFullscreen(){
   selected.value=null
   fullscreen.value=document.fullscreenElement===root.value
+  if(!fullscreen.value&&pageTop!=null){
+    window.scrollTo(0,pageTop)
+    pageTop=null
+  }
 }
 onMounted(()=>{
   observer=new ResizeObserver(resize)
   observer.observe(viewport.value)
   document.addEventListener('fullscreenchange',onFullscreen)
-  document.addEventListener('pointerdown',closeOutside,true)
 })
 onBeforeUnmount(()=>{
   observer?.disconnect()
   document.removeEventListener('fullscreenchange',onFullscreen)
-  document.removeEventListener('pointerdown',closeOutside,true)
 })
 function start(event){
   moved=false
@@ -146,7 +134,8 @@ function move(event){
       </el-button-group>
     </div>
     <div ref="viewport" class="tree-viewport" tabindex="0" aria-label="决策树，可拖动或使用方向键浏览"
-         @pointermove="move" @lostpointercapture="drag=null" @scroll="onScroll">
+         @pointermove="move" @lostpointercapture="drag=null">
+      <div class="tree-stage" :class="{anchored:view}" :style="view?.style">
       <svg :viewBox="'0 0 '+layout.width+' '+layout.height" :width="layout.width*scale" :height="layout.height*scale"
            aria-label="决策树图" role="group" :class="{pannable}" @pointerdown="start">
         <g v-for="edge in layout.edges" :key="edge.target.node_id" class="branch" :class="{manual:edge.manual}">
@@ -157,7 +146,7 @@ function move(event){
           <text v-for="(line,i) in edge.lines" :key="i" :x="edge.target.x" :y="edge.y+(i-(edge.lines.length-1)/2)*17">{{line}}</text>
         </g>
         <g v-for="node in layout.nodes" :key="node.node_id" class="tree-node" :class="{leaf:node.is_leaf,manual:node.is_manual}"
-           role="button" tabindex="0" :aria-label="'节点 '+node.node_id+'，'+node.condition" :aria-expanded="selected?.node===node"
+           role="button" tabindex="0" :aria-label="'节点 '+node.node_id+'，'+node.condition" :aria-expanded="selected?.node===node" aria-haspopup="dialog"
            @click="selectNode($event,node)" @keydown.enter.prevent="selectNode($event,node)" @keydown.space.prevent="selectNode($event,node)"
            :data-node-id="node.node_id" :transform="'translate('+node.x+' '+node.y+')'">
           <title>节点 {{node.node_id}}{{node.is_manual?'（手工调整）':''}}　{{node.condition}}
@@ -174,21 +163,17 @@ function move(event){
           </g>
         </g>
       </svg>
+      </div>
     </div>
-    <div v-if="selected" ref="actions" class="node-actions" role="group" :aria-label="'节点 '+selected.node.node_id+' 操作'"
-         @keydown.esc.stop.prevent="dismiss" @focusout="!$event.currentTarget.contains($event.relatedTarget)&&(selected=null)">
-      <strong>节点 {{selected.node.node_id}}</strong>
-      <el-button size="small" type="primary" @click="edit('split')">分裂</el-button>
-      <el-button size="small" :disabled="selected.node.is_leaf" :title="selected.node.is_leaf?'叶节点没有可剪除的分支':'移除该节点的所有下级分支'" @click="edit('prune')">剪枝</el-button>
-    </div>
+    <!-- 为下拉层保留独立挂载点，避免弹窗销毁时移除 Vue 用于更新树图的相邻节点。 -->
+    <div ref="overlays"/>
+    <TreeNodePopup v-if="selected" :key="selected.node.node_id" :selection="selected" :layout="layout" :scale="scale"
+                   :root="root" :overlays="overlays" :editor="editor" :apply-edit="apply" @dismiss="dismiss"/>
   </section>
 </template>
 
 <style scoped>
 .decision-tree{position:relative;min-width:0;margin-bottom:16px;background:var(--surface);font-size:var(--font-caption)}
-.node-actions{display:flex;align-items:center;gap:6px;position:absolute;z-index:2;padding:6px;background:var(--surface);border:1px solid var(--border);box-shadow:0 3px 12px var(--shadow);white-space:nowrap}
-.node-actions strong{margin:0 6px}
-.node-actions .el-button{margin:0}
 .tree-node{cursor:pointer}
 .tree-node:hover,.tree-node:focus,.tree-node[aria-expanded=true]{outline:2px solid var(--accent-text);outline-offset:3px}
 .decision-tree:fullscreen{display:flex;flex-direction:column;margin:0;padding:14px}
@@ -199,9 +184,10 @@ function move(event){
 .risk-key,.manual-key{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
 .risk-key i{width:72px;height:9px;background:linear-gradient(90deg,#a9b3fa,#e4e6fc,#f6a6a5)}
 .manual-key:before{content:'';width:10px;height:10px;background:var(--danger)}
-.tree-viewport{overflow:auto;max-height:max(520px,76vh);border:1px solid var(--line-soft);background:var(--soft)}
+.tree-viewport{overflow:auto;overflow-anchor:none;max-height:max(520px,76vh);border:1px solid var(--line-soft);background:var(--soft)}
 .decision-tree:fullscreen .tree-viewport{flex:1;max-height:none}
 .tree-viewport svg{display:block;margin:auto;user-select:none;font-size:12px;font-variant-numeric:tabular-nums}
+.tree-stage.anchored svg{margin:0}
 .tree-viewport .pannable{cursor:grab}
 .tree-viewport .pannable:active{cursor:grabbing}
 text{dominant-baseline:central}

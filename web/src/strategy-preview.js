@@ -1,5 +1,5 @@
 // 策略预览只针对当前拟合样本，不创建任务。切换配置后立刻清空旧结果。
-import {computed,ref,shallowRef,watch} from 'vue'
+import {computed,nextTick,ref,shallowRef,watch} from 'vue'
 import {distributionAxes} from './chart-labels.js'
 import {binMetrics,mergedBins} from './pair-binning.js'
 
@@ -44,7 +44,30 @@ async function exploreBins(config,api,signal){
 export function useStrategyPreview(config,api,legacy=()=>false){
   const result=shallowRef(null),loading=ref(false),error=ref(''),retry=ref(0)
   const key=computed(()=>config.value&&JSON.stringify(config.value))
+  // 节点旁提交先验证候选树。只有同一份配置仍在展示时才提交草稿，
+  // 并让配置监听器直接采用这次响应，避免清空画布和重复拟合。
+  let prepared=null
+  async function applyTreeEdit(edit,signal,commit){
+    const original=key.value
+    const candidate=JSON.parse(original)
+    candidate.tree_edits.push(edit)
+    const body=JSON.stringify(candidate)
+    const response=await api('/strategy-preview',{method:'POST',body,signal})
+    if(signal.aborted||key.value!==original)return
+    if(!response.tree?.nodes?.length)throw Error('未获取到调整后的决策树')
+    prepared={body,response}
+    try{
+      commit()
+      await nextTick()
+    }finally{
+      prepared=null
+    }
+  }
   watch([key,retry,legacy],([body,_,compatible],previous,cleanup)=>{
+    if(prepared&&prepared.body===body&&!compatible){
+      result.value=prepared.response
+      return
+    }
     result.value=null
     error.value=''
     loading.value=!!body
@@ -63,7 +86,7 @@ export function useStrategyPreview(config,api,legacy=()=>false){
     },250)
     cleanup(()=>{clearTimeout(timer);controller.abort()})
   },{immediate:true})
-  return {result,loading,error,retry}
+  return {result,loading,error,retry,applyTreeEdit}
 }
 
 export {matchesJob as matchesStrategyJob} from './job-config.js'

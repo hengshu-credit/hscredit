@@ -3,6 +3,47 @@ import test from 'node:test'
 import {effectScope,nextTick,ref} from 'vue'
 import {matchesStrategyJob,strategyChart,useStrategyPreview} from '../src/strategy-preview.js'
 
+test('在节点旁应用调整时保留原图，成功后只更新一次，取消或失败不写入草稿',async t=>{
+  const scope=effectScope(),calls=[],config=ref({strategy_mode:'multiway',tree_edits:[]})
+  t.after(()=>scope.stop())
+  const api=(path,options)=>new Promise((resolve,reject)=>calls.push({path,...options,resolve,reject}))
+  const preview=scope.run(()=>useStrategyPreview(config,api))
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,300))
+  await wait()
+  const original={tree:{nodes:[{node_id:0},{node_id:5}]}}
+  calls[0].resolve(original)
+  await nextTick()
+  const edit={action:'prune',node:5}
+  const apply=controller=>preview.applyTreeEdit(edit,controller.signal,()=>config.value.tree_edits.push(edit))
+  const failed=apply(new AbortController())
+  assert.equal(preview.result.value,original)
+  calls[1].reject(Error('分裂条件无效'))
+  await assert.rejects(failed,/分裂条件无效/)
+  const cancelled=new AbortController(),ignored=apply(cancelled)
+  cancelled.abort()
+  calls[2].resolve({tree:{nodes:[{node_id:0}]}})
+  await ignored
+  assert.equal(preview.result.value,original)
+  assert.equal(preview.error.value,'')
+  assert.deepEqual(config.value.tree_edits,[])
+  const done=apply(new AbortController())
+  assert.deepEqual(JSON.parse(calls[3].body).tree_edits,[edit])
+  const updated={tree:{nodes:[{node_id:0},{node_id:5,is_leaf:true}]}}
+  calls[3].resolve(updated)
+  await done
+  assert.equal(preview.result.value,updated)
+  assert.deepEqual(config.value.tree_edits,[edit])
+  await wait()
+  assert.equal(calls.length,4)
+  const stale=apply(new AbortController())
+  config.value={...config.value,features:['新字段']}
+  await nextTick()
+  calls[4].resolve(original)
+  await stale
+  assert.deepEqual(config.value.tree_edits,[edit])
+  assert.equal(preview.result.value,null)
+})
+
 test('策略预览只请求最终配置，旧响应不能覆盖新结果，失败可以重试',async t=>{
   const scope=effectScope(),config=ref(null),calls=[]
   t.after(()=>scope.stop())

@@ -1,9 +1,22 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {decisionTreeLayout} from '../src/decision-tree.js'
+import {anchoredTreeView,decisionTreeLayout} from '../src/decision-tree.js'
 
 const measure=text=>Array.from(text).reduce((width,c)=>width+(c.charCodeAt(0)>127?12:7),0)
 const root={node_id:0,depth:0,column:0,n_samples:10,bad_rate:.2,sample_pct:1,gini:.32,lift:1,is_leaf:true,condition:'叶子节点'}
+
+test('缩放后分裂或剪枝，滚动视口仍能放在原来的位置，节点中心不变',()=>{
+  const anchor={id:5,x:330,y:225,left:660,top:45,width:960,height:620,scale:2.25}
+  for(const [x,y] of [[45,10],[1340,520]]){
+    const node={node_id:5,x,y,height:132}
+    const {left,top,style}=anchoredTreeView({nodes:[node]},anchor)
+    assert.equal(x*anchor.scale+parseFloat(style.paddingLeft)-left,anchor.x)
+    assert.equal((y+node.height/2)*anchor.scale+parseFloat(style.paddingTop)-top,anchor.y)
+    assert.ok(parseFloat(style.minWidth)>=left+anchor.width)
+    assert.ok(parseFloat(style.minHeight)>=top+anchor.height)
+  }
+  assert.equal(anchoredTreeView({nodes:[]},anchor),null)
+})
 
 test('根剪枝保留唯一节点，统计开关只改变卡片内容与高度',()=>{
   const tree={nodes:[root],edges:[]}
