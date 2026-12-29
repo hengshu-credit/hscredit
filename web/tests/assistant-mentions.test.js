@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import {mentionCatalog,mentionResults} from '../src/assistant-mentions.js'
+import {createDatasetLabels,datasetPaths} from '../src/dataset-labels.js'
 
 const secret='a1234567'.repeat(4)
 const datasets=[
@@ -53,7 +54,38 @@ test('长路径下的同级样本分别显示自身名称，按父级也可以�
   assert.deepEqual(choices.get(items[1].value),{key:'b:1'})
 })
 
-function bridge(){
+const assetTree=[
+  {name:'源表 / 一月',id:'root-id',children:[
+    {name:'方案 1',id:'virtual-id',isGroup:true,children:[
+      {name:'首期账单',id:'middle-id',group_path:[0],children:[
+        {name:'新客',id:'child-id',revision:2},{name:'老客',id:secret,revision:4},
+      ]},
+      {name:'留出',id:'holdout-id'},
+    ]},
+  ]},
+  {name:'源表 / 二月',id:'other-id',children:[{name:'老客',id:'other-child-id'}]},
+]
+const tree=mentionCatalog({datasets:assetTree,...createDatasetLabels({value:datasetPaths(assetTree)}),current:secret,menus,source:'#datasets',recent:[]})
+
+test('@数据集与资产树同序，纯方案只展开，当前子集不脱离父节点，搜索保持路径和版本',()=>{
+  const {items,choices}=mentionResults(tree,'数据集','树')
+  assert.deepEqual(items.map(row=>[row.name,row.depth]),[
+    ['源表 / 一月',0],['方案 1',1],['首期账单',2],['新客',3],['老客',3],['留出',2],['源表 / 二月',0],['老客',1],
+  ])
+  assert.equal(items[1].virtual,true)
+  assert.equal(items[1].value,undefined)
+  assert.equal(choices.size,7)
+  assert.deepEqual(choices.get(items[2].value),{key:'middle-id:1'})
+  assert.deepEqual(choices.get(items[4].value),{key:secret+':4'})
+  assert.equal(items[4].path,'源表 / 一月/首期账单/老客')
+  assert.match(items[4].description,/当前.*版本 4/)
+  assert.doesNotMatch(JSON.stringify(items),new RegExp(secret+'|child-id|middle-id|virtual-id|root-id'))
+  assert.deepEqual(mentionResults(tree,'老客','搜索').items.map(item=>item.path),['源表 / 一月/首期账单/老客','源表 / 二月/老客'])
+  assert.equal(mentionResults(tree,'数据集方案1','搜索').items.length,4)
+  assert.equal(mentionResults(tree,'','快捷').items[0].path,items[4].path)
+})
+
+function bridge(menu){
   const src=readFileSync(new URL('../../hscredit/resources/assistant/plugin/client.js',import.meta.url),'utf8')
   const channel='hscredit-context',origin='http://127.0.0.1:8765',sessionId='会话'
   const messages=[],edits=[],listeners=new Set()
@@ -62,14 +94,15 @@ function bridge(){
   const react={createElement(){},useRef:()=>({current:{}}),useState:value=>[value,()=>{}],useEffect:fn=>{effect=fn}}
   const ctx={
     inject(keys,cb){if(keys.includes('inputTriggers'))cb(ctx)},
-    effect(cb,name){if(name==='hscredit: mentions')cb()},
-    inputTriggers:{registerSource(value){source=value}},
+    effect(cb,name){if(name==='hscredit: mentions'||menu&&name==='hscredit: dataset tree')cb()},
+    inputTriggers:{registerSource(value){source=value},sessionOf:()=>menu},
     slots:{inject(name,cb){if(name==='conversation.input.left')cb()},register(spec,fn){slot=fn}},
     sessions:{binding:()=>({ctx})},
     conversation:{input:{for:()=>({state:{getSnapshot:()=>({phase:'plain'})}})}},
   }
   const host={parent,__ModuleLoader__:{load:plugin=>plugin.factory(()=>react).apply(ctx)},
-    addEventListener(name,fn){if(name==='message')listeners.add(fn)},removeEventListener(name,fn){listeners.delete(fn)}}
+    addEventListener(name,fn){if(name==='message')listeners.add(fn);else if(menu&&name==='keydown')menu.keys.push(fn)},
+    removeEventListener(name,fn){listeners.delete(fn)}}
   runInNewContext(src,{window:host,document:{referrer:''},location:new URL('http://127.0.0.1:9100'),URL,crypto,setTimeout,clearTimeout})
   slot({sessionId,inputActions:{
     insertText(text,span){if(span.draftRev!==rev)return false;edits.push([text,span]);rev++;return true},
@@ -83,6 +116,41 @@ function bridge(){
   receive({type:'init',hasMentions:true})
   return {source,receive,messages,edits,listeners,session:{sessionId}}
 }
+
+test('数据集折叠不改变编辑框或误引用，展开后可沿键盘定位子集并引用',async()=>{
+  const group={source:'hscredit',status:'ready',items:[]},highlight={source:'hscredit',index:1}
+  let refreshes=0
+  const menu={keys:[],menu:{getSnapshot:()=>({open:true,highlight,groups:[group]})},
+    hover:(_,index)=>{highlight.index=index},refreshOpenMenu:()=>refreshes++}
+  const {source,receive,messages,edits,session}=bridge(menu)
+  const update=async()=>{
+    const pending=source.candidates(session,{query:'数据集',signal:new AbortController().signal})
+    const {requestId}=messages.at(-1)
+    receive({type:'mention-results',requestId,items:mentionResults(tree,'数据集',requestId).items})
+    group.items=await pending
+  }
+  const press=key=>menu.keys.forEach(fn=>fn({key,target:{closest:()=>true},preventDefault(){},stopPropagation(){}}))
+  await update()
+  press('Enter')
+  assert.equal(refreshes,1)
+  await update()
+  assert.deepEqual(Array.from(group.items,item=>item.name),['源表 / 一月','方案 1','源表 / 二月','老客'])
+  press('ArrowRight')
+  await update()
+  assert.equal(group.items.length,8)
+  press('ArrowRight')
+  assert.equal(highlight.index,2)
+  press('ArrowLeft')
+  await update()
+  assert.deepEqual(Array.from(group.items,item=>item.name),['源表 / 一月','方案 1','首期账单','留出','源表 / 二月','老客'])
+  press('ArrowLeft')
+  assert.equal(highlight.index,1)
+  assert.equal(refreshes,3)
+  assert.equal(messages.filter(item=>item.type==='mention').length,0)
+  assert.equal(edits.length,0)
+  source.onPick({session,candidate:group.items[3],span:{start:0,end:4,draftRev:3}})
+  assert.equal(messages.at(-1).value,group.items[3].value)
+})
 
 test('原生 @ 来源校验宿主、请求和会话，保留文件下钻，取消搜索时释放监听',async()=>{
   const {source,receive,messages,session,listeners}=bridge()

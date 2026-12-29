@@ -60,6 +60,11 @@ def result_tables(result):
     if overview:
         yield "节点结果总览", overview
     yield from result.get("tables", {}).items()
+    for sample, panels in result.get("pair_distributions", {}).items():
+        for panel in panels:
+            prefix = f"{sample} / {panel['feature']}"
+            yield f"{prefix} / 二维轴分箱", panel["rows"]
+            yield f"{prefix} / 原始分布", panel["distribution"]
     names = result.get("interaction", {}).get("feature_map") or result.get("exploration", {}).get("feature_map", {})
 
     def display_name(field):

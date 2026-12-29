@@ -1,3 +1,5 @@
+import {distributionAxes} from './chart-labels.js'
+
 // 按分箱编号关联二维图、合并区域与网格明细。展示用的区间文本可能舍入，不能作为键。
 export const pairMetrics=['坏样本率','样本占比','样本总数','LIFT值','坏账改善','风险拒绝比']
 export const binMetrics=['样本总数','样本占比','好样本数','坏样本数','坏样本率','LIFT值','分档WOE值','分档IV值','分档KS值']
@@ -80,4 +82,19 @@ export function pairMatrix(rows,metric){
     return {row,value,region,first,edges:{top:edge(i-1,j),right:edge(i,j+1),bottom:edge(i+1,j),left:edge(i,j-1)}}
   }))
   return {x,y,matrix,min,max}
+}
+
+// 沿用网格的行列次序。二维特殊箱只有合并计数，不能强制分配至某一行或列。
+export function jointDistribution(rows){
+  const {x,y,matrix}=pairMatrix(rows,'样本总数')
+  const axes=distributionAxes(x.map(bin=>bin.label),{top:55})
+  if(x.length<=10)delete axes.dataZoom
+  return {
+    ...axes,legend:{type:'scroll',top:0},tooltip:{trigger:'axis',axisPointer:{type:'shadow'}},
+    yAxis:{name:'样本数',type:'value',minInterval:1},
+    series:y.map((bin,i)=>({
+      type:'bar',stack:'样本数',barMaxWidth:84,name:bin.id+' · '+bin.label,
+      data:matrix[i].map(cell=>cell.value??0),
+    })),
+  }
 }

@@ -16,11 +16,14 @@ const activeField=computed(()=>props.config.features.includes(selected.value)?se
 const request=computed(()=>treeFields.value?{...props.config,features:[activeField.value]}:props.config)
 const {result,loading,error,retry}=useStrategyPreview(request,api,()=>props.legacy)
 const mode=computed(()=>treeFields.value?'single':props.config.strategy_mode)
-const title=computed(()=>({single:'单变量分箱',pair:'二维分箱',binary:'二叉树叶节点',multiway:'多叉树叶节点'})[mode.value])
+const leafOnly=computed(()=>props.config.library_params?.tree_report?.leaf_only===true)
+const title=computed(()=>({single:'单变量分箱',pair:'二维分箱',binary:'二叉树',multiway:'多叉树'})[mode.value]+
+  (['binary','multiway'].includes(mode.value)?(leafOnly.value?'叶节点':'全部节点'):''))
 const fields=computed(()=>request.value.features.map(fieldLabel).join(' × '))
 const target=computed(()=>typeof props.config.target==='object'&&props.config.target!==null?props.primary:conditionLabel(props.primary))
-const chart=computed(()=>strategyChart(result.value.rows,mode.value))
-const columns=computed(()=>Object.keys(result.value?.rows[0]||{}).map(key=>{
+const rows=computed(()=>result.value?.nodes??result.value?.rows??[])
+const chart=computed(()=>strategyChart(rows.value,mode.value))
+const columns=computed(()=>Object.keys(rows.value[0]||{}).map(key=>{
   const description=key==='分箱标签'||key==='指标含义'
   const minWidth=description?(props.config.strategy_mode==='single'?156:310):key==='分箱'?80:100
   return {key,label:key==='指标含义'?'节点条件':key,minWidth}
@@ -49,18 +52,19 @@ function format(key,value){
     <el-alert v-else-if="error" type="error" :closable="false">
       <template #title>{{error}} <el-button link type="primary" @click="retry++">重新计算</el-button></template>
     </el-alert>
-    <template v-else-if="result?.rows.length">
+    <template v-else-if="rows.length">
       <p v-if="legacy&&mode!=='pair'" class="muted">{{treeFields?'当前服务可逐个预览字段分箱，点击「生成分析」查看树节点。':'当前展示探索分箱，完整参数以生成的报告为准。'}}</p>
       <div class="preview-stats">
         <span>有效样本 <strong>{{result.total.toLocaleString()}}</strong></span>
         <span>坏样本 <strong>{{result.bad.toLocaleString()}}</strong></span>
         <span>整体坏样本率 <strong>{{percent(result.bad/result.total)}}</strong></span>
         <span v-if="result.excluded">剔除样本 <strong>{{result.excluded.toLocaleString()}}</strong></span>
+        <span v-if="result.nodes">共 <strong>{{rows.length}}</strong> 个节点<template v-if="!leafOnly">，含 {{result.rows.length}} 个叶节点。父子样本有重叠。</template></span>
       </div>
-      <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows"/>
+      <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"/>
       <template v-else>
         <ChartFrame :label="title"><Chart :option="chart" :aria-label="title+'样本分布与坏样本率'"/></ChartFrame>
-        <DataTable compact continuous :rows="result.rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="result.rows.length>10" :aria-label="title+'统计表'"/>
+        <DataTable compact continuous :rows="rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="rows.length>10" :aria-label="title+'统计表'"/>
       </template>
     </template>
     <el-empty v-else description="当前配置没有可展示的分组" :image-size="52"/>

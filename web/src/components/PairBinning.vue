@@ -3,8 +3,9 @@ import {computed,shallowRef,ref} from 'vue'
 import {binMetrics,binValue,gridRows,mergedBins,pairMatrix,pairMetrics} from '../pair-binning'
 import {useFieldLabels} from '../use-field-labels'
 import DataTable from './DataTable.vue'
+import PairFeaturePanels from './PairFeaturePanels.vue'
 
-const props=defineProps({features:Array,grid:Array,merged:Array,clip:Number})
+const props=defineProps({features:Array,grid:Array,merged:Array,clip:Number,marginals:Array})
 const {fieldLabel}=useFieldLabels()
 const metric=ref('坏样本率'),hover=shallowRef(null)
 const detail=computed(()=>gridRows(props.grid))
@@ -57,6 +58,7 @@ function shade(value){
       </template>
       <template v-else>轮廓和编号表示合并后的分箱，格内显示{{metric}}，无样本的格子显示「—」。</template>
     </div>
+    <PairFeaturePanels v-if="marginals?.length===2" :marginals="marginals" :grid="detail"/>
     <section aria-label="合并分箱表">
       <h3>合并分箱表 <span class="muted">{{summary.length}} 个分箱</span></h3>
       <DataTable compact continuous :rows="summary" :column-groups="regionColumns" :format-value="binValue" :show-tools="summary.length>10" :height="380"/>

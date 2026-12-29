@@ -77,7 +77,10 @@ export function workflowSpecs(catalog, context, columns=[], searchSchema=null){
     features:{fields:columns,multi:true,limit:Object.hasOwn(catalog?.fields?.features||{},'workflow_limit')?catalog.fields.features.workflow_limit:catalog?.fields?.features?.limit,hint:'留空使用推荐特征或全部非标签来源字段'},
     date:{fields:columns.filter(c=>c.kind==='date'),...report},
     group:{fields:columns,...report}, amount:{fields:columns.filter(c=>c.kind==='numeric'),...report},
-    freq:exploration?{custom:true,choices:frequencies,description:'日期字段的默认汇总周期，支持 2W、15D 等自定义频率。单独设置的字段优先使用字段配置'}:{when:d=>!!d.date,requires:'请先选择时间字段',...report}, explain:report,
+    freq:{custom:true,choices:frequencies,...(exploration
+      ?{description:'日期字段的默认汇总周期。支持 pandas 频率，输入 2W、15D 或 W-MON 后按回车。单独设置的字段优先使用字段配置。'}
+      :{when:d=>!!d.date,requires:'请先选择时间字段',...report})},
+    explain:report,
     pictures:{hint:chartHint||'不选图表',multi:true},
     cv:{type:'cv',hint:'关闭'},threshold:{step:0.05},
     selector_threshold:{step:0.01,when:d=>d.selector!=='none',requires:'请先选择特征筛选方法'},

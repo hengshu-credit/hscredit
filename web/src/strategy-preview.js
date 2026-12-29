@@ -35,7 +35,7 @@ async function exploreBins(config,api,signal){
   const rows=pair?item?.rows:item?.panels?.[0]?.rows
   if(!rows?.length)throw new Error(item?.error||'当前服务未提供分箱统计，请重启本地服务后重试')
   const base={total:counts.有效样本,bad:counts.坏样本,excluded:counts.剔除样本}
-  if(pair)return {...base,grid:rows,rows:item.merged_rows||mergedBins(rows,config.library_params?.pair_binning?.woe_clip)}
+  if(pair)return {...base,grid:rows,marginals:item.marginals,rows:item.merged_rows||mergedBins(rows,config.library_params?.pair_binning?.woe_clip)}
   const columns=['分箱','分箱标签',...binMetrics]
   return {...base,
     rows:rows.map(row=>Object.fromEntries(columns.filter(key=>key in row).map(key=>[key,row[key]])))}

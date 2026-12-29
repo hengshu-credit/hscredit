@@ -59,11 +59,11 @@ async function restart(expected,draft){
 const picking=ref(false),writing=ref(false),loading=ref(false),loadError=ref(''),config=ref(null)
 const visible=computed(()=>(props.full||props.modelValue)&&!picking.value)
 const busy=computed(()=>picking.value||writing.value)
-const {datasetLabel}=useDatasetLabels()
+const {datasetLabel,assetTree}=useDatasetLabels()
 const datasets=inject('platformDatasets')
 const primary=inject('fieldPickerDataset')
 const mentions=computed(()=>session.value?mentionCatalog({
-  datasets:datasets.value,datasetLabel,current:primary.value?.id,
+  datasets:assetTree.value,datasetLabel,current:primary.value?.id,
   menus:props.menus,source:props.source,recent:props.recent,
 }):undefined)
 const {dataset,selection}=useAssistantData(()=>datasets.value)

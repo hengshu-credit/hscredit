@@ -14,6 +14,7 @@ from .storage import records
 from .targets import iter_labels
 
 _TARGET_COLUMN = "__hscredit_explore_target__"
+BIN_METRICS = ["样本总数", "样本占比", "好样本数", "坏样本数", "坏样本率", "LIFT值", "分档WOE值", "分档IV值", "分档KS值"]
 _TREND_OPTIONS = {
     "shared_bins",
     "sort_by",
@@ -155,6 +156,27 @@ def _matrix(table: pd.DataFrame, x_bins: List[int], y_bins: List[int], column: s
     return values.tolist()
 
 
+def pair_distributions(binner, frame, target):
+    """沿用二维模型拟合的轴切点，同时在同一批有效标签行上统计原始取值分布。"""
+    from .analysis import explore_charts
+
+    panels = []
+    for feature, table in binner.get_marginal_stats().items():
+        # 特殊值命中任一轴时二维表会把整行合并，不能由网格反推另一轴的真实分布。
+        columns = ["分箱", "分箱标签", *BIN_METRICS]
+        rows = records(table[[key for key in columns if key in table]])
+        for row in rows:
+            if row["分箱"] in (-1, -2, -3):
+                row["分箱标签"] = {-1: "缺失值", -2: "特殊值", -3: "未分配"}[row["分箱"]]
+        series = frame[feature]
+        if pd.api.types.is_bool_dtype(series):
+            series = series.astype("string")
+        kind = "numeric" if pd.api.types.is_numeric_dtype(series) else "category"
+        raw = explore_charts(series.to_frame(), feature, feature_kind=kind, outcomes=target)
+        panels.append({"feature": feature, "rows": rows, "unique": int(series.nunique()), **{key: raw[key] for key in ("kind", "valid", "missing", "invalid", "distribution")}})
+    return panels
+
+
 def _two_dimensional_tables(
     data: pd.DataFrame,
     features: List[str],
@@ -169,7 +191,8 @@ def _two_dimensional_tables(
         try:
             valid = target.notna()
             binner = OptimalBinning2D(**pair_options)
-            binner.fit(data.loc[valid, features], y=target.loc[valid], features=features)
+            sample, outcomes = data.loc[valid, features], target.loc[valid]
+            binner.fit(sample, y=outcomes, features=features)
             table = binner.cross_table_.copy()
             x_values = sorted(table["特征2分箱"].dropna().astype(int).unique().tolist())
             y_values = sorted(table["特征1分箱"].dropna().astype(int).unique().tolist())
@@ -189,6 +212,7 @@ def _two_dimensional_tables(
                     "y_labels": y_labels,
                     "rows": _rows(table),
                     "merged_rows": _rows(binner.get_bin_table()),
+                    "marginals": pair_distributions(binner, sample, outcomes),
                     "metrics": {
                         "bad_rate": _matrix(table, x_values, y_values, "坏样本率"),
                         "sample_count": _matrix(table, x_values, y_values, "样本总数"),

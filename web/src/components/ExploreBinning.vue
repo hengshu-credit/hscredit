@@ -80,7 +80,7 @@ const twoDRows=computed(()=>twoDCurrent.value?.rows||[])
     </section>
     <section v-if="twoDItems.length" class="binning-block" aria-label="二维分箱">
       <div class="binning-heading"><h3>二维分箱</h3><div class="binning-controls"><span class="muted">{{twoDCurrent?.features?.map(fieldLabel).join(' × ')}}</span><el-select filterable v-if="twoDItems.length>1" v-model="twoDLabel" aria-label="二维分箱标签"><el-option v-for="item in twoDItems" :key="item.name" :value="item.name" :label="conditionLabel(item.name)"/></el-select></div></div>
-      <PairBinning v-if="twoDRows.length" :key="twoDCurrent.name" :features="twoDCurrent.features" :grid="twoDRows" :merged="twoDCurrent.merged_rows"/>
+      <PairBinning v-if="twoDRows.length" :key="twoDCurrent.name" :features="twoDCurrent.features" :grid="twoDRows" :merged="twoDCurrent.merged_rows" :marginals="twoDCurrent.marginals"/>
       <el-alert v-else-if="twoDCurrent?.error" :title="twoDCurrent.error" type="error" :closable="false"/>
     </section>
   </section>

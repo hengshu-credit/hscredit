@@ -52,7 +52,7 @@ export function createDatasetLabels(paths){
 const key=Symbol('datasetLabels')
 export function provideDatasetLabels(tree){
   const labels=createDatasetLabels(computed(()=>datasetPaths(tree.value)))
-  provide(key,labels)
+  provide(key,{...labels,assetTree:tree})
   return labels
 }
 export function useDatasetLabels(){

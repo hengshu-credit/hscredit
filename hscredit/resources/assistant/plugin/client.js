@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory: require => ({inject: ['slots', 'sessions', 'conversation', 'uiWorkspace'], apply(runtime) {
     const {createElement: h, Fragment, useEffect, useLayoutEffect, useRef, useState} = require('react')
     const {Menu, IconChevronDownOutlineRegular, IconDatabaseOutlineRegular, IconWindowOutlineRegular,
-      IconChevronRightOutlineRegular} = require('@deepseek-ai/dsh-client-ui-primitives/client')
+      IconChevronRightOutlineRegular, IconFolderOpenOutlineRegular} = require('@deepseek-ai/dsh-client-ui-primitives/client')
     const channel = 'hscredit-context'
     const consumed = new Set()
     const parent = window.parent
@@ -115,24 +115,90 @@ window.__ModuleLoader__.load({
     // 使用 DSH 自带的 @ 列表、键盘导航和触发词范围。文件路径和目录下钻仍由原生来源处理。
     let mentionsEnabled = false
     let mention
-    function mentionIcon(item) {
+    function mentionIcon(item, toggle) {
       if (item.expand) return IconChevronRightOutlineRegular
       if (item.section !== '数据集') return IconWindowOutlineRegular
-      // 原生列表不提供 title 属性。通过自定义图标给截短的行保留完整数据路径。
-      return props => h('span', {style: {display: 'contents'}, ref: node => {
+      const tree = item.depth !== undefined
+      const label = (item.collapsed ? '展开' : '收起') + item.name
+      function fold(event) {
+        event.preventDefault()
+        event.stopPropagation()
+        toggle(item)
+      }
+      // 原生列表保留焦点和上下键导航，只有箭头和虚拟方案行专用于展开/收起。
+      return props => h('span', {className: tree ? 'hs-dataset-node' : undefined, ref: node => {
         const option = node?.closest('[role="option"]')
         if (!option) return
         const title = option.getAttribute('title')
         option.setAttribute('title', item.path || item.name)
+        if (tree) option.style.setProperty('--hs-depth', String(item.depth))
+        if (item.branch) option.setAttribute('aria-expanded', String(!item.collapsed))
+        if (item.virtual) option.addEventListener('mousedown', fold)
         return track(() => {
+          if (item.virtual) option.removeEventListener('mousedown', fold)
+          if (item.branch) option.removeAttribute('aria-expanded')
+          if (tree) option.style.removeProperty('--hs-depth')
           if (title === null) option.removeAttribute('title')
           else option.setAttribute('title', title)
         })
-      }}, h(IconDatabaseOutlineRegular, props))
+      }}, item.branch && h('span', {className: 'hs-dataset-toggle', title: label, onMouseDown: fold},
+        h(item.collapsed ? IconChevronRightOutlineRegular : IconChevronDownOutlineRegular, {size: 12})),
+        h(item.folder ? IconFolderOpenOutlineRegular : IconDatabaseOutlineRegular, props))
     }
     function registerMentions(ctx) {
       ctx.inject(['inputTriggers'], scope => {
         if (!scope.inputTriggers) return
+        const collapsed = new Set()
+        let treeSession
+        function controller() {
+          const binding = hostSession && ctx.sessions.binding(hostSession)
+          return binding && scope.inputTriggers.sessionOf(binding.ctx)
+        }
+        function toggle(item) {
+          if (!item.branch || disposed) return
+          if (item.collapsed) collapsed.delete(item.branchKey)
+          else collapsed.add(item.branchKey)
+          controller()?.refreshOpenMenu()
+        }
+        function menuItems(items) {
+          let hiddenDepth = Infinity
+          const visible = []
+          for (const [index, item] of items.entries()) {
+            if (item.depth > hiddenDepth) continue
+            const branchKey = item.branch ? index + ':' + item.path : undefined
+            const row = {...item, branchKey, collapsed: collapsed.has(branchKey)}
+            hiddenDepth = row.collapsed ? item.depth : Infinity
+            visible.push({...row, icon: mentionIcon(row, toggle)})
+          }
+          return visible
+        }
+        scope.effect(() => {
+          function navigate(event) {
+            if (disposed || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+                !['ArrowLeft', 'ArrowRight', 'Enter', 'Tab'].includes(event.key) ||
+                !event.target?.closest?.('[data-composer-input]')) return
+            const menu = controller()
+            const state = menu?.menu.getSnapshot()
+            if (!state?.open || state.highlight?.source !== 'hscredit') return
+            const group = state.groups.find(g => g.source === 'hscredit')
+            const i = state.highlight.index, row = group?.items[i]
+            if (group?.status !== 'ready' || row?.depth === undefined) return
+            const left = event.key === 'ArrowLeft', right = event.key === 'ArrowRight'
+            if ((!row.virtual && !left && !right) || (right && !row.branch) ||
+                (left && !row.depth && (!row.branch || row.collapsed))) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (row.branch && (left && !row.collapsed || right && row.collapsed || !left && !right)) toggle(row)
+            else if (right && row.branch) menu.hover('hscredit', i + 1)
+            else if (left && row.depth) {
+              let parentIndex = i - 1
+              while (parentIndex >= 0 && group.items[parentIndex].depth >= row.depth) parentIndex--
+              if (parentIndex >= 0) menu.hover('hscredit', parentIndex)
+            }
+          }
+          window.addEventListener('keydown', navigate, true)
+          return () => window.removeEventListener('keydown', navigate, true)
+        }, 'hscredit: dataset tree')
         scope.effect(() => scope.inputTriggers.registerSource({
           trigger: '@', name: 'hscredit', order: -10, showGroupTitle: false,
           async candidates({sessionId}, {query, quoted, drilled, signal}) {
@@ -159,7 +225,9 @@ window.__ModuleLoader__.load({
                 if (event.source !== parent || event.origin !== origin || data?.channel !== channel ||
                     data.type !== 'mention-results' || data.sessionId !== sessionId || data.requestId !== requestId) return
                 if (hostSession !== sessionId || !Array.isArray(data.items)) return cancel()
-                finish(data.items.map(item => ({...item, icon: mentionIcon(item)})))
+                if (treeSession !== sessionId || !data.items.some(item => item.branch)) collapsed.clear()
+                treeSession = sessionId
+                finish(menuItems(data.items))
               }
               window.addEventListener('message', receive)
               signal.addEventListener('abort', cancel, {once: true})
@@ -532,6 +600,12 @@ window.__ModuleLoader__.load({
         color:inherit;
       }
       html[data-hs-theme] [id^="dsh-slash-option-hscredit-"] > [class*="_itemName"] {max-width:58%}
+      [role="option"] > span:has(> .hs-dataset-node) {
+        width:34px;flex:none;margin-inline-start:min(calc(var(--hs-depth) * 18px), 28%);
+      }
+      .hs-dataset-node {display:inline-flex;align-items:center;justify-content:flex-end;width:100%}
+      .hs-dataset-toggle {display:inline-grid;place-items:center;width:20px;height:24px;cursor:pointer}
+      .hs-dataset-toggle:hover {background:color-mix(in srgb, currentColor 12%, transparent)}
       /* 仅压缩带技能的斜杠菜单，保留原生高度限制、滚动、键盘顺序和选中状态。 */
       html[data-hs-theme] [data-trigger-menu] [role="listbox"]:has([id^="dsh-slash-option-skill-"]) > [role="option"] {
         min-height:clamp(24px, 2.7vh, 27px);padding-block:2px;

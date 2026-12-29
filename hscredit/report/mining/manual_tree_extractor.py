@@ -2269,14 +2269,14 @@ class ManualTreeExtractor(ParallelizableMixin):
     def manual_split(
         self,
         data: pd.DataFrame,
-        feature: str,
+        feature: Optional[str] = None,
         threshold: Optional[float] = None,
         node: int = 0,
     ) -> "ManualTreeExtractor":
         """在指定节点人工分裂。
 
         在 node 位置按 feature 和 threshold 进行分裂。
-        若 threshold 为 None，则用决策树自动计算最优分裂点。
+        若 threshold 为 None，则用决策树自动计算最优分裂点；同时省略 feature 时从全部拟合字段中择优。
         支持链式调用。
 
         **参数**
@@ -2285,8 +2285,8 @@ class ManualTreeExtractor(ParallelizableMixin):
             原始训练数据，方法会根据 node 的当前路径自动筛选该节点命中的样本
 
         :type data: pd.DataFrame
-        :param feature: 分裂特征名
-        :type feature: str
+        :param feature: 分裂特征名，默认 None 时与阈值一起自动选择
+        :type feature: str or None
         :param threshold: 默认值为 ``None`` 。分裂阈值（None=自动计算最优阈值）
         :type threshold: Optional[float]
         :param node: 分裂的节点 ID，默认 0（根节点）
@@ -2299,11 +2299,15 @@ class ManualTreeExtractor(ParallelizableMixin):
         >>> ext.manual_split(df, feature='age', threshold=35, node=1)
         >>> # 自动找最优阈值
         >>> ext.manual_split(df, feature='income', threshold=None, node=2)
+        >>> # 在根节点重新选择字段和阈值
+        >>> ext.manual_split(df, node=0)
         >>> # 链式调用
         >>> ext.manual_split(df, 'f1', 30).manual_split(df, 'f2', 20)
         """
         self._check_fitted()
-        if feature not in self._feature_list:
+        if feature is None and threshold is not None:
+            raise ValueError("指定分裂阈值时必须同时指定分裂特征")
+        if feature is not None and feature not in self._feature_list:
             raise ValueError(f"特征 '{feature}' 不在特征列表中")
 
         # manual_split 的调用方可以始终传入原始训练数据；这里先按当前 node 的
@@ -2312,28 +2316,32 @@ class ManualTreeExtractor(ParallelizableMixin):
         if data_work.empty:
             raise ValueError(f"节点 {node} 在传入数据中无命中样本，无法进行人工分裂")
 
-        # 指定 missing 时，将该特征缺失等价为该数值后再寻找阈值/统计样本，
-        # 使节点样本数与规则（按 missing 路由缺失）口径一致，并兼容旧版 sklearn
-        if self.missing is not None:
-            data_work[feature] = data_work[feature].fillna(self.missing)
-
-        # 若未指定阈值，用单变量决策树找最优切分点
+        # 未指定阈值时只在该节点的样本上搜索。无合法分裂时不能把 sklearn 的叶节点标记当作切点。
+        missing_left = False
         if threshold is None:
+            candidates = self._feature_list if feature is None else [feature]
             tmp_params = {
+                **self._sklearn_kwargs,
                 "max_depth": 1,
                 "min_samples_split": self.min_samples_split,
                 "min_samples_leaf": self.min_samples_leaf,
                 "random_state": self.random_state,
             }
             clf_tmp = DecisionTreeClassifier(**tmp_params)
-            X_tmp = data_work[[feature]].values
+            X_tmp = _prepare_training_features(data_work, candidates, self.missing, "ManualTreeExtractor")
             y_tmp = data_work[self.target].values
             clf_tmp.fit(X_tmp, y_tmp)
+            position = int(clf_tmp.tree_.feature[0])
+            if position < 0:
+                raise ValueError(f"节点 {node} 没有满足样本约束的可用分裂")
+            feature = candidates[position]
             threshold = float(clf_tmp.tree_.threshold[0])
+            missing_left = bool(getattr(clf_tmp.tree_, "missing_go_to_left", [0])[0])
             node_values = [list(v) for v in clf_tmp.tree_.value]
         else:
             # 手动阈值：按指定阈值计算实际样本统计
-            left_mask = data_work[feature] <= threshold
+            values = data_work[feature] if self.missing is None else data_work[feature].fillna(self.missing)
+            left_mask = values.le(threshold).fillna(False)
             right_mask = ~left_mask
             parent_total = len(data_work)
             left_n = int(left_mask.sum())
@@ -2351,9 +2359,9 @@ class ManualTreeExtractor(ParallelizableMixin):
             ]
 
         feat_idx = self._feature_list.index(feature)
-        if threshold is None:
-            raise RuntimeError("threshold 未能自动计算")
-        left_n = int((data_work[feature] <= threshold).sum())
+        if self.missing is not None:
+            missing_left = self.missing <= threshold
+        left_n = int(data_work[feature].le(threshold).where(data_work[feature].notna(), missing_left).sum())
         right_n = len(data_work) - left_n
 
         # 新子树结构：[parent, left_leaf, right_leaf]
@@ -2363,9 +2371,8 @@ class ManualTreeExtractor(ParallelizableMixin):
         threshold_new = np.array([threshold, -2.0, -2.0])
         n_node_samples_new = [len(data_work), left_n, right_n]
         node_impurity_new = [1.0, 1.0, 1.0]
-        # 人工分裂按 `F <= threshold` 划分，缺失样本（NaN <= t 为 False）落入右子节点，
-        # 故新分裂节点缺失值路由方向为 0（走右），与 manual_split 的样本统计口径一致。
-        missing_go_to_left_new = [0, 0, 0]
+        # 显式阈值默认缺失走右，自动切点沿用学习到的缺失方向。
+        missing_go_to_left_new = [int(missing_left), 0, 0]
 
         # 新分裂准备好后替换旧子树，一次手工分裂只记一条调整记录。
         self._remove_descendants(node)

@@ -46,8 +46,15 @@ const section = computed({
 const targetConfig=useTargetConfig(()=>props.dataset,()=>mode.value==='ruleset'?'report':'training')
 const drafts = reactive(Object.fromEntries(['single','pair','binary','multiway','ruleset'].map(key => [key, {
   form:{...workflowDefaults(props.catalog,key),features:[],library_params:{},rule_logic:props.catalog.defaults.rule_logic,rule_name:props.catalog.defaults.rule_name},
-  rows:[], jobId:'',
+  rows:[], appliedRows:[], jobId:'',
 }])))
+const copyRows=rows=>rows.map(row=>({...row}))
+function parseEdits(rows,key,fields){
+  return rows.map(row=>{
+    try { return {payload:treeEditPayload(row,key,fields)} }
+    catch(error){ return {error:error.message} }
+  })
+}
 rememberForm(datasetDraftKey(props.dataset,'strategy'),
   () => ({mode:savedMode.value, treeMode:treeMode.value, drafts, target:targetConfig.draft}),
   saved => {
@@ -56,6 +63,12 @@ rememberForm(datasetDraftKey(props.dataset,'strategy'),
       if (!data) continue
       Object.assign(drafts[key].form, data.form)
       drafts[key].rows = data.rows || []
+      if(data.appliedRows)drafts[key].appliedRows=data.appliedRows
+      else if(data.rows?.length){
+        // 旧版完整操作会自动应用，只有未填完的草稿需要留在编辑区。
+        const fields=props.dataset.columns.filter(field=>drafts[key].form.features.includes(field.name))
+        if(parseEdits(data.rows,key,fields).every(item=>!item.error))drafts[key].appliedRows=copyRows(data.rows)
+      }
       drafts[key].jobId = data.jobId || ''
     }
     if (Object.hasOwn(drafts,saved.mode)) mode.value = saved.mode
@@ -66,10 +79,15 @@ const form = computed(() => drafts[mode.value].form)
 const treeRows = computed(() => drafts[mode.value].rows)
 const columns=computed(()=>props.dataset?.columns||[]),features=columns
 const splitFields = computed(() => features.value.filter(field => form.value.features.includes(field.name)))
-const checkedEdits = computed(() => treeRows.value.map(row => {
-  try { return {payload: treeEditPayload(row, mode.value, splitFields.value)} }
-  catch (error) { return {error: error.message} }
-}))
+const draftEdits=computed(()=>parseEdits(treeRows.value,mode.value,splitFields.value))
+const checkedEdits=computed(()=>parseEdits(drafts[mode.value].appliedRows,mode.value,splitFields.value))
+const pendingEdits=computed(()=>JSON.stringify(treeRows.value)!==JSON.stringify(drafts[mode.value].appliedRows))
+function applyEdits(){
+  if(draftEdits.value.every(row=>!row.error))drafts[mode.value].appliedRows=copyRows(treeRows.value)
+}
+function discardEdits(){
+  drafts[mode.value].rows=copyRows(drafts[mode.value].appliedRows)
+}
 let request=0
 watch(mode, value => {
   request++
@@ -108,7 +126,7 @@ const preview=computed(()=>{
   return training
 })
 async function run(){
-  if(!ready.value||props.samplePlan.error)return
+  if(!ready.value||pendingEdits.value||props.samplePlan.error)return
   const current=++request
   const draft=drafts[mode.value]
   loading.value=true;error.value=''
@@ -150,11 +168,12 @@ onBeforeUnmount(()=>{request++})
       <el-form-item v-if="mode!=='ruleset'" label="分析字段" required><FieldSelect v-model="form.features" :fields="features.filter(c=>mode!=='binary'||c.kind==='numeric')" multiple :limit="mode==='single'?1:mode==='pair'?2:undefined" label="分析字段" :placeholder="mode==='single'?'选择 1 个字段':mode==='pair'?'选择 2 个字段':'选择一个或多个字段'"/></el-form-item>
     </div><OptionalParameters :context="mode" :key="mode" :specs="specs" :values="form" :extensions="scopeOptions(catalog,mode)" v-model:overrides="form.library_params" @change="(key,value)=>form[key]=value"/>
 </el-form>
-    <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="checkedEdits.map(row=>row.error)"/>
+    <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="draftEdits.map(row=>row.error)"
+      :pending="pendingEdits" @apply="applyEdits" @discard="discardEdits"/>
     <section v-if="mode==='ruleset'"><div class="form-grid"><label>规则集名称<el-input v-model="form.rule_name"/></label><label>组合逻辑<el-select v-model="form.rule_logic"><el-option label="任一命中（或）" value="or"/><el-option label="全部命中（且）" value="and"/></el-select></label></div><p class="muted">拖拽行调整顺序，也可使用上移／下移。调整后重新评估累积命中与增量效果。</p><div v-for="(rule,i) in selectedRules" :key="ruleKey(rule)" class="rule-row" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="move(dragIndex,i)"><span>{{i+1}}</span><el-input v-model="rule.name" aria-label="规则命名"/><CodeEditor v-model="rule.expression" :expression-context="{fields:features}" label="规则表达式" language="expression" :rows="1"/><el-button :disabled="i===0" @click="move(i,i-1)">上移</el-button><el-button :disabled="i===selectedRules.length-1" @click="move(i,i+1)">下移</el-button><el-button @click="selectedRules.splice(i,1)">移除</el-button></div><el-button @click="selectedRules.push({name:'手写规则 '+(selectedRules.length+1),expression:''})">添加手写规则</el-button></section>
     <div class="submit-bar">
       <div class="strategy-actions">
-        <el-button :disabled="!ready||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
+        <el-button :disabled="!ready||pendingEdits||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
         <el-button v-if="running(job)" :loading="stopping" @click="stop">{{report?'停止任务':'停止上次任务'}}</el-button>
       </div>
       <span v-if="mode!=='ruleset'" class="muted">

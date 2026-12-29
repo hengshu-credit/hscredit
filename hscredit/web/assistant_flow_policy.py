@@ -283,7 +283,7 @@ def validate_canvas(graph: FlowGraph, metadata):
             if len(params["tree_edits"]) > 128 or params["top_n"] > 200:
                 raise ValueError("助手最多支持 128 次手工调整和 200 条树规则")
             for edit in params["tree_edits"]:
-                if edit.keys() - {"node", "action", "feature", "threshold", "thresholds", "category_groups"}:
+                if edit.keys() - {"node", "action", "split_mode", "feature", "threshold", "thresholds", "category_groups", "missing_branch", "missing_separate", "grow"}:
                     raise ValueError("树节点只支持内置分裂或剪枝参数")
         if "parts" in params:
             if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", part["id"]) for part in params["parts"]):

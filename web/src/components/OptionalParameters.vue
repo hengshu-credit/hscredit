@@ -28,7 +28,23 @@ const clone=v=>v==null?v:JSON.parse(JSON.stringify(v))
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const value=s=>props.values[s.key]===undefined?s.default:props.values[s.key]
 const display=v=>v===undefined?'由底层决定':JSON.stringify(v)
+const monotonicLabels={monotonic:'单调性约束',monotonic_x:'X 轴单调性约束',monotonic_y:'Y 轴单调性约束'}
+const trendLabels={false:'不限制',true:'自动判断',auto:'自动判断',auto_asc_desc:'自动递增或递减',auto_heuristic:'启发式自动判断',ascending:'递增',descending:'递减',peak:'单峰',valley:'单谷',peak_heuristic:'启发式单峰',valley_heuristic:'启发式单谷',convex:'凸形',concave:'凹形'}
+function emptyLabel(s){
+  if(['method_x','method_y'].includes(s.key))return '沿用分箱方法'
+  if(['monotonic_x','monotonic_y'].includes(s.key))return '沿用二维单调性约束'
+  return s.scope?'未指定':'未选择'
+}
+function optionLabel(s,v){
+  if(v===null)return s.default===null?emptyLabel(s):'默认'
+  if(Object.hasOwn(monotonicLabels,s.key)){
+    const name=typeof v==='boolean'?(v?'True':'False'):v
+    return trendLabels[v]?name+'（'+trendLabels[v]+'）':name
+  }
+  return String(v)
+}
 const splitLabels={user_splits:'手工分箱',user_splits_x:'X 轴手工分箱',user_splits_y:'Y 轴手工分箱',user_splits_fixed:'固定手工切点或类别组'}
+const frequencies=computed(()=>props.specs.find(item=>item.key==='freq')?.choices||[])
 const splitHelp=`支持单、双引号。np.nan、None、null 表示缺失。类别中 '' 和 "" 表示空字符串，'"' 表示一个双引号，'""' 表示两个双引号，'np.nan' 是普通文本。`
 function splitExample(key){
   if(key==='user_splits')return `{"评分":[10,np.nan,20],"类别":[[null],[""],['""'],["A","B"]]}`
@@ -53,7 +69,7 @@ const entries=computed(()=>{
         :{unavailable:true,description:'当前配置不使用此参数，请删除覆盖值或切回原方法'}
     }
     for(const [key,spec] of Object.entries(params)){
-      entries.push({label:splitLabels[key],...spec,id:scope+'.'+key,group:group.label,key,scope})
+      entries.push({label:splitLabels[key]||monotonicLabels[key],...spec,id:scope+'.'+key,group:group.label,key,scope})
     }
   }
   for(const r of rows.value){
@@ -80,11 +96,21 @@ function search(value){query.value=value;if(value.trim())view.value='all'}
 function selectGroup(value){filter.value=value;view.value='all'}
 function defaultLabel(s){
   if(s.hint)return s.hint
-  if(s.default===null&&!s.scope&&!s.jsonValue)return '未选择'
+  if(s.default===null&&!s.jsonValue)return emptyLabel(s)
   if(s.type==='json')return s.default
+  if(s.key==='freq')return frequencies.value.find(c=>c.value===s.default)?.label||s.default
+  if(s.choices&&Object.hasOwn(monotonicLabels,s.key))return optionLabel(s,s.default)
   if(typeof s.default==='boolean')return s.default?'开启':'关闭'
   if(!s.scope&&s.choices&&!Array.isArray(s.default))return s.choices.find(c=>c.value===s.default)?.label??display(s.default)
   return display(s.default)
+}
+function choiceText(s){
+  return !overridesById.value.has(s.id)&&s.default===null?undefined:parameterText(selectedOverride(s))
+}
+function selectChoice(s,text){
+  // 轴参数的「沿用」清除覆盖值，其他参数仍区分显式 null 与省略。
+  const inherit=s.scope==='pair_binning'&&s.default===null&&text==='null'
+  setOverride(s.scope,s.key,inherit?'':text??'')
 }
 function setOverride(scope,name,text){
   const index=rows.value.findIndex(row=>row.scope===scope&&row.name===name)
@@ -121,7 +147,7 @@ function prefill(item){
   addError.value=''
   const s=suggestion.value
   if(!s){newText.value='';return}
-  if(s.scope)newText.value=overridesById.value.get(s.id)?.text??parameterText(s.default)??''
+  if(s.scope)newText.value=overridesById.value.get(s.id)?.text??(s.default==null?'':parameterText(s.default))
   else newText.value=s.jsonValue||s.type==='json'?draft.value[s.key]:parameterText(draft.value[s.key])
   nextTick(()=>valueInput.value?.focus())
 }
@@ -298,12 +324,19 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
           </td>
           <td class="param-control"><div v-if="s.scope" class="params-value">
             <span v-if="s.unavailable" class="muted">{{overridesById.get(s.id)?.text}}</span>
-            <el-select v-else-if="s.choices" :model-value="parameterText(selectedOverride(s))" :aria-label="s.group+' '+s.key" @change="v=>setOverride(s.scope,s.key,v)">
-              <el-option v-for="v in s.choices" :key="parameterText(v)" :label="v===null?'默认':String(v)" :value="parameterText(v)"/>
+            <el-select v-else-if="s.scope==='summary'&&s.key==='freq'" filterable allow-create default-first-option clearable
+              :model-value="selectedOverride(s)" :aria-label="s.group+' '+s.key" placeholder="选择或输入 pandas 频率后按回车"
+              @change="v=>setOverride(s.scope,s.key,v?.trim()||'')">
+              <el-option v-for="c in frequencies" :key="c.value" :value="c.value" :label="c.label"/>
+            </el-select>
+            <el-select v-else-if="s.choices" :model-value="choiceText(s)"
+              :placeholder="emptyLabel(s)" :aria-label="s.group+' '+s.key" :clearable="overridesById.has(s.id)" filterable
+              @change="v=>selectChoice(s,v)">
+              <el-option v-for="v in s.choices" :key="parameterText(v)" :label="optionLabel(s,v)" :value="parameterText(v)"/>
             </el-select>
             <el-switch v-else-if="typeof s.default==='boolean'&&typeof selectedOverride(s)==='boolean'" :model-value="selectedOverride(s)" :aria-label="s.group+' '+s.key" @change="v=>setOverride(s.scope,s.key,parameterText(v))"/>
             <el-input v-else-if="isSplitParameter(s.key)" type="textarea" :autosize="{minRows:2,maxRows:7}" :model-value="overridesById.get(s.id)?.text??''" :placeholder="splitExample(s.key)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
-            <el-input v-else :model-value="overridesById.get(s.id)?.text??''" :placeholder="display(s.default)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
+            <el-input v-else :model-value="overridesById.get(s.id)?.text??''" :placeholder="s.default===null?emptyLabel(s):display(s.default)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
             <el-button v-if="overridesById.has(s.id)" link :aria-label="'删除 '+s.key+' 覆盖值'" @click="setOverride(s.scope,s.key,'')">删除</el-button>
           </div>
           <span v-else-if="s.when&&!s.when(draft)" class="muted">{{display(draft[s.key])}} · {{s.requires}}</span>

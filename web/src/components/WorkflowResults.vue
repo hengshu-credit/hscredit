@@ -3,6 +3,7 @@ import {useDatasetLabels} from '../dataset-labels'
 import TableFrame from './TableFrame.vue'
 import {computed,ref,watch} from 'vue'
 import FeatureSection from './FeatureSection.vue'
+import PairFeaturePanels from './PairFeaturePanels.vue'
 import DeferredPanel from './DeferredPanel.vue'
 import DataTable from './DataTable.vue'
 import ReportImage from './ReportImage.vue'
@@ -115,6 +116,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
       </section>
       <section v-if="primaryTable">
         <div class="report-visual-grid"><ReportImage v-for="img in images.filter(i=>i.title==='树图'||i.title===dataset+' / 2D分箱图')" lazy :key="job.id+img.file" :job="job.id" :file="img.file" :title="reportLabel(img.title)"/></div>
+        <PairFeaturePanels v-if="gridTable&&result.pair_distributions?.[dataset]?.length===2" :marginals="result.pair_distributions[dataset]" :grid="gridTable"/>
         <h3>{{result.strategy_mode==='pair'?'合并分箱表':tableLabel(primaryTable)}}</h3>
         <DataTable :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]" :report-headers="result.table_headers?.[primaryTable]"/>
         <template v-if="gridTable">

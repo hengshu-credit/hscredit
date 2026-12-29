@@ -12,6 +12,7 @@ from .deployment import export_model, rules_document
 from .dictionary_labels import bin_options, report_dictionary, rule_options, swap_options, with_feature_map
 from .execution import selected_columns, reject_shared_vectors, rule_fields
 from .analysis import display_table, labeled_data
+from .exploration_binning import BIN_METRICS, pair_distributions
 from .parameters import binning_params, library_options
 from .targets import label_map
 from .storage import records, write_json
@@ -103,6 +104,7 @@ def rule_payload(rule):
 def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
     from hscredit.report import feature_bin_stats
     from hscredit.core.viz import bin_plot, bin_trend_plot, bin_overdues_plot
+    from hscredit.utils.dates import date_groups
 
     rules = binner.export_rules()
     for name, frame in frames.items():
@@ -132,11 +134,41 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
                 if len(targets) > 1:
                     dimension = frame[config[key]]
                     if key == "date":
-                        dimension = pd.to_datetime(dimension, errors="coerce", utc=True).dt.tz_localize(None).dt.to_period(config["freq"])
+                        dimension = date_groups(pd.to_datetime(dimension, errors="coerce", utc=True).dt.tz_localize(None), config["freq"])
                     for group_name, subset in frame.groupby(dimension, sort=True, observed=True, dropna=False):
                         title = "多标签时间趋势分箱图" if key == "date" else "分组多标签分箱图"
                         group_table = feature_bin_stats(subset, feature=feature, target={n: y.loc[subset.index] for n, y in targets.items()}, binner=binner, n_jobs=1, **options)
                         bundle.configured_plot(f"{prefix} / {title} / {group_name}", config, "target_plot", bin_overdues_plot, bin_table=group_table, n_jobs=1, title=f"{desc or feature} · {group_name}")
+
+
+def _split_tree_node(tree, training, mode, node, edit):
+    """显式选择自动方式后才省略字段或切点，旧配置继续按手填方式解释。"""
+    choice = edit.get("split_mode", "manual")
+    if choice not in ("manual", "feature", "auto", "thresholds", "grow"):
+        raise ValueError("请选择有效的分裂方式")
+    if choice in ("auto", "feature", "grow") and any(edit.get(key) is not None for key in ("threshold", "thresholds", "category_groups")):
+        raise ValueError("自动分裂不能同时指定切点或类别组")
+    if choice in ("manual", "feature") and not edit.get("feature"):
+        raise ValueError("请选择分裂字段")
+    feature = edit.get("feature") if choice in ("manual", "feature") else None
+    if mode == "binary":
+        if choice not in ("manual", "feature", "auto") or any(key in edit for key in ("grow", "missing_branch", "missing_separate", "category_groups", "thresholds")):
+            raise ValueError("二叉树支持手填阈值、指定字段自动选点和全字段自动择优")
+        threshold = edit["threshold"] if choice == "manual" else None
+        if threshold is not None and (type(threshold) not in (float, int) or not np.isfinite(threshold)):
+            raise ValueError("分裂阈值必须为有限数值")
+        tree.manual_split(training, feature=feature, threshold=threshold, node=node)
+        return
+    if choice == "grow":
+        tree.grow(node)
+        return
+    options = {key: edit[key] for key in ("grow", "missing_branch", "missing_separate") if key in edit}
+    if "grow" in options and type(options["grow"]) is not bool:
+        raise ValueError("继续生长必须为布尔值")
+    if choice == "thresholds":
+        tree.set_thresholds(node, edit["thresholds"], **options)
+    else:
+        tree.manual_split(training, feature=feature, thresholds=edit.get("thresholds"), category_groups=edit.get("category_groups"), node=node, **options)
 
 
 def apply_tree_edits(tree, training, mode, edits):
@@ -151,10 +183,8 @@ def apply_tree_edits(tree, training, mode, edits):
                 tree.delete_node(node)
             elif action != "split":
                 raise ValueError("操作类型必须为分裂或剪枝")
-            elif mode == "binary":
-                tree.manual_split(training, feature=edit["feature"], threshold=edit["threshold"], node=node)
             else:
-                tree.manual_split(training, feature=edit["feature"], thresholds=edit.get("thresholds"), category_groups=edit.get("category_groups"), node=node)
+                _split_tree_node(tree, training, mode, node, edit)
         except IndexError as exc:
             raise ValueError(f"第 {index} 行手工调整失败：节点 {node} 不存在") from exc
         except KeyError as exc:
@@ -191,7 +221,7 @@ def _pair_candidates(pair, frame):
 
 
 _PAIR_GRID_KEYS = ["分箱", "分箱标签", "二维分箱", "二维分箱标签", "特征1分箱", "特征1标签", "特征2分箱", "特征2标签"]
-_PREVIEW_METRICS = ["样本总数", "样本占比", "好样本数", "坏样本数", "坏样本率", "LIFT值", "分档WOE值", "分档IV值", "分档KS值"]
+_PREVIEW_METRICS = BIN_METRICS
 
 
 def _pair_grid(pair):
@@ -219,7 +249,7 @@ def _fit_tree(training, features, target, config):
 
 
 def strategy_preview(data, config):
-    """仅计算拟合样本主标签的分箱或叶节点统计，不写任务、模型和报告文件。"""
+    """仅计算拟合样本主标签的分箱或树节点统计，不写任务、模型和报告文件。"""
     from hscredit.core.binning import OptimalBinning
 
     training, features, target, excluded = labeled_data(data, config)
@@ -232,9 +262,11 @@ def strategy_preview(data, config):
         pair = _fit_pair(training, features, target, config)
         table = pair.get_bin_table()
         extra["grid"] = records(_pair_grid(pair))
+        extra["marginals"] = pair_distributions(pair, training, training[target])
     else:
         tree = _fit_tree(training, features, target, config)
-        table = tree.get_rule_table(training, target=target, leaf_only=True, apply_rule_filter=False, round_digits=False)
+        report = library_options(config, "tree_report")
+        table = tree.get_rule_table(training, target=target, leaf_only=report.get("leaf_only", False), apply_rule_filter=report.get("apply_rule_filter", True), round_digits=False)
     if mode in {"single", "pair"}:
         columns = ["分箱", "分箱标签"]
         desc = bin_options(library_options(config, "bin_table"), data, features).get("desc")
@@ -242,14 +274,19 @@ def strategy_preview(data, config):
             table = table.assign(指标含义=desc)
             columns.append("指标含义")
     else:
-        columns = ["节点编号", "指标含义", "入参字段", "字段含义"]
+        columns = ["节点编号", "是否叶子", "是否调整", "指标含义", "入参字段", "字段含义"]
     columns += _PREVIEW_METRICS
+    rows = records(table[[key for key in columns if key in table]])
+    if mode in ("binary", "multiway"):
+        # 父子路径相互重叠。保留 rows 的互斥叶节点统计，展示和编辑以 nodes 为准。
+        extra["nodes"] = rows
+        rows = [row for row in rows if row["是否叶子"] == "是"]
     return {
         **extra,
         "total": len(training),
         "excluded": excluded,
         "bad": int(training[target].sum()),
-        "rows": records(table[[key for key in columns if key in table]]),
+        "rows": rows,
     }
 
 
@@ -266,6 +303,7 @@ def strategy_workflow(workspace, config, directory, progress):
     primary_name = next(iter(training_labels))
     training, features, target, _ = labeled_data(next(iter(frames.values())), config, training_labels)
     bundle, candidates, branches = ReportBundle(directory), [], []
+    pair_views = {}
     params = binning_params(config)
     progress(10, "在训练集拟合分箱与策略")
     binner = OptimalBinning(**{"n_jobs": 1, **params}).fit(training[features], training[target])
@@ -286,6 +324,7 @@ def strategy_workflow(workspace, config, directory, progress):
             view = pair if index == 0 else pair.evaluate_grid(frame.loc[primary.index, features], primary)
             # display_table 会截取前 2000 行，二维网格必须保留全部组合。
             bundle.tables[f"{name} / 2D分箱明细表"] = records(_pair_grid(view))
+            pair_views[name] = pair_distributions(view, frame.loc[primary.index, features], primary)
             desc = options.get("desc")
             bundle.configured_plot(f"{name} / 2D分箱图", config, "pair_plot", bin_2d_plot, view, title=f"{desc} 二维交叉分箱分析" if desc else None)
         joblib.dump(pair, directory / "binner.joblib")
@@ -294,8 +333,9 @@ def strategy_workflow(workspace, config, directory, progress):
         tree = _fit_tree(training, features, target, config)
         candidates = [rule_payload(r) for r in tree.get_rules()]
         leaves = {r["name"] for r in candidates}
-        branches = [rule_payload(r) for r in tree.get_rules(leaf_only=False) if r.name not in leaves and r.expr != "True"]
-        preview_table("树模型候选规则", candidates)
+        if not library_options(config, "tree_report").get("leaf_only", False):
+            branches = [rule_payload(r) for r in tree.get_rules(leaf_only=False) if r.name not in leaves]
+        preview_table("树模型候选规则", [*candidates, *branches])
         bundle.configured_plot("树图", config, "tree_plot", tree.plot, backend="matplotlib")
         # 训练标签映射后，其他评估标签保留各自缺失值。
         mapped = {}
@@ -351,7 +391,10 @@ def strategy_workflow(workspace, config, directory, progress):
                 item["metrics"][name] = display_table(primary.reset_index(drop=True))[0]
     write_json(directory / "rules.json", candidates)
     bundle.artifacts.append("rules.json")
-    return bundle.result(candidates=candidates, branches=branches, rule_fields=rule_fields, datasets=list(frames), features=features, strategy_mode=mode, note="所有分箱与树仅在训练集拟合；评估样本使用同一规则。未配置日期、分组或多标签时不生成相应图表。")
+    result = bundle.result(candidates=candidates, branches=branches, rule_fields=rule_fields, datasets=list(frames), features=features, strategy_mode=mode, note="所有分箱与树仅在训练集拟合；评估样本使用同一规则。未配置日期、分组或多标签时不生成相应图表。")
+    if pair_views:
+        result["pair_distributions"] = pair_views
+    return result
 
 
 def ruleset_workflow(workspace, config, directory, progress):

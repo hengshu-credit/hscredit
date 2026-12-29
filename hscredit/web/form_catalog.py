@@ -38,7 +38,7 @@ FIELDS = {
     "date": ("时间字段", "按期查看分布和稳定性"),
     "group": ("分组字段", "按渠道等业务分组查看表现"),
     "amount": ("金额字段", "增加金额口径报告"),
-    "freq": ("时间频率", "按此周期统计"),
+    "freq": ("时间频率", "按 pandas 日期频率统计。可选择常用周期，或输入 2W、15D、W-MON 等频率并按回车。"),
     "tree_depth": ("最大树深", "限制自动分裂深度"),
     "tree_min_samples": ("叶节点最少样本", "控制叶节点覆盖量"),
     "random_state": ("随机种子", "用于留出集、交叉验证与模型初始化"),
@@ -107,7 +107,8 @@ MODEL_DESCRIPTIONS = {
     "RulesClassifier": "挖掘并组合风险规则，根据命中情况进行分类。",
 }
 MODEL_GROUPS = {"classical": "经典模型", "boosting": "提升模型", "net": "神经网络", "scorecard": "评分卡", "rules": "规则模型", "calibration": "概率校准"}
-CHOICES = {"freq": {"D": "日", "W": "周", "M": "月", "Q": "季度"}, "selector": {"none": "不筛选", "iv": "IV 信息量筛选", "iv_batch": "分批 IV 预筛（单模型直接训练）", "null": "缺失率筛选"}, "pictures": {"bin": "分箱图", "ks": "KS 曲线", "hist": "分布直方图"}}
+FREQUENCIES = {"D": "日", "W": "周", "M": "月", "Q": "季度", "Y": "年", "B": "工作日", "MS": "月初", "QS": "季初", "YS": "年初", "h": "小时", "min": "分钟", "s": "秒"}
+CHOICES = {"freq": {key: f"{label}（{key}）" for key, label in FREQUENCIES.items()}, "selector": {"none": "不筛选", "iv": "IV 信息量筛选", "iv_batch": "分批 IV 预筛（单模型直接训练）", "null": "缺失率筛选"}, "pictures": {"bin": "分箱图", "ks": "KS 曲线", "hist": "分布直方图"}}
 
 
 @lru_cache(maxsize=1)

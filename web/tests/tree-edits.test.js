@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {treeEditPayload} from '../src/tree-edits.js'
+import {treeEditPayload,treeEditRow} from '../src/tree-edits.js'
 
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
@@ -21,4 +21,29 @@ test('多叉分裂只提交所选字段对应的规则，剪枝只提交节点',
   assert.deepEqual(parse(groups), {action:'split', node:2, feature:'布尔', category_groups:[[true],[false,null]]})
   assert.throws(() => parse({...groups, categories:'[true]'}), /类别组/)
   assert.deepEqual(parse({...groups, action:'prune'}), {action:'prune', node:2})
+})
+
+test('自动分裂清除其他方式的残留字段和切点，空节点不触发剪枝',()=>{
+  for(const mode of ['binary','multiway']){
+    const parse=overrides=>treeEditPayload({...split,...overrides},mode,fields)
+    assert.deepEqual(parse({splitMode:'auto'}),{action:'split',node:2,split_mode:'auto'})
+    assert.deepEqual(parse({splitMode:'feature'}),{action:'split',node:2,split_mode:'feature',feature:'评分'})
+    assert.throws(()=>parse({splitMode:'feature',feature:''}),/分析字段/)
+    assert.throws(()=>parse({action:'prune',node:undefined}),/节点编号/)
+    assert.throws(()=>parse({action:'prune',node:null}),/节点编号/)
+  }
+})
+
+test('多叉缺失配置、修改原切点和继续生长可在画布还原并重新提交',()=>{
+  const parse=row=>treeEditPayload(row,'multiway',fields)
+  for(const value of [
+    {action:'split',node:0,feature:'评分',thresholds:[],missing_separate:true},
+    {action:'split',node:1,split_mode:'thresholds',thresholds:[0,2],missing_branch:2,grow:true},
+    {action:'split',node:2,split_mode:'grow'},
+    {action:'split',node:3,split_mode:'auto',missing_separate:false},
+    {action:'split',node:4,split_mode:'feature',feature:'评分'},
+    {action:'prune',node:5},
+  ])assert.deepEqual(parse(treeEditRow(value,0)),value)
+  assert.throws(()=>parse({...split,missing:'branch',missingBranch:2}),/分支序号/)
+  assert.throws(()=>treeEditPayload({...split,splitMode:'grow'},'binary',fields),/分裂方式/)
 })

@@ -7,6 +7,7 @@ from functools import lru_cache
 from typing import Literal, get_args, get_origin
 
 from hscredit.core.binning import OptimalBinning
+from .explore_time import exploration_offset
 
 
 def parameter_specs(target, *, exclude=(), include=None):
@@ -30,6 +31,12 @@ def parameter_specs(target, *, exclude=(), include=None):
         specs[name] = {"default": value, "description": descriptions.get(name, "")}
         if get_origin(param.annotation) is Literal:
             specs[name]["choices"] = list(get_args(param.annotation))
+        if name in {"monotonic", "monotonic_x", "monotonic_y"}:
+            from hscredit.core.binning import MonotonicBinning, OptimalBinning2D
+
+            if target in (OptimalBinning, OptimalBinning2D):
+                # 工作流和画布共享分箱目录。True 表示自动判断，None 保留显式传空的语义。
+                specs[name]["choices"] = [False, True, *(mode for mode in MonotonicBinning.VALID_MONOTONIC_MODES if isinstance(mode, str)), None]
     return specs
 
 
@@ -194,7 +201,7 @@ def parameter_catalog():
     for scope in ("binning", "pair_binning"):
         groups[scope]["params"]["n_jobs"].update(default=1, description=_WEB_DESCRIPTIONS["n_jobs"])
     for name in ("method_x", "method_y"):
-        groups["pair_binning"]["params"][name]["choices"] = OptimalBinning.VALID_METHODS
+        groups["pair_binning"]["params"][name]["choices"] = [None, *OptimalBinning.VALID_METHODS]
     groups["summary"]["params"]["model_type"]["choices"] = [None, "randomforest", "rf", "logistic", "xgboost", "lightgbm", "catboost"]
     groups["excel_writer"]["params"]["system"]["choices"] = [None, "mac", "windows", "linux"]
     for group in ("summary", "model_excel", "model_bins"):
@@ -343,6 +350,8 @@ def _validate_scope_options(scope, values, config, columns):
     if scope == "model_excel":
         _validate_excel(config, columns)
     if scope == "summary":
+        if "freq" in values:
+            exploration_offset(values["freq"])
         _validate_nested_bins(values, "bin_params", default_method=values.get("method", "quantile"), serial=True)
     if scope == "selector":
         _validate_nested_bins(values, "bin_params", default_method="mdlp")
@@ -386,6 +395,8 @@ def _validate_scope_options(scope, values, config, columns):
 
 
 def validate_library_params(config, *, columns=None):
+    if "freq" in config:
+        exploration_offset(config["freq"])
     options = config.get("library_params", {})
     if not options:
         return
@@ -430,7 +441,8 @@ def validate_library_params(config, *, columns=None):
             raise ValueError(f"{group['label']}不支持参数：{'、'.join(sorted(unknown))}")
         for name, value in values.items():
             choices = specs.get(name, {}).get("choices")
-            if choices is not None and value not in choices:
+            # JSON 的数字 0/1 在 Python 中与布尔值相等，选项匹配时必须保留实际类型。
+            if choices is not None and not any(type(value) is type(choice) and value == choice for choice in choices):
                 raise ValueError(f"{group['label']}参数 {name} 的值不在可选范围内")
         _validate_scope_options(scope, values, config, columns)
         if scope == "summary" and values.get("model_params") is not None:

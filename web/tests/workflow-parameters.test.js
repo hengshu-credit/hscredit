@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as workflow from '../src/workflow-parameters.js'
 
-test('图表默认提示取自任务目录，只有探索和交互允许自定义时间频率',()=>{
+test('图表默认提示取自任务目录，报告、探索和交互均允许自定义时间频率',()=>{
   const fields={
     freq:{key:'freq',default:'M',choices:[{value:'M',label:'月'}]},
     pictures:{key:'pictures',default:['hist'],choices:[{value:'hist',label:'分布直方图'}]},
@@ -12,6 +12,7 @@ test('图表默认提示取自任务目录，只有探索和交互允许自定�
   assert.equal(pictures.hint,'分布直方图')
   assert.equal(freq.when({date:null}),false)
   assert.equal(freq.when({date:'放款时间'}),true)
+  assert.equal(freq.custom,true)
   for(const kind of ['explore','interaction']){
     const [entry]=workflow.taskParameterSpecs(catalog,{kind})
     assert.equal(entry.custom,true)

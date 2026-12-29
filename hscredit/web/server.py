@@ -274,7 +274,6 @@ def validate_job(data, config, columns=None):
             validate_columns(fields_available, [config["target"]])
             if config["target"] in config["features"]:
                 raise ValueError("标签不能同时作为交互变量")
-        exploration_offset(config["freq"])
         return
     if config["kind"] == "explain":
         if not config["source_job"] or not config["sample_rows"] or any(i < 0 or i >= len(data) for i in config["sample_rows"]):
@@ -302,7 +301,6 @@ def validate_job(data, config, columns=None):
         if config.get("group"):
             validate_columns(fields_available, [config["group"]])
     if config["kind"] == "explore":
-        exploration_offset(config["freq"])
         for options in config.get("axis_options", {}).values():
             if options.get("freq"):
                 exploration_offset(options["freq"])
@@ -323,8 +321,6 @@ def validate_job(data, config, columns=None):
         else:
             label_map(data, config)
         return
-    if config["freq"] not in {"D", "W", "M", "Q"}:
-        raise ValueError("报告时间粒度只支持日、周、月和季度")
     if config["min_n_bins"] > config["max_n_bins"]:
         raise ValueError("最小分箱数不能大于最大分箱数")
     validate_columns(fields_available, config["features"])

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {binValue,gridRows,mergedBins,pairMatrix} from '../src/pair-binning.js'
+import {binValue,gridRows,jointDistribution,mergedBins,pairMatrix} from '../src/pair-binning.js'
 
 test('二维矩阵按箱号排轴，缺失放在最后，L 型区域只描外轮廓',()=>{
   const cells=[]
@@ -30,4 +30,19 @@ test('任一轴特殊值单列统计，不虚构额外行列',()=>{
     {分箱:-2,二维分箱:-2,特征1分箱:-2,特征2分箱:-2,样本总数:1,好样本数:0,坏样本数:1}]
   assert.deepEqual(mergedBins(rows).map(r=>r.样本占比),[.8,.2])
   assert.equal(pairMatrix(rows,'样本总数').matrix.flat().length,1)
+})
+
+test('联合分布沿用二维分箱的行列和逐格样本数，保留缺失轴且不重复特殊值',()=>{
+  const rows=[
+    {分箱:0,特征1分箱:0,特征1标签:'低',特征2分箱:0,特征2标签:'甲',样本总数:2},
+    {分箱:1,特征1分箱:0,特征1标签:'低',特征2分箱:1,特征2标签:'乙',样本总数:3},
+    {分箱:2,特征1分箱:-1,特征1标签:'缺失值',特征2分箱:0,特征2标签:'甲',样本总数:4},
+    {分箱:3,特征1分箱:-1,特征1标签:'缺失值',特征2分箱:1,特征2标签:'乙',样本总数:0},
+    {分箱:-2,特征1分箱:-2,特征2分箱:-2,样本总数:5},
+  ]
+  const chart=jointDistribution(rows.toReversed())
+  assert.deepEqual(chart.xAxis.data,['甲','乙'])
+  assert.deepEqual(chart.series.map(s=>s.data),[[2,3],[4,0]])
+  assert.equal(chart.series[1].name,'-1 · 缺失值')
+  assert.equal(chart.series[0].stack,chart.series[1].stack)
 })
