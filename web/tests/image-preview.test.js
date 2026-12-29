@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {effectScope,nextTick,ref} from 'vue'
-import {imageBounds,imageFilename,moveImage} from '../src/image-preview.js'
+import {copyPreviewImage,imageBounds,imageFilename,moveImage} from '../src/image-preview.js'
 
 const frame={width:800,height:600}
 const image={width:2000,height:800}
@@ -44,6 +44,37 @@ test('下载保留独立文件的原名，工作表图片按媒体类型使用�
   }
 })
 
+test('一键复制直接复用 PNG，其他图片在用户点击时发起写入并按原始尺寸转码',async t=>{
+  const writes=[]
+  globalThis.ClipboardItem=class {constructor(data){this.data=data}}
+  navigator.clipboard={write:([item])=>{writes.push(item.data);return item.data['image/png']}}
+  t.after(()=>{delete globalThis.ClipboardItem;delete navigator.clipboard;delete globalThis.document})
+  const png=new Blob(['原图'],{type:'image/png'})
+  await copyPreviewImage(png)
+  assert.deepEqual(Object.keys(writes[0]),['image/png'])
+  assert.equal(writes[0]['image/png'],png)
+
+  const img={naturalWidth:2376,naturalHeight:1187,width:475,height:237}
+  let finish,draw
+  const canvas={
+    getContext:()=>({drawImage:(...args)=>{draw=args}}),
+    toBlob(cb,type){assert.equal(type,'image/png');finish=cb},
+  }
+  globalThis.document={createElement:name=>{assert.equal(name,'canvas');return canvas}}
+  const pending=copyPreviewImage(new Blob(['图片'],{type:'image/jpeg'}),img)
+  assert.equal(writes.length,2)
+  assert.deepEqual([canvas.width,canvas.height],[2376,1187])
+  assert.deepEqual(draw,[img,0,0])
+  finish(png)
+  await pending
+  assert.equal(await writes[1]['image/png'],png)
+
+  navigator.clipboard.write=()=>Promise.reject(new DOMException('拒绝','NotAllowedError'))
+  await assert.rejects(copyPreviewImage(png),/未允许写入剪贴板/)
+  delete navigator.clipboard
+  await assert.rejects(copyPreviewImage(png),/不支持复制图片/)
+})
+
 test('图集按需鉴权加载，跳过过期响应，重试与关闭只释放自身持有的图片',async t=>{
   globalThis.location={hash:''}
   globalThis.sessionStorage={getItem:()=> '测试令牌'}
@@ -79,6 +110,7 @@ test('图集按需鉴权加载，跳过过期响应，重试与关闭只释放�
   await settle()
   assert.equal(error.value,'')
   assert.equal(image.value.type,'image/png')
+  assert.equal(await image.value.blob.text(),'abcd')
   assert.equal(image.value.src,'blob:4')
   assert.deepEqual(released,[])
   scope.stop()

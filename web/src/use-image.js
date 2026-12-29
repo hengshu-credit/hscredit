@@ -26,7 +26,7 @@ export function useImage(path, thumbnail){
       const blob=await apiBlob(key,{signal:controller.signal})
       if(controller.signal.aborted)return
       src=URL.createObjectURL(blob)
-      image.value={path:key,src,type:blob.type}
+      image.value={path:key,src,type:blob.type,blob}
     }catch(e){
       if(!controller.signal.aborted)error.value=e.message
     }
