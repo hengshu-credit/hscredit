@@ -1,5 +1,6 @@
 // 每个字段和字段组合独立选择呈现方式，图与表共享同一次运行的计数。
-import {binLabel, distributionAxes} from './chart-labels.js'
+import {binLabel, distributionAxes, tooltipText} from './chart-labels.js'
+import {correlationToken} from './correlation-chart.js'
 const formats={
   numeric:[['bar','直方图'],['box','箱线图'],['cumulative','累计占比曲线']],
   text:[['bar','长度直方图'],['box','长度箱线图'],['cumulative','长度累计占比']],
@@ -112,5 +113,14 @@ export function pairChart(pair,axes,format,group=null){
     return {legend,xAxis:category(xs),yAxis:counts,series:ys.map(name=>({name,stack:'频数',type:'bar',data:xs.map(x=>lookup.get(JSON.stringify([x,name]))||0)}))}
   }
   const ix=new Map(xs.map((x,i)=>[x,i])),iy=new Map(ys.map((y,i)=>[y,i]))
-  return {tooltip:{trigger:'item'},grid:{bottom:90},xAxis:category(xs.map(x=>binLabel(x,a.kind))),yAxis:category(ys.map(y=>binLabel(y,b.kind))),visualMap:{min:0,max:cells.reduce((m,r)=>Math.max(m,r.count),1),orient:'horizontal',bottom:0,left:'center'},series:[{type:'heatmap',name:'样本数',data:cells.map(r=>[ix.get(r.x),iy.get(r.y),r.count])}]}
+  const xLabels=xs.map(x=>binLabel(x,a.kind)),yLabels=ys.map(y=>binLabel(y,b.kind))
+  const max=cells.reduce((m,r)=>Math.max(m,r.count),1)
+  return {
+    // 每格只有样本数。筛选分组后不能把全组的相关方向标为该组的方向。
+    densityColor:correlationToken(group===null?pair.pearson:null),
+    tooltip:{trigger:'item',formatter:({value:[i,j,n]})=>tooltipText(`${xLabels[i]} × ${yLabels[j]}\n样本数 ${n.toLocaleString()}`)},
+    xAxis:category(xLabels),yAxis:{type:'category',data:yLabels},
+    visualMap:{min:0,max,orient:'horizontal',bottom:0,left:'center',itemWidth:12,text:[max.toLocaleString(),'样本数 0']},
+    series:[{type:'heatmap',name:'样本数',data:cells.map(r=>[ix.get(r.x),iy.get(r.y),r.count])}],
+  }
 }

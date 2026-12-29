@@ -6,25 +6,31 @@ import {GridComponent,TooltipComponent,LegendComponent,DataZoomComponent,VisualM
 import {CanvasRenderer} from 'echarts/renderers'
 import {mix} from '../theme'
 import {seriesPalette,seriesColor,categoryColors} from '../chart-palette'
-import {correlationCells,keepCorrelationFocus} from '../correlation-chart'
+import {correlationCells,correlationScale,keepCorrelationFocus} from '../correlation-chart'
 import {plainNumber,tooltipText} from '../chart-labels'
+import {chartLayout,chartMeasure} from '../chart-layout'
 echarts.use([BarChart,LineChart,ScatterChart,HeatmapChart,PieChart,BoxplotChart,GridComponent,TooltipComponent,LegendComponent,DataZoomComponent,VisualMapComponent,ToolboxComponent,CanvasRenderer])
 const props=defineProps({option:Object,themeKey:String,groups:{type:Array,default:()=>[]}})
 const root=ref();let chart,resize,releaseFocus
+const measure=chartMeasure()
+function layout(){
+  return chartLayout(props.option||{},root.value.clientWidth,root.value.clientHeight,measure)
+}
 function draw(){
   if(!chart)return
   releaseFocus?.()
   releaseFocus=null
   const css=getComputedStyle(document.documentElement), token=name=>css.getPropertyValue(name).trim()
-  const primary=token('--chart-accent'),secondary=token('--chart-secondary'),good=token('--chart-good')||primary,bad=token('--chart-bad')||token('--chart-negative')||secondary,surface=token('--surface'),text=token('--text'),muted=token('--muted'),border=token('--border')
+  const primary=token('--chart-accent'),good=token('--chart-good')||primary,bad=token('--chart-bad')||token('--chart-negative'),surface=token('--surface'),text=token('--text'),muted=token('--muted'),border=token('--border')
   const option=props.option||{}
+  const fit=layout()
   const seriesList=Array.isArray(option.series)?option.series:option.series?[option.series]:[]
   const count=seriesList.reduce((n,s)=>s.type==='pie'?Math.max(n,s.data?.length||0):n,Math.max(1,props.groups.length,seriesList.length))
   const colors=option.color||seriesPalette(count,option.semanticRole==='bad'?bad:primary,surface)
   const groups=categoryColors(props.groups,colors)
-  const mapColors=option.visualMap?.min<0 && option.visualMap?.max>0
-    ? [token('--chart-negative'),token('--soft'),primary] : option.semanticRole==='bad'
-      ? [surface,mix(bad,surface,.45),bad] : [mix(primary,text,.35),surface,secondary]
+  const signedColors=[token('--chart-negative'),token('--soft'),primary]
+  const density=option.densityColor&&token(option.densityColor)
+  const mapColors=density?[mix(surface,density,.16),density]:option.visualMap&&correlationScale(signedColors)
   const semanticSeries=seriesList.map(series=>{
     const {semanticRole,...entry}=series
     if(entry.type==='pie'&&entry.data?.length){
@@ -33,7 +39,7 @@ function draw(){
       return entry
     }
     if(semanticRole==='correlation'){
-      entry.data=correlationCells(entry.data,mapColors)
+      entry.data=correlationCells(entry.data,signedColors)
       entry.emphasis={...entry.emphasis,itemStyle:{borderColor:surface,borderWidth:1}}
       return entry
     }
@@ -42,18 +48,18 @@ function draw(){
     if(!color)return entry
     return {...entry,itemStyle:{...entry.itemStyle,color},lineStyle:{...entry.lineStyle,color},areaStyle:entry.areaStyle?{...entry.areaStyle,color}:entry.areaStyle}
   })
-  function axis(value) {
+  function axis(value,position) {
     if(!value)return
-    if(Array.isArray(value))return value.map(axis)
+    if(Array.isArray(value))return value.map((entry,i)=>axis(entry,position?.[i]))
     const category=value.type==='category', numeric=value.type==='value'
-    const tick=category ? {width:96,overflow:'truncate',hideOverlap:true,formatter:v=>String(v).replace(/\s+/g,' ')} : numeric ? {formatter:plainNumber} : {}
-    return {...value,
+    const tick=category ? {hideOverlap:true} : numeric ? {formatter:plainNumber,hideOverlap:true} : {}
+    return {...value,...position,
       ...(category||numeric ? {tooltip:{show:true,formatter:({value:v,name})=>tooltipText(numeric && v!=null ? plainNumber(v) : v??name)}} : {}),
       ...(numeric ? {axisPointer:{...value.axisPointer,label:{formatter:({value:v})=>plainNumber(v),...value.axisPointer?.label}}} : {}),
       axisLine:{...value.axisLine,lineStyle:{...value.axisLine?.lineStyle,color:border}},
       axisTick:{...value.axisTick,lineStyle:{...value.axisTick?.lineStyle,color:border}},
-      axisLabel:{...tick,...value.axisLabel,color:muted},
-      nameTextStyle:{...value.nameTextStyle,color:muted},
+      axisLabel:{...tick,...value.axisLabel,...position?.axisLabel,color:muted},
+      nameTextStyle:{...value.nameTextStyle,...position?.nameTextStyle,color:muted},
       splitLine:{show:false,...value.splitLine,lineStyle:{...value.splitLine?.lineStyle,color:border}},
       minorSplitLine:{show:false,...value.minorSplitLine},
       splitArea:{show:false,...value.splitArea},
@@ -66,16 +72,28 @@ function draw(){
     tooltip:{trigger:'axis',confine:true,renderMode:'html',className:'analysis-chart-tip',enterable:true,
       ...(option.xAxis?.type!=='time' && option.yAxis?.type!=='time' ? {valueFormatter:v=>Array.isArray(v)?v.map(tipValue):tipValue(v)} : {}),
       ...option.tooltip,backgroundColor:surface,borderColor:border,textStyle:{color:text}},
-    ...(option.legend?{legend:{...option.legend,textStyle:{color:muted},inactiveColor:border}}:{}),
-    grid:{left:65,right:30,top:35,bottom:70,...option.grid},
-    xAxis:axis(option.xAxis),yAxis:axis(option.yAxis),
-    ...(option.visualMap?{visualMap:{...option.visualMap,textStyle:{color:muted},inRange:{color:mapColors,...option.visualMap.inRange}}}:{}),
-    ...(option.dataZoom?{dataZoom:option.dataZoom.map(zoom=>({...zoom,borderColor:border,backgroundColor:surface,fillerColor:mix(primary,surface,.8),dataBackground:{lineStyle:{color:primary},areaStyle:{color:primary}},textStyle:{color:muted},handleStyle:{color:primary,borderColor:primary},moveHandleStyle:{color:primary}}))}:{}),
+    ...(option.legend?{legend:{...option.legend,...fit.legend,textStyle:{color:muted},inactiveColor:border}}:{}),
+    grid:fit.grid||option.grid,
+    xAxis:axis(option.xAxis,fit.xAxis),yAxis:axis(option.yAxis,fit.yAxis),
+    ...(option.visualMap?{visualMap:{...option.visualMap,...fit.visualMap,textStyle:{color:muted},inRange:{color:mapColors,...option.visualMap.inRange}}}:{}),
+    ...(option.dataZoom?{dataZoom:(fit.dataZoom||option.dataZoom).map(zoom=>({...zoom,borderColor:border,backgroundColor:surface,fillerColor:mix(primary,surface,.8),dataBackground:{lineStyle:{color:primary},areaStyle:{color:primary}},textStyle:{color:muted},handleStyle:{color:primary,borderColor:primary},moveHandleStyle:{color:primary}}))}:{}),
   },true)
   if(option.series?.[0]?.semanticRole==='correlation')releaseFocus=keepCorrelationFocus(chart)
 }
 watch(()=>[props.option,props.themeKey,props.groups],draw,{deep:true,flush:'post'})
-onMounted(()=>{chart=echarts.init(root.value);resize=new ResizeObserver(()=>chart.resize());resize.observe(root.value);window.addEventListener('hscredit-theme-change',draw);draw()})
+onMounted(()=>{
+  chart=echarts.init(root.value)
+  resize=new ResizeObserver(()=>{
+    if(chart.getWidth()===root.value.clientWidth && chart.getHeight()===root.value.clientHeight)return
+    const fit=layout()
+    // 让 resize 一次应用新尺寸和留白，不重置选中的图例和缩放区间。
+    if(fit.grid)chart.setOption(fit,{lazyUpdate:true})
+    chart.resize()
+  })
+  resize.observe(root.value)
+  window.addEventListener('hscredit-theme-change',draw)
+  draw()
+})
 onBeforeUnmount(()=>{resize?.disconnect();window.removeEventListener('hscredit-theme-change',draw);releaseFocus?.();chart?.dispose()})
 </script>
 <template><div ref="root" class="chart" role="img" aria-label="交互式分析图表"/></template>

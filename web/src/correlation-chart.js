@@ -1,11 +1,31 @@
 import {mix} from './theme.js'
 
-export function correlationAxes({grid,labelWidth},{rows,columns},fieldLabel){
-  const axisLabel={formatter:fieldLabel,interval:0,overflow:'truncate'}
+// 与相关性矩阵两端共用主题色。零、常量及没有全组系数的视图使用中性色。
+export function correlationToken(value){
+  return value<0?'--chart-negative':value>0?'--chart-accent':'--muted'
+}
+
+export function correlationColor(value){
+  return `var(${correlationToken(value)})`
+}
+
+// 保留零点，在弱相关区域增加色差，使同等强度的正负系数也容易分辨。
+export function correlationScale([negative,soft,positive]){
+  return Array.from({length:17},(_,i)=>{
+    const n=(i-8)/8
+    return mix(soft,n<0?negative:positive,Math.sqrt(Math.abs(n)))
+  })
+}
+
+export function correlationAxes({grid,labels},{rows,columns},fieldLabel){
+  const axisLabel=axis=>({interval:0,formatter:name=>{
+    const title=fieldLabel(name)
+    return labels?labels[axis].formatter(title):title
+  }})
   return {
     grid,
-    xAxis:{type:'category',data:columns,axisLabel:{...axisLabel,rotate:90,width:110}},
-    yAxis:{type:'category',inverse:true,data:rows,axisLabel:{...axisLabel,width:labelWidth}},
+    xAxis:{type:'category',data:columns,axisLabel:{...axisLabel('columns'),rotate:90}},
+    yAxis:{type:'category',inverse:true,data:rows,axisLabel:axisLabel('rows')},
   }
 }
 

@@ -2,11 +2,13 @@ import {computed} from 'vue'
 import {useMatrixBlocks} from './matrix-blocks.js'
 
 // 两轴共用同一个像素步长。轴名、色阶和滚动条不占用热力格的绘图面积。
-export function heatmapLayout(rows,columns,{width,height,left,top}){
-  const margin=Math.min(132,Math.floor(width*.44))
+export function heatmapLayout(rows,columns,{width,height,left,top},labels){
+  const margin=labels?labels.rows.width+16:Math.min(132,Math.floor(width*.44))
+  const columnHeight=labels?.columns.width??110
+  const lineSpace=labels?Math.max(labels.rows.lines,labels.columns.lines)*14+6:0
   const maxHeight=480
-  const side=Math.max(24,Math.min(56,Math.floor(maxHeight/rows),Math.floor((width-margin-12)/columns)))
-  const padding=168 // 顶边、垂直字段名与底部色阶
+  const side=Math.max(24,lineSpace,Math.min(56,Math.floor(maxHeight/rows),Math.floor((width-margin-12)/columns)))
+  const padding=58+columnHeight // 顶边、垂直字段名与底部色阶
   function axis(total,space,offset){
     const count=Math.min(total,Math.max(1,Math.floor(space/side)))
     const start=Math.max(0,Math.min(total-count,Math.round(offset/side)))
@@ -14,7 +16,7 @@ export function heatmapLayout(rows,columns,{width,height,left,top}){
   }
   const x=axis(columns,width-margin-12,left),y=axis(rows,Math.min(maxHeight,height-padding),top)
   return {
-    x,y,side,labelWidth:Math.max(16,margin-16),
+    x,y,side,labels,
     height:padding+Math.min(maxHeight,rows*side)+(x.overflow?10:0),
     grid:{left:Math.max(margin,Math.floor((width-x.size)/2)),top:8,width:x.size,height:y.size,containLabel:false},
     track:{width:`calc(100% + ${x.overflow}px)`,height:`calc(100% + ${y.overflow}px)`},

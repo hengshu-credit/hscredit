@@ -5,6 +5,7 @@ import {Setting} from '@element-plus/icons-vue'
 import {computed,defineAsyncComponent,reactive,ref,shallowRef,watch} from 'vue'
 import {api} from '../api'
 import {groupNames} from '../chart-palette'
+import {correlationColor} from '../correlation-chart'
 import {rememberForm} from '../form-drafts'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
@@ -166,7 +167,7 @@ const count=n=>n?.toLocaleString()??'—'
         <section v-if="item" class="subplot pair-panel" :aria-label="item.names.join(' × ')+'的交叉结果'">
           <div class="plot-content">
             <header><h4>{{item.names.map(fieldLabel).join(' × ')}}</h4><el-select class="compact-choice" :aria-label="item.names.join(' × ')+'的交叉图形'" :model-value="item.format" @update:model-value="emit('pair-format',item.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in item.choices" :key="id" :value="id" :label="label"/></el-select></header>
-            <div class="pair-info"><span v-if="sampleScope" class="muted">{{sampleScope}}</span><span v-if="item.format!=='table'" class="muted">有效配对 {{count(item.pair.valid)}}<template v-if="item.format==='scatter'"> · 全组散点 {{count(item.pair.points.length)}}</template><template v-if="item.pair.pearson!=null"> · 全组 Pearson r {{item.pair.pearson.toFixed(3)}}</template></span>
+            <div class="pair-info"><span v-if="sampleScope" class="muted">{{sampleScope}}</span><span v-if="item.format!=='table'" class="muted">有效配对 {{count(item.pair.valid)}}<template v-if="item.format==='scatter'"> · 全组散点 {{count(item.pair.points.length)}}</template><template v-if="item.pair.pearson!=null"> · 全组 Pearson r <strong :style="{color:correlationColor(item.pair.pearson)}">{{item.pair.pearson.toFixed(3)}}</strong></template></span>
               <label v-if="result.target">{{fieldLabel(result.target)}} <el-select class="compact-choice" filterable :aria-label="item.names.join(' × ')+'的分组筛选'" :model-value="item.group===null?-1:item.labels.indexOf(item.group)" @update:model-value="filters.set(item.key,item.labels[Number($event)]??null)" size="small" :empty-values="[null, undefined]"><el-option :value="-1" label="全部"/><el-option v-for="(name,i) in item.labels" :key="name" :value="i" :label="name"/></el-select></label>
             </div>
             <div v-if="item.option" class="grid-chart"><Chart :option="item.option" :groups="item.categories" :theme-key="themeKey"/></div>
@@ -184,7 +185,7 @@ const count=n=>n?.toLocaleString()??'—'
           <dt>占当前样本</dt><dd>{{(result.total?100*pairBrief.total/result.total:0).toFixed(2)}}%</dd>
           <dt>非空交叉格</dt><dd>{{count(pairBrief.occupied)}}</dd>
           <template v-if="pairBrief.largest"><dt>最高频组合</dt><dd>{{pairBrief.largest.x}} × {{pairBrief.largest.y}}（{{count(pairBrief.largest.count)}} 行）</dd></template>
-          <template v-if="pairs[0].group===null&&pairs[0].pair.pearson!=null"><dt>Pearson r</dt><dd>{{pairs[0].pair.pearson.toFixed(3)}}</dd></template>
+          <template v-if="pairs[0].group===null&&pairs[0].pair.pearson!=null"><dt>Pearson r</dt><dd :style="{color:correlationColor(pairs[0].pair.pearson)}">{{pairs[0].pair.pearson.toFixed(3)}}</dd></template>
         </dl>
       </section>
       <section v-else-if="card" class="subplot marginal" :aria-label="card.dist.feature+'的分析结果'">
@@ -224,7 +225,7 @@ const count=n=>n?.toLocaleString()??'—'
 .subplot details{margin:0 12px 12px;border-top:1px solid var(--line-soft)}
 .subplot summary{cursor:pointer;color:var(--accent-text);font-size:var(--font-body);padding-top:10px}
 .subplot header .el-select,.pair-info .el-select{width:145px;max-width:100%}.pair-info,.subplot p{font-size:var(--font-caption);margin:5px 0}
-.grid-chart{flex:1 0 140px;min-width:0;position:relative}.grid-chart :deep(.chart){position:absolute;inset:0;width:100%;height:100%}
+.grid-chart{flex:1 0 200px;min-width:240px;position:relative}.grid-chart :deep(.chart){position:absolute;inset:0;width:100%;height:100%}
 .brief dl{display:grid;grid-template-columns:auto 1fr;gap:12px;margin:14px 0;font-size:var(--font-body)}.brief dt{color:var(--muted)}.brief dd{margin:0;overflow-wrap:anywhere}
 .result-note{font-size:var(--font-caption);margin:10px 0 0}
 </style>

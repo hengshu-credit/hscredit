@@ -2,11 +2,12 @@
 import {useDatasetLabels} from '../dataset-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {tooltipText} from '../chart-labels'
+import {categoryLabels,chartMeasure} from '../chart-layout'
 import TableFrame from './TableFrame.vue'
 import {computed, inject, markRaw, ref, shallowRef, watch} from 'vue'
 import {InfoFilled} from '@element-plus/icons-vue'
 import {api} from '../api'
-import {correlationAxes} from '../correlation-chart'
+import {correlationAxes,correlationColor} from '../correlation-chart'
 import {correlationTableLayout,heatmapLayout,useCorrelationViewport} from '../correlation-viewport'
 import Chart from './Chart.vue'
 import FieldSelect from './FieldSelect.vue'
@@ -35,10 +36,18 @@ const request = computed(() => rowFields.value.length && columnFields.value.leng
   rows:rowFields.value, columns:columnFields.value,
 } : null)
 const pane = ref(null), viewport = shallowRef(null)
+// 只在字段或可用宽度改变时量字，连续滚动时沿用同一格宽和坐标边距。
+const rowLimit=computed(()=>Math.max(64,Math.min(220,Math.floor((viewport.value?.width||0)*.45))))
+const measureText=chartMeasure()
+const labels=computed(()=>({
+  rows:categoryLabels(rowFields.value.map(fieldLabel),rowLimit.value,measureText),
+  columns:categoryLabels(columnFields.value.map(fieldLabel),220,measureText),
+}))
 const layout = computed(() => {
   if (!viewport.value || !request.value) return null
-  const measure = view.value==='chart' ? heatmapLayout : correlationTableLayout
-  return measure(rowFields.value.length,columnFields.value.length,viewport.value)
+  const rows=rowFields.value.length,columns=columnFields.value.length
+  return view.value==='chart'?heatmapLayout(rows,columns,viewport.value,labels.value)
+    :correlationTableLayout(rows,columns,viewport.value)
 })
 function sync() {
   const el = pane.value
@@ -174,7 +183,7 @@ const chart = computed(() => {
                 <th scope="row" :title="fieldLabel(row)">{{fieldLabel(row)}}</th>
                 <td v-if="layout.x.before" class="spacer" aria-hidden="true"/>
                 <td v-for="(col,j) in matrix.columns" :key="col" :aria-colindex="layout.x.start+j+2"
-                  :title="method(row,col)">{{display(matrix.values[i][j])}}</td>
+                  :style="{color:correlationColor(matrix.values[i][j])}" :title="method(row,col)">{{display(matrix.values[i][j])}}</td>
                 <td v-if="layout.x.after" class="spacer" aria-hidden="true"/>
               </tr>
               <tr v-if="layout.y.after" aria-hidden="true"><td class="spacer" :colspan="layout.span" :style="{height:layout.y.after+'px'}"/></tr>
