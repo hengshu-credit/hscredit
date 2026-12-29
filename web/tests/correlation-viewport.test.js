@@ -28,6 +28,38 @@ test('热力图小矩阵、单列、宽屏、窄屏均使用正方形色块，�
   }
 })
 
+test('拖高热力图增加可见行，长标签、色阶和横向滚动条保留空间',()=>{
+  const labels={rows:{width:214,lines:4},columns:{width:220,lines:3}}
+  const measure=(height,top=0)=>heatmapLayout(242,242,{...screen,width:2500,height,top},labels)
+  const initial=measure(758)
+  assert.equal(initial.height,768)
+  assert.equal(initial.minHeight,58+220+initial.side+10)
+  const small=measure(initial.minHeight-10)
+  assert.equal(small.y.end,1)
+  assert.equal(small.grid.height,small.side)
+  const tall=measure(1130,initial.side*25)
+  assert.equal(tall.y.start,25)
+  assert.ok(tall.grid.height>480)
+  assert.ok(tall.y.end-tall.y.start>initial.y.end)
+  assert.equal(tall.height,initial.height)
+  assert.equal(tall.side,initial.side)
+  assert.deepEqual(tall.x,initial.x)
+  assert.ok(tall.grid.top+tall.grid.height+labels.columns.width+50<=1130)
+  const last=measure(1130,tall.y.overflow)
+  assert.equal(last.y.end,242)
+  assert.equal(last.y.start*last.side,last.y.overflow)
+})
+
+test('小矩阵手动拉高时同步放大正方形色块，恢复默认高度后格宽不漂移',()=>{
+  const measure=height=>heatmapLayout(4,4,{...screen,height})
+  const initial=measure(4*56+168)
+  const tall=measure(initial.height+160)
+  assert.equal(tall.side,initial.side+40)
+  assert.equal(tall.grid.height,tall.grid.width)
+  assert.equal(tall.height,initial.height)
+  assert.deepEqual(measure(tall.height),initial)
+})
+
 test('相关性表滚动前后的占位宽高与未渲染行列严格对应',()=>{
   for(const [left,top] of [[0,0],[4600,1100],[1e6,1e6]]){
     const {x,y}=correlationTableLayout(242,242,{...screen,left,top})

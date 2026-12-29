@@ -6,18 +6,22 @@ export function heatmapLayout(rows,columns,{width,height,left,top},labels){
   const margin=labels?labels.rows.width+16:Math.min(132,Math.floor(width*.44))
   const columnHeight=labels?.columns.width??110
   const lineSpace=labels?Math.max(labels.rows.lines,labels.columns.lines)*14+6:0
-  const maxHeight=480
-  const side=Math.max(24,lineSpace,Math.min(56,Math.floor(maxHeight/rows),Math.floor((width-margin-12)/columns)))
   const padding=58+columnHeight // 顶边、垂直字段名与底部色阶
+  const minSide=Math.max(24,lineSpace),widthLimit=Math.floor((width-margin-12)/columns)
+  // 默认高度独立于拖动后的实际视口，恢复时不受上一次格宽影响。
+  const defaultSide=Math.max(minSide,Math.min(56,Math.floor(480/rows),widthLimit))
+  const side=Math.max(minSide,Math.min(Math.floor((height-padding)/rows),widthLimit))
   function axis(total,space,offset){
     const count=Math.min(total,Math.max(1,Math.floor(space/side)))
     const start=Math.max(0,Math.min(total-count,Math.round(offset/side)))
     return {start,end:start+count,size:count*side,overflow:(total-count)*side}
   }
-  const x=axis(columns,width-margin-12,left),y=axis(rows,Math.min(maxHeight,height-padding),top)
+  const x=axis(columns,width-margin-12,left),y=axis(rows,height-padding,top)
+  const reservedHeight=padding+(x.overflow?10:0)
   return {
     x,y,side,labels,
-    height:padding+Math.min(maxHeight,rows*side)+(x.overflow?10:0),
+    height:reservedHeight+Math.min(480,rows*defaultSide),
+    minHeight:reservedHeight+minSide,
     grid:{left:Math.max(margin,Math.floor((width-x.size)/2)),top:8,width:x.size,height:y.size,containLabel:false},
     track:{width:`calc(100% + ${x.overflow}px)`,height:`calc(100% + ${y.overflow}px)`},
     canvas:{width:width+'px',height:height+'px'},

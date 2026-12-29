@@ -4,6 +4,7 @@ import {useFieldLabels} from '../use-field-labels'
 import {tooltipText} from '../chart-labels'
 import {categoryLabels,chartMeasure} from '../chart-layout'
 import TableFrame from './TableFrame.vue'
+import HeightResizeHandle from './HeightResizeHandle.vue'
 import {computed, inject, markRaw, ref, shallowRef, watch} from 'vue'
 import {InfoFilled} from '@element-plus/icons-vue'
 import {api} from '../api'
@@ -35,7 +36,7 @@ const request = computed(() => rowFields.value.length && columnFields.value.leng
   path:`/datasets/${props.dataset.id}/correlation?revision=${props.dataset.revision || 1}`,
   rows:rowFields.value, columns:columnFields.value,
 } : null)
-const pane = ref(null), viewport = shallowRef(null)
+const pane = ref(null), viewport = shallowRef(null), chartHeight = ref(null)
 // 只在字段或可用宽度改变时量字，连续滚动时沿用同一格宽和坐标边距。
 const rowLimit=computed(()=>Math.max(64,Math.min(220,Math.floor((viewport.value?.width||0)*.45))))
 const measureText=chartMeasure()
@@ -152,14 +153,17 @@ const chart = computed(() => {
       <span class="muted" role="status">{{statusText}}</span>
     </div>
     <div v-if="request" class="matrix-window" :aria-busy="busy">
-      <div v-if="view==='chart'" ref="pane" class="matrix-scroll matrix-chart" tabindex="0"
-        :style="{height:(layout?.height||350)+'px'}" @scroll.passive="sync">
-        <div v-if="matrix" :style="layout.track">
-          <div class="matrix-canvas" :style="layout.canvas">
-            <Chart :option="chart" :theme-key="themeKey" aria-label="字段相关性热力图"/>
+      <template v-if="view==='chart'">
+        <div ref="pane" class="matrix-scroll matrix-chart" tabindex="0"
+          :style="{height:(chartHeight??layout?.height??350)+'px',minHeight:(layout?.minHeight??0)+'px'}" @scroll.passive="sync">
+          <div v-if="matrix" :style="layout.track">
+            <div class="matrix-canvas" :style="layout.canvas">
+              <Chart :option="chart" :theme-key="themeKey" aria-label="字段相关性热力图"/>
+            </div>
           </div>
         </div>
-      </div>
+        <HeightResizeHandle v-model="chartHeight" class="matrix-height-handle" :target="pane" label="调整相关性热力图高度"/>
+      </template>
       <TableFrame v-else v-slot="{viewportStyle}">
         <div ref="pane" class="matrix-scroll matrix-table" tabindex="0" @scroll.passive="sync"
           :style="{maxHeight:theme.table==='fixed'?'420px':'620px',...viewportStyle}">
@@ -207,6 +211,8 @@ const chart = computed(() => {
 .matrix-heading{display:grid;grid-template-columns:auto 1fr;margin:14px 0 10px}
 .matrix-heading [role=status]{text-align:right;font-size:12px}
 .matrix-window{position:relative;min-width:0}
+/* 手柄跟着图表移动，避免浏览器的滚动锚定抵消拖动时的页面滚动。 */
+.matrix-height-handle{overflow-anchor:none}
 .matrix-scroll{overflow:auto;overflow-anchor:none;max-width:100%}
 .matrix-canvas{position:sticky;top:0;left:0}
 .matrix-canvas .chart{height:100%}
