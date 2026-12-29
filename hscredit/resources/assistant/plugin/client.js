@@ -355,6 +355,13 @@ window.__ModuleLoader__.load({
         color:inherit;
       }
       html[data-hs-theme] [id^="dsh-slash-option-hscredit-"] > [class*="_itemName"] {max-width:58%}
+      /* 仅压缩带技能的斜杠菜单，保留原生高度限制、滚动、键盘顺序和选中状态。 */
+      html[data-hs-theme] [data-trigger-menu] [role="listbox"]:has([id^="dsh-slash-option-skill-"]) > [role="option"] {
+        min-height:clamp(24px, 2.7vh, 27px);padding-block:2px;
+      }
+      html[data-hs-theme] [data-trigger-menu] [role="listbox"]:has([id^="dsh-slash-option-skill-"]) > [role="presentation"] {
+        min-height:18px;padding-block:2px 0;margin-top:1px;
+      }
       html[data-hs-theme] :is([role="tab"],[role="tablist"],[role="dialog"],[data-message-bubble],[data-quote-preview],
         .hs-source-preview,.hs-source-preview button,.hscredit-context-actions button,.hs-context-tag) {border-radius:var(--hs-radius)!important}
       html[data-hs-theme] :is(button,a,input,select,textarea):focus-visible {outline-color:var(--hs-accent-text)}
@@ -625,7 +632,7 @@ window.__ModuleLoader__.load({
         message && h('p', {role:'status'}, message),
         tools && h('p', null, '共 ' + tools.length + ' 个工具，可用范围取决于会话模式。' +
           (tools.includes('hscredit_datasets') && tools.includes('hscredit_recent_jobs')
-            ? '综合助手可直接查数据集和任务，分析时也可用 @ 指定数据版本。' : '本次连接未提供完整的平台目录查询。')),
+            ? '标准模式可直接查数据集和任务。输入 / 选择技能，用 @ 指定数据版本。' : '本次连接未提供完整的平台目录查询。')),
         tools && h('ul', {className:'hs-tools-list'}, ...tools.map(name =>
           h('li', {key:name}, h('span', null, connectorTools[name.replace(/^hscredit_/, '')] || '平台工具'), h('code', null, name)))))
     }
@@ -1547,7 +1554,7 @@ window.__ModuleLoader__.load({
         }, ContextActions))
         ctx.slots.inject('conversation.input.placeholder', () => ctx.slots.register({
           name: 'conversation.input.placeholder', id: 'hscredit-prompt', select: owner => owner.sessionId ? owner : null,
-        }, () => '查数据集、分析风险、配置并执行任务，输入 @ 引用数据集或页面…'))
+        }, () => '查数据集、分析风险、配置并执行任务，输入 / 选择技能，@ 引用数据集或页面…'))
         ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
           name: 'conversation.hero.options', id: 'hscredit-examples', order: 30,
         }, TaskMenu))

@@ -162,33 +162,19 @@ def test_native_modes_limit_tools_and_context_by_snapshot(kind):
         snapshot = {"kind": "graph", "revision": 3, "graph": {"graph_type": "homogeneous", "task": "node"}}
     definitions = assistant._definitions(kind == "graph", bool(snapshot))
     available = {tool["name"] for tool in definitions}
-    modes = assistant._presets(snapshot, definitions)
-    by_id = {mode["id"]: mode for mode in modes}
-    assert len(by_id) == len(modes) == (6 if kind == "table" else 5)
-    assert modes[0]["id"] == "standard" and set(modes[0]["tools"]) == available
-    for mode in modes:
-        assert mode["name"] and mode["description"]
-        assert set(mode["tools"]) <= available
-        assert "样本字段名" not in mode["instruction"]
-        if mode["id"] != "standard":
-            assert mode["name"] in mode["instruction"]
-            assert ("hscredit_submit_job" in mode["tools"]) == (kind == "table" and mode["id"] == "hs-web")
-    guide = {"hscredit_guide"}
-    catalog = guide | {"hscredit_flow_catalog", "hscredit_flow_operator"} | ({"hscredit_datasets", "hscredit_recent_jobs"} if kind == "general" else set())
-    for key in ("hs-explain", "hs-python"):
-        assert set(by_id[key]["tools"]) == guide
-        assert "版本 3" not in by_id[key]["instruction"]
-    assert ("hs-analysis" in by_id) == (kind == "table")
-    if kind == "table":
-        read = guide | {"hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_skills", "hscredit_run_skill", "hscredit_jobs", "hscredit_job", "hscredit_profile", "hscredit_trend", "hscredit_rule_compare"}
-        assert set(by_id["hs-analysis"]["tools"]) == read
-        assert set(by_id["hs-web"]["tools"]) == read | {"hscredit_plan_job", "hscredit_submit_job"}
-    else:
-        assert set(by_id["hs-web"]["tools"]) == catalog
-    flow = set(by_id["hs-flow"]["tools"])
-    assert catalog <= flow
-    assert ("hscredit_flow_save" in flow) == bool(snapshot)
-    assert ("hscredit_flow_run" in flow) == bool(snapshot)
-    assert ("hscredit_fields" in flow) == (kind == "table")
+    instruction = assistant._instruction(snapshot)
+    assert "样本字段名" not in instruction
+    assert "hscredit_guide" in available and "hscredit_guide" in instruction
+    assert ("hscredit_datasets" in available) == (kind == "general")
+    assert ("hscredit_flow_save" in available) == bool(snapshot)
+    assert ("hscredit_flow_run" in available) == bool(snapshot)
+    for name in ("hscredit_fields", "hscredit_target", "hscredit_run_skill", "hscredit_profile", "hscredit_trend", "hscredit_rule_compare", "hscredit_plan_job", "hscredit_submit_job"):
+        assert (name in available) == (kind == "table")
+        assert (name in instruction) == (kind == "table")
+    assert "hscredit_export_skill" not in available
     if kind == "graph":
-        assert "图数据版本 3" in by_id["hs-flow"]["instruction"]
+        assert "图数据版本 3" in instruction
+    elif kind == "table":
+        assert "表格版本 3" in instruction
+    else:
+        assert "未绑定快照" in instruction

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "HSCredit AI Assistant",
-    "description": "Enable HSCredit themes, page and data references, modeling presets, skills and MCP tools. Turn off to use native DeepSeek Harness Web."
+    "description": "Use HSCredit themes, page and data references, skills and MCP tools in native DeepSeek Harness Web modes. Type / to select a skill."
   }
 }

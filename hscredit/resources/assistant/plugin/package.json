@@ -1,20 +1,19 @@
 {
   "name": "dsh-hscredit-context",
   "version": "1.1.0",
-  "description": "衡枢 AI 助手。启用平台主题、业务引用、建模预设、技能和 MCP 工具，关闭后使用原生 DeepSeek Harness Web。",
+  "description": "衡枢 AI 助手。在 DeepSeek Harness Web 原生模式中启用平台主题、业务引用、技能和 MCP 工具。",
   "private": true,
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
     "./connector": "./connector.js",
-    "./registry": "./registry.js",
     "./locale/*.json": "./locale/*.json",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["client.js", "index.js", "connector.js", "session.js", "profile.js", "registry.js", "cordis.patch.yml", "locale"],
+  "files": ["client.js", "index.js", "connector.js", "session.js", "profile.js", "cordis.patch.yml", "locale"],
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml", "listedByDefault": true},
     "client": {

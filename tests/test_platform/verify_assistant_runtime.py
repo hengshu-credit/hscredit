@@ -20,6 +20,7 @@ from hscredit.web import create_app
 from hscredit.web.assistant_skill_sources import SKILL_NAMES
 
 _PRESET_SKILLS = {*SKILL_NAMES, "hsflow", "hsguide"}
+_NATIVE_MODES = ["standard", "chat", "ptc", "minimal", "cordis"]
 
 
 @pytest.fixture(autouse=True)
@@ -71,11 +72,16 @@ def test_native_workspace_directory_and_presets(tmp_path, monkeypatch):
                 assert not rpc("workspaceFiles/read", workspaceFileScopeId=sid, path="链接", range={})["ok"]
 
             roster = rpc("agentPresets/list")["value"]["presets"]
-            assert [row["id"] for row in roster] == ["standard", "hs-explain", "hs-web", "hs-python", "hs-analysis", "hs-flow", "dsh-standard", "chat", "ptc", "minimal", "cordis"]
-            assert all(row["name"] and row["description"] and not row.get("broken") for row in roster)
-            for row in roster[6:]:
+            assert [row["id"] for row in roster] == _NATIVE_MODES
+            assert all(not row.get("broken") for row in roster)
+            for row in roster:
                 assert rpc("agentPresets/select", agentId=sid, agentPreset=row["id"])["value"] == row["id"]
                 assert rpc("agentPresets/composed", agentId=sid)["value"] == row["id"]
+                skills = rpc("skills/list", request={"sessionId": sid})["value"]["skills"]
+                # skills/list 即原生 / 菜单的数据源。返回项只额外标识是否也可由模型主动调用。
+                names = [entry["name"] for entry in skills]
+                assert all(names.count(name) == 1 for name in _PRESET_SKILLS), (row["id"], names)
+                assert _PRESET_SKILLS <= {entry["name"] for entry in skills if entry["modelInvocable"]}
         previous = app.state.assistant_web.processes["workspace"]
         restarted = client.post("/api/assistant/web", json={"workspace": True, "restart": True})
         assert restarted.status_code == 200
@@ -112,9 +118,7 @@ def test_workspace_context_bundle_hot_switch(tmp_path, monkeypatch):
                     assert plugin["installed"] and plugin["enabled"] is enabled and not plugin.get("error")
                     presets = rpc("agentPresets/list")["value"]["presets"]
                     assert all(not row.get("broken") for row in presets)
-                    native = {"standard", "chat", "ptc", "minimal", "cordis"}
-                    custom = {"hs-analysis", "hs-explain", "hs-web", "hs-python", "hs-flow", "dsh-standard"}
-                    assert {row["id"] for row in presets} == (native | custom if enabled else native)
+                    assert [row["id"] for row in presets] == _NATIVE_MODES
                     probe = rpc("mcpManager/probe", name="hscredit")
                     if enabled:
                         assert "hscredit_guide" in probe["value"]["toolNames"]
@@ -129,13 +133,13 @@ def test_workspace_context_bundle_hot_switch(tmp_path, monkeypatch):
                 sid = rpc("session/create", request={})["value"]["sessionId"]
                 check(not restart)
                 if not restart:
-                    assert rpc("settings/update", ns="agent-preset-registry", patch={"selectedDefault": "hs-analysis"})["ok"]
+                    assert rpc("settings/update", ns="agent-preset-registry", patch={"selectedDefault": "chat"})["ok"]
                 for enabled in ([True] if restart else [False, True, False]):
                     result = rpc("pluginManager/setBundleEnabled", name=name, enabled=enabled)["value"]
                     assert result["application"] == "applied" and result["changed"] and not result["warnings"]
                     check(enabled)
                     if not restart:
-                        expected = "hs-analysis" if enabled else "standard"
+                        expected = "chat"
                         # DSH 先确认插件变更，再异步广播默认模式的设置更新。
                         deadline = monotonic() + 10
                         while True:
@@ -438,8 +442,9 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
                     assert answered.wait(30), "模型未收到外接 MCP 工具回执"
                     assert len(requests) == 2
                     for _, _, request in requests:
-                        assert {tool["function"]["name"] for tool in request["tools"]} == {
-                            "skill",
+                        names = {tool["function"]["name"] for tool in request["tools"]}
+                        assert "skill" in names and "read" in names
+                        assert {name for name in names if name.startswith("mcp__")} == {
                             "mcp__demo__welcome",
                             "mcp__hscredit__hscredit_datasets",
                             "mcp__hscredit__hscredit_recent_jobs",
@@ -636,32 +641,24 @@ def test_workspace_reference_only_grants_the_quoted_turn(tmp_path, monkeypatch, 
                 assert "坏样本" not in receipt and "本轮" in receipt
 
 
-def test_native_switch_to_explain_limits_tools_even_with_a_table(tmp_path, monkeypatch):
-    """已选表格时仍能切换到只读讲解，模型在首轮及收到指南后都不能调用数据工具。"""
-    with _mock_model(monkeypatch, guide=True) as (requests, answered):
+def test_native_chat_loads_explicit_skill_without_extending_tool_permissions(tmp_path, monkeypatch):
+    """原生聊天保持网页工具权限，输入 /hsguide 时仅加载技能正文，不开放数据操作。"""
+    with _mock_model(monkeypatch, actions=[lambda _: None]) as (requests, answered):
         with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
             table = pd.DataFrame({"评分": [1, 2, 3], "FPD": [0, 1, 0], "客户": ["不要传给模型"] * 3})
             dataset = client.app.state.workspace.add_dataset(table, "验证")
             binding = {"dataset_id": dataset["id"], "revision": 1}
-            roster = _native_prompt(client, "分箱是什么，为什么要做？", binding=binding, preset="hs-explain")
-            assert [(item["id"], item["name"]) for item in roster] == [
-                ("standard", "综合助手"),
-                ("hs-explain", "概念答疑"),
-                ("hs-web", "平台任务"),
-                ("hs-python", "Python 演示"),
-                ("hs-analysis", "数据分析"),
-                ("hs-flow", "流程画布"),
-            ]
-            assert all(item["description"] and not item.get("broken") for item in roster)
-            assert answered.wait(30), "模型没有收到概念答疑的指南回执"
-            assert len(requests) == 2
-            for _, _, body in requests:
-                assert {tool["function"]["name"] for tool in body["tools"]} == {"mcp__hscredit__hscredit_guide"}
-                system = next(message["content"] for message in body["messages"] if message["role"] == "system")
-                assert "概念答疑" in system and "不读取业务数据" in system
-                assert "不要传给模型" not in str(body)
-            receipt = next(message for message in requests[1][2]["messages"] if message["role"] == "tool")
-            assert "分箱" in json.loads(receipt["content"])["主题"][0]["是什么"]
+            roster = _native_prompt(client, "/hsguide 分箱是什么，为什么要做？", binding=binding, preset="chat")
+            assert [row["id"] for row in roster] == _NATIVE_MODES
+            assert all(not item.get("broken") for item in roster)
+            assert answered.wait(30), "聊天模式未收到请求"
+            assert len(requests) == 1
+            body = requests[0][2]
+            # 本地模拟模型只提供网页读取，配置搜索服务时原生聊天还可显示 web_search。
+            tools = {tool["function"]["name"] for tool in body["tools"]}
+            assert {"web_fetch"} <= tools <= {"web_search", "web_fetch"}
+            assert "本地使用指南已命中时直接回答" in str(body["messages"])
+            assert "不要传给模型" not in str(body)
 
 
 @pytest.mark.parametrize("profile", ["sdk", "native"])
@@ -675,7 +672,7 @@ def test_guide_context_and_mcp_without_dataset(tmp_path, monkeypatch, profile):
                 old.parent.mkdir(parents=True)
                 old.write_text("---\nname: hsflow\ndescription: 旧版画布执行指引\n---\n", encoding="utf-8")
                 roster = _native_prompt(client, question)
-                assert {item["id"] for item in roster} == {"standard", "hs-explain", "hs-web", "hs-python", "hs-flow"}
+                assert [item["id"] for item in roster] == _NATIVE_MODES
             else:
                 payload = {"messages": [{"role": "user", "content": question}]}
                 response = client.post("/api/assistant/chat", json=payload)

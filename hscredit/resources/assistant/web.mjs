@@ -23,7 +23,7 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
     // 旧版 profile 已登记随包的技能管理器，只由上下文插件挂载一次。用户自行安装的版本不受影响。
     ...(managedSkills ? [{id: 'skills-manager', disabled: true}] : []),
     {insert: [{id: 'profile-sessions', name: new URL('./profile-sessions.mjs', import.meta.url).href,
-      config: {presets: [...input.presets.slice(1).map(row => row.id), 'dsh-standard']}}]},
+      config: {registry: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-agent-preset-registry')).href}}]},
     ...[...hide, 'session-log-deepseek', 'session-title-llm', 'open-in-app', 'ui-open-in-app',
       'cua-runtime', 'ui-cua'].map(id => ({id, disabled: true})),
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},

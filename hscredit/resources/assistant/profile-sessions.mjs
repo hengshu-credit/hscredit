@@ -1,52 +1,49 @@
-// 会话在 DSH 热更新时默认保留原预设的旧实现。只在相关预设发生更替时衔接空闲会话，
-// 保留已有对话和草稿，运行中的回合在结束后再处理。
+// 常驻在工作台进程，衡枢插件关闭后仍可打开旧会话。
 export const inject = ['agents', 'agentPresets', 'settings', 'loader']
 
-export function apply(ctx, {presets}) {
-  const optional = new Set(presets)
+const retired = new Set(['hs-explain', 'hs-web', 'hs-python', 'hs-analysis', 'hs-flow', 'dsh-standard'])
+const native = new Set(['standard', 'chat', 'ptc', 'minimal', 'cordis'])
+
+export async function apply(ctx, config) {
+  // DSH 通过同一投影视图恢复冷会话和显示模式标签。只转换读出的旧编号，
+  // 不改原始事件、选择记录或投影缓存，也不把旧编号注册成可选预设。
+  const {agentPresetProjectionDefinition: {wire}} = await import(config.registry)
+  ctx.effect(() => {
+    const original = wire.view
+    const view = state => {
+      const id = original(state)
+      return retired.has(id) ? 'standard' : id
+    }
+    wire.view = view
+    return () => { if (wire.view === view) wire.view = original }
+  }, 'hscredit: legacy preset view')
+
   const registry = ctx.agentPresets
   const waiting = new WeakSet()
-  const choices = new WeakMap()
-  let active, previousDefault
+  let active
   async function refresh(agent) {
     const id = registry.composedPreset(agent.ctx)
-    if (agent.session.header.origin === 'subagent' || (id !== 'standard' && !optional.has(id))) return
-    if (agent.status !== 'idle') {
+    if (agent.session.header.origin === 'subagent' || !native.has(id)) return
+    if (agent.status !== 'idle' || ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq !== null) {
       waiting.add(agent)
       return
     }
     waiting.delete(agent)
-    const boundary = ctx.agents.turnBoundaryOf(agent.session)
-    if (boundary.openTurnStartSeq !== null) return
-    // 已经开始的专用会话保留其历史模式，重新启用后可继续使用。
-    if (id === 'standard') {
-      if (active && !boundary.lastTurn && choices.has(agent)) await registry.select(agent, choices.get(agent))
-      else await registry.recompose(agent.ctx, id)
-      choices.delete(agent)
-    } else if (!active && !boundary.lastTurn) {
-      choices.set(agent, id)
-      await registry.select(agent, 'standard')
-    }
+    // 沿用原生模式，重新绑定当前插件版本，不向会话追加选择事件。
+    await registry.recompose(agent.ctx, id)
   }
   async function syncDefault() {
-    // 停用的专用模式不能再作为新会话的默认值，保留用户后续作出的原生选择。
     const ns = 'agent-preset-registry'
     const settings = ctx.settings.describe().find(row => row.ns === ns)
-    if (!settings) return
-    const choice = settings.value.selectedDefault
-    if (!active && optional.has(choice)) {
-      previousDefault = choice
+    if (retired.has(settings?.value.selectedDefault)) {
       await ctx.settings.update(ns, {selectedDefault: 'standard'}, settings.revision)
-    } else if (active && previousDefault) {
-      if (choice === 'standard') await ctx.settings.update(ns, {selectedDefault: previousDefault}, settings.revision)
-      previousDefault = undefined
     }
   }
   // 同一次开关会产生多条插件通知。串行处理，避免上一次的设置写入覆盖下一次。
   let pending = ctx.loader.await()
   function sync() {
     pending = pending.then(async () => {
-      const installed = (await registry.list()).some(row => optional.has(row.id))
+      const installed = !!ctx.get('hscreditContext')
       if (installed === active) return
       active = installed
       await Promise.all([syncDefault(), ...ctx.agents.list().map(refresh)])

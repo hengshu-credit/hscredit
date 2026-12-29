@@ -94,12 +94,11 @@ def test_workspace_preset_permissions_and_schema():
     for tool in tools:
         Draft202012Validator.check_schema(tool["inputSchema"])
         assert not tool["inputSchema"]["additionalProperties"]
-    modes = {row["id"]: row for row in assistant._presets({}, tools, workspace=True)}
-    for key in ("standard", "hs-web", "hs-analysis", "hs-flow"):
-        assert {"hscredit_datasets", "hscredit_recent_jobs"} <= set(modes[key]["tools"])
-        assert "hscredit_datasets" in modes[key]["instruction"]
-    for key in ("hs-python", "hs-explain"):
-        assert modes[key]["tools"] == ["hscredit_guide"]
-    for key, mode in modes.items():
-        assert ("hscredit_submit_job" in mode["tools"]) == (key in ("standard", "hs-web"))
-        assert ("hscredit_flow_run" in mode["tools"]) == (key in ("standard", "hs-flow"))
+    by_name = {item["name"]: item["inputSchema"] for item in tools}
+    assert len(by_name) == len(tools)
+    common = {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_skills", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"}
+    assert {name for name, schema in by_name.items() if "reference" not in schema.get("required", [])} == common
+    assert {"hscredit_submit_job", "hscredit_flow_run", "hscredit_flow_save", "hscredit_export_skill"} <= by_name.keys() - common
+    instruction = assistant._instruction({}, workspace=True)
+    assert all(name in instruction for name in ("hscredit_datasets", "hscredit_submit_job", "hscredit_flow_run", "hscredit_skills"))
+    assert "本轮" in instruction and "同一版本" in instruction

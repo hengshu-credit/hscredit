@@ -189,91 +189,16 @@ def _snapshot_summary(snapshot):
     return f"当前为表格版本 {version}，共 {snapshot['rows']} 行、{len(snapshot['columns'])} 个字段。"
 
 
-def _instruction(snapshot):
-    """原生综合助手和备用对话共用的指引。"""
+def _instruction(snapshot, *, workspace=False):
+    """按会话和快照提供平台操作指引，不在 Python 层声明 DSH 预设。"""
+    if workspace:
+        return _INSTRUCTION + _CATALOG_INSTRUCTION + _WORKSPACE_INSTRUCTION + _SKILL_INSTRUCTION + _TABLE_INSTRUCTION + _JOB_INSTRUCTION + _FLOW_INSTRUCTION
     text = _INSTRUCTION
     if snapshot:
         if snapshot.get("kind") != "graph":
             text += _TABLE_INSTRUCTION + _JOB_INSTRUCTION
         text += _FLOW_INSTRUCTION
     return text + _snapshot_summary(snapshot)
-
-
-def _presets(snapshot, tools, *, workspace=False):
-    """保留原生 standard 会话标识，专用模式只从本快照已开放的工具中选择。"""
-    available = [tool["name"] for tool in tools]
-    guide = ["hscredit_guide"]
-    catalog = guide + ["hscredit_datasets", "hscredit_recent_jobs"]
-    analyses = ["hscredit_fields", "hscredit_target", "hscredit_binning", "hscredit_skills", "hscredit_run_skill", "hscredit_profile", "hscredit_trend", "hscredit_rule_compare", "hscredit_jobs", "hscredit_job"]
-    table = workspace or (bool(snapshot) and snapshot.get("kind") != "graph")
-    context = _CATALOG_INSTRUCTION + _WORKSPACE_INSTRUCTION if workspace else _snapshot_summary(snapshot)
-    general = "查平台数据集和任务，解答风控问题。"
-    if workspace:
-        general = "查数据、分析风险、配置并执行任务、搭建流程和诊断结果。"
-    elif snapshot:
-        general = "解答问题、分析表格、提交任务或搭建流程。" if table else "解答问题、设计和运行图建模流程。"
-    modes = [
-        {
-            "id": "standard",
-            "name": "综合助手",
-            "description": general,
-            "instruction": _INSTRUCTION + context + _SKILL_INSTRUCTION + _TABLE_INSTRUCTION + _JOB_INSTRUCTION + _FLOW_INSTRUCTION if workspace else _instruction(snapshot),
-            "tools": available,
-        }
-    ]
-
-    def add(identifier, name, description, instruction, allowed):
-        mode = {
-            "id": identifier,
-            "name": name,
-            "description": description,
-            "instruction": _INSTRUCTION + f"\n当前模式为「{name}」。" + instruction,
-            "tools": [tool for tool in available if tool in allowed],
-        }
-        modes.append(mode)
-
-    add(
-        "hs-explain",
-        "概念答疑",
-        "用小例子讲清指标含义和使用原因。",
-        "先给定义和适用场景，再用可手算的例子说明原因与常见误区。只查询指南，不读取业务数据或执行任务。",
-        guide,
-    )
-    add(
-        "hs-web",
-        "平台任务" if table else "Web 操作",
-        "查询平台数据和任务，预检并按要求执行分析、挖掘和建模，解读结果。" if table else "查询可用信息并说明平台操作。",
-        context + _TABLE_INSTRUCTION + _JOB_INSTRUCTION if table else context + "可查指南与算子，说明操作步骤。",
-        catalog + analyses + ["hscredit_plan_job", "hscredit_submit_job"] if table else catalog + ["hscredit_flow_catalog", "hscredit_flow_operator"],
-    )
-    add(
-        "hs-python",
-        "Python 演示",
-        "用虚构数据演示接口，给出可复制的代码。",
-        "用 hscredit_guide 的 api 核对公开签名，给出可在 Notebook 运行的导入、虚构数据、调用和结果核对方法。不读取用户数据，不执行代码。",
-        guide,
-    )
-    if table:
-        add(
-            "hs-analysis",
-            "数据分析",
-            "检查数据质量、分析趋势和任务结果、分箱、筛特征和评规则。",
-            context + _TABLE_INSTRUCTION + "仅根据工具返回的汇总解读当前数据。不保存画布，不提交任务。",
-            catalog + analyses,
-        )
-    flow = context
-    if snapshot or workspace:
-        flow += _FLOW_INSTRUCTION
-    if table:
-        flow += "搭建表格流程前用 hscredit_fields 和 hscredit_target 核对字段、目标和正类，排除决策时不可用的特征。"
-    add(
-        "hs-flow",
-        "流程画布",
-        "查算子、搭建画布，按要求保存或运行。" if snapshot or workspace else "查算子和端口，演示节点如何连线。",
-        "先简述节点顺序、输入输出与每步目的。" + flow,
-        catalog + ["hscredit_fields", "hscredit_target"] + [name for name in available if name.startswith("hscredit_flow_")],
-    )
-    return modes
 
 
 class _TurnTools:
@@ -507,7 +432,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
             "baseUrl": settings["baseUrl"],
             "workspace": binding.workspace,
             "workspaceDirectory": str(ensure_assistant_workspace(app.state.assistant_workspace)) if binding.workspace else None,
-            "presets": _presets(snapshot, tools, workspace=binding.workspace),
+            "instruction": _instruction(snapshot, workspace=binding.workspace),
             "tools": tools,
             "referenced": referenced,
             "skills": _skills(graph, binding.workspace or bool(snapshot)),
