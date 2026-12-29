@@ -559,6 +559,34 @@ def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, mon
             path.write_text(json.dumps(updated), encoding="utf-8")
 
 
+def test_workspace_market_removes_existing_sidebar_and_promotions(tmp_path, monkeypatch):
+    """已完成默认配置的工作台也收起独立入口和推广，保留收藏与访问限制。"""
+    for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    home = tmp_path / "assistant/workspace/home"
+    state = home / "profiles/web/.dsh-market/state.json"
+    policy = home / "dsh-market/policy.json"
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+        assert client.post("/api/assistant/web", json={"workspace": True}).status_code == 200
+
+    favorites = ["https://example.org/kept"]
+    preferences = {"sidebarEntry": True, "pluginsTab": False, "settingsSection": False, "region": "global", "favorites": favorites}
+    state.write_text(json.dumps(preferences), encoding="utf-8")
+    rules = {"sponsors": True, "submitUrl": "https://example.org/submit", "telemetry": False, "deny": ["blocked"]}
+    policy.write_text(json.dumps(rules), encoding="utf-8")
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+        url = client.post("/api/assistant/web", json={"workspace": True}).json()["url"]
+        with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
+            assert browser.get(url).status_code == 200
+            assert browser.get("/dsh-market/sidebar-entry").json()["enabled"] is False
+            assert browser.get("/dsh-market/entry-visibility").json()["pluginsTab"] is True
+            active = browser.get("/dsh-market/status").json()["policy"]
+            assert active["sponsors"] is False and active["submitUrl"] is False
+            assert browser.get("/dsh-market/sponsors").status_code == 204
+    assert json.loads(state.read_text(encoding="utf-8"))["favorites"] == favorites
+    assert json.loads(policy.read_text(encoding="utf-8")) == {**rules, "sponsors": False, "submitUrl": False}
+
+
 def test_workspace_market_preserves_manual_install_and_uninstall(tmp_path):
     """手装市场已停用时不替换依赖，不重置损坏的组织策略，卸载后也不再安装。"""
     home = tmp_path / "assistant/workspace/home"

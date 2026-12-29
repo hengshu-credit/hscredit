@@ -45,6 +45,8 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   await writeFile(patch, stringify(rows), {mode: 0o600})
   const cli = join(dirname(runtime.resolve('@deepseek-ai/dsh/package.json')), 'lib/bin.js')
   const env = {...process.env, DSH_HOME: home, HOME: userHome, USERPROFILE: userHome, DSH_PERMISSION_MODE: 'read-only'}
+  // 外部策略优先于工作台策略时，也不要后台请求赞助名单。
+  if (input.workspace) env.DSH_MARKET_SPONSORS = '0'
   // 临时凭据仅通过本进程的预载模块传入，不写入可查看的插件配置。
   const {transport, url, headers, toolCallTimeoutMs, startupTimeoutMs, reconnect} = bridge.config
   env.HSCREDIT_MCP_SESSION = JSON.stringify({transport, url, headers, toolCallTimeoutMs, startupTimeoutMs, reconnect})

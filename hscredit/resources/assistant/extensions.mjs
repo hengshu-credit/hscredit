@@ -34,7 +34,7 @@ async function linkPackage(dir, name, source, previous) {
   return spec
 }
 
-async function mergeMarketDefaults(path, defaults, writeFileAtomic) {
+async function syncMarketSettings(path, defaults, required, writeFileAtomic) {
   let current = {}
   try {
     current = JSON.parse(await readFile(path, 'utf8'))
@@ -44,10 +44,8 @@ async function mergeMarketDefaults(path, defaults, writeFileAtomic) {
     if (error instanceof SyntaxError) return
     if (error.code !== 'ENOENT') throw error
   }
-  if (Object.keys(defaults).every(key => Object.hasOwn(current, key))) return
-  const next = {...defaults, ...current}
-  // 旧配置可能明确隐藏了插件页签，此时不能再关闭唯一的侧栏入口。
-  if (next.pluginsTab === false && !next.settingsSection) next.sidebarEntry = true
+  const next = {...defaults, ...current, ...required}
+  if (Object.keys(next).every(key => current[key] === next[key])) return
   await writeFileAtomic(path, JSON.stringify(next, null, 2) + '\n', {mode: 0o600})
 }
 
@@ -108,15 +106,18 @@ export async function enableWebExtensions(home, runtime, workspace) {
     configureMarket = workspace && (manifest.dependencies[market] || profile.bundles.includes(market)) &&
       ![dir, home].some(root => loadOptionalPatches('dsh', join(root, PROFILE_PATCH_FILENAME))
         ?.some(row => row.id === 'dsh-market' && row.config))
+    // 市场配置独立于安装版本。先修正旧工作台和手装版本的入口及推广，再判断是否需要升级。
+    if (workspace && profile.bundles.some(name => name === market || name === 'dsh-market')) {
+      await syncMarketSettings(join(dir, '.dsh-market/state.json'),
+        {settingsSection: false}, {pluginsTab: true, sidebarEntry: false}, writeFileAtomic)
+    }
+    if (workspace && (manifest.dependencies[market] || oldMarket || profile.bundles.includes(market))) {
+      await syncMarketSettings(join(home, 'dsh-market/policy.json'),
+        {telemetry: false}, {sponsors: false, submitUrl: false}, writeFileAtomic)
+    }
     // 新建和升级只初始化一次，之后尊重用户在原生插件页主动关闭或卸载的项目。
     const version = workspace ? 4 : 3
     if (previous >= version && originalMarket === manifest.dependencies[market]) return
-    if (workspace && previous < 4) {
-      await mergeMarketDefaults(join(dir, '.dsh-market/state.json'),
-        {pluginsTab: true, sidebarEntry: false, settingsSection: false}, writeFileAtomic)
-      await mergeMarketDefaults(join(home, 'dsh-market/policy.json'),
-        {sponsors: false, submitUrl: false, telemetry: false}, writeFileAtomic)
-    }
     if (workspace && !previous && !profile.bundles.includes(defaults[0])) {
       const {parseDocument, isSeq} = await import(pathToFileURL(runtime.resolve('yaml')))
       const path = join(dir, PROFILE_PATCH_FILENAME)

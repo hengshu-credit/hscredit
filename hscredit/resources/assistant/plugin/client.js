@@ -401,9 +401,14 @@ window.__ModuleLoader__.load({
         --dsw-alias-settings-card-fill:var(--hs-surface);--dsw-alias-settings-card-stroke:var(--hs-border);
         --dshm-sticky-bg:var(--hs-page);
       }
-      /* 策略返回前也不展示赞助及公共收录链接。 */
-      html[data-hs-theme] [data-dsh-market-root] :is(
-        [class*="_sponsorSlot"],[class*="_sponsorWrap"],a[rel~="sponsored"],a[class*="_submitLink"]
+      /* 旧会话热加载侧栏时只隐藏市场的独立导航行，保留插件页签。 */
+      html[data-hs-theme] nav[class*="_panelList"] > [class*="_panelEntry"]:has(> button:is(
+        [aria-label="插件市场"],[aria-label="Plugin Market"],[aria-label="プラグインマーケット"],[aria-label="Магазин плагинов"]
+      )) {display:none!important}
+      /* 首屏和热更新时策略可能尚未返回，赞助条、置顶推广与收录链接均不占位。 */
+      html[data-hs-theme] :is([data-dsh-market-root],[data-dsh-market-portal]) :is(
+        [class*="_sponsorSlot"],[class*="_sponsorWrap"],[data-sponsor-swap],
+        [class*="_recentTile"]:has([class*="_recentSponsorLogo"]),a[rel~="sponsored"],a[class*="_submitLink"]
       ) {display:none!important}
       /* 已在“插件市场”页签中，合并重复标题行，保留右侧仓库和版本入口。 */
       html[data-hs-theme] [data-dsh-market-plugins-tab="true"]:not([data-dsh-market-fullscreen="true"]) {
