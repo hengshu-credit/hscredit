@@ -11,7 +11,9 @@ export default class CreditFiles extends SandboxedFileSystem {
   async resolve(path, options) {
     const target = await super.resolve(path, options)
     if (!inWorkspace(this.processPath(target))) {
-      throw new FsError('文件必须位于衡枢工作区内', 'FS_SANDBOX_DENIED')
+      // 原生预设会逐级探测祖先目录的 .git。工作区外的路径在本文件系统中一律不可见，
+      // 不能返回文件句柄，也不能让目录探测的权限异常中断整轮对话。
+      throw new FsError('工作区内未找到该文件', 'FS_NOT_FOUND')
     }
     return target
   }

@@ -26,17 +26,33 @@ const emit=defineEmits(['update:modelValue','manage','space','reference-target']
 const native=ref(null),session=ref(''),pages=ref(null)
 const toolsOpen=ref(false),guideOpen=ref(false)
 const files=ref(null),restarting=ref(false)
+let plugin
+function setSession(value){
+  session.value=value
+  if(value){
+    plugin??=new AbortController()
+    return
+  }
+  plugin?.abort()
+  plugin=null
+  revealChat()
+  selection.value=''
+  config.value=null
+  loading.value=false
+  loadError.value=''
+}
 function openFiles(pick){
   toolsOpen.value=false
-  files.value.open(pick)
+  files.value?.open(pick)
 }
 async function restart(expected,draft){
-  if(restarting.value||busy.value)return
+  if(!plugin||restarting.value||busy.value)return
+  const {signal}=plugin
   restarting.value=true
   try{
     await windowMessageBox.confirm('将重新启动本机的 AI 助手，所有窗口中正在生成的回复会中断。已保存的会话、工作区文件和平台分析任务会保留。','重启 DeepSeek Harness',
       {confirmButtonText:'重启',cancelButtonText:'取消',type:'warning',closeOnClickModal:false})
-    if(expected===session.value&&visible.value)await native.value.restart(draft)
+    if(!signal.aborted&&expected===session.value&&visible.value)await native.value.restart(draft)
   }catch(error){if(error instanceof Error)ElMessage.error(error.message)}
   finally{restarting.value=false}
 }
@@ -46,10 +62,10 @@ const busy=computed(()=>picking.value||writing.value)
 const {datasetLabel}=useDatasetLabels()
 const datasets=inject('platformDatasets')
 const primary=inject('fieldPickerDataset')
-const mentions=computed(()=>mentionCatalog({
+const mentions=computed(()=>session.value?mentionCatalog({
   datasets:datasets.value,datasetLabel,current:primary.value?.id,
   menus:props.menus,source:props.source,recent:props.recent,
-}))
+}):undefined)
 const {dataset,selection}=useAssistantData(()=>datasets.value)
 const savedCanvas=computed(()=>sourceCanvas(props.source))
 const canQuote=computed(()=>!busy.value&&!!session.value)
@@ -57,12 +73,15 @@ const viewport=ref(document.documentElement.clientWidth)
 const available=computed(()=>viewport.value-props.sidebarWidth)
 const overlay=computed(()=>available.value<850)
 async function load(){
-  if(loading.value)return
+  if(!plugin||loading.value)return
+  const {signal}=plugin
   loading.value=true
   loadError.value=''
-  try{config.value=await api('/assistant')}
-  catch(error){loadError.value=error.message}
-  finally{loading.value=false}
+  try{
+    const data=await api('/assistant',{signal})
+    if(!signal.aborted)config.value=data
+  }catch(error){if(!signal.aborted)loadError.value=error.message}
+  finally{if(!signal.aborted)loading.value=false}
 }
 watch(toolsOpen,open=>{if(open&&!config.value)load()})
 function openWorkspace(){location.hash='ai'}
@@ -95,8 +114,9 @@ watch(visible,open=>{if(!open)revealChat()})
 async function suggest(text,withData=false,mention){
   if(!canQuote.value||!visible.value)return
   revealChat()
+  const {signal}=plugin
   const key=mention?.key||selection.value,expected=session.value
-  const current=()=>visible.value&&expected===session.value&&(!!mention||key===selection.value)
+  const current=()=>!signal.aborted&&visible.value&&expected===session.value&&(!!mention||key===selection.value)
   writing.value=true
   try{
     await nextTick()
@@ -105,31 +125,33 @@ async function suggest(text,withData=false,mention){
       const find=()=>datasets.value.find(row=>dataKey(row)===key)
       const row=find()
       if(!row)return ElMessage.warning(mention?'数据集已更新，请重新选择。':'请先在分析工具中选择数据集。')
-      const reference=await dataReference(row,api)
+      const reference=await dataReference(row,(path,options)=>api(path,{...options,signal}))
       if(!current())return
       if(!find())return ElMessage.warning('数据集已更新，请重新选择。')
       const path=datasetLabel(row)
       const summary={title:path,body:(row.name||path)+' · 版本 '+(row.revision||1)+' · 仅本轮'}
       if(!await native.value.quote(reference,summary,expected,mention?.id))return
     }
-    if(text)await native.value.suggest(text,expected)
-  }catch(error){ElMessage.error(error.message)}
+    if(text&&current())await native.value.suggest(text,expected)
+  }catch(error){if(!signal.aborted)ElMessage.error(error.message)}
   finally{writing.value=false}
 }
 async function citeSaved(){
+  if(!canQuote.value)return
+  const {signal}=plugin
   const key=selection.value,expected=session.value,source=props.source,hash=location.hash
   // 编辑器另存后可能通过 replaceState 改变地址，不能借用上次打开的画布编号。
   if(!props.full&&hash!==source)return ElMessage.warning('请从流程画布列表选择要引用的已保存版本。')
   writing.value=true
   try{
-    const rows=await api('/flows')
-    if(key!==selection.value||source!==props.source||hash!==location.hash)return
+    const rows=await api('/flows',{signal})
+    if(signal.aborted||key!==selection.value||source!==props.source||hash!==location.hash)return
     const row=matchingFlows(rows,dataset.value).find(item=>item.id===savedCanvas.value)
     if(!row)return ElMessage.warning('未找到匹配的已保存画布，请核对分析工具中的数据版本或刷新画布列表。')
     await windowMessageBox.confirm('将数据引用、画布编号和已保存版本 v'+row.revision+' 加入草稿。编辑器里的未保存更改不会被引用。','引用当前画布',
       {confirmButtonText:'加入草稿',cancelButtonText:'取消'})
-    if(key===selection.value&&expected===session.value&&source===props.source&&hash===location.hash)await suggest(canvasPrompt(row),true)
-  }catch(error){if(error instanceof Error)ElMessage.error(error.message)}
+    if(!signal.aborted&&key===selection.value&&expected===session.value&&source===props.source&&hash===location.hash)await suggest(canvasPrompt(row),true)
+  }catch(error){if(!signal.aborted&&error instanceof Error)ElMessage.error(error.message)}
   finally{writing.value=false}
 }
 
@@ -168,35 +190,36 @@ function mention(target,id){
 }
 async function capture(method,expected=session.value,chosen,mentionId){
   if(!canQuote.value||!visible.value)return
+  const {signal}=plugin
   const original=location.hash,origin=props.full?'#ai':businessHash(original||'#datasets')
   if(!origin)return ElMessage.warning('请从业务页或 AI 工作台发起引用。')
   writing.value=true
   try{
     const choice=chosen||await pages.value.open(method)
     const target=choice?.hash
-    if(!target||location.hash!==original||session.value!==expected||!visible.value)return
+    if(!target||signal.aborted||location.hash!==original||session.value!==expected||!visible.value)return
     const source=target===origin?original:target
     let quotes
     picking.value=true
     emit('reference-target',choice)
     try{
       await visit(source,choice.tab)
-      if(location.hash!==source)return
-      quotes=method==='pick'?await pickQuotes():pageQuotes()
+      if(signal.aborted||location.hash!==source)return
+      quotes=method==='pick'?await pickQuotes(signal):pageQuotes()
       if(location.hash!==source)return
     }finally{
       if(location.hash===source&&source!==original)await visit(origin)
     }
-    if(!quotes?.length||session.value!==expected)return
+    if(signal.aborted||!quotes?.length||session.value!==expected)return
     picking.value=false
     revealChat()
     await nextTick()
     for(const data of quotes){
-      if(!visible.value||session.value!==expected)return
+      if(signal.aborted||!visible.value||session.value!==expected)return
       const {text,summary}=contextQuote(data)
       if(!await native.value.quote(text,summary,expected,mentionId))return
     }
-  }catch(error){ElMessage.error(error.message)}
+  }catch(error){if(!signal.aborted)ElMessage.error(error.message)}
   finally{
     emit('reference-target',null)
     picking.value=false
@@ -252,6 +275,7 @@ onMounted(()=>{
 })
 onBeforeUnmount(()=>{
   cancel()
+  plugin?.abort()
   window.removeEventListener('resize',measure)
   window.removeEventListener('keydown',shortcut)
 })
@@ -270,15 +294,15 @@ onBeforeUnmount(()=>{
       <el-button text :icon="Close" aria-label="关闭 AI 助手" @click="close"/>
     </div>
     <AssistantNative ref="native" :visible="visible" :full="full" :mentions="mentions"
-      @ready="session=$event" @pick="capture('pick',$event)" @pick-page="capture('pick',$event)" @page="capture('page',$event)" @mention="mention"
+      @ready="setSession" @pick="capture('pick',$event)" @pick-page="capture('pick',$event)" @page="capture('page',$event)" @mention="mention"
       @tools="toolsOpen=true" @guide="guideOpen=true" @files="openFiles" @restart="restart" @toggle="toggle"/>
   </section>
-  <AssistantFiles ref="files"/>
-  <el-drawer v-model="guideOpen" title="使用指南与示例" size="min(760px, 100vw)" append-to-body destroy-on-close class="assistant-tool-drawer">
+  <AssistantFiles v-if="session" ref="files"/>
+  <el-drawer v-if="session" v-model="guideOpen" title="使用指南与示例" size="min(760px, 100vw)" append-to-body destroy-on-close class="assistant-tool-drawer">
     <AssistantGuide :source="source" :model-tab="modelTab" :busy="busy" :ready="!!session" @suggest="suggest" @back="revealChat"/>
     <WindowResizeHandle/>
   </el-drawer>
-  <el-drawer v-model="toolsOpen" title="衡枢工具" size="420px" append-to-body destroy-on-close class="assistant-tool-drawer">
+  <el-drawer v-if="session" v-model="toolsOpen" title="衡枢工具" size="420px" append-to-body destroy-on-close class="assistant-tool-drawer">
     <template #header="{titleId}">
       <strong :id="titleId">衡枢工具</strong>
       <el-button link :icon="FolderOpened" @click="openFiles()">工作区文件</el-button>
@@ -292,7 +316,7 @@ onBeforeUnmount(()=>{
     </AssistantWorkspaceTools>
     <WindowResizeHandle/>
   </el-drawer>
-  <AssistantPages ref="pages" :menus="menus" :source="source" :recent="recent"/>
+  <AssistantPages v-if="session" ref="pages" :menus="menus" :source="source" :recent="recent"/>
 </template>
 
 <style scoped>

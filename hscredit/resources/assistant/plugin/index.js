@@ -82,6 +82,7 @@ function limits(text, user) {
 }
 
 export async function apply(ctx, config) {
+  ctx.provide('hscreditContext', {})
   // 走 DSH 的已认证 Host 路由，只有工作台所有者可以取回原消息的文件。
   ctx.inject(['connection', 'sessionQuery', 'attachments'], scope => {
     scope.connection.fetch.register({
@@ -92,6 +93,11 @@ export async function apply(ctx, config) {
   const scoped = new Set((config?.referenced || []).map(name => 'mcp__hscredit__' + name))
   const turns = new WeakMap()
   if (scoped.size || config?.bound) {
+    ctx.inject(['agents'], scope => {
+      scope.effect(() => () => {
+        for (const agent of scope.agents.list()) turns.get(agent)?.release?.()
+      }, 'hscredit: release turn restrictions')
+    })
     // DSH 在 pre-step 之前就固定了模型可见的工具，须在领取消息时更新当前会话的范围。
     ctx.on('agent/inbox/claimed', ({agent, message, turn}) => {
       const previous = turns.get(agent)

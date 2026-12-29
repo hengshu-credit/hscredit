@@ -1,6 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-hscredit-context',
-  factory(require) {
+  // 同一个模块会被反复启停。握手、草稿投递记录与界面资源均属于本次挂载。
+  factory: require => ({inject: ['slots', 'sessions', 'conversation', 'uiWorkspace'], apply(runtime) {
     const {createElement: h, Fragment, useEffect, useLayoutEffect, useRef, useState} = require('react')
     const {Menu, IconChevronDownOutlineRegular, IconDatabaseOutlineRegular, IconWindowOutlineRegular,
       IconChevronRightOutlineRegular} = require('@deepseek-ai/dsh-client-ui-primitives/client')
@@ -20,6 +21,55 @@ window.__ModuleLoader__.load({
     let origin = allowedOrigin(document.referrer)
     let initialized = false
     let hostSession = ''
+    let disposed = false
+    const pending = new Set()
+
+    // React 插槽卸载可能晚于插件停用。两处都能释放资源，且只执行一次。
+    function track(cleanup) {
+      function release() {
+        if (pending.delete(release)) cleanup()
+      }
+      pending.add(release)
+      if (disposed) release()
+      return release
+    }
+
+    function trusted(event) {
+      if (disposed || event.source !== parent || event.data?.channel !== channel) return false
+      if (!origin && !document.referrer && event.data.type === 'init') origin = allowedOrigin(event.origin)
+      return !!origin && event.origin === origin
+    }
+
+    // 在原生插件页启用时输入区尚未挂载。提前接收能力，等真实会话就绪后再发 ready。
+    function initialize(message) {
+      if (message.hasFiles && !filesEnabled) {
+        filesEnabled = true
+        installDirectoryFlows(runtime)
+      }
+      initialized = true
+      mentionsEnabled = message.hasMentions === true
+      hasPages = message.hasPages === true
+      hasTools = message.hasTools === true
+    }
+
+    function installLifecycle(ctx) {
+      ctx.effect(() => {
+        function receive(event) {
+          if (trusted(event) && event.data.type === 'init') initialize(event.data)
+        }
+        window.addEventListener('message', receive)
+        parent.postMessage({channel, type: 'available'}, origin || '*')
+        return () => {
+          disposed = true
+          initialized = false
+          hostSession = ''
+          mention = activeEditor = undefined
+          window.removeEventListener('message', receive)
+          for (const release of pending) release()
+          if (origin) parent.postMessage({channel, type: 'disconnected'}, origin)
+        }
+      }, 'hscredit: host lifecycle')
+    }
 
     // 插件页或账号菜单打开时输入框可能已卸载，仍只向最近握手的宿主和会话发消息。
     function sendHostAction(type) {
@@ -45,13 +95,14 @@ window.__ModuleLoader__.load({
             const reply = event.data
             if (event.source !== parent || event.origin !== origin || reply?.channel !== channel ||
                 reply.type !== 'directory-result' || reply.requestId !== requestId || reply.sessionId !== sessionId) return
-            window.removeEventListener('message', receive)
+            release()
             if (sessionId === hostSession && reply.path) latest.current.onPicked(reply.path)
             else latest.current.onCancel()
           }
           window.addEventListener('message', receive)
+          const release = track(() => window.removeEventListener('message', receive))
           parent.postMessage({channel, type: 'directory', sessionId, requestId}, origin)
-          return () => window.removeEventListener('message', receive)
+          return release
         }, [open])
         return null
       }
@@ -69,7 +120,14 @@ window.__ModuleLoader__.load({
       if (item.section !== '数据集') return IconWindowOutlineRegular
       // 原生列表不提供 title 属性。通过自定义图标给截短的行保留完整数据路径。
       return props => h('span', {style: {display: 'contents'}, ref: node => {
-        node?.closest('[role="option"]')?.setAttribute('title', item.path || item.name)
+        const option = node?.closest('[role="option"]')
+        if (!option) return
+        const title = option.getAttribute('title')
+        option.setAttribute('title', item.path || item.name)
+        return track(() => {
+          if (title === null) option.removeAttribute('title')
+          else option.setAttribute('title', title)
+        })
       }}, h(IconDatabaseOutlineRegular, props))
     }
     function registerMentions(ctx) {
@@ -78,18 +136,23 @@ window.__ModuleLoader__.load({
         scope.effect(() => scope.inputTriggers.registerSource({
           trigger: '@', name: 'hscredit', order: -10, showGroupTitle: false,
           async candidates({sessionId}, {query, quoted, drilled, signal}) {
-            if (!mentionsEnabled || !origin || hostSession !== sessionId || quoted || drilled || signal.aborted) return []
+            if (disposed || !mentionsEnabled || !origin || hostSession !== sessionId || quoted || drilled || signal.aborted) return []
             const binding = ctx.sessions.binding(sessionId)
             if (!binding || ctx.conversation.input.for(binding.ctx).state.getSnapshot().phase !== 'plain') return []
             const requestId = crypto.randomUUID()
             return new Promise(resolve => {
-              const cancel = () => finish([])
+              let items = []
               const timer = setTimeout(cancel, 2000)
-              function finish(rows) {
+              const release = track(() => {
                 clearTimeout(timer)
                 signal.removeEventListener('abort', cancel)
                 window.removeEventListener('message', receive)
-                resolve(rows)
+                resolve(items)
+              })
+              function cancel() { release() }
+              function finish(rows) {
+                items = rows
+                release()
               }
               function receive(event) {
                 const data = event.data
@@ -129,8 +192,8 @@ window.__ModuleLoader__.load({
           const feedback = menu.querySelector('[data-icon="dsw-icon-paper-plane-outline-regular"]')?.closest('button[role="menuitem"]')
           if (feedback && !feedback.disabled) {
             feedback.disabled = true
+            feedback.dataset.hsFeedback = String(!!feedback.parentElement.hidden)
             feedback.parentElement.hidden = true
-            feedback.dataset.hsFeedback = ''
           }
           if (menu.querySelector('[data-hs-restart]')) return
           const row = settings.parentElement.cloneNode(false)
@@ -191,10 +254,9 @@ window.__ModuleLoader__.load({
           document.querySelectorAll('[data-hs-help],[data-hs-restart],[data-hs-files]').forEach(node => node.remove())
           document.querySelectorAll('[data-hs-feedback]').forEach(node => {
             node.disabled = false
-            node.parentElement.hidden = false
+            node.parentElement.hidden = node.dataset.hsFeedback === 'true'
             delete node.dataset.hsFeedback
           })
-          hostSession = ''
         }
       }, 'hscredit: header controls')
     }
@@ -302,6 +364,10 @@ window.__ModuleLoader__.load({
       ctx.effect(() => {
         let face, style, dark
         const root = document.documentElement
+        const originals = new Map()
+        const previousTheme = root.dataset.hsTheme
+        let scheme = root.style.colorScheme
+        let nativeDark = document.body.hasAttribute?.('data-ds-dark-theme')
         function applyScheme() {
           if (dark === undefined) return
           root.dataset.hsTheme = dark ? 'dark' : 'light'
@@ -310,9 +376,7 @@ window.__ModuleLoader__.load({
         }
         function receive(event) {
           const message = event.data
-          if (event.source !== parent || message?.channel !== channel) return
-          if (!origin && !document.referrer && message.type === 'init') origin = allowedOrigin(event.origin)
-          if (!origin || event.origin !== origin) return
+          if (!trusted(event)) return
           if (message.type === 'font' && !face && message.font instanceof ArrayBuffer) {
             const bytes = message.font
             if (bytes.byteLength < 4 || bytes.byteLength > 5000000 || new DataView(bytes).getUint32(0) !== 0x774f4632) return
@@ -332,13 +396,21 @@ window.__ModuleLoader__.load({
             if (key === 'brand' && !/^[a-z0-9#(),. ]+$/i.test(value.replaceAll('-gradient', ''))) continue
             const property = key === 'brand' ? 'background' : key === 'variation' ? 'font-variation-settings' :
               key.endsWith('-font') ? 'font-family' : key.startsWith('font-') || key === 'radius' ? 'font-size' : 'color'
-            if (CSS.supports(property, value)) root.style.setProperty('--hs-' + key, value)
+            if (!CSS.supports(property, value)) continue
+            const name = '--hs-' + key
+            if (!originals.has(name)) originals.set(name, [root.style.getPropertyValue?.(name), root.style.getPropertyPriority?.(name)])
+            root.style.setProperty(name, value)
           }
           dark = message.theme.dark === true
           applyScheme()
         }
         window.addEventListener('message', receive)
-        const off = ctx.on('theme/change', () => queueMicrotask(applyScheme))
+        const off = ctx.on('theme/change', snapshot => {
+          // 插件启用期间原生主题仍可能随设置或操作系统切换。
+          scheme = snapshot.active.colorScheme
+          nativeDark = scheme === 'dark'
+          queueMicrotask(applyScheme)
+        })
         return () => {
           window.removeEventListener('message', receive)
           off()
@@ -346,7 +418,16 @@ window.__ModuleLoader__.load({
           if (face) document.fonts.delete(face)
           face = null
           dark = undefined
-          delete root.dataset.hsTheme
+          for (const [name, [value, priority]] of originals) {
+            if (value) root.style.setProperty(name, value, priority)
+            else root.style.removeProperty?.(name)
+          }
+          if (style) {
+            if (previousTheme === undefined) delete root.dataset.hsTheme
+            else root.dataset.hsTheme = previousTheme
+            root.style.colorScheme = scheme
+            document.body.toggleAttribute('data-ds-dark-theme', nativeDark)
+          }
         }
       }, 'hscredit: platform theme')
     }
@@ -480,7 +561,7 @@ window.__ModuleLoader__.load({
           if (key === ns) read().catch(unavailable)
         })
         Promise.all([read(), follow()]).catch(unavailable)
-        return () => {controller.abort(); unsubscribe(); void stream.dispose()}
+        return track(() => {controller.abort(); unsubscribe(); void stream.dispose()})
       }, [remote])
       useEffect(() => {
         if (!enabled) {setTools(null); setMessage('')}
@@ -562,7 +643,7 @@ window.__ModuleLoader__.load({
           const node = document.createElement('div')
           tab.insertBefore(node, tab.querySelector(':scope > [data-slot="connectors.custom"]'))
           setContainer(node)
-          return () => node.remove()
+          return track(() => node.remove())
         }, [])
         return h(require('react').Fragment, null, h('span', {hidden:true, ref:anchor}),
           container && createPortal(h(CreditConnector, {remote}), container))
@@ -652,7 +733,7 @@ window.__ModuleLoader__.load({
       close.setAttribute('aria-label', '关闭预览')
       close.onclick = () => dialog.close()
       header.append(element('strong', caption), close)
-      dialog.addEventListener('close', () => dialog.remove(), {once: true})
+      dialog.addEventListener('close', track(() => dialog.remove()), {once: true})
       dialog.onclick = event => {
         if (event.target !== dialog) return
         const rect = dialog.getBoundingClientRect()
@@ -693,7 +774,6 @@ window.__ModuleLoader__.load({
       dialog.showModal()
     }
 
-    let runtime
     let hasPages = false
     let hasTools = false
     const previewStyle = `
@@ -937,13 +1017,14 @@ window.__ModuleLoader__.load({
 
     // 接收回执早于消息进入事件列表。等到新问题拿到正式 ID 后再关联原版本。
     function firstQuestion(child, atSeq) {
+      if (disposed) return Promise.resolve()
       const find = () => eventsOf(child).find(event => event.seq > atSeq && userMessage(event))
       const existing = find()
       if (existing) return Promise.resolve(existing)
       return new Promise(resolve => {
-        const finish = () => {clearTimeout(timer);unsubscribe();resolve(find())}
+        const timer = setTimeout(() => finish(), 8000)
+        const finish = track(() => {clearTimeout(timer);unsubscribe();resolve(disposed ? undefined : find())})
         const unsubscribe = child.eventSource.subscribe(() => {if (find()) finish()})
-        const timer = setTimeout(finish, 8000)
         if (find()) finish()
       })
     }
@@ -1000,7 +1081,7 @@ window.__ModuleLoader__.load({
             setSrc(url)
           }
         }).catch(() => {if (!controller.signal.aborted) setError('无法读取原图')})
-        return () => {controller.abort();if (url) URL.revokeObjectURL(url)}
+        return track(() => {controller.abort();if (url) URL.revokeObjectURL(url)})
       }, [binding, item])
 
       async function preview() {
@@ -1017,7 +1098,7 @@ window.__ModuleLoader__.load({
         const body = document.createElement(src ? 'img' : 'pre')
         dialog.append(header, body)
         const controller = new AbortController()
-        dialog.onclose = () => {controller.abort(); dialog.remove()}
+        dialog.onclose = track(() => {controller.abort(); dialog.remove()})
         document.body.append(dialog)
         dialog.showModal()
         if (src) {
@@ -1059,7 +1140,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         field.current.focus()
         field.current.setSelectionRange(initial.text.length, initial.text.length)
-        return () => pending.current?.abort()
+        return track(() => pending.current?.abort())
       }, [initial])
       function add(items) {
         const added = Array.from(items, file => ({id: crypto.randomUUID(), file, name: file.name,
@@ -1140,15 +1221,15 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const refresh = () => update(n => n + 1)
         window.addEventListener(versionChanged, refresh)
-        return () => {
+        return track(() => {
           window.removeEventListener(versionChanged, refresh)
           if (activeEditor?.button === button) activeEditor = null
-        }
+        })
       }, [sessionId, messageId])
       useLayoutEffect(() => {
         if (!editing) return
         editing.row.classList.add('hs-history-editing')
-        return () => editing.row.classList.remove('hs-history-editing')
+        return track(() => editing.row.classList.remove('hs-history-editing'))
       }, [editing])
       async function edit() {
         const row = button.current.closest('[class*="_userRow"]')
@@ -1204,7 +1285,7 @@ window.__ModuleLoader__.load({
         const controller = new AbortController()
         const { signal } = controller
         const quotes = new Map()
-        let selected = new Set(), drag, suppress = false
+        let selected = new Set(), drag, suppress = false, suppressTimer
         const box = document.createElement('div')
         box.className = 'hs-source-selection'
         function clearDrag() { drag = undefined; box.remove() }
@@ -1222,29 +1303,43 @@ window.__ModuleLoader__.load({
           input.actions?.persistDraft?.()
           input.focus()
         }
+        // 引用标签由 Harness 创建并复用。卸载或改成普通引用时还原宿主属性。
+        const originals = []
+        function mark(node, name, value) {
+          if (!node) return
+          originals.push([node, name, node.getAttribute(name)])
+          node.setAttribute(name, value)
+        }
+        function restore() {
+          for (const [node, name, value] of originals) {
+            if (value === null) node.removeAttribute(name)
+            else node.setAttribute(name, value)
+          }
+          originals.length = 0
+          for (const node of quotes.keys()) node.removeAttribute('data-hs-selected')
+          quotes.clear()
+        }
         let snapshot
         function sync() {
+          if (signal.aborted) return
           const draft = input.draftSnapshot
           if (draft !== snapshot) {
             snapshot = draft
             if (selected.size) select(new Set())
           }
-          quotes.clear()
+          restore()
           card.querySelectorAll('[data-composer-quote]').forEach((node, index) => {
             const item = draft?.quotes?.[index]
-            if (!item?.text?.startsWith(prefix)) {
-              node.removeAttribute('data-hs-quote')
-              node.removeAttribute('data-hs-selected')
-              return
-            }
+            if (!item?.text?.startsWith(prefix)) return
             const label = item.summary?.body || item.summary?.title || '页面引用'
-            node.dataset.hsQuote = ''
-            node.setAttribute('title', '点击预览 · 拖动框选多个引用')
+            mark(node, 'data-hs-quote', '')
+            node.toggleAttribute('data-hs-selected', selected.has(index))
+            mark(node, 'title', '点击预览 · 拖动框选多个引用')
             const text = node.querySelector('[data-quote-preview-text]')
-            text?.setAttribute('aria-label', '预览引用 ' + label)
-            text?.setAttribute('role', 'button')
-            text?.setAttribute('tabindex', '0')
-            node.querySelector('button')?.setAttribute('aria-label', '移除引用 ' + label)
+            mark(text, 'aria-label', '预览引用 ' + label)
+            mark(text, 'role', 'button')
+            mark(text, 'tabindex', '0')
+            mark(node.querySelector('button'), 'aria-label', '移除引用 ' + label)
             quotes.set(node, { index, item })
           })
         }
@@ -1283,7 +1378,8 @@ window.__ModuleLoader__.load({
           if (!drag || drag.id !== event.pointerId) return
           if (box.isConnected) { stop(event); window.getSelection()?.removeAllRanges() }
           clearDrag()
-          setTimeout(() => { suppress = false }, 0)
+          clearTimeout(suppressTimer)
+          suppressTimer = setTimeout(() => { suppress = false }, 0)
         })
         listen(window, 'pointercancel', () => { clearDrag(); select(new Set()) })
         listen(window, 'blur', clearDrag)
@@ -1312,7 +1408,14 @@ window.__ModuleLoader__.load({
             stop(event); event.target.click()
           }
         })
-        return () => { clearDrag(); controller.abort(); observer.disconnect(); unsubscribe() }
+        return track(() => {
+          clearTimeout(suppressTimer)
+          clearDrag()
+          controller.abort()
+          observer.disconnect()
+          unsubscribe()
+          restore()
+        })
       }, [sessionId])
       return selection
     }
@@ -1324,6 +1427,7 @@ window.__ModuleLoader__.load({
       const [pages, setPages] = useState(hasPages)
       const [tools, setTools] = useState(hasTools)
       function send(type, requestId) {
+        if (disposed) return
         if (type === 'ready' && sessionId && origin && initialized) {
           if (hostSession !== sessionId) mention = undefined
           hostSession = sessionId
@@ -1333,18 +1437,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         function receive(event) {
           const message = event.data
-          if (event.source !== parent || message?.channel !== channel) return
-          if (!origin && !document.referrer && message.type === 'init') origin = allowedOrigin(event.origin)
-          if (!origin || event.origin !== origin || !anchor.current) return
+          if (!trusted(event) || !anchor.current) return
           if (message.type === 'init') {
-            if (message.hasFiles && !filesEnabled) {
-              filesEnabled = true
-              installDirectoryFlows(runtime)
-            }
-            initialized = true
-            mentionsEnabled = message.hasMentions === true
-            hasPages = message.hasPages === true
-            hasTools = message.hasTools === true
+            initialize(message)
             setPages(hasPages)
             setTools(hasTools)
             return send('ready')
@@ -1385,7 +1480,7 @@ window.__ModuleLoader__.load({
           send('consumed', requestId)
         }
         function shortcut(event) {
-          if (!origin || !sessionId || event.isComposing || event.altKey || event.shiftKey ||
+          if (!initialized || !origin || !sessionId || event.isComposing || event.altKey || event.shiftKey ||
               !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'j') return
           event.preventDefault()
           event.stopPropagation()
@@ -1393,12 +1488,15 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener('keydown', shortcut, true)
         window.addEventListener('message', receive)
-        // 宿主等到 ready 后才显示 iframe，握手不可依赖元素的布局尺寸。
-        if (initialized && sessionId) send('ready')
-        return () => {
+        if (initialized && sessionId) {
+          setPages(hasPages)
+          setTools(hasTools)
+          send('ready')
+        }
+        return track(() => {
           window.removeEventListener('message', receive)
           window.removeEventListener('keydown', shortcut, true)
-        }
+        })
       }, [inputActions, sessionId])
 
       function button(type, label, path) {
@@ -1434,11 +1532,8 @@ window.__ModuleLoader__.load({
           ...(tools ? [button('tools', '衡枢工具', 'M3 6a9 3 0 1 0 18 0a9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0')] : []),
         ]))
     }
-    return {
-      inject: ['slots', 'sessions', 'conversation', 'uiWorkspace'],
-      apply(ctx) {
-        if (parent === window || (document.referrer && !origin)) return
-        runtime = ctx
+    function mount(ctx) {
+      if (parent !== window && (!document.referrer || origin)) {
         registerMentions(ctx)
         registerMessageTags(ctx)
         installTheme(ctx)
@@ -1456,7 +1551,9 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
           name: 'conversation.hero.options', id: 'hscredit-examples', order: 30,
         }, TaskMenu))
-      },
+        installLifecycle(ctx)
+      }
     }
-  },
+    mount(runtime)
+  }}),
 })

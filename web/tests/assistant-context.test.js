@@ -61,6 +61,17 @@ function fixture(t){
   return {items,body,pointer,Element}
 }
 
+test('关闭插件同时结束页面点选并移除遮罩，旧会话不能重新发起点选',async t=>{
+  const {body}=fixture(t)
+  const controller=new AbortController()
+  const pending=pickQuotes(controller.signal)
+  assert.equal(body.childNodes.length,1)
+  controller.abort()
+  assert.deepEqual(await pending,[])
+  assert.deepEqual(await pickQuotes(controller.signal),[])
+  assert.equal(body.childNodes.length,0)
+})
+
 test('页面引用只提取结构信息，屏蔽隐藏值、表格明细、密钥、地址以及助手内容',t=>{
   const {items,Element}=fixture(t)
   const wrapper=new Element('h2','模型评估')

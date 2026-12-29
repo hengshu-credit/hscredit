@@ -1,3 +1,6 @@
 - insert:
+    - id: dsh-hscredit-context
+      name: dsh-hscredit-context
     - id: hscredit-connector
       name: dsh-hscredit-context/connector
+      inject: [hscreditContext]

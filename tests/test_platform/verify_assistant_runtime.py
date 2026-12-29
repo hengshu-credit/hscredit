@@ -84,6 +84,94 @@ def test_native_workspace_directory_and_presets(tmp_path, monkeypatch):
         assert (folder / "核对.txt").read_text(encoding="utf-8") == "当前工作区"
 
 
+def test_workspace_context_bundle_hot_switch(tmp_path, monkeypatch):
+    """同一原生页面反复停用和启用整包，验证实际会话、工具、技能和冷启动。"""
+    from time import monotonic, sleep
+
+    for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    name = "dsh-hscredit-context"
+    home = tmp_path / "assistant/workspace/home"
+    profile = home / "profiles/web/package.json"
+    app = create_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+        for restart in (False, True):
+            response = client.post("/api/assistant/web", json={"workspace": True, "restart": restart})
+            assert response.status_code == 200
+            url = response.json()["url"]
+            with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
+                assert browser.get(url).status_code == 200
+
+                def rpc(method, **args):
+                    message = {"type": "client-request", "rpcId": str(uuid4()), "method": method, "payload": {"args": args}}
+                    return browser.post("/api/" + method, json=message).json()["result"]
+
+                def check(enabled):
+                    bundles = rpc("pluginManager/listBundles")["value"]
+                    plugin = next(entry for entry in bundles if entry["name"] == name)
+                    assert plugin["installed"] and plugin["enabled"] is enabled and not plugin.get("error")
+                    presets = rpc("agentPresets/list")["value"]["presets"]
+                    assert all(not row.get("broken") for row in presets)
+                    native = {"standard", "chat", "ptc", "minimal", "cordis"}
+                    custom = {"hs-analysis", "hs-explain", "hs-web", "hs-python", "hs-flow", "dsh-standard"}
+                    assert {row["id"] for row in presets} == (native | custom if enabled else native)
+                    probe = rpc("mcpManager/probe", name="hscredit")
+                    if enabled:
+                        assert "hscredit_guide" in probe["value"]["toolNames"]
+                    else:
+                        assert not probe["ok"] and "unknown server" in probe["error"]["message"]
+                    assert browser.post("/api/hscredit/history-file", json={}).status_code == (400 if enabled else 404)
+                    assert browser.get("/api/michengai/dsh-skills-manager/sidebar-entry").status_code == (200 if enabled else 404)
+                    skills = rpc("skills/list", request={"sessionId": sid})["value"]["skills"]
+                    assert any(skill["name"] == "hsbin" for skill in skills) is enabled
+                    assert rpc("workspaceFiles/read", workspaceFileScopeId=sid, path=str(profile), range={})["ok"] is False
+
+                sid = rpc("session/create", request={})["value"]["sessionId"]
+                check(not restart)
+                if not restart:
+                    assert rpc("settings/update", ns="agent-preset-registry", patch={"selectedDefault": "hs-analysis"})["ok"]
+                for enabled in ([True] if restart else [False, True, False]):
+                    result = rpc("pluginManager/setBundleEnabled", name=name, enabled=enabled)["value"]
+                    assert result["application"] == "applied" and result["changed"] and not result["warnings"]
+                    check(enabled)
+                    if not restart:
+                        expected = "hs-analysis" if enabled else "standard"
+                        # DSH 先确认插件变更，再异步广播默认模式的设置更新。
+                        deadline = monotonic() + 10
+                        while True:
+                            roster = rpc("agentPresets/list")["value"]["presets"]
+                            if [row["id"] for row in roster if row["isDefault"]] == [expected]:
+                                break
+                            assert monotonic() < deadline, roster
+                            sleep(0.05)
+                        created = rpc("session/create", request={})
+                        assert created["ok"] and created["value"]["agentPreset"] == expected, created
+            if not restart:
+                # 模拟旧安装在关闭插件后升级。已安装目录仍应有重新打开的入口。
+                manifest = json.loads(profile.read_text(encoding="utf-8"))
+                assert name not in manifest["dsh"]["profile"]["bundles"]
+                manifest["hscreditWebDefaults"] = 2
+                del manifest["dependencies"][name]
+                profile.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_workspace_native_prompt_after_disabling_context(tmp_path, monkeypatch):
+    """关闭插件后，原会话可用原生预设提问。向上探测项目根目录不能越过文件边界或中止请求。"""
+
+    def disable(rpc, sid):
+        change = rpc("pluginManager/setBundleEnabled", name="dsh-hscredit-context", enabled=False)
+        assert change["application"] == "applied" and change["changed"]
+        assert rpc("agentPresets/composed", agentId=sid) == "standard"
+        assert not any(row["name"] == "hsbin" for row in rpc("skills/list", request={"sessionId": sid})["skills"])
+
+    with _mock_model(monkeypatch, actions=[lambda body: None]) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            _native_prompt(client, "请检查当前对话。", binding={"workspace": True}, prepare=disable)
+            assert answered.wait(30)
+            names = {item["function"]["name"] for item in requests[0][2]["tools"]}
+            assert names and not any(name.startswith("mcp__hscredit__") for name in names)
+
+
 def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
     """原生界面在未提供模型密钥时也能启动，启动地址不会写到测试日志。"""
     for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):

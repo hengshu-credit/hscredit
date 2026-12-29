@@ -9,7 +9,7 @@ const plan={reference,kind:'model',target:'FPD',features:['评分']}
 async function workspace(){
   const hooks={}
   const agent={ctx:{tools:{restrict:()=>()=>{}}}}
-  await apply({inject(){},on(name,fn){hooks[name]=fn}},{
+  await apply({provide(){},inject(){},on(name,fn){hooks[name]=fn}},{
     referenced:['hscredit_target','hscredit_plan_job','hscredit_submit_job','hscredit_flow_save','hscredit_flow_run','hscredit_export_skill'],
   })
   let turn=0

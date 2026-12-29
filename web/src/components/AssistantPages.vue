@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref} from 'vue'
+import {computed,onBeforeUnmount,ref} from 'vue'
 import {referencePages,referenceTabs} from '../assistant-navigation'
 
 const props=defineProps({menus:Array,source:String,recent:Array})
@@ -24,6 +24,7 @@ function open(method){
   return new Promise(resolve=>{resolvePage=resolve})
 }
 defineExpose({open})
+onBeforeUnmount(()=>resolvePage?.(null))
 </script>
 
 <template>
@@ -33,7 +34,7 @@ defineExpose({open})
         <el-radio-button value="pages">页面</el-radio-button>
         <el-radio-button value="tabs">页签</el-radio-button>
       </el-radio-group>
-      <p class="muted">{{picking?'选择页面或页签后，单击控件或拖框选择多个控件。按 Esc 取消。':'选择要加入草稿的页面或页签。点击引用标签可预览，确认后再发送。'}}</p>
+      <p class="muted">{{picking?'指向要引用的元素，按 ↑ 或 ↓ 切换父子层级。单击或按 Enter 引用，拖框可多选，按 Esc 取消。':'选择要加入草稿的页面或页签。点击引用标签可预览，确认后再发送。'}}</p>
       <section v-for="group in groups" :key="group.name" role="group" :aria-label="group.name">
         <h3>{{group.name}}</h3>
         <div class="pages">

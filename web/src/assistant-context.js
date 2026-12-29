@@ -230,10 +230,11 @@ let cancelPrevious
 export function pickContext(){
   return beginPick(false)
 }
-export async function pickQuotes(){
-  return await beginPick(true)||[]
+export async function pickQuotes(signal){
+  if(signal?.aborted)return []
+  return await beginPick(true,signal)||[]
 }
-function beginPick(rich){
+function beginPick(rich,signal){
   cancelPrevious?.()
   return new Promise((resolve,reject)=>{
     const overlay=document.createElement('div'),box=document.createElement('div')
@@ -269,6 +270,7 @@ function beginPick(rich){
     }
     const abort=()=>finish()
     cancelPrevious=abort
+    signal?.addEventListener('abort',abort,{signal:cleanup.signal})
     cancel.addEventListener('click',abort)
     cancel.focus({preventScroll:true})
     window.addEventListener('keydown',event=>{
