@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url'
 
 // 直接扩展已登记的 DSH Web 预设。保留原生标识、排序、名称、工具和平台条件，
 // 不重复注册原生模式，也不覆盖聊天模式的工具白名单。
-async function skillPatch(runtime, id, skillRoot, input) {
+async function skillPatch(runtime, id, input) {
   const {parseDocument} = await import(pathToFileURL(runtime.resolve('yaml')))
   const path = runtime.resolve('@deepseek-ai/dsh-web-app/presets/' + id + '.patch.yml')
   const doc = parseDocument(await readFile(path, 'utf8'))
@@ -14,8 +14,6 @@ async function skillPatch(runtime, id, skillRoot, input) {
   const plugins = row.getIn(['config', 'plugins'])
   const plugin = key => plugins.items.find(item => item.get('id') === key)
   if (id === 'standard') {
-    // customSkillDirs 让技能管理页同时发现原生技能和平台技能。实际读取使用下方的受信任目录。
-    plugin('skill-filesystem').getIn(['config', 'customSkillDirs']).add(skillRoot)
     const persona = plugin('persona').get('config')
     persona.set('prefix', persona.get('prefix') + '\n' + input.instruction)
   }
@@ -26,14 +24,14 @@ async function skillPatch(runtime, id, skillRoot, input) {
   return doc.toString()
 }
 
-export async function installContext(home, input, runtime, stringify, managedSkills) {
+export async function installContext(home, input, runtime, stringify, {managedSkills, globalSkillRoot}) {
   const {tools, skills} = input
   const plugin = join(home, 'node_modules/dsh-hscredit-context')
   await cp(new URL('./', import.meta.url), plugin, {recursive: true})
   await cp(new URL('../../platform/assets/hscredit-logo.svg', import.meta.url), join(plugin, 'lib/assets/hscredit-logo.svg'))
   // 升级前未绑定数据的通用会话中也写入过 hsflow。改用独立目录，不扫描旧的执行指引。
   const bound = tools.some(tool => tool.name === 'hscredit_flow_run')
-  const skillRoot = join(home, bound ? 'hscredit-skills' : 'hscredit-guide-skills')
+  const skillRoot = globalSkillRoot ?? join(home, bound ? 'hscredit-skills' : 'hscredit-guide-skills')
   await mkdir(skillRoot, {recursive: true})
   for (const {name, description, operation, guide: workflow} of skills) {
     const folder = join(skillRoot, name)
@@ -43,19 +41,24 @@ export async function installContext(home, input, runtime, stringify, managedSki
     const guide = '---\n' + stringify({name, description}) + '---\n' + description + '\n' + body + '\n'
     await writeFile(join(folder, 'SKILL.md'), guide)
   }
-  // 所有会话共用同一个技能来源，输入单个 / 即可看到候选，无需先切换模式。
+  // 管理器按全局来源的启停策略提供技能。仅在没有全局来源时使用独立加载器，
+  // 避免第二份注册绕过用户在技能页设置的禁用状态。
+  const providers = []
+  if (!globalSkillRoot) providers.push({
+    id: 'hscredit-builtin-skills', name: '@deepseek-ai/dsh-skill-filesystem',
+    config: {providerName: 'hscredit-builtins', includeDefaultRoots: false, bundledSkillDir: skillRoot},
+  })
+  if (managedSkills) providers.push({id: 'hscredit-skills-manager', name: managedSkills})
+  if (input.workspace) providers.push({
+    id: 'hscredit-user-skills', name: '@deepseek-ai/dsh-skill-filesystem',
+    config: {providerName: 'hscredit-user', includeDefaultRoots: false, bundledSkillDir: join(home, 'skills')},
+  })
   const rows = [
-    {insert: [{id: 'hscredit-builtin-skills', name: '@deepseek-ai/dsh-skill-filesystem',
-      config: {providerName: 'hscredit-builtins', includeDefaultRoots: false, bundledSkillDir: skillRoot}}]},
     {id: 'dsh-hscredit-context',
       config: {guide: input.guide, referenced: input.referenced, bound, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}},
+    {insert: providers},
   ]
-  if (input.workspace) rows.push({insert: [
-    ...(managedSkills ? [{id: 'hscredit-skills-manager', name: managedSkills}] : []),
-    {id: 'hscredit-user-skills', name: '@deepseek-ai/dsh-skill-filesystem',
-      config: {providerName: 'hscredit-user', includeDefaultRoots: false, bundledSkillDir: join(home, 'skills')}},
-  ]})
-  const patches = await Promise.all(['standard', 'chat', 'minimal'].map(id => skillPatch(runtime, id, skillRoot, input)))
+  const patches = await Promise.all(['standard', 'chat', 'minimal'].map(id => skillPatch(runtime, id, input)))
   const template = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'utf8')
   await writeFile(join(plugin, 'cordis.patch.yml'), template + stringify(rows) + patches.join('\n'), {mode: 0o600})
   return plugin

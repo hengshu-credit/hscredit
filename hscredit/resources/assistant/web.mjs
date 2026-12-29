@@ -14,8 +14,9 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   const workspace = input.workspace ? input.workspaceDirectory : userHome
   const patch = join(home, 'hscredit.patch.yml')
   await mkdir(userHome, {recursive: true})
-  const {managedSkills, configureMarket} = await enableWebExtensions(home, runtime, input.workspace)
-  const plugin = await installContext(home, input, runtime, stringify, managedSkills)
+  const extensions = await enableWebExtensions(home, runtime, input.workspace)
+  const {managedSkills, configureMarket} = extensions
+  const plugin = await installContext(home, input, runtime, stringify, extensions)
 
   // 启动层仅提供两种模式共用的本机隔离、文件边界和模型连接。
   const hide = input.workspace ? ['workspace', 'fs-sandbox', 'directory-picker'] : []

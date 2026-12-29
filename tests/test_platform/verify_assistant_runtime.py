@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from hscredit.web import create_app
 from hscredit.web.assistant_skill_sources import SKILL_NAMES
 
-_PRESET_SKILLS = {*SKILL_NAMES, "hsflow", "hsguide"}
+_GLOBAL_SKILLS = {*SKILL_NAMES, "hsflow", "hsguide"}
 _NATIVE_MODES = ["standard", "chat", "ptc", "minimal", "cordis"]
 
 
@@ -92,8 +92,8 @@ def test_native_workspace_directory_and_presets(tmp_path, monkeypatch):
                 skills = rpc("skills/list", request={"sessionId": sid})["value"]["skills"]
                 # skills/list 即原生 / 菜单的数据源。返回项只额外标识是否也可由模型主动调用。
                 names = [entry["name"] for entry in skills]
-                assert all(names.count(name) == 1 for name in _PRESET_SKILLS), (row["id"], names)
-                assert _PRESET_SKILLS <= {entry["name"] for entry in skills if entry["modelInvocable"]}
+                assert all(names.count(name) == 1 for name in _GLOBAL_SKILLS), (row["id"], names)
+                assert _GLOBAL_SKILLS <= {entry["name"] for entry in skills if entry["modelInvocable"]}
         previous = app.state.assistant_web.processes["workspace"]
         restarted = client.post("/api/assistant/web", json={"workspace": True, "restart": True})
         assert restarted.status_code == 200
@@ -435,7 +435,7 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
             assert {"@deepseek-ai/dsh-experimental-plugin-market-bundle", "@deepseek-ai/dsh-client-ui-connectors"} <= set(bundles)
             assert [item["url"] for item in rpc("pluginMarket/listIndexes")] == ["https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json"]
             skills = rpc("skills/list", request={"sessionId": session_id})["skills"]
-            assert _PRESET_SKILLS <= {skill["name"] for skill in skills if skill["modelInvocable"]}
+            assert _GLOBAL_SKILLS <= {skill["name"] for skill in skills if skill["modelInvocable"]}
             draft = {
                 "name": "demo",
                 "transport": "streamable-http",
@@ -793,7 +793,7 @@ def test_guide_context_and_mcp_without_dataset(tmp_path, monkeypatch, profile):
 
 
 def test_workspace_skill_manager_upgrade_and_preferences(tmp_path, monkeypatch):
-    """旧工作台升级后可在技能管理器检索预设和个人技能，重启保留用户入口与关闭的扩展。"""
+    """旧工作台升级后全部项目共用独立来源，重启保留入口、个人技能和来源启停策略。"""
     for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
         monkeypatch.delenv(key, raising=False)
     home = tmp_path / "assistant/workspace/home"
@@ -816,18 +816,50 @@ def test_workspace_skill_manager_upgrade_and_preferences(tmp_path, monkeypatch):
                 entry = browser.get(api + "sidebar-entry").json()["data"]
                 assert entry["location"] == ("both" if first else "settings")
                 roots = {root["key"]: root for root in browser.get(api + "state").json()["data"]["roots"]}
-                assert {skill["name"] for skill in roots["preset-standard"]["skills"]} == _PRESET_SKILLS
-                assert not roots["preset-standard"]["mutable"]
+                source = roots["custom:hscredit"]
+                assert source["scope"] == "user" and source["label"] == "HSCredit"
+                assert source["custom"] and source["toggleable"] and not source["mutable"]
+                assert Path(source["path"]) == (home / "hscredit-skills").resolve()
+                assert {skill["name"] for skill in source["skills"]} == _GLOBAL_SKILLS
+                assert not any(skill["name"] in _GLOBAL_SKILLS for key, root in roots.items() if key != source["key"] for skill in root["skills"])
                 assert {skill["name"] for skill in roots["dsh"]["skills"]} == {"my-example"}
 
                 def rpc(method, **args):
                     message = {"type": "client-request", "rpcId": str(uuid4()), "method": method, "payload": {"args": args}}
                     return browser.post("/api/" + method, json=message).json()["result"]["value"]
 
-                session = rpc("session/create", request={})
-                skills = rpc("skills/list", request={"sessionId": session["sessionId"]})["skills"]
-                assert {"my-example", *_PRESET_SKILLS} <= {skill["name"] for skill in skills}
+                def toggle(action, **params):
+                    response = browser.post(api + action, json={"root": source["key"], **params}, headers={"x-dsh-skills-manager": "1"})
+                    assert response.is_success and response.json()["ok"], response.text
+
+                sessions = []
+                for project, mode in [("项目一", "standard"), ("项目二", "chat")]:
+                    folder = Path(client.app.state.assistant_workspace) / project
+                    folder.mkdir(exist_ok=True)
+                    workspace = rpc("workspace/create", request={"path": str(folder)})["workspace"]
+                    session = rpc("session/create", request={"workspaceId": workspace["workspaceId"], "agentPreset": mode})
+                    assert session["agentPreset"] == mode
+                    sessions.append(session["sessionId"])
+
+                def check_visible(expected):
+                    for sid in sessions:
+                        skills = rpc("skills/list", request={"sessionId": sid})["skills"]
+                        names = [skill["name"] for skill in skills]
+                        assert _GLOBAL_SKILLS.intersection(names) == expected
+                        assert all(names.count(name) == 1 for name in expected | {"my-example"})
+
+                assert source["enabled"] == first
+                if not first:
+                    check_visible(set())
+                    toggle("source-enable")
+                check_visible(_GLOBAL_SKILLS)
                 if first:
+                    toggle("disable", name="hsmodel")
+                    check_visible(_GLOBAL_SKILLS - {"hsmodel"})
+                    toggle("enable", name="hsmodel")
+                    check_visible(_GLOBAL_SKILLS)
+                    toggle("source-disable")
+                    check_visible(set())
                     changed = browser.post(api + "sidebar-entry", json={"location": "settings"}, headers={"x-dsh-skills-manager": "1"})
                     assert changed.json()["data"]["location"] == "settings"
         bundles = json.loads(manifest.read_text(encoding="utf-8"))["dsh"]["profile"]["bundles"]

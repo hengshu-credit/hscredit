@@ -49,19 +49,29 @@ async function syncMarketSettings(path, defaults, required, writeFileAtomic) {
   await writeFileAtomic(path, JSON.stringify(next, null, 2) + '\n', {mode: 0o600})
 }
 
-// 插件默认仅在设置页显示。首次启用时由插件生成完整配置，不覆盖用户已有的入口、分组和来源策略。
-async function initializeSkillManager(home, runtime) {
-  try {
-    await access(join(home, 'skills-manager', 'state.json'))
-    return
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-  }
+// 新装和旧工作台共用管理器的全局只读来源。使用管理器的目录校验和原子写入，
+// 不把内置文件混进可编辑的个人技能目录，也不覆盖已有的来源开关和分组。
+async function initializeSkillManager(home, runtime, skillRoot, first) {
   const previous = process.env.DSH_HOME
   try {
     process.env.DSH_HOME = home
-    const {setEntryLocation} = await import(new URL('./core.js', pathToFileURL(runtime.resolve(skillManager))))
-    await setEntryLocation('both')
+    const {setEntryLocation, reloadRootPathOverrides, addCustomSources} = await import(new URL('./core.js', pathToFileURL(runtime.resolve(skillManager))))
+    const config = reloadRootPathOverrides()
+    if (first) {
+      try {
+        await access(join(home, 'skills-manager', 'state.json'))
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        await setEntryLocation('both')
+      }
+    }
+    const existing = config.customSources.find(source => resolve(source.path) === resolve(skillRoot))
+    if (existing) return existing.id
+    // 存在无效条目时不能把部分解析的配置写回。保留原配置，待修复后重试。
+    if (config.warnings.length) return
+    await mkdir(skillRoot, {recursive: true})
+    const result = await addCustomSources({label: 'HSCredit', path: skillRoot})
+    if (result.ok) return result.added[0]?.id
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
@@ -76,7 +86,7 @@ export async function enableWebExtensions(home, runtime, workspace) {
   const {saveManifest} = await load('dsh-plugin-manager/operations')
   const dir = resolveProfileDir('web', home)
   await mkdir(dir, {recursive: true})
-  let managedSkills, configureMarket
+  let managedSkills, globalSkillRoot, configureMarket
   await withFileLock(join(dir, 'package.json'), async () => {
     initProfile(dir, PROFILE_TEMPLATES.web.bundles)
     const manifest = readProfileManifest('dsh', dir)
@@ -115,9 +125,19 @@ export async function enableWebExtensions(home, runtime, workspace) {
       await syncMarketSettings(join(home, 'dsh-market/policy.json'),
         {telemetry: false}, {sponsors: false, submitUrl: false}, writeFileAtomic)
     }
+    // 与市场版本独立升级。成功登记后不因重启而重新添加用户移除的来源。
+    const previousSource = manifest.hscreditGlobalSkillSource
+    if (workspace && (managedSkills || profile.bundles.includes(skillManager))) {
+      const skillRoot = join(home, 'hscredit-skills')
+      const source = previousSource || await initializeSkillManager(home, runtime, skillRoot, previous < 2)
+      if (source) {
+        manifest.hscreditGlobalSkillSource = source
+        globalSkillRoot = skillRoot
+      }
+    }
     // 新建和升级只初始化一次，之后尊重用户在原生插件页主动关闭或卸载的项目。
     const version = workspace ? 4 : 3
-    if (previous >= version && originalMarket === manifest.dependencies[market]) return
+    if (previous >= version && originalMarket === manifest.dependencies[market] && previousSource === manifest.hscreditGlobalSkillSource) return
     if (workspace && !previous && !profile.bundles.includes(defaults[0])) {
       const {parseDocument, isSeq} = await import(pathToFileURL(runtime.resolve('yaml')))
       const path = join(dir, PROFILE_PATCH_FILENAME)
@@ -133,11 +153,10 @@ export async function enableWebExtensions(home, runtime, workspace) {
     if (previous < 2) {
       const additions = workspace ? [...(previous ? [] : defaults), skillManager, context] : [context]
       profile.bundles.push(...additions.filter(name => !profile.bundles.includes(name) && !manifest.dependencies?.[name]))
-      if (workspace && profile.bundles.includes(skillManager)) await initializeSkillManager(home, runtime)
     }
     // DSH 用 dependencies 记录已安装的包，bundles 只记录启用状态。旧版已停用的插件不能重新打开。
     if (previous < 3) manifest.dependencies[context] ??= 'link:' + relative(dir, contextDir).replaceAll('\\', '/')
     await saveManifest(dir, {...manifest, hscreditWebDefaults: Math.max(version, previous)})
   })
-  return {managedSkills, configureMarket}
+  return {managedSkills, globalSkillRoot, configureMarket}
 }
