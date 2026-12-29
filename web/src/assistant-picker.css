@@ -7,8 +7,8 @@
   position:fixed;pointer-events:none;box-sizing:border-box
 }
 .assistant-picker-box{
-  border-radius:4px;outline:2px solid var(--accent-text);
-  background:color-mix(in srgb,var(--accent) 16%,transparent)
+  outline:1px solid var(--accent-text);
+  background:color-mix(in srgb,var(--accent) 18%,transparent)
 }
 .assistant-picker-box.is-range{
   border-radius:0;outline:1px dashed var(--accent-text);
@@ -18,15 +18,18 @@
   outline:1px solid var(--accent-text);background:color-mix(in srgb,var(--accent) 14%,transparent)
 }
 .assistant-picker-tip{
-  color:var(--on-brand);background:var(--picker-brand);padding:5px 9px;width:max-content;max-width:min(300px,90vw);overflow-wrap:anywhere;
-  font-size:var(--font-caption);line-height:18px;border-radius:5px;box-shadow:0 3px 12px var(--shadow)
+  color:var(--text);background:var(--surface);border:1px solid var(--border);padding:6px 10px;width:max-content;max-width:min(350px,90vw);overflow-wrap:anywhere;
+  font-size:var(--font-caption);line-height:18px;border-radius:var(--radius);box-shadow:0 3px 12px var(--shadow)
+}
+.assistant-picker-tip[data-element]:not([data-element=""])::before{
+  display:block;content:attr(data-element);color:var(--accent-text);font:600 12px/19px var(--code-font,monospace)
 }
 .assistant-picker-toolbar{
   display:flex;align-items:center;gap:10px;top:8px;left:50%;transform:translateX(-50%);
   width:max-content;max-width:95vw;padding:8px 16px;color:var(--on-brand);background:var(--picker-brand);
   font-size:var(--font-body);font-weight:600;border-radius:8px;box-shadow:0 6px 20px var(--shadow)
 }
-.assistant-picker-toolbar::before{content:'⊕';font-size:17px;font-weight:400}
+.assistant-picker-toolbar::before{content:'';width:14px;height:14px;border:1px dashed currentColor;flex:none;background:currentColor;clip-path:polygon(0 0,100% 0,100% 41%,93% 41%,93% 7%,7% 7%,7% 93%,41% 93%,41% 100%,0 100%,0 0,35% 35%,100% 60%,73% 68%,96% 91%,90% 97%,66% 73%,59% 100%,35% 35%)}
 .assistant-picker-toolbar button{
   color:var(--accent-text);background:var(--surface);border:0;border-radius:6px;font-size:var(--font-caption);
   padding:5px 10px;white-space:nowrap;pointer-events:auto;cursor:pointer

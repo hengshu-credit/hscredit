@@ -1,4 +1,5 @@
 import {snapshot} from './assistant-snapshot.js'
+import {elementInfo,elementName,inspectable,inspectCaption,inspectChain,omitted} from './assistant-inspector.js'
 
 // 只读取可见的界面标题及控件文案。表单仅允许重建外框，禁止采集选中项、输入值或占位符。
 const privateNodes=[
@@ -14,14 +15,18 @@ const fields='.el-select,.el-input,.el-textarea,.el-input-number,.field-trigger'
 const inputs=fields+',input,select,textarea,option,[role="textbox"],[role="combobox"]'
 const blocked=excluded+','+inputs
 const assetBlocked=privateNodes+','+inputs
+// 这些区域可以命中，但不能把内部数据作为普通界面文案拼进父级引用。
+const protectedContent='[data-sensitive],[contenteditable],.monaco-editor,.code-editor,pre,code,.selected-names,.token-field,.service-item,.job-message,.file-picker-button .muted,.el-message,.el-alert--error,.el-popper[role="tooltip"],.el-loading-mask'
+const privateText=[omitted,protectedContent,inputs,cells,'tbody','[aria-hidden="true"]','[inert]','.sr-only','.is-hidden','iframe','object','embed','canvas'].join(',')
+const manualBlocked=privateText+',svg'
 const structural='h1,h2,h3,h4,h5,h6,[role="heading"],.el-dialog__title,.el-form-item__label,summary,th,[role="columnheader"],[role="tab"],button,[role="button"],.stat-card'
 const selectable=structural+',label,.form-help,.chart-title,.panel-heading,.el-empty__description'
 const sensitive=/密码|口令|令牌|密钥|秘钥|凭据|验证码|身份证|银行卡|手机号|电子邮箱|password|passwd|credential|cookie|token|secret|api[_ -]?key|bearer|authorization|private[_ -]?key|sk-[\w-]{8,}/i
 const address=/(?:https?|ftp|file|javascript|data|mailto):|\/\/|www\.|[\w.-]+@[\w.-]+|[a-z]:[\\/]|(?:^|\s)[/#?][\w./?&=-]+|[\w-]+\.(?:com|cn|net|org|io)(?:\b|\/)|\b(?:\d+\.){3}\d+\b/i
-function clean(text){
+function clean(text,limit=180,plain=false){
   const value=text.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim()
-  if(sensitive.test(value)||address.test(value)||/[<>]/.test(value))return ''
-  return value.replace(/[\w-]{24,}|\d{7,}/g,'•••').slice(0,180)
+  if(sensitive.test(value)||address.test(value)||(plain?/<\/?[a-z][^>]*>/i:/[<>]/).test(value))return ''
+  return value.replace(/[\w-]{24,}|\d{7,}/g,'•••').slice(0,limit)
 }
 function allowed(element,deny=blocked){
   if(!element||element.closest(deny)||!element.getClientRects().length)return false
@@ -146,6 +151,69 @@ function describe(element,manual=false){
   return text?{element,text,label:text.slice(0,48)}:null
 }
 
+// 仅在单击或确认时遍历所选区域。悬停时只读短摘要，表格、编辑器等子树整体跳过。
+function regionText(element,limit){
+  if(!allowed(element,manualBlocked))return {text:''}
+  const parts=[]
+  let visited=0,length=0,truncated=false
+  function read(node){
+    for(const child of node.childNodes){
+      if(++visited>limit||length>=limit){truncated=true;return}
+      if(child.nodeType===3){
+        // 比较表达式中的大于号和小于号不应使整条说明消失。
+        const text=clean(child.textContent,limit+1,true)
+        if(text){parts.push(text);length+=text.length+1}
+      }else if(child.nodeType===1&&allowed(child,manualBlocked))read(child)
+    }
+  }
+  read(element)
+  const text=parts.join(' ')
+  return {text:text.slice(0,limit),truncated:truncated||text.length>limit}
+}
+
+// 控件仅用于补充语义，绝不改变鼠标实际命中的 DOM 边界。
+function inspect(element,full=false){
+  if(!inspectable(element))return null
+  const name=elementName(element)
+  const fallback=(text=name)=>({element,text,label:text.slice(0,48)})
+  if(element.closest(protectedContent+','+privateInput))return fallback(name+'（内容已隐藏）')
+  const cell=element.closest(cells)
+  if(cell){
+    const owner=tableTarget(element,cell)
+    const row=cellDescription(cell,owner||cell)
+    return row?{...row,element}:fallback('表格单元格（明细已隐藏）')
+  }
+  const owner=targetOf(element)
+  if(element.closest(inputs)){
+    const row=describe(owner,true)
+    return row?.masked?{...row,element}:fallback('输入控件（内容已隐藏）')
+  }
+  if(element.closest('iframe,object,embed'))return fallback()
+  const flowNode=element.closest('[data-flow-node]')
+  if(flowNode){
+    const title=flowNode.querySelector('.flow-node-name')
+    const text=title&&label(title,privateText)
+    return fallback(text?'流程节点 · '+text:'流程节点')
+  }
+  if(element.closest('.lf-node,.lf-edge'))return fallback()
+  if(owner?.matches(graphics+',[role="switch"]')){
+    const row=describe(owner,true)
+    return row?{...row,element}:fallback()
+  }
+  if(!element.closest('svg,canvas')){
+    const region=regionText(element,full?1600:150)
+    const text=region.text.trim()
+      .replace(/^.*?\/\s*(数据预览 · 版本 \d+)$/,'$1').replace(/^字段相关性\s*\/.*$/,'字段相关性')
+    if(text)return {...fallback(text),truncated:region.truncated}
+    if(allowed(element,manualBlocked)){
+      const alt=clean(element.getAttribute('aria-label')||element.getAttribute('alt')||'')
+      if(alt)return fallback(alt)
+    }
+  }
+  const row=owner&&owner.matches(buttons+',.stat-card,'+headings+',.filter-title')&&describe(owner,true)
+  return row?{...row,element}:fallback()
+}
+
 // 整页引用不扩展点选范围，跳过所有表格明细与代码编辑器。
 function pageCandidates(root){
   const walk=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,{
@@ -184,15 +252,75 @@ export function pageQuotes(){
   return [{application:'hscredit',page:{title:pageTitle(),actualData:content},selection:[],truncated:truncated||rows.length>=400}]
 }
 
+// 面板按选中瞬间的相对坐标重建，文本和图表分层，不能把所有后代压成一行文字。
+function selectionSnapshot(row,limit){
+  const root=row.element
+  const simple=()=>snapshot([row],root,limit)
+  const container=root.childElementCount>1&&!Array.from(root.childNodes).some(n=>n.nodeType===3&&n.textContent.trim())
+  if(root.closest(protectedContent+','+cells+','+inputs+','+buttons+',svg,.stat-card')||
+    !container&&!root.matches('canvas')&&!root.querySelector('canvas,header,section,article,h1,h2,h3,h4,.panel-heading,.chart,'+tables))return simple()
+  const rows=[]
+  const frame=root.getBoundingClientRect()
+  let visited=0
+  function collect(element){
+    if(++visited>800||rows.length>=120||!inspectable(element)||element.closest(protectedContent+',[aria-hidden="true"],.is-hidden,.sr-only'))return
+    const rect=element.getBoundingClientRect()
+    if(rect.bottom<=frame.top||rect.top>=frame.bottom||rect.right<=frame.left||rect.left>=frame.right)return
+    if(element.matches('.chart,canvas')&&element.closest('.chart')){
+      const text=clean(element.closest('.chart').getAttribute('aria-label')||'')||'分析图表'
+      rows.push({element,text,chart:true})
+      return
+    }
+    if(element.matches(tables+',table')){
+      rows.push({element,surface:true,text:'表格明细已隐藏'})
+      return
+    }
+    if(element.matches(fieldSelector)){
+      const field=describe(element,true)
+      if(field){
+        const format=element.getAttribute('data-assistant-format')
+        if(format)field.text=clean(format)||field.text
+        rows.push(field)
+      }
+      return
+    }
+    if(element.matches('iframe,object,embed,svg,canvas')||element.closest(manualBlocked))return
+    if(element.matches('.height-resize-handle,[role="separator"]')){
+      rows.push({element,box:true,text:''})
+      return
+    }
+    const direct=Array.from(element.childNodes).some(child=>child.nodeType===3&&child.textContent.trim())
+    if(element!==root&&(element.matches(buttons+','+headings+',.stat-card')||direct&&!element.querySelector('canvas,section,header,'+buttons))){
+      const item=inspect(element,true)
+      if(item)rows.push(item)
+      return
+    }
+    const style=getComputedStyle(element)
+    if(element===root||parseFloat(style.borderTopWidth)||parseFloat(style.borderLeftWidth)||
+       style.backgroundColor&&style.backgroundColor!=='rgba(0, 0, 0, 0)'&&style.backgroundColor!=='transparent'){
+      rows.push({element,box:true,text:''})
+    }
+    for(const child of element.children){
+      if(visited>=800||rows.length>=120)break
+      collect(child)
+    }
+  }
+  collect(root)
+  if(!rows.some(item=>item.text))return simple()
+  const result=snapshot(rows,root,limit,false,true)
+  result.truncated||=visited>=800||rows.length>=120
+  return result
+}
+
 function selections(items){
   const title=pageTitle()
   const quotes=[]
   let remaining=snapshotLimit
   for(const item of items){
-    const row=describe(item,true)
+    const row=inspect(item,true)
     if(!row)continue
-    const {content}=snapshot([row],item,remaining)
-    const quote={application:'hscredit',page:{title},selection:[{label:row.label,...content}],truncated:false}
+    const {content,truncated}=selectionSnapshot(row,remaining)
+    const quote={application:'hscredit',page:{title},selection:[{label:row.label,element:elementInfo(item),...content}],truncated:!!row.truncated||truncated}
     remaining-=JSON.stringify(quote).length
     if(remaining<0)throw new Error('选中的控件内容过长，请缩小选区。')
     quotes.push(quote)
@@ -211,11 +339,17 @@ function visibleTargets(){
   }
   const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT,{
     acceptNode(node){
-      if(node.matches(privateNodes))return NodeFilter.FILTER_REJECT
+      if(node.matches(omitted+',[data-sensitive],.sr-only,.is-hidden'))return NodeFilter.FILTER_REJECT
       if(node.matches('tr,tbody,'+tables)&&!inView(node))return NodeFilter.FILTER_REJECT
       if(node.parentElement?.matches(cells)&&!node.closest(assets))return NodeFilter.FILTER_REJECT
-      if(!node.matches(manualSelector+','+cells+',.dataset-name')||!inView(node))return NodeFilter.FILTER_SKIP
-      return targetOf(node)===node?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP
+      // 框选仍将同一个按钮、表头或图表算作一项，普通文本和独立图像也可以被圈选。
+      if(node.parentElement?.matches(buttons+',.stat-card,'+headings+','+graphics+',svg,.monaco-editor'))return NodeFilter.FILTER_REJECT
+      const semantic=node.matches(manualSelector+','+cells+',.dataset-name')
+      if(semantic&&targetOf(node)!==node)return NodeFilter.FILTER_SKIP
+      if(!semantic&&!node.matches('canvas,svg,img,iframe,.monaco-editor,pre,code')&&
+        !Array.from(node.childNodes).some(child=>child.nodeType===3&&child.textContent.trim()))return NodeFilter.FILTER_SKIP
+      if(!semantic&&node.closest(cells+','+inputs+','+buttons+',.dataset-name,'+headings))return NodeFilter.FILTER_SKIP
+      return inView(node)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP
     },
   })
   const items=[]
@@ -242,8 +376,8 @@ function beginPick(rich,signal){
     const bar=document.createElement('div'),hint=document.createElement('span'),cancel=document.createElement('button')
     const cleanup=new AbortController(),capture={capture:true,signal:cleanup.signal}
     const previous=document.activeElement
-    let start,frame,cursor,scrollFrame
-    const guide='点击或框选要引用的内容'
+    let start,frame,cursor,scrollFrame,leaf,selected
+    const guide=rich?'单击或框选 · ↑ 父级 ↓ 子级 · Enter 引用':'点击或框选要引用的内容'
     overlay.className='assistant-picker'
     box.className='assistant-picker-box'
     marks.className='assistant-picker-marks'
@@ -274,10 +408,14 @@ function beginPick(rich,signal){
     cancel.addEventListener('click',abort)
     cancel.focus({preventScroll:true})
     window.addEventListener('keydown',event=>{
-      if(event.key==='Enter'&&event.target===cancel)return
+      if(event.key==='Enter'&&event.target===cancel&&!selected)return
       event.preventDefault()
       event.stopImmediatePropagation()
       if(event.key==='Escape')abort()
+      else if(rich&&!start&&cursor){
+        if(event.key==='ArrowUp'||event.key==='ArrowDown')changeLevel(event.key==='ArrowUp'?1:-1)
+        else if(event.key==='Enter'&&selected&&!event.repeat)confirm([selected],false)
+      }
     },capture)
     for(const name of ['blur','hashchange','pagehide'])window.addEventListener(name,abort,{signal:cleanup.signal})
     overlay.addEventListener('pointercancel',abort)
@@ -286,9 +424,15 @@ function beginPick(rich,signal){
     }
     function point(x,y){
       const raw=hit(x,y)
+      if(rich){
+        if(raw!==leaf||!selected?.contains(raw)){
+          leaf=raw
+          selected=raw
+        }
+        return inspect(selected)
+      }
       const node=raw?.closest('svg')?.parentElement||raw
       if(!node)return null
-      if(rich)return describe(targetOf(node),true)
       if(node.closest(blocked))return null
       const target=node.closest(selectable)
       const text=label(target)
@@ -300,16 +444,28 @@ function beginPick(rich,signal){
       for(const element of start.items){
         const r=element.getBoundingClientRect()
         if(!r.width||!r.height||r.left<bounds.left||r.right>bounds.right||r.top<bounds.top||r.bottom>bounds.bottom)continue
-        if(element.contains(hit((r.left+r.right)/2,(r.top+r.bottom)/2))&&(rich?describe(element,true):label(element)))nodes.push(element)
-        if(nodes.length>=120)break
+        if(!element.contains(hit((r.left+r.right)/2,(r.top+r.bottom)/2)))continue
+        if(rich){
+          if(element.matches(buttons)&&!describe(element,true))continue
+          if(!inspect(element))continue
+        }else if(!label(element))continue
+        nodes.push(element)
+        if(nodes.length>=(rich?maxSelections+1:120))break
       }
       return nodes
     }
-    function tooltip(text,x,y){
+    function tooltip(text,x,y,element){
       tip.hidden=false
       tip.textContent=text
+      tip.setAttribute('data-element',element?inspectCaption(element,element.getBoundingClientRect()):'')
       tip.style.left=Math.max(4,Math.min(x+13,window.innerWidth-tip.offsetWidth-6))+'px'
       tip.style.top=Math.max(4,y+tip.offsetHeight+24<window.innerHeight?y+16:y-tip.offsetHeight-16)+'px'
+    }
+    function changeLevel(step){
+      if(!leaf||!cursor||start)return
+      const chain=inspectChain(leaf)
+      selected=chain[chain.indexOf(selected)+step]||selected
+      highlight(cursor)
     }
     function draw(){
       frame=0
@@ -344,18 +500,23 @@ function beginPick(rich,signal){
         if(!frame)frame=requestAnimationFrame(draw)
       }else{
         if(start?.area){start.area=null;marks.replaceChildren()}
-        tooltip(item?.label||'此处无法引用，请选择可见文字或控件',x,y)
+        tooltip(item?.label||'请指向页面内的可见元素',x,y,rich&&item?.element)
       }
     }
     overlay.addEventListener('pointermove',event=>{
       if(event.isPrimary===false||start&&start.id!==event.pointerId)return
-      if(event.target===cancel){cursor=null;box.hidden=tip.hidden=true;return}
+      if(event.target===cancel){cursor=leaf=selected=null;box.hidden=tip.hidden=true;return}
       cursor={x:event.clientX,y:event.clientY}
       highlight(cursor)
     })
     // 遮罩挡住了内层滚动区。仅转动指针下方能继续滚动的容器，不向业务控件派发事件。
     overlay.addEventListener('wheel',event=>{
       if(event.ctrlKey||event.target===cancel)return
+      if(rich&&event.altKey&&event.deltaY){
+        event.preventDefault()
+        changeLevel(event.deltaY<0?1:-1)
+        return
+      }
       const unit=event.deltaMode===1?16:event.deltaMode===2?window.innerHeight:1
       const sideways=event.shiftKey&&!event.deltaX
       const dx=unit*(sideways?event.deltaY:event.deltaX),dy=sideways?0:unit*event.deltaY
@@ -379,19 +540,27 @@ function beginPick(rich,signal){
         scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;if(cursor)highlight(cursor)})
       })
     },capture)
+    function confirm(items,drag){
+      if(items.length&&(!rich||items.length<=maxSelections)){
+        try{
+          if(!rich)return finish(context(drag?'框选内容':'点选内容',items))
+          const quotes=selections(items)
+          if(quotes.length)return finish(quotes)
+        }
+        catch(error){return finish(null,error)}
+      }
+      paint(box,null)
+      if(rich)marks.replaceChildren()
+      tooltip(items.length>maxSelections?'超过 '+maxSelections+' 个控件，请缩小选区':'请点击可见元素，或拖框完整圈住它们',cursor.x,cursor.y)
+    }
     overlay.addEventListener('pointerup',event=>{
       if(!start||start.id!==event.pointerId)return
       event.preventDefault()
       const x=event.clientX,y=event.clientY,drag=dragged(x,y)
       const items=drag?range(rectangle(start,{x,y})):[point(x,y)?.element].filter(Boolean)
       start=null
-      if(items.length&&(!rich||items.length<=maxSelections)){
-        try{return finish(rich?selections(items):context(drag?'框选内容':'点选内容',items))}
-        catch(error){return finish(null,error)}
-      }
-      paint(box,null)
-      if(rich)marks.replaceChildren()
-      tooltip(items.length?'超过 '+maxSelections+' 个控件，请缩小选区':'请点击可见文字或控件，或拖框完整圈住它们',x,y)
+      cursor={x,y}
+      confirm(items,drag)
     })
   })
 }

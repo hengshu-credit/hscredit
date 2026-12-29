@@ -17,6 +17,8 @@ function fixture(t){
       this.childNodes=text?[{nodeType:3,textContent:text}]:[]
     }
     getClientRects(){return [this.getBoundingClientRect()]}
+    get children(){return this.childNodes.filter(node=>node.nodeType===1)}
+    get childElementCount(){return this.children.length}
     getBoundingClientRect(){return {left:this.x,right:this.x+50,top:10,bottom:30,width:50,height:20}}
     append(...nodes){for(const node of nodes){this.childNodes.push(node);node.parentElement=this}}
     replaceChildren(...nodes){this.childNodes=[];this.append(...nodes)}
@@ -274,4 +276,87 @@ test('遮罩下的宽表可横向和纵向滚动，到边界后允许整页滚�
   assert.equal(pane.scrollTop,50)
   pointer('cancel',20)
   assert.deepEqual(await pending,[])
+})
+
+test('元素检查器命中最深的标签，父子切换可用回车或单击确认，保留脱敏结构路径',async t=>{
+  const {items,pointer,Element,body}=fixture(t)
+  const parent=new Element('article','父级标题 ',10),child=new Element('mark','评分 > 50',20)
+  parent.append(child,new Element('[data-sensitive]','隐藏字段'),new Element('input','勿传输入'))
+  parent.id='private-customer-id'
+  items.splice(0,items.length,child,parent)
+  const key=key=>window.dispatchEvent(Object.assign(new Event('keydown'),{key}))
+  const pick=pickQuotes()
+  pointer('move',24)
+  const tip=body.childNodes[0].children[2]
+  assert.match(tip.getAttribute('data-element'),/^mark.*50 × 20/)
+  key('ArrowUp')
+  assert.match(tip.getAttribute('data-element'),/^article/)
+  key('ArrowDown')
+  key('Enter')
+  const [result]=await pick
+  assert.equal(result.selection[0].element.tag,'mark')
+  assert.match(result.selection[0].element.path,/article:nth-of-type\(1\) > mark:nth-of-type\(1\)/)
+  assert.equal(result.selection[0].text,'评分 > 50')
+  assert.doesNotMatch(JSON.stringify(result),/父级标题|隐藏字段|private-customer|勿传输入/)
+  const group=pickQuotes()
+  pointer('move',24)
+  key('ArrowUp')
+  pointer('down',24)
+  pointer('up',24)
+  const [container]=await group
+  assert.equal(container.selection[0].element.tag,'article')
+  assert.match(container.selection[0].text,/父级标题 评分 > 50/)
+  assert.doesNotMatch(JSON.stringify(container),/隐藏字段|private-customer|勿传输入/)
+})
+
+test('空白区域、正文、图标与敏感控件均可定位，引用不复制属性值或脚本',async t=>{
+  const {items,pointer,Element}=fixture(t)
+  for(const tag of ['div','em','path','footer','pre','iframe','[data-sensitive]']){
+    const item=new Element(tag,tag==='em'?'说明文案':tag==='div'?'':'保密内容')
+    item.setAttribute('title','不应复制的标题')
+    if(tag==='path')new Element('svg').append(item)
+    items.splice(0,items.length,item)
+    const pending=pickQuotes()
+    pointer('down',20)
+    pointer('up',20)
+    window.dispatchEvent(new Event('blur'))
+    const [quote]=await pending
+    const block=quote.selection[0]
+    if(tag!=='[data-sensitive]')assert.equal(block.element.tag,tag)
+    if(tag==='em')assert.equal(block.text,'说明文案')
+    if(tag!=='footer')assert.doesNotMatch(JSON.stringify(quote),/保密内容/)
+    assert.doesNotMatch(JSON.stringify(quote),/不应复制的标题/)
+  }
+})
+
+test('选中分析面板保留标题、图表相对布局和本机图像，正文不嵌入像素',async t=>{
+  const {items,pointer,Element}=fixture(t)
+  const panel=new Element('section'),title=new Element('h2','分析结果',15)
+  const chart=new Element('.chart','',25),canvas=new Element('canvas','',25)
+  panel.getBoundingClientRect=()=>({left:0,top:0,width:2690,height:657,right:2690,bottom:657})
+  chart.getBoundingClientRect=canvas.getBoundingClientRect=()=>({left:25,top:125,right:2655,bottom:625,width:2630,height:500})
+  canvas.width=2630
+  canvas.height=500
+  chart.append(canvas)
+  chart.querySelectorAll=()=>[canvas]
+  panel.append(title,chart)
+  let drawn=false
+  const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  document.createElement=tag=>tag==='canvas'?{
+    getContext:()=>({scale(){},drawImage(layer){drawn=layer===canvas}}),toDataURL:()=>png,
+  }:new Element(tag)
+  items.splice(0,items.length,panel)
+  const pending=pickQuotes()
+  pointer('down',3)
+  pointer('up',3)
+  const [quote]=await pending
+  const block=quote.selection[0]
+  assert.equal(block.layout,'region')
+  assert.deepEqual([block.width,block.height],[2690,657])
+  assert.match(block.html,/^<main>.*分析结果.*chart-preview/s)
+  assert.match(block.css,/left:25px;top:125px;width:2630px;height:500px/)
+  assert.ok(drawn)
+  assert.doesNotMatch(JSON.stringify(quote),/data:image|base64/)
+  const {readVisuals}=await import('../src/assistant-visuals.js')
+  assert.deepEqual(Object.values(await readVisuals(block.visualKey)),[png])
 })

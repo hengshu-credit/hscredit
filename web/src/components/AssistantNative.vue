@@ -6,6 +6,7 @@ import {api} from '../api'
 import {assistantFont,assistantTheme} from '../assistant-theme'
 import {useAssistantFrame} from '../assistant-frame'
 import {mentionResults} from '../assistant-mentions'
+import {readVisuals} from '../assistant-visuals'
 
 const props=defineProps({visible:Boolean,full:Boolean,mentions:Object})
 const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide','files','restart','mention'])
@@ -86,6 +87,10 @@ function message(data,reply){
   if(data.type==='consumed'&&pending&&pending.id===data.requestId)finishDelivery()
   if(data.type==='stale'&&pending&&pending.id===data.requestId)finishDelivery('草稿已变更，请重新输入 @ 选择引用。')
   if(!props.visible)return
+  if(data.type==='preview-visuals'&&typeof data.requestId==='string'){
+    readVisuals(data.key).then(images=>reply({type:'preview-images',requestId:data.requestId,sessionId:data.sessionId,images}))
+    return
+  }
   if(data.type==='mention-query'&&typeof data.query==='string'&&typeof data.requestId==='string'&&data.requestId){
     const result=mentionResults(props.mentions,data.query,data.requestId)
     choices=result.choices

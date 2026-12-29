@@ -740,8 +740,31 @@ window.__ModuleLoader__.load({
         remove && h('button', {type: 'button', 'aria-label': '移除引用 ' + quote.label, onClick: remove, disabled}, '×'))
     }
 
+    // 静态图层由原平台按随机编号读取，不能从模型回复、消息 HTML 或外部链接加载图片。
+    function previewImages(key, done) {
+      const sessionId = hostSession
+      const requestId = crypto.randomUUID()
+      const timer = setTimeout(() => finish(null), 3000)
+      const release = track(() => {
+        clearTimeout(timer)
+        window.removeEventListener('message', receive)
+      })
+      function finish(images) {
+        release()
+        if (sessionId === hostSession) done(images)
+      }
+      function receive(event) {
+        const data = event.data
+        if (trusted(event) && data.type === 'preview-images' && data.sessionId === sessionId && data.requestId === requestId) {
+          finish(data.images)
+        }
+      }
+      window.addEventListener('message', receive)
+      parent.postMessage({channel, type: 'preview-visuals', key, sessionId, requestId}, origin)
+    }
+
     // 历史消息可能是手工输入的。预览只保留快照格式允许的标签和类名，不执行引用中的脚本。
-    function webPreview(block, fit, single) {
+    function webPreview(block, fit, single, status) {
       const fragment = document.createElement('template')
       fragment.innerHTML = block.html
       for (const node of fragment.content.querySelectorAll('*')) {
@@ -757,23 +780,43 @@ window.__ModuleLoader__.load({
       frame.referrerPolicy = 'no-referrer'
       const css = typeof block.css === 'string' ? block.css.replace(/<\/style/gi, '<\\/style') : ''
       const width = Number(block.width)
-      const canFit = single || (width > 0 && Number.isFinite(width) && CSS.supports('zoom', 'calc(1px / 1px)'))
+      const region = block.layout === 'region'
+      const reflow = single && !region
+      const canFit = reflow || (width > 0 && Number.isFinite(width) && CSS.supports('zoom', 'calc(1px / 1px)'))
+      const scroll = getComputedStyle(fit.closest('dialog') || document.body).scrollbarColor
+      const scrollbar = scroll && !/[;{}<>]/.test(scroll) && CSS.supports('scrollbar-color', scroll) ? 'scrollbar-color:' + scroll + ';' : ''
       const head = '<!doctype html><html><head><meta charset="utf-8">' +
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
-        '<style>body{margin:0;padding:16px;box-sizing:border-box;display:grid;justify-items:safe center;align-items:safe center;min-height:100vh}' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
+        '<style>html{' + scrollbar + 'scrollbar-width:thin;color-scheme:' + (document.documentElement.dataset.hsTheme === 'dark' ? 'dark' : 'light') + '}' +
+        (reflow ? 'body{margin:0;box-sizing:border-box;display:grid;justify-items:safe center;align-items:safe center;min-height:100vh}' :
+          'body{margin:0;padding:0}main{margin-inline:auto!important} .chart-preview img{display:block;width:100%;height:100%}') +
         css + '\n*{animation:none!important;transition:none!important}'
-      const tail = '</style></head><body inert>' + fragment.innerHTML + '</body></html>'
       fit.hidden = !canFit
       function render(fitted) {
         fit.textContent = fitted ? '原始大小' : '适应宽度'
         fit.onclick = () => render(!fitted)
-        // 单项说明可能占据整行，窄侧栏中按可用宽度换行，只有整页才等比缩放。
-        const layout = single
+        // 单条文字换行。整页和面板共用一套等比缩放，原始大小按内容的真实宽高滚动。
+        const layout = reflow
           ? 'body{padding:16px;grid-template-columns:minmax(0,1fr)}body>.item{max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}'
-          : 'body{zoom:min(1,calc((100vw - 16px) / ' + (width + 32) + 'px))}'
-        frame.srcdoc = head + (fitted ? layout : '') + tail
+          : 'main{zoom:min(1,calc((100vw - 12px) / ' + width + 'px))}'
+        frame.srcdoc = head + (fitted ? layout : '') + '</style></head><body inert>' + fragment.innerHTML + '</body></html>'
       }
-      render(canFit)
+      if (region && block.visualKey) {
+        previewImages(block.visualKey, images => {
+          if (!frame.isConnected) return
+          for (const [id, src] of Object.entries(images || {})) {
+            if (!/^p\d+$/.test(id) || typeof src !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(src)) continue
+            const target = fragment.content.querySelector('.chart-preview.' + id)
+            if (!target) continue
+            const image = document.createElement('img')
+            image.alt = target.textContent
+            image.src = src
+            target.replaceChildren(image)
+          }
+          if (!images) status.textContent = '本机没有保存这张图表，已保留布局和文字'
+          render(canFit)
+        })
+      } else render(canFit)
       return frame
     }
 
@@ -817,7 +860,7 @@ window.__ModuleLoader__.load({
           const preview = name === '网页预览'
           fit.hidden = true
           fit.onclick = null
-          const next = preview ? webPreview(block, fit, data.selection.length > 0) : element('pre', content)
+          const next = preview ? webPreview(block, fit, data.selection.length > 0, status) : element('pre', content)
           body.replaceWith(next)
           body = next
           status.textContent = (data.truncated ? '部分内容已截断 · ' : '') +
