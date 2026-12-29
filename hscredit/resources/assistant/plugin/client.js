@@ -179,6 +179,59 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // DSH 的模型选择弹窗只返回候选信息，没有草稿扩展槽。沿用原生推理开关生成当前协议的默认档位。
+    function installReasoningDefaults(ctx) {
+      ctx.effect(() => {
+        const entry = '[data-row-key][class*="_modelEntry"]'
+        let section, timer
+        async function enableAddedRows(list, existing) {
+          if (disposed || !list.isConnected) return
+          const focus = document.activeElement
+          for (const row of list.querySelectorAll(entry)) {
+            if (disposed || !list.isConnected) return
+            if (existing.has(row.dataset.rowKey) || !row.isConnected) continue
+            const toggle = row.querySelector('button[aria-expanded]')
+            const folded = toggle?.getAttribute('aria-expanded') === 'false'
+            if (folded) {
+              row.querySelector('[class*="_modelSummary"]')?.click()
+              await Promise.resolve()
+            }
+            const control = row.querySelector('[class*="_modelReasoningHead"] [role="switch"]')
+            if (control?.getAttribute('aria-checked') === 'false' && !control.disabled) {
+              control.click()
+              // 每次写入后让原生组件提交当前草稿，避免下一行覆盖上一行的选择。
+              await Promise.resolve()
+            }
+            if (folded && toggle.getAttribute('aria-expanded') === 'true') {
+              toggle.click()
+              await Promise.resolve()
+            }
+          }
+          if (focus?.isConnected) focus.focus({preventScroll:true})
+        }
+        function onClick(event) {
+          const button = event.target.closest?.('button')
+          if (!button || button.disabled) return
+          if (button.closest('[class*="_foldActions"]')) {
+            const list = button.closest('section')
+            section = list?.querySelector('[class*="_addModelButton"]') ? list : null
+            return
+          }
+          if (!section?.isConnected || !button.matches('[role="dialog"][class*="_fetchDialog"] [class*="_footer"] > button:last-child')) return
+          const list = section
+          section = null
+          // 更新列表可能同时删除和添加模型。原生行标识在排序和保留时不变，已有的手工配置不参与初始化。
+          const existing = new Set(Array.from(list.querySelectorAll(entry), row => row.dataset.rowKey))
+          timer = setTimeout(() => enableAddedRows(list, existing), 0)
+        }
+        window.addEventListener('click', onClick, true)
+        return () => {
+          clearTimeout(timer)
+          window.removeEventListener('click', onClick, true)
+        }
+      }, 'hscredit: imported model reasoning')
+    }
+
     function installHeaderControls(ctx) {
       ctx.effect(() => {
         // 原生账号菜单没有单项插槽，保留登录/退出登录、设置及其快捷键的原有行为。
@@ -604,7 +657,7 @@ window.__ModuleLoader__.load({
           .hs-connector h3 {color:var(--dsw-alias-label-secondary);font-size:inherit;font-weight:500;margin:0 0 10px}
           .hs-connector p {color:var(--dsw-alias-label-secondary);margin:3px 0;font-size:var(--hs-font-caption,13px)}
           .hs-connector .hs-row,.hs-connector .hs-actions {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-          .hs-connector .hs-server-icon {box-sizing:border-box;width:48px;height:48px;padding:10px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg);color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-selected)}
+          .hs-connector .hs-server-icon {box-sizing:border-box;width:48px;height:48px;padding:6px;object-fit:contain;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg)}
           .hs-connector .hs-summary {flex:1 1 220px}
           .hs-connector .hs-actions {margin-left:auto}
           .hs-connector .hs-state {margin-left:10px;font-size:var(--hs-font-caption,13px);color:var(--dsw-alias-label-secondary)}
@@ -616,9 +669,8 @@ window.__ModuleLoader__.load({
         `),
         h('h3', null, '内置连接器'),
         h('div', {className:'hs-row'},
-          h('svg', {className:'hs-server-icon', viewBox:'0 0 24 24', 'aria-hidden':true, fill:'none', stroke:'currentColor', strokeWidth:1.6, strokeLinecap:'round'},
-            h('ellipse', {cx:11, cy:5, rx:8, ry:3}),
-            h('path', {d:'M3 5v13c0 1.6 3.6 3 8 3M19 5v7M3 11c0 1.6 3.6 3 8 3q2 0 4-.4M14 18l2.5 2.5L22 15'})),
+          h('img', {className:'hs-server-icon', src:'plugins/dsh-hscredit-context/assets/hscredit-logo.svg',
+            alt:'', draggable:false, 'aria-hidden':true}),
           h('div', {className:'hs-summary'},
             h('strong', null, '衡枢真信 MCP'), h('span', {role:'status', className:'hs-state','data-state':state}, label),
             h('p', null, '查数据集、诊断风险、搭建流程、配置和执行任务。')),
@@ -1545,6 +1597,7 @@ window.__ModuleLoader__.load({
         registerMessageTags(ctx)
         installTheme(ctx)
         registerConnector(ctx)
+        installReasoningDefaults(ctx)
         installHeaderControls(ctx)
         ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
           name: 'conversation.chat.user-actions', id: 'hscredit-history-edit', order: 30,

@@ -30,6 +30,7 @@ export async function installContext(home, input, runtime, stringify, managedSki
   const {tools, skills} = input
   const plugin = join(home, 'node_modules/dsh-hscredit-context')
   await cp(new URL('./', import.meta.url), plugin, {recursive: true})
+  await cp(new URL('../../platform/assets/hscredit-logo.svg', import.meta.url), join(plugin, 'lib/assets/hscredit-logo.svg'))
   // 升级前未绑定数据的通用会话中也写入过 hsflow。改用独立目录，不扫描旧的执行指引。
   const bound = tools.some(tool => tool.name === 'hscredit_flow_run')
   const skillRoot = join(home, bound ? 'hscredit-skills' : 'hscredit-guide-skills')

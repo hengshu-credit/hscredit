@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+from base64 import b64encode
 from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -116,6 +117,12 @@ def test_workspace_context_bundle_hot_switch(tmp_path, monkeypatch):
                     bundles = rpc("pluginManager/listBundles")["value"]
                     plugin = next(entry for entry in bundles if entry["name"] == name)
                     assert plugin["installed"] and plugin["enabled"] is enabled and not plugin.get("error")
+                    if enabled:
+                        logo = browser.get(f"/plugins/{name}/assets/hscredit-logo.svg")
+                        assert logo.status_code == 200 and logo.headers["content-type"].startswith("image/svg+xml")
+                        icon = "data:image/svg+xml;base64," + b64encode(logo.content).decode("ascii")
+                        connector = next(row for row in plugin["rows"] if row["rowId"] == "hscredit-connector")
+                        assert plugin["meta"]["icon"] == connector["meta"]["icon"] == icon
                     presets = rpc("agentPresets/list")["value"]["presets"]
                     assert all(not row.get("broken") for row in presets)
                     assert [row["id"] for row in presets] == _NATIVE_MODES

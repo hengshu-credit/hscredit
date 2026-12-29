@@ -57,6 +57,9 @@ function harness(referrer=''){
       theme:{dark:true,vars:{page:'black',text:'white'}}}})
   }
   function mount(){
+    for(const name of ['sidebar.brand.mark','sidebar.brand.name','conversation.hero.brand.mark']){
+      assert.equal(slots.has(name),false,'保留 DeepSeek Harness 原生标识：'+name)
+    }
     const view=slots.get('conversation.input.left')({sessionId:'当前',inputActions:{}})
     assert.ok(view.children.some(node=>node.props?.['aria-label']==='衡枢工具'))
     const cleanup=effects.splice(0).map(effect=>effect())
