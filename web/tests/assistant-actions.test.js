@@ -10,6 +10,48 @@ const backend={
 const list=dataset=>workspaceActions(backend,dataset).flatMap(([,items])=>items)
 const table={id:'a'.repeat(32),name:'私有数据',columns:[{name:'用户编号'}],revision:3}
 
+const builtins=['hscredit','hsbin','hsselect','hsmodel','hsrule','hsviz','hsreport','hsexcel']
+const full={
+  tools:[...backend.tools,{name:'hscredit_skills'},{name:'hscredit_run_skill'},{name:'hscredit_export_skill'}],
+  skills:['hsguide','hsflow',...builtins].reverse().map(name=>({name,description:'后端说明 '+name})),
+}
+const skills=dataset=>new Map(workspaceActions(full,dataset)).get('内嵌技能')
+
+test('八个内嵌技能按业务顺序展示，技能目录不要求选择数据，也不把工具名当成技能',()=>{
+  const entries=skills(null)
+  assert.deepEqual(entries.map(item=>item.name),builtins)
+  for(const item of entries){
+    assert.equal(item.description,'后端说明 '+item.name)
+    assert.equal(item.withData,false)
+    assert.ok(item.prompt.includes(item.name))
+    if(item.name!=='hscredit')assert.match(item.prompt,/先查平台目录.*多个候选/)
+  }
+  assert.match(entries[0].prompt,/hscredit_skills.*技能/)
+  assert.doesNotMatch(entries[0].prompt,/先查平台目录/)
+  const limited=workspaceActions({tools:[{name:'hsmodel'}],skills:[{name:'hscredit'}]},table)
+  assert.deepEqual(limited.flatMap(([,items])=>items.map(item=>item.name)),['hscredit'])
+  const all=workspaceActions(full,null).flatMap(([,items])=>items)
+  assert.equal(new Set(all.map(item=>item.name)).size,all.length)
+  assert.ok(all.find(item=>item.name==='hscredit_skills'&&!item.withData))
+  assert.deepEqual(all.filter(item=>['hsflow','hsguide'].includes(item.name)).map(item=>item.name),['hsflow','hsguide'])
+})
+
+test('技能草稿核对表格版本，建模和报告先预检，图表和 Excel 只输出汇总到工作区',()=>{
+  const entries=skills(table)
+  assert.deepEqual(entries.filter(item=>item.withData).map(item=>item.name),builtins.slice(1))
+  const requests=Object.fromEntries(entries.map(item=>[item.name,item.prompt]))
+  for(const name of ['hsmodel','hsreport']){
+    assert.match(requests[name],/预检.*不提交.*确认.*提交/)
+    assert.match(requests[name],/任务编号/)
+  }
+  assert.match(requests.hsmodel,/模型|建模/)
+  assert.match(requests.hsreport,/报告/)
+  assert.match(requests.hsviz,/一个数值特征.*hscredit_export_skill.*PNG 分箱图.*工作区/)
+  assert.match(requests.hsexcel,/一个数值特征.*hscredit_export_skill.*Excel.*工作区.*不导出样本明细/)
+  assert.ok(entries.every(item=>!item.prompt.includes(table.id)&&!/先查平台目录|私有数据|用户编号/.test(item.prompt)))
+  assert.deepEqual(skills({...table,kind:'graph'}).map(item=>item.name),['hscredit'])
+})
+
 test('未选数据时优先展示平台查询和分析操作，按需查目录，不拼接历史引用或自动绑定首项',()=>{
   assert.deepEqual(workspaceActions(null,null),[])
   const actions=list(null)

@@ -10,7 +10,7 @@ async function workspace(){
   const hooks={}
   const agent={ctx:{tools:{restrict:()=>()=>{}}}}
   await apply({inject(){},on(name,fn){hooks[name]=fn}},{
-    referenced:['hscredit_target','hscredit_plan_job','hscredit_submit_job','hscredit_flow_save','hscredit_flow_run'],
+    referenced:['hscredit_target','hscredit_plan_job','hscredit_submit_job','hscredit_flow_save','hscredit_flow_run','hscredit_export_skill'],
   })
   let turn=0
   function claim(text,kind='user'){
@@ -79,10 +79,21 @@ test('预检、明确禁止执行或非用户消息均不授权写入',async()=>
     claim(request,kind)
     await call('datasets',{},{数据集:[{reference}]})
     await call('plan_job',plan,{预检:'通过，尚未提交'})
-    for(const name of ['submit_job','flow_run','flow_save'])assert.equal(await call(name,plan),'deny')
+    for(const name of ['submit_job','flow_run','flow_save','export_skill'])assert.equal(await call(name,plan),'deny')
   }
   claim('保存画布，先不运行')
   await call('datasets',{},{数据集:[{reference}]})
   assert.equal(await call('flow_save',{reference}),'allow')
   assert.equal(await call('flow_run',{reference}),'deny')
+})
+
+test('技能导出需要本轮有效引用并遵守禁止保存要求',async()=>{
+  const {claim,call}=await workspace()
+  claim('只分析，不导出文件')
+  await call('datasets',{},{数据集:[{reference}]})
+  assert.equal(await call('export_skill',{reference}),'deny')
+  claim('请用 hsexcel 导出分箱表，不导出样本明细')
+  assert.equal(await call('export_skill',{reference}),'deny')
+  await call('datasets',{},{数据集:[{reference}]})
+  assert.equal(await call('export_skill',{reference}),'allow')
 })

@@ -7,6 +7,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from hscredit.web.assistant_skills import AssistantSkills
+from hscredit.web.assistant_skill_sources import SKILL_NAMES, get_skill_sources
 from hscredit.web.storage import Workspace
 
 
@@ -40,15 +41,36 @@ def test_discovery_is_an_allowlist(skills):
     for tool in definitions:
         Draft202012Validator.check_schema(tool["inputSchema"])
         assert not tool["inputSchema"]["additionalProperties"]
-    assert {item["name"] for item in skills.catalog()} == {"hsbin", "hsrule", "hsselect"}
-    assert {item["操作"] for item in skills.call("hscredit_skills", {})["技能"]} == {
-        "feature_bin_stats",
-        "rule_report",
-        "selector_fit",
+    expected = {
+        "hscredit": ("capabilities", "hscredit_skills"),
+        "hsbin": ("feature_bin_stats", "hscredit_run_skill"),
+        "hsrule": ("rule_report", "hscredit_run_skill"),
+        "hsselect": ("selector_fit", "hscredit_run_skill"),
+        "hsmodel": ("model_fit", "hscredit_plan_job"),
+        "hsreport": ("auto_feature_analysis", "hscredit_plan_job"),
+        "hsviz": ("plot", "hscredit_export_skill"),
+        "hsexcel": ("dataframe_to_excel", "hscredit_export_skill"),
     }
+    assert {item["name"] for item in skills.catalog()} == set(SKILL_NAMES) == set(expected)
+    assert {item["技能名"]: (item["操作"], item["Web工具"]) for item in skills.call("hscredit_skills", {})["技能"]} == expected
+    assert set(definitions[1]["inputSchema"]["properties"]["skill"]["enum"]) == {"hsbin", "hsrule", "hsselect"}
     definitions[1]["inputSchema"]["properties"]["operator"]["enum"].append("or")
     with pytest.raises(ValueError):
         run(skills, "hsrule", "rule_report", operator="or", threshold=0)
+
+
+def test_skill_catalog_without_snapshot_uses_packaged_sources():
+    directory = AssistantSkills(None, None, None)
+    for name, source in get_skill_sources().items():
+        (item,) = directory.call("hscredit_skills", {"skill": name})["技能"]
+        assert item["Web工具"] in item["调用说明"] and item["操作"] in item["调用说明"]
+        assert "scripts/run.py" not in item["调用说明"]
+        for section, key in [("manual", "body"), ("operations", "operations")]:
+            result = directory.call("hscredit_skills", {"skill": name, "section": section})
+            assert result["参考资料"] == source[key]
+    for args in [{"section": "manual"}, {"skill": "../hscredit"}, {"skill": "hsmodel", "path": "test"}, {"section": "run"}]:
+        with pytest.raises(ValueError):
+            directory.call("hscredit_skills", args)
 
 
 def test_rule_uses_pinned_projection_and_does_not_publish_files(skills, monkeypatch, tmp_path):

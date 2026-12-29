@@ -62,6 +62,7 @@ const planJob = 'mcp__hscredit__hscredit_plan_job'
 const submitJob = 'mcp__hscredit__hscredit_submit_job'
 const submissions = new Set([submitJob, 'mcp__hscredit__hscredit_flow_run'])
 const saveFlow = 'mcp__hscredit__hscredit_flow_save'
+const exportSkill = 'mcp__hscredit__hscredit_export_skill'
 
 // 普通任务模式只接受标量与一维列表。比较参数时忽略键顺序，保留特征和模型顺序。
 function jobKey(args) {
@@ -76,6 +77,7 @@ function limits(text, user) {
   return {
     noSubmit: readOnly || new RegExp(negative + '(?:提交|运行|执行|入队|开跑|跑|重跑|训练|保存.{0,5}(?:运行|执行|提交))').test(request),
     noSave: readOnly || new RegExp(negative + '保存').test(request),
+    noExport: readOnly || new RegExp(negative + '(?:导出|保存|写入|生成文件)(?!客户|样本|原始|明细)').test(request),
   }
 }
 
@@ -104,7 +106,7 @@ export async function apply(ctx, config) {
     })
     ctx.on('tools/pre-execute', async (exec, next) => {
       const state = turns.get(exec.agent)
-      if ((exec.name === saveFlow && state?.noSave !== false) || (submissions.has(exec.name) && state?.noSubmit !== false)) {
+      if ((exec.name === saveFlow && state?.noSave !== false) || (exec.name === exportSkill && state?.noExport !== false) || (submissions.has(exec.name) && state?.noSubmit !== false)) {
         return {kind: 'deny', reason: '本轮未授权此操作。只返回查询、分析或预检结果。'}
       }
       if (scoped.has(exec.name) && !state?.references.has(exec.arguments?.reference)) {

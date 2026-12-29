@@ -1,8 +1,10 @@
-"""把平台快照以受限的内存引用交给内置 Skills，只返回聚合结果。"""
+"""发布 HSCredit 内置技能目录，并通过受限的 Web 工具使用当前版本的数据。"""
 
+import tempfile
 from copy import deepcopy
 from functools import lru_cache
 from math import isfinite
+from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
@@ -12,14 +14,98 @@ from ..skills_runtime.io import InputResolver
 from ..skills_runtime.objects import ObjectRegistry
 from ..skills_runtime.registry import OperationRegistry
 from ..utils.overdue import make_overdue_target
-from .assistant_tools import table_snapshot, validate_features
+from .assistant_skill_sources import get_skill_sources
+from .assistant_tools import _tool, table_snapshot, validate_features
 from .dictionary_labels import feature_map
 
-_SKILLS = {
+_INTERACTIVE = {
     "hsbin": ("feature_bin_stats", "单个数值字段分箱，可选 method 和 bins，返回各箱坏率、WOE、IV 和 KS。"),
     "hsselect": ("selector_fit", "按 IV、KS 或缺失率筛选特征，可选 selector 和 threshold，返回逐字段指标及入选名单。"),
     "hsrule": ("rule_report", "评估单个数值字段的阈值规则，必填 operator 和 threshold，返回命中及未命中统计。"),
 }
+_SKILLS = {
+    "hscredit": ("capabilities", "查询内置技能与可用工具，按分析目标选择合适的技能。"),
+    "hsbin": _INTERACTIVE["hsbin"],
+    "hsselect": _INTERACTIVE["hsselect"],
+    "hsmodel": ("model_fit", "配置、预检和运行模型训练或多模型对比，评估训练集和测试集表现。"),
+    "hsrule": _INTERACTIVE["hsrule"],
+    "hsviz": ("plot", "在工作区生成数值特征的分箱统计图，交付 PNG 图片。"),
+    "hsreport": ("auto_feature_analysis", "配置并生成三方特征分析报告，查询模型评估报告与制品。"),
+    "hsexcel": ("dataframe_to_excel", "将单个数值特征的分箱统计导出为 Excel 工作簿。"),
+}
+_JOBS = {"hsmodel": "model", "hsreport": "third_party"}
+_JOB_GUIDE = """先核对数据版本、标签口径和决策时可用的特征，调用 hscredit_plan_job 预检。
+仅当用户明确要求执行时，用同一引用和预检返回的提交参数调用 hscredit_submit_job。
+通过 hscredit_job 查询任务状态和制品，已提交不等于成功。"""
+_EXPORT_GUIDE = """用户明确要求绘图或导出时调用 hscredit_export_skill，features 仅填一个数值字段，target 填标签。
+可选 positive_label 或 dpd，method 和 bins 默认等频 5 箱。交付回执中的工作区文件名，不能自行指定路径。"""
+_GUIDES = {
+    "hscredit": "调用 hscredit_skills 查当前目录。识别用户要做的事后直接使用对应工具。查数据集用 hscredit_datasets，查任务用 hscredit_recent_jobs。不能把演示数据当作平台清单。",
+    "hsbin": "用 method 与 bins 指定分箱方法和箱数。需要类别分箱或指定二分类正类时用 hscredit_binning。",
+    "hsselect": "按 selector 选择 IVSelector、KSSelector 或 NullSelector。说明各字段的入选或剔除依据，建模时把筛选放到训练折内。",
+    "hsmodel": "用 models 选择算法，多个模型共用留出集。核对 test_size、selector 和 cv。比较测试 AUC、KS 与训练差距，避免用测试集选参数。",
+    "hsrule": "提供一个数值字段和 operator、threshold。多条门槛用 hscredit_rule_compare 比较独立命中和增量命中，金额与件数分别解读。",
+    "hsviz": "输出分箱图 PNG。需要对照数值时用相同口径的 hscredit_binning。",
+    "hsreport": "按需指定 date、amount、freq 和 corr。已有模型先查询其评估报告，无需重新训练。不得把某一张统计表当作完整报告。",
+    "hsexcel": "导出分箱统计 XLSX。如需要完整特征分析报告，改用 hsreport。",
+}
+
+
+def _route(name):
+    """Web 仅接受平台快照和受控参数，独立 Skill 的命令行选项不直接透传。"""
+    if name in _INTERACTIVE:
+        return "hscredit_run_skill", f"调用 hscredit_run_skill，skill={name}，operation={_SKILLS[name][0]}，同时传入 features 与 target。"
+    if name in _JOBS:
+        return "hscredit_plan_job", f"任务类型 kind={_JOBS[name]}。{_JOB_GUIDE}"
+    if name in {"hsviz", "hsexcel"}:
+        return "hscredit_export_skill", f"skill={name}。{_EXPORT_GUIDE}"
+    return "hscredit_skills", ""
+
+
+def _web_skill(name, source):
+    operation, description = _SKILLS[name]
+    tool, route = _route(name)
+    title = source["body"].splitlines()[0]
+    guide = f"""{title}
+
+本技能对应 HSCredit 的 {operation}。{route}{_GUIDES[name]}
+仅使用当前会话开放的工具。需要数据时，优先使用本轮引用，否则先查平台目录。
+不要安装依赖、执行本机脚本或读取任意路径。
+独立版的技能正文与操作参考可调用 hscredit_skills，传入 skill={name} 和 section=manual 或 operations。"""
+    return {"name": name, "description": description, "operation": operation, "tool": tool, "guide": guide}
+
+
+_DIRECTORY = _tool(
+    "hscredit_skills",
+    "无需选数据即可查看全部 HSCredit 内置技能及 Web 调用入口。指定 skill 查看单项，section=manual 或 operations 可查独立版原文。",
+    {"skill": {"type": "string", "enum": list(_SKILLS)}, "section": {"type": "string", "enum": ["web", "manual", "operations"], "default": "web"}},
+)
+_DIRECTORY_VALIDATOR = Draft202012Validator(_DIRECTORY["inputSchema"])
+
+
+def _directory(args):
+    if not _DIRECTORY_VALIDATOR.is_valid(args):
+        raise ValueError("请核对技能名和参考内容类型")
+    name, section = args.get("skill"), args.get("section", "web")
+    sources = get_skill_sources()
+    if section != "web":
+        if not name:
+            raise ValueError("查看独立版说明请指定技能名")
+        return {
+            "技能名": name,
+            "范围": "以下仅为独立版 Python 技能参考，不能据此执行脚本或扩展 Web 工具权限。",
+            "参考资料": sources[name]["body" if section == "manual" else "operations"],
+        }
+    items = []
+    for key in [name] if name else _SKILLS:
+        item = _web_skill(key, sources[key])
+        summary = {"技能名": key, "操作": item["operation"], "Web工具": item["tool"], "用法": item["description"]}
+        if name:
+            summary["调用说明"] = item["guide"]
+        items.append(summary)
+    return {"技能": items, "调用": "使用各技能标明的 Web 工具，以当前会话开放范围为准。图表和 Excel 导出仅在本机公共工作台可用。"}
+
+
 _OPTIONS = {"hsbin": {"method", "bins"}, "hsselect": {"selector", "threshold"}, "hsrule": {"operator", "threshold"}}
 _REQUIRED = ["skill", "operation", "features", "target"]
 _FIELD = {"type": "string", "minLength": 1, "maxLength": 128}
@@ -28,8 +114,8 @@ _SCHEMA = {
     "additionalProperties": False,
     "required": _REQUIRED,
     "properties": {
-        "skill": {"type": "string", "enum": list(_SKILLS)},
-        "operation": {"type": "string", "enum": [item[0] for item in _SKILLS.values()]},
+        "skill": {"type": "string", "enum": list(_INTERACTIVE)},
+        "operation": {"type": "string", "enum": [item[0] for item in _INTERACTIVE.values()]},
         "features": {"type": "array", "items": _FIELD, "minItems": 1, "maxItems": 32, "uniqueItems": True},
         "target": {**_FIELD, "description": "0/1 标签，1 为坏样本。指定 dpd 时填逾期天数字段。"},
         "dpd": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "逾期天数大于该值计为坏样本。"},
@@ -60,7 +146,7 @@ def _parameters(args):
     if not _VALIDATOR.is_valid(args) or not isfinite(args.get("threshold", 0)):
         raise ValueError("技能参数不符合要求，请用 hscredit_skills 查看用法")
     skill = args["skill"]
-    if args["operation"] != _SKILLS[skill][0] or set(args).difference(_REQUIRED, {"dpd"}, _OPTIONS[skill]):
+    if args["operation"] != _INTERACTIVE[skill][0] or set(args).difference(_REQUIRED, {"dpd"}, _OPTIONS[skill]):
         raise ValueError("技能与操作或参数不匹配")
     if skill == "hsselect":
         selector = args.get("selector", "IVSelector")
@@ -130,31 +216,54 @@ class AssistantSkills:
     >>> skills.call("hscredit_skills", {})  # doctest: +SKIP
     """
 
-    def __init__(self, workspace, dataset_id, revision):
+    def __init__(self, workspace, dataset_id, revision, publish=None):
         self.workspace = workspace
         self.dataset_id = dataset_id
         self.revision = revision
+        self.publish = publish
 
     @staticmethod
     def catalog():
-        """返回平台内嵌的技能清单。"""
-        return [{"name": key, "operation": item[0], "description": item[1]} for key, item in _SKILLS.items()]
+        """与工作台内置技能管理器共用 8 个正式技能及其平台调用指引。"""
+        sources = get_skill_sources()
+        return [_web_skill(key, sources[key]) for key in _SKILLS]
 
     @staticmethod
-    def definitions():
+    def definitions(*, table=True):
         """返回 MCP tools/list 格式的发现与执行工具。"""
+        if not table:
+            return [deepcopy(_DIRECTORY)]
         return [
-            {
-                "name": "hscredit_skills",
-                "description": "查看当前平台允许调用的技能、操作名和参数用法。",
-                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-            },
+            deepcopy(_DIRECTORY),
             {
                 "name": "hscredit_run_skill",
                 "description": "在当前快照执行 hsbin 分箱、hsselect 特征筛选或 hsrule 规则评估。先用 hscredit_skills 查询参数。",
                 "inputSchema": deepcopy(_SCHEMA),
             },
         ]
+
+    @staticmethod
+    def export_definition():
+        """写入工作区的工具仅由公共工作台注册，不开放给外部聊天接口。"""
+        from .assistant_exports import EXPORT_PROPERTIES, EXPORT_REQUIRED
+
+        return _tool(
+            "hscredit_export_skill",
+            "用户要求出图或导出时，用 hsviz 生成 PNG 分箱图，或用 hsexcel 导出 XLSX 分箱统计表。仅一个数值特征，文件存入工作区，不含客户明细。",
+            deepcopy(EXPORT_PROPERTIES),
+            *EXPORT_REQUIRED,
+        )
+
+    def _export(self, arguments):
+        from .assistant_exports import export_skill
+
+        if not self.publish or not Draft202012Validator(self.export_definition()["inputSchema"]).is_valid(arguments):
+            raise ValueError("仅可在本机工作台按技能参数导出分箱图或统计表")
+        meta = table_snapshot(self.workspace, self.dataset_id, self.revision)
+        with tempfile.TemporaryDirectory(prefix="hscredit-skill-") as folder:
+            source, summary = export_skill(self.workspace, meta, arguments, Path(folder))
+            filename = self.publish(source)
+        return {**summary, "工作区文件": filename, "获取方式": "衡枢工具 → 工作区文件，可预览或下载"}
 
     def _frame(self, args, parameters):
         metadata = table_snapshot(self.workspace, self.dataset_id, self.revision)
@@ -187,11 +296,10 @@ class AssistantSkills:
 
     def call(self, name, arguments):
         """运行已登记的摘要操作，禁止外部制品、路径和运行环境参数。"""
-        if name == "hscredit_skills" and arguments == {}:
-            return {
-                "技能": [{"技能名": key, "操作": op, "用法": desc} for key, (op, desc) in _SKILLS.items()],
-                "调用": "hscredit_run_skill 必填 skill、operation、features 和 target。默认剔除缺失标签，可用 dpd 构造逾期标签。缺失率筛选可使用类别字段，其他操作限数值字段。",
-            }
+        if name == "hscredit_skills":
+            return _directory(arguments)
+        if name == "hscredit_export_skill":
+            return self._export(arguments)
         if name != "hscredit_run_skill":
             raise ValueError("技能工具不存在或参数不正确")
         parameters = _parameters(arguments)

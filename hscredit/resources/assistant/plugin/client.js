@@ -436,7 +436,7 @@ window.__ModuleLoader__.load({
       datasets: '平台数据集', profile: '数据质量诊断', trend: '分期趋势分析', rule_compare: '规则对比',
       recent_jobs: '最近任务', jobs: '当前版本任务', plan_job: '任务配置预检',
       guide: '使用指南', fields: '字段查询', target: '标签分布', binning: '分箱统计',
-      skills: '技能目录', run_skill: '执行技能', submit_job: '提交任务', job: '任务进度与结果',
+      skills: '技能目录', run_skill: '执行技能', export_skill: '导出技能图表与工作簿', submit_job: '提交任务', job: '任务进度与结果',
       flow_catalog: '算子目录', flow_operator: '算子详情', flow_template: '生成模板',
       flow_list: '画布列表', flow_get: '读取画布', flow_validate: '校验画布',
       flow_save: '保存画布', flow_run: '运行画布', flow_result: '流程结果',

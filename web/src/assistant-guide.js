@@ -17,8 +17,9 @@ export function guidePrompt(topic,page){
 
 export function assistantToolAvailable(name,dataset){
   // 旧版固定快照的直接调用不可跨数据集；原生工作台经目录查到版本后再携带引用。
+  if(name==='hscredit_export_skill')return false
   if(name==='hscredit_datasets'||name==='hscredit_recent_jobs')return !dataset?.id
-  if(name==='hscredit_guide'||name==='hscredit_flow_catalog'||name==='hscredit_flow_operator')return true
+  if(name==='hscredit_guide'||name==='hscredit_skills'||name==='hscredit_flow_catalog'||name==='hscredit_flow_operator')return true
   if(!dataset?.id)return false
   return dataset.kind!=='graph'||Object.hasOwn(flowTools,name)
 }

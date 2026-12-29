@@ -11,6 +11,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Literal
+from uuid import uuid4
 from zipfile import ZipFile
 
 from fastapi import File, Form, HTTPException, Request, UploadFile
@@ -109,6 +110,27 @@ def install_file_browser(app):
     from .assistant import ensure_assistant_workspace
 
     lock = threading.Lock()
+
+    def publish(source):
+        """只发布内置技能生成的图表与工作簿。与文件浏览器共用锁，独占创建且不接受调用方文件名。"""
+        titles = {".png": "分箱图", ".xlsx": "分箱统计"}
+        if source.suffix not in titles or not source.is_file() or not _check(source).st_size:
+            raise ValueError("技能没有生成有效的交付文件")
+        name = f"{titles[source.suffix]}-{uuid4().hex[:12]}{source.suffix}"
+        with lock:
+            root = ensure_assistant_workspace(app.state.assistant_workspace)
+            target = _child(root, name, new=True)
+            with source.open("rb") as stream:
+                output = target.open("xb")
+                try:
+                    with output:
+                        shutil.copyfileobj(stream, output)
+                except OSError:
+                    target.unlink(missing_ok=True)
+                    raise
+        return name
+
+    app.state.publish_assistant_file = publish
 
     @contextmanager
     def workspace(request):

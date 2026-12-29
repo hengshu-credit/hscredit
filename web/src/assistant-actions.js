@@ -20,14 +20,23 @@ const sections=[
     hscredit_job:['解读结果或排查失败','查询普通任务的进度和制品。没有编号时列出近期任务供我选择。成功时解读关键指标，失败时根据实际回执排查原因，不要重跑。'],
   }],
   ['内嵌技能',{
+    hscredit:['选择合适的技能','调用 hscredit_skills 查询可用技能和操作，根据我的目标推荐技能组合，列出还需提供的信息。只查技能目录。'],
     hsbin:['单变量分箱','核对分析字段和标签后，对贷前数值字段做 5 箱等频分箱，解释各箱的坏样本率和 IV。'],
     hsselect:['特征筛选','核对候选字段和目标标签，排除贷后信息。对贷前数值特征做 IV 筛选，阈值设为 0.02。'],
+    hsmodel:['训练与比较模型','核对标签、决策时可用的特征和留出比例，预检逻辑回归和评分卡的模型对比配置。先不提交，等我确认后再提交，返回任务编号和状态。'],
     hsrule:['规则评估','核对字段、比较符、阈值和标签后，评估一条阈值规则的命中率、坏样本率与 LIFT。'],
-    hsflow:['流程画布','核对任务和输入，搭建可编辑的流程画布并校验连线，先不保存或运行。'],
+    hsviz:['绘制分箱图','核对一个数值特征和坏样本定义，用 hscredit_export_skill 生成 PNG 分箱图并保存到工作区。返回文件名，解读各箱坏率变化。'],
+    hsreport:['生成特征分析报告','核对标签、待评估的特征及可选的日期和金额字段，预检三方特征分析报告配置。先不提交，等我确认后再提交，返回任务编号和报告获取方式。'],
+    hsexcel:['导出分箱统计表','核对一个数值特征和坏样本定义，用 hscredit_export_skill 将各箱件数、坏率、WOE 和 IV 等指标导出为 Excel 并保存到工作区。返回文件名和关键指标，不导出样本明细。'],
+  }],
+  ['技能工具',{
     hscredit_skills:['查看技能目录','列出可调用的 HSCredit 技能、操作和需要提供的参数。'],
     hscredit_run_skill:['运行技能','核对目标标签和候选字段，选用合适的内嵌技能筛选特征，解读入选与剔除结果。'],
   }],
-  ['画布工具',flowTools],
+  ['画布工具',{
+    hsflow:['流程画布','核对任务和输入，搭建可编辑的流程画布并校验连线，先不保存或运行。'],
+    ...flowTools,
+  }],
   ['答疑与演示',{
     hsguide:['使用指南','说明 HSCredit 和 Web 平台分别适合什么场景，举一个从导入数据到查看结果的例子。只演示，不执行。'],
     hscredit_guide:['查询使用指南','查一下分箱，简要说明用途、Web 操作步骤和 Python 示例。只演示，不执行。'],
@@ -35,19 +44,23 @@ const sections=[
 ]
 
 export function workspaceActions(config,dataset){
-  const available=new Map([...(config?.tools||[]),...(config?.skills||[])].map(item=>[item.name,item]))
+  const tools=new Map((config?.tools||[]).map(item=>[item.name,item]))
+  const skills=new Map((config?.skills||[]).map(item=>[item.name,item]))
   return sections.map(([title,items])=>{
     const actions=[]
     for(const [name,[label,request]] of Object.entries(items)){
-      if(!available.has(name))continue
-      const scoped=name!=='hsguide'&&!assistantToolAvailable(name)
+      const skill=!name.startsWith('hscredit_')
+      const entry=(skill?skills:tools).get(name)
+      if(!entry)continue
+      const scoped=name!=='hsguide'&&name!=='hscredit'&&!assistantToolAvailable(name)
       const flow=name==='hsflow'||Object.hasOwn(flowTools,name)
       if(scoped&&dataset?.kind==='graph'&&!flow)continue
-      if(scoped&&!dataset?.id&&!available.has('hscredit_datasets'))continue
+      if(scoped&&!dataset?.id&&!tools.has('hscredit_datasets'))continue
       // 仅原生工作台可先查目录再调用版本工具。选定版本时随草稿附引用，不把名称或编号拼进指令。
       const withData=scoped&&!!dataset?.id
       const locate=scoped&&!withData&&name!=='hscredit_job'?'若未指定数据集，先查平台目录，有多个候选时请让我选择。':''
-      actions.push({name,label,description:available.get(name).description,withData,prompt:locate+'使用 '+name+'。'+request})
+      const use=skill?'请使用 '+name+' 技能。':'使用 '+name+'。'
+      actions.push({name,label,description:entry.description,withData,prompt:locate+use+request})
     }
     return [title,actions]
   }).filter(([,actions])=>actions.length)

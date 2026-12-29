@@ -65,6 +65,11 @@ _WORKSPACE_INSTRUCTION = """
 无需用户点击页面。只查清单时返回名称、规模与版本即可。多个候选无法区分时先列出差异询问。图数据只用图模板和画布工具。
 跨轮沿用选择时按名称和原版本或 job_id 重新查，不能复用历史 reference 或擅换最新版本。不要在回答中展示临时 reference。
 """
+_SKILL_INSTRUCTION = """
+本机默认提供整套 HSCredit 技能。用户点名或任务匹配时，用 skill 加载对应技能，并按技能中标明的 Web 工具直接处理。
+hscredit 用于技能选择，hsbin 分箱、hsselect 筛选、hsrule 规则、hsmodel 建模、hsreport 报告、hsviz 出图、hsexcel 导出。
+可用 hscredit_skills 查操作和参数。仅在本轮要求图表或工作簿时调用 hscredit_export_skill，返回实际工作区文件名。
+"""
 
 
 @lru_cache(maxsize=1)
@@ -143,16 +148,16 @@ def _json(value):
 
 
 def _definitions(graph=False, bound=True):
-    common = AssistantGuide.definitions() + FlowCatalog.definitions()
+    common = AssistantGuide.definitions() + FlowCatalog.definitions() + AssistantSkills.definitions(table=bound and not graph)
     if not bound:
         return AssistantCatalog.definitions() + common
-    table = [] if graph else AssistantTools.definitions() + AssistantAnalysis.definitions() + AssistantSkills.definitions()
+    table = [] if graph else AssistantTools.definitions() + AssistantAnalysis.definitions()
     return common + table + AssistantFlows.definitions()
 
 
 def _workspace_definitions():
     """目录与人工引用共用版本绑定，旧版固定快照不能跨数据查询。"""
-    tools = AssistantCatalog.definitions() + _definitions()
+    tools = AssistantCatalog.definitions() + _definitions() + [AssistantSkills.export_definition()]
     common = {item["name"] for item in _definitions(bound=False)}
     for tool in tools:
         if tool["name"] not in common:
@@ -169,7 +174,7 @@ def _workspace_definitions():
 def _skills(graph=False, bound=True):
     if not bound:
         return [GUIDE_SKILL]
-    return [GUIDE_SKILL] + ([] if graph else AssistantSkills.catalog()) + [FLOW_SKILL]
+    return ([] if graph else AssistantSkills.catalog()) + [FLOW_SKILL, GUIDE_SKILL]
 
 
 def _snapshot_summary(snapshot):
@@ -212,7 +217,7 @@ def _presets(snapshot, tools, *, workspace=False):
             "id": "standard",
             "name": "综合助手",
             "description": general,
-            "instruction": _INSTRUCTION + context + _TABLE_INSTRUCTION + _JOB_INSTRUCTION + _FLOW_INSTRUCTION if workspace else _instruction(snapshot),
+            "instruction": _INSTRUCTION + context + _SKILL_INSTRUCTION + _TABLE_INSTRUCTION + _JOB_INSTRUCTION + _FLOW_INSTRUCTION if workspace else _instruction(snapshot),
             "tools": available,
         }
     ]
@@ -274,7 +279,7 @@ def _presets(snapshot, tools, *, workspace=False):
 class _TurnTools:
     """本地和 MCP 共用相同的参数校验与任务额度。"""
 
-    def __init__(self, workspace, turn, submit, save=None, run=None, graph=False, plan_job=None, issue=None):
+    def __init__(self, workspace, turn, submit, save=None, run=None, graph=False, plan_job=None, issue=None, publish=None):
         self.handlers = {}
         self.graph = graph
         self.bound = bool(turn.dataset_id)
@@ -283,14 +288,14 @@ class _TurnTools:
             handlers.append(AssistantFlows(workspace, turn.dataset_id, turn.revision, save, run))
         else:
             handlers.append(AssistantCatalog(workspace, issue))
-        if self.bound and not graph:
-            handlers.extend(
-                [
-                    AssistantTools(workspace, turn.dataset_id, turn.revision, submit, plan_job=plan_job),
-                    AssistantAnalysis(workspace, turn.dataset_id, turn.revision),
-                    AssistantSkills(workspace, turn.dataset_id, turn.revision),
-                ]
-            )
+        table = self.bound and not graph
+        skills = AssistantSkills(workspace, turn.dataset_id, turn.revision, publish)
+        for spec in skills.definitions(table=table):
+            self.handlers[spec["name"]] = skills
+        if table:
+            handlers.extend([AssistantTools(workspace, turn.dataset_id, turn.revision, submit, plan_job=plan_job), AssistantAnalysis(workspace, turn.dataset_id, turn.revision)])
+            if publish:
+                self.handlers["hscredit_export_skill"] = skills
         for handler in handlers:
             for spec in handler.definitions():
                 self.handlers[spec["name"]] = handler
@@ -438,8 +443,18 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
         selected = _WebBinding(dataset_id=meta["id"], revision=meta.get("revision", 1))
         return app.state.assistant_web.reference(selected, meta.get("kind") == "graph")
 
-    def bind(binding, connection, graph):
-        return _TurnTools(workspace, binding, lambda payload: submit(payload, connection), save_flow, lambda identifier, expected: run_flow(identifier, connection, expected), graph, plan_job, issue if getattr(binding, "workspace", False) else None)
+    def bind(binding, connection, graph, *, publish=None):
+        return _TurnTools(
+            workspace,
+            binding,
+            lambda payload: submit(payload, connection),
+            save_flow,
+            lambda identifier, expected: run_flow(identifier, connection, expected),
+            graph,
+            plan_job,
+            issue if getattr(binding, "workspace", False) else None,
+            publish,
+        )
 
     def snapshot_for(binding):
         if (binding.dataset_id is None) != (binding.revision is None):
@@ -484,7 +499,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
                 if target is None:
                     return {"result": {"提示": "数据引用无效或已过期，请用 hscredit_datasets 重新查询对应版本"}, "error": True}
                 selected, is_graph = target
-                return bind(selected, None, is_graph).execute(name, arguments)
+                return bind(selected, None, is_graph, publish=app.state.publish_assistant_file).execute(name, arguments)
             return bind(binding, None, graph).execute(name, arguments)
 
         config = {
@@ -503,7 +518,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
     @app.get("/api/assistant")
     def assistant():
         settings = _settings()
-        return {"ready": not settings["message"], "message": settings["message"], "model": settings["model"], "skills": _skills(), "tools": AssistantCatalog.definitions() + _definitions()}
+        return {"ready": not settings["message"], "message": settings["message"], "model": settings["model"], "skills": _skills(), "tools": AssistantCatalog.definitions() + _definitions() + [AssistantSkills.export_definition()]}
 
     @app.post("/api/assistant/chat")
     async def chat(turn: _Turn, request: Request):

@@ -149,7 +149,7 @@ def test_native_and_sdk_advertise_only_their_actual_handlers(bound, graph):
     assert ("hscredit_target" in names) == (bound and not graph)
     assert not tools.execute("hscredit_guide", {"query": "图模型"})["error"]
     if not bound:
-        assert names == {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"}
+        assert names == {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_skills", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"}
         assert tools.execute("hscredit_flow_run", {})["error"]
 
 

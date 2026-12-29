@@ -198,7 +198,8 @@ def _label_config(args):
     return {"target": target, "positive_label": positive}
 
 
-def _binning(data, labels, feature, method="quantile", bins=5):
+def _bin_table(data, labels, feature, method, bins):
+    """分箱统计和工作区图表、工作簿共用未序列化的结果表。"""
     name, target = training_label(label_map(data, labels))
     valid = target.notna()
     binner = OptimalBinning(method=method, max_n_bins=int(bins), n_jobs=1, verbose=False)
@@ -212,6 +213,11 @@ def _binning(data, labels, feature, method="quantile", bins=5):
         raise ValueError("分箱数量超出预期，请调整分箱参数或在平台中查看")
     if binner.feature_types_[feature] != "numerical":
         table["分箱标签"] = ["缺失" if value == -1 else f"类别箱 {value}" for value in table["分箱"]]
+    return name, table
+
+
+def _binning(data, labels, feature, method="quantile", bins=5):
+    name, table = _bin_table(data, labels, feature, method, bins)
     return {"字段": feature, "标签": name, "方法": METHOD_NAMES[method], "指标IV值": float(table["指标IV值"].iloc[0]), "分箱统计": records(table[_STATS])}
 
 

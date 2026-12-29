@@ -140,7 +140,7 @@ def test_public_workspace_resolves_each_reference_independently(tmp_path, monkey
         _, _, _, config, execute = start.call_args.args
         schemas = {tool["name"]: tool["inputSchema"] for tool in config["tools"]}
         for name, schema in schemas.items():
-            assert ("reference" in schema.get("required", [])) == (name not in {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"})
+            assert ("reference" in schema.get("required", [])) == (name not in {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_skills", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"})
         assert execute("hscredit_datasets", {})["result"] == {"匹配数": 0, "页码": 1, "还有更多": False, "数据集": []}
         assert not execute("hscredit_guide", {"query": "分箱"})["error"]
         assert execute("hscredit_target", _TARGET["arguments"])["error"]

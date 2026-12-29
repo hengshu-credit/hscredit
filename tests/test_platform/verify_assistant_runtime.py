@@ -17,6 +17,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hscredit.web import create_app
+from hscredit.web.assistant_skill_sources import SKILL_NAMES
+
+_PRESET_SKILLS = {*SKILL_NAMES, "hsflow", "hsguide"}
 
 
 @pytest.fixture(autouse=True)
@@ -134,7 +137,7 @@ def _mock_model(monkeypatch, *, guide=False, target=None, connector=False, actio
                 action = actions[step](body) if step < len(actions) else None
                 if action:
                     name, args = action
-                    fn = {"name": "mcp__hscredit__hscredit_" + name, "arguments": json.dumps(args, ensure_ascii=False)}
+                    fn = {"name": "skill" if name == "skill" else "mcp__hscredit__hscredit_" + name, "arguments": json.dumps(args, ensure_ascii=False)}
                     send({"tool_calls": [{"index": 0, "id": f"call_{step}", "type": "function", "function": fn}]})
                     send({}, "tool_calls")
                 else:
@@ -220,8 +223,9 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
             assert body["model"] == "test-risk-model"
             assert "明细不能发送" not in str(body) and "local-test-token" not in str(body)
             names = {tool["function"]["name"] for tool in body["tools"]}
-            assert names.isdisjoint({"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs"})
-            assert names | {"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs"} == {"mcp__hscredit__" + item["name"] for item in status["tools"]}
+            workspace_only = {"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs", "mcp__hscredit__hscredit_export_skill"}
+            assert names.isdisjoint(workspace_only)
+            assert names | workspace_only == {"mcp__hscredit__" + item["name"] for item in status["tools"]}
         receipt = requests[-1][2]["messages"][-1]
         assert receipt["role"] == "tool"
         assert json.loads(receipt["content"]) == events[1]["result"]
@@ -319,7 +323,7 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
             assert {"@deepseek-ai/dsh-experimental-plugin-market-bundle", "@deepseek-ai/dsh-client-ui-connectors"} <= set(bundles)
             assert [item["url"] for item in rpc("pluginMarket/listIndexes")] == ["https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json"]
             skills = rpc("skills/list", request={"sessionId": session_id})["skills"]
-            assert {"hsbin", "hsselect", "hsrule", "hsflow", "hsguide"} <= {skill["name"] for skill in skills if skill["modelInvocable"]}
+            assert _PRESET_SKILLS <= {skill["name"] for skill in skills if skill["modelInvocable"]}
             draft = {
                 "name": "demo",
                 "transport": "streamable-http",
@@ -351,6 +355,7 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
                             "mcp__demo__welcome",
                             "mcp__hscredit__hscredit_datasets",
                             "mcp__hscredit__hscredit_recent_jobs",
+                            "mcp__hscredit__hscredit_skills",
                             "mcp__hscredit__hscredit_guide",
                             "mcp__hscredit__hscredit_flow_catalog",
                             "mcp__hscredit__hscredit_flow_operator",
@@ -424,6 +429,43 @@ def test_workspace_upgrade_keeps_index_and_user_disabled_extension(tmp_path, mon
         if first:
             bundles.remove(connector)
             path.write_text(json.dumps(updated), encoding="utf-8")
+
+
+def test_workspace_loads_builtin_skill_and_delivers_workbook(tmp_path, monkeypatch):
+    """原生 skill 工具可在未引用数据时加载内置说明，导出仅在本轮选定快照后开放。"""
+
+    def export(body):
+        row = json.loads(body["messages"][-1]["content"])["数据集"][0]
+        return "export_skill", {"skill": "hsexcel", "reference": row["reference"], "features": ["评分"], "target": "FPD"}
+
+    steps = [
+        lambda _: ("skill", {"name": "hsexcel"}),
+        lambda _: ("skills", {"skill": "hsexcel"}),
+        lambda _: ("datasets", {}),
+        export,
+        lambda _: None,
+    ]
+    with _mock_model(monkeypatch, actions=steps) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            frame = pd.DataFrame({"评分": range(40), "FPD": [1, 0, 0, 0] * 10, "客户": ["样本隐私"] * 40})
+            client.app.state.workspace.add_dataset(frame, "演示贷款")
+            _native_prompt(client, "用 hsexcel 将演示贷款的评分按 FPD 分箱，导出 Excel。", binding={"workspace": True})
+            assert answered.wait(40)
+            assert len(requests) == len(steps)
+            for i, (_, _, body) in enumerate(requests):
+                tools = {entry["function"]["name"] for entry in body["tools"]}
+                assert {"skill", "mcp__hscredit__hscredit_skills"} <= tools
+                assert ("mcp__hscredit__hscredit_export_skill" in tools) == (i >= 3)
+                assert "样本隐私" not in str(body)
+            assert "dataframe_to_excel" in str(requests[1][2]["messages"][-1])
+            assert "hscredit_export_skill" in str(requests[2][2]["messages"][-1])
+            result = json.loads(requests[-1][2]["messages"][-1]["content"])
+            assert result["有效样本数"] == 40 and result["坏样本数"] == 10
+            name = result["工作区文件"]
+            assert name.endswith(".xlsx") and Path(name).name == name
+            assert client.get("/api/assistant/files", params={"path": name}).json()["kind"] == "sheet"
+            assert client.get("/api/assistant/files/download", params={"path": name}).content.startswith(b"PK")
+            assert not client.app.state.workspace.list("jobs")
 
 
 def test_workspace_discovers_then_analyzes_and_submits_once(tmp_path, monkeypatch):
@@ -596,7 +638,7 @@ def test_workspace_skill_manager_upgrade_and_preferences(tmp_path, monkeypatch):
                 entry = browser.get(api + "sidebar-entry").json()["data"]
                 assert entry["location"] == ("both" if first else "settings")
                 roots = {root["key"]: root for root in browser.get(api + "state").json()["data"]["roots"]}
-                assert {skill["name"] for skill in roots["preset-standard"]["skills"]} == {"hsbin", "hsselect", "hsrule", "hsflow", "hsguide"}
+                assert {skill["name"] for skill in roots["preset-standard"]["skills"]} == _PRESET_SKILLS
                 assert not roots["preset-standard"]["mutable"]
                 assert {skill["name"] for skill in roots["dsh"]["skills"]} == {"my-example"}
 
@@ -606,7 +648,7 @@ def test_workspace_skill_manager_upgrade_and_preferences(tmp_path, monkeypatch):
 
                 session = rpc("session/create", request={})
                 skills = rpc("skills/list", request={"sessionId": session["sessionId"]})["skills"]
-                assert {"my-example", "hsbin", "hsselect", "hsrule", "hsflow", "hsguide"} <= {skill["name"] for skill in skills}
+                assert {"my-example", *_PRESET_SKILLS} <= {skill["name"] for skill in skills}
                 if first:
                     changed = browser.post(api + "sidebar-entry", json={"location": "settings"}, headers={"x-dsh-skills-manager": "1"})
                     assert changed.json()["data"]["location"] == "settings"
