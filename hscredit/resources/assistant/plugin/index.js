@@ -54,6 +54,43 @@ export function guideContext(guide, question) {
 }
 
 const messageText = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+
+// 外发副本只从选中会话提取用户正文和每轮最终答复。原生 Markdown 和 ZIP 还包含日志、路径及工具参数。
+function shareText(message) {
+  return messageText(message).replace(/\r\n?/g, '\n')
+    .replace(/^(?:> )?衡枢业务上下文[^\n]*\n(?:> )?\x60{3}json\n[\s\S]*?^(?:> )?\x60{3}(?=\s|$)/gm, '')
+    .replace(/^(?:(?:> )?(?:表格|图)数据 · 版本 \d+\n)?(?:> )?【数据引用：[a-f0-9]{32}】$/gm, '')
+    .trim()
+}
+
+export async function sharePreview(ctx, request) {
+  const sessionId = new URL(request.url).searchParams.get('sessionId')
+  if (!sessionId?.trim()) return new Response('请选择要分享的会话', {status: 400})
+  try {
+    const {events} = await ctx.get('sessionQuery').readSession(sessionId)
+    request.signal.throwIfAborted()
+    const lines = []
+    let reply = ''
+    for (const {type, surfaceOp, data} of events) {
+      if (type === 'turn/end') {
+        if (reply) lines.push('回答\n' + reply)
+        reply = ''
+      } else if (type === 'turn/start' || type === 'tool/call' || type === 'tool/result') {
+        reply = ''
+      } else if (type === 'user/message' && surfaceOp === 'append' && data.source.kind === 'user') {
+        reply = ''
+        const question = shareText(data)
+        if (question) lines.push('提问\n' + question)
+      } else if (type === 'assistant/message' && surfaceOp === 'append') {
+        reply = data.message.content.some(block => block.type === 'tool-call') ? '' : shareText(data.message)
+      }
+    }
+    return new Response(lines.join('\n\n'), {headers: {'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'}})
+  } catch {
+    return new Response('无法读取会话，请确认会话仍可访问', {status: 404})
+  }
+}
+
 const directories = new Map([
   ['mcp__hscredit__hscredit_datasets', '数据集'],
   ['mcp__hscredit__hscredit_recent_jobs', '任务'],
@@ -83,6 +120,12 @@ function limits(text, user) {
 
 export async function apply(ctx, config) {
   ctx.provide('hscreditContext', {})
+  ctx.inject(['connection', 'sessionQuery'], scope => {
+    scope.connection.fetch.register({
+      path: '/api/hscredit/share-preview', methods: ['GET'],
+      fetch: request => sharePreview(scope, request),
+    })
+  })
   // 走 DSH 的已认证 Host 路由，只有工作台所有者可以取回原消息的文件。
   ctx.inject(['connection', 'sessionQuery', 'attachments'], scope => {
     scope.connection.fetch.register({

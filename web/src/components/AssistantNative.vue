@@ -154,7 +154,7 @@ onBeforeUnmount(()=>{
       <strong>正在启动 DeepSeek Harness Web…</strong>
     </div>
     <iframe v-if="url" :class="{'is-hidden':!loaded||error}" ref="frame" :src="url" title="DeepSeek Harness Web"
-      referrerpolicy="no-referrer" allow="clipboard-read; clipboard-write" @load="frameLoaded"/>
+      referrerpolicy="no-referrer" allow="clipboard-read; clipboard-write; web-share" @load="frameLoaded"/>
   </section>
 </template>
 

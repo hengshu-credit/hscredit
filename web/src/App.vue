@@ -565,6 +565,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
       <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
         @space="assistantSpace=$event" @manage="navigate('datasets')"/>
+      <PlatformFooter v-if="page==='ai'"/>
     </div>
   </div>
   <DatasetSplit v-model="splitOpen" :dataset="splitDataset" :datasets="datasets" :plan-id="splitPlanId" :output-name="splitOutput?.name" @saved="splitSaved"/>
@@ -577,4 +578,5 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
 <style scoped>
 .shell.ai-layout{height:100dvh;min-height:420px}
 .ai-layout .workspace{min-height:0}
+.ai-layout .page-footer{flex:none;margin:0;padding:8px 12px;background:var(--surface)}
 </style>

@@ -232,6 +232,49 @@ window.__ModuleLoader__.load({
       }, 'hscredit: imported model reasoning')
     }
 
+    // 标题和侧栏使用不同的原生菜单。侧栏已有复制 Session ID，另外两项沿用原生导出、提示和取消逻辑。
+    function installSessionActions(ctx) {
+      ctx.inject(['contextMenus'], scope => {
+        const menus = scope.contextMenus
+        if (!menus) return
+        const {IconShareOutlineRegular} = require('@deepseek-ai/dsh-client-ui-primitives/client')
+        const share = '分享给外部'
+        const exportIds = ['session-log-download.export/copy', 'session-log-download.export/download']
+        function header(sessionId, read) {
+          const menu = menus.resolve({kind: 'sessionHeader', value: {sessionId}})
+          try { return read(menu, menu.source.getSnapshot()) }
+          finally { menu.dispose() }
+        }
+        scope.effect(() => menus.register({
+          id: 'hscredit.session', target: 'session', order: 460,
+          resolve({sessionId, displayTitle}) {
+            const exports = header(sessionId, (_, items) => items.filter(item => exportIds.includes(item.id)))
+            return [
+              ...exports.map(({id, label, icon, disabled}) => ({
+                id, label, icon, disabled,
+                // 选择动作前 DSH 会销毁原菜单。用捕获的会话同步重新解析，保留剪贴板的用户手势。
+                run: () => header(sessionId, (menu, items) => {
+                  if (items.some(item => item.id === id && !item.disabled)) menu.select(id)
+                  else menus.notify('当前无法导出，请稍后重试')
+                }),
+              })),
+              {id: 'share', label: share, icon: {key: 'hscredit.share'}, run: () => openShare(sessionId, displayTitle)},
+            ]
+          },
+        }), 'hscredit: session actions')
+        scope.slots.inject('contextMenu.icon', () => scope.slots.register({
+          name: 'contextMenu.icon', key: 'hscredit.share',
+        }, IconShareOutlineRegular))
+        scope.slots.inject('conversation.session.header.utilities', () => scope.slots.register({
+          name: 'conversation.session.header.utilities', id: 'hscredit.share', order: -7,
+        }, ({sessionId, useSessions}) => {
+          const title = useSessions(state => state.byId[sessionId]?.displayTitle)
+          return h('button', {type: 'button', 'data-hs-share': '', title: share, 'aria-label': share,
+            onClick: () => openShare(sessionId, title)}, h(IconShareOutlineRegular, {size: 16}))
+        }))
+      })
+    }
+
     function installHeaderControls(ctx) {
       ctx.effect(() => {
         // 原生账号菜单没有单项插槽，保留登录/退出登录、设置及其快捷键的原有行为。
@@ -318,11 +361,47 @@ window.__ModuleLoader__.load({
     const themeStyle = `
       [class*="_headerActions"]:has(> [data-hs-files]):not([class*="_headerActionsHidden"]) {max-width:92px}
       [data-conversation-header-corner] {gap:8px}
-      [data-hs-help] {
+      /* 仅替换会话头的「更多」，会话行、页签以及消息评价仍用各自的原生菜单。 */
+      [class*="_headerUtilities"]:has([data-hs-share]) > [data-slot-factory="contextMenu.button"] {display:none!important}
+      [data-hs-help],[data-hs-share] {
         display:grid;place-items:center;width:28px;height:28px;padding:0;cursor:pointer;
         background:transparent;color:var(--dsw-alias-label-secondary);border:0;border-radius:var(--dsw-radius-sm);
       }
-      [data-hs-help]:hover,[data-hs-help]:focus-visible {background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-brand-primary)}
+      :is([data-hs-help],[data-hs-share]):is(:hover,:focus-visible) {background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-brand-primary)}
+      .hs-share[open] {
+        display:flex;flex-direction:column;gap:14px;box-sizing:border-box;margin:auto;padding:18px;
+        width:min(680px,94vw);height:min(590px,88dvh);resize:both;overflow:auto;
+        color:var(--hs-text);background:var(--hs-surface);border:1px solid var(--hs-border);
+        border-radius:var(--hs-radius);font-size:var(--hs-font-body);
+      }
+      .hs-share::backdrop {background:var(--hs-mask)}
+      .hs-share header,.hs-share footer {display:flex;align-items:center;gap:10px}
+      .hs-share header strong {font-size:16px;white-space:nowrap}
+      .hs-share header span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .hs-share :is(p,span) {margin:0;font-size:var(--hs-font-caption);line-height:1.6;color:var(--hs-muted)}
+      .hs-share textarea {
+        box-sizing:border-box;width:100%;flex:1;min-height:110px;padding:12px 14px;resize:none;
+        color:inherit;background:var(--hs-page);font:inherit;line-height:1.7;border:1px solid var(--hs-border);
+        border-radius:var(--hs-radius);user-select:text;overflow-wrap:anywhere;
+      }
+      .hs-share footer {flex-wrap:wrap;justify-content:flex-end;gap:8px}
+      .hs-share footer span {margin-right:auto}
+      .hs-share button {
+        cursor:pointer;background:none;color:inherit;font:inherit;padding:6px 12px;
+        border:1px solid var(--hs-border);border-radius:var(--hs-radius);
+      }
+      .hs-share header button {margin-left:auto;padding:0 6px;border:0;font-size:22px}
+      .hs-share button:enabled:hover {background:var(--hs-hover)}
+      .hs-share button:disabled {opacity:.5;cursor:default}
+      .hs-share button[hidden] {display:none}
+      .hs-share footer button:last-child,.hs-share footer button:has(+ button[hidden]) {
+        background:var(--hs-brand);color:var(--hs-on-brand);border-color:transparent;
+      }
+      @media (max-width:480px) {
+        .hs-share[open] {padding:12px;gap:10px}
+        .hs-share footer span {flex-basis:100%}
+        .hs-share footer button {font-size:13px;padding:6px 8px}
+      }
       html[data-hs-theme] body {
         --dsh-font-family-text:var(--hs-app-font)!important;
         --dsh-font-family-code:var(--hs-code-font)!important;
@@ -879,13 +958,93 @@ window.__ModuleLoader__.load({
       return frame
     }
 
-    function previewQuote({data, block, title, label}) {
-      const element = (tag, text) => {
-        const node = document.createElement(tag)
-        if (text) node.textContent = text
-        if (tag === 'button') node.type = 'button'
-        return node
+    function element(tag, text) {
+      const node = document.createElement(tag)
+      if (text) node.textContent = text
+      if (tag === 'button') node.type = 'button'
+      return node
+    }
+
+    // 外部收件人可离线打开。仅内嵌用户确认的纯文本，不解析消息中的 HTML、链接或图片。
+    function downloadShare(text) {
+      const content = element('article', text)
+      const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+        <meta name="viewport" content="width=device-width,initial-scale=1"><title>衡枢真信 · 会话分享</title>
+        <style>body{max-width:760px;margin:5vh auto;padding:0 24px;color:#172342;font:16px/1.8 system-ui,sans-serif}
+        header{border-bottom:2px solid #384de1;padding-bottom:12px;color:#3248ca;font-weight:600}
+        article{margin:24px 0;white-space:pre-wrap;overflow-wrap:anywhere}</style></head>
+        <body><header>衡枢真信 · 会话分享</header>${content.outerHTML}</body></html>`
+      const link = element('a')
+      link.href = URL.createObjectURL(new Blob([page], {type: 'text/html;charset=utf-8'}))
+      link.download = '衡枢真信-会话分享.html'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    }
+
+    async function openShare(sessionId, title) {
+      if (disposed || !sessionId) return
+      const dialog = element('dialog'), controller = new AbortController()
+      dialog.className = 'hs-share'
+      dialog.setAttribute('aria-label', '分享给外部')
+      const header = element('header'), close = element('button', '×')
+      close.setAttribute('aria-label', '关闭分享')
+      close.onclick = () => dialog.close()
+      header.append(element('strong', '分享给外部'), element('span', title), close)
+      const hint = element('p', '仅分享下方文字。已排除附件、页面引用和工具日志，请检查并删去敏感信息。修改不会影响原会话。')
+      const editor = element('textarea')
+      editor.setAttribute('aria-label', '分享内容')
+      editor.placeholder = '正在准备会话内容…'
+      editor.disabled = true
+      const footer = element('footer'), status = element('span')
+      status.setAttribute('role', 'status')
+      const copy = element('button', '复制内容'), save = element('button', '下载分享文件')
+      const send = element('button', '系统分享')
+      send.hidden = typeof navigator.share !== 'function'
+      save.title = '下载可离线打开的 HTML 文件'
+      footer.append(status, copy, save, send)
+      function update() {
+        copy.disabled = save.disabled = send.disabled = !editor.value.trim()
+        status.textContent = editor.value.length.toLocaleString() + ' 字'
       }
+      editor.oninput = update
+      update()
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(editor.value); status.textContent = '已复制分享内容' }
+        catch { editor.select(); status.textContent = '请手动复制选中文字' }
+      }
+      save.onclick = () => downloadShare(editor.value)
+      send.onclick = async () => {
+        try {
+          await navigator.share({title: '衡枢真信 · 会话分享', text: editor.value})
+        } catch (error) {
+          if (error.name !== 'AbortError') status.textContent = '系统分享不可用，请复制或下载'
+        }
+      }
+      dialog.onclose = track(() => { controller.abort(); dialog.remove() })
+      dialog.append(header, hint, editor, footer)
+      document.body.append(dialog)
+      dialog.showModal()
+      try {
+        const url = new URL('api/hscredit/share-preview', document.baseURI)
+        url.searchParams.set('sessionId', sessionId)
+        const response = await fetch(url, {signal: controller.signal})
+        if (!response.ok) throw Error()
+        editor.value = await response.text()
+        if (controller.signal.aborted) return
+        if (!editor.value) {
+          editor.placeholder = '当前会话暂无可分享的文字'
+          return
+        }
+        editor.disabled = false
+        editor.placeholder = '编辑要分享的文字'
+        update()
+      } catch {
+        if (!controller.signal.aborted) editor.placeholder = '无法读取此会话，请关闭后重试'
+      }
+    }
+
+    function previewQuote({data, block, title, label}) {
       const dialog = element('dialog')
       dialog.className = 'hs-source-preview'
       const header = element('header'), close = element('button', '×')
@@ -1700,6 +1859,7 @@ window.__ModuleLoader__.load({
         installTheme(ctx)
         registerConnector(ctx)
         installReasoningDefaults(ctx)
+        installSessionActions(ctx)
         installHeaderControls(ctx)
         ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
           name: 'conversation.chat.user-actions', id: 'hscredit-history-edit', order: 30,
