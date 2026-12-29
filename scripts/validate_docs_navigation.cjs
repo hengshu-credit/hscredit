@@ -270,23 +270,25 @@ async function main() {
         }
         // 在真实报告上验证两层表头和数据列，覆盖翻页及虚拟滚动创建的新行。
         const grid = page.locator("#feature-report .report-grid");
-        async function checkFrozenColumns() {
-            await grid.evaluate(el => { el.scrollLeft = 0; });
-            const positions = () => grid.evaluate(el => {
+        async function checkFrozenColumns(sortByMissingRate = false) {
+            const {before, after} = await grid.evaluate((el, sort) => {
                 const table = el.querySelector("table");
+                // 同一帧内排序并横滚，避免异步的 ResizeObserver 掩盖旧列宽造成的错位。
+                if (sort) { table.querySelector('button[title="按缺失率排序"]').click(); }
                 const group = table.tHead.rows[0].cells[0];
                 const cells = table.tBodies[0].querySelector("tr:not(.report-spacer)").cells;
                 const left = cell => cell.getBoundingClientRect().left;
-                return {
+                const positions = () => ({
                     group: left(group),
                     headers: Array.from(table.tHead.rows[1].cells).slice(0, group.colSpan).map(left),
                     data: Array.from(cells).slice(0, group.colSpan).map(left),
                     metric: left(cells[group.colSpan]),
-                };
-            });
-            const before = await positions();
-            await grid.evaluate(el => { el.scrollLeft = 480; });
-            const after = await positions();
+                });
+                el.scrollLeft = 0;
+                const before = positions();
+                el.scrollLeft = 480;
+                return {before, after: positions()};
+            }, sortByMissingRate);
             assert(after.metric < before.metric - 400, "MOB 指标未随表格滚动");
             assert(Math.abs(after.group - before.group) <= 1, "统计详情分组表头未冻结");
             before.headers.forEach((left, i) => {
@@ -303,6 +305,7 @@ async function main() {
         await grid.evaluate(el => { el.scrollTop = 3400; });
         await grid.locator("tbody tr.report-spacer:first-child").waitFor({ state: "attached" });
         assert.equal(await checkFrozenColumns(), featureNameWidth, "虚拟滚动改变了特征名列宽");
+        assert.equal(await checkFrozenColumns(true), featureNameWidth, "排序改变了特征名列宽");
         // 使用完整导航中的真实最后一页，而不是删掉页面节点制造末页。
         await page.goto(base + "/index.html");
         const lastUrl = await page.locator(`${nav} a[href]`).evaluateAll(links => {

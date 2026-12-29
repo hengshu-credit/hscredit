@@ -103,6 +103,8 @@
       fragment.append(tr);
     }
     table.tBodies[0].replaceChildren(fragment);
+    // 换页、排序和虚拟滚动都可能改变列宽，同步更新可避免横滚时短暂沿用上一批数据的偏移。
+    updateFrozenOffsets();
   }
   function draw() {
     const start = page * pageSize;
@@ -198,7 +200,6 @@
   });
   prev.addEventListener("click", () => { page--; draw(); });
   next.addEventListener("click", () => { page++; draw(); });
-  draw();
   // 用实际列宽对齐表头及虚拟滚动新增的行。窄屏允许整组左移，以便读全右侧指标。
   const columnHeaders = Array.from(labels.cells);
   function updateFrozenOffsets() {
@@ -212,7 +213,7 @@
       left += width;
     });
   }
-  updateFrozenOffsets();
+  draw();
   const resizeObserver = new ResizeObserver(updateFrozenOffsets);
   for (const element of [grid, ...columnHeaders]) resizeObserver.observe(element);
 })();

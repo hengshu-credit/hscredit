@@ -12,6 +12,10 @@ const backend = {target:'http://127.0.0.1:8765', changeOrigin:false}
 export default defineConfig({
   plugins:[vue()],
   define:{__HSCREDIT_SWATCHES__:JSON.stringify(swatches)},
-  build:{outDir:'../hscredit/resources/platform', emptyOutDir:true, chunkSizeWarningLimit:1600, rollupOptions:{output:{manualChunks:{charts:['echarts'], ui:['element-plus','@element-plus/icons-vue']}}}},
+  build:{outDir:'../hscredit/resources/platform', emptyOutDir:true, chunkSizeWarningLimit:1600, rollupOptions:{output:{
+    // 工作台与 DSH 插件共用文档站的品牌文件，插件安装时从发布资源读取。
+    assetFileNames:asset=>asset.names.includes('hengshucredit_logo.svg')?'assets/hscredit-logo.svg':'assets/[name]-[hash][extname]',
+    manualChunks:{charts:['echarts'], ui:['element-plus','@element-plus/icons-vue']},
+  }}},
   server:{proxy:{'/api':backend,'/services':backend}},
 })

@@ -2,6 +2,12 @@ import assert from 'node:assert/strict'
 import {readFileSync, readdirSync} from 'node:fs'
 import {test} from 'node:test'
 
+test('AI 助手随安装包分发衡枢官方标识，插件与平台使用同一份 SVG',()=>{
+  const logo=readFileSync(new URL('../../docs/_static/hengshucredit_logo.svg',import.meta.url),'utf8')
+  const asset=readFileSync(new URL('../../hscredit/resources/platform/assets/hscredit-logo.svg',import.meta.url),'utf8')
+  assert.equal(asset.replaceAll('\r\n','\n'),logo.replaceAll('\r\n','\n'))
+})
+
 test('安装包仅携带当前入口及其递归引用的前端资源', () => {
   const platform = new URL('../../hscredit/resources/platform/', import.meta.url)
   const assets = new URL('assets/', platform)

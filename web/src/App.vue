@@ -423,7 +423,10 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           <el-button v-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
           <el-button v-if="activeCount" :icon="List" text title="查看正在执行的任务" @click="showActiveTask">{{activeCount}} 个任务进行中</el-button>
           <span v-else class="workspace-status" role="status"><el-icon><CircleCheck/></el-icon>工作空间就绪</span>
-          <el-button v-if="page!=='ai'" :icon="TianshuAiLogo" text :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">AI 助手</el-button>
+          <el-button v-if="page!=='ai'" text :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">
+            <template #icon><TianshuAiLogo animated/></template>
+            AI 助手
+          </el-button>
           <el-button :icon="Setting" text @click="openTheme">主题配置</el-button>
         </div>
       </header>
