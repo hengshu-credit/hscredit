@@ -3,6 +3,26 @@ export function usesCategoryGroups(mode, field) {
   return mode === 'multiway' && field && (field.kind !== 'numeric' || /bool/i.test(field.dtype))
 }
 
+// 图上的编号属于已应用的树。前面的操作一旦改动，后续节点可能重排或被移除。
+export function beginTreeEdit(rows,applied,{action,node}) {
+  const index=applied.length
+  if(rows.length===index+1&&JSON.stringify(rows.slice(0,index))===JSON.stringify(applied)){
+    const draft=rows[index]
+    if(draft.action===action&&(draft.node==null||draft.node===node)){
+      draft.node=node
+      return draft.id
+    }
+  }
+  if(JSON.stringify(rows)!==JSON.stringify(applied))return null
+  return appendTreeEdit(rows,action,node)
+}
+
+export function appendTreeEdit(rows,action,node=null) {
+  const id=rows.reduce((highest,row)=>Math.max(highest,row.id),0)+1
+  rows.push({id,action,node,splitMode:'manual',feature:'',values:'',categories:'',missing:'default',missingBranch:null,grow:false})
+  return id
+}
+
 export function treeEditRow(edit, index) {
   if (edit.draft) return {...edit.draft}
   const multi = edit.thresholds || []

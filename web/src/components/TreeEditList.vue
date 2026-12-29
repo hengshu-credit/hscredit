@@ -1,23 +1,28 @@
 <script setup>
-import {computed, ref} from 'vue'
+import {computed, nextTick, ref} from 'vue'
 import {Rank, Plus} from '@element-plus/icons-vue'
 import {categoryGroupsSchema} from '../editor-context'
-import {usesCategoryGroups} from '../tree-edits'
+import {appendTreeEdit,usesCategoryGroups} from '../tree-edits'
 import CodeEditor from './CodeEditor.vue'
 import FieldSelect from './FieldSelect.vue'
 
 const props = defineProps({mode: String, fields: Array, errors: Array, pending: Boolean})
 const emit = defineEmits(['apply','discard'])
 const rows = defineModel({type: Array, required: true})
+const expanded=ref([]),list=ref(null)
 const dragged = ref(null), over = ref(null)
 const groupSchemas = computed(() => new Map(props.fields
   .filter(field => usesCategoryGroups(props.mode, field))
   .map(field => [field.name, categoryGroupsSchema(field)])))
 
-function add(action) {
-  const id = rows.value.reduce((highest,row) => Math.max(highest,row.id), 0) + 1
-  rows.value.push({id, action, node: null, splitMode:'manual', feature: '', values: '', categories: '', missing:'default', missingBranch:null, grow:false})
+async function reveal(id) {
+  expanded.value=['edits']
+  await nextTick()
+  const row=list.value?.querySelector('[data-edit-id="'+id+'"]')||list.value?.nextElementSibling
+  row?.focus({preventScroll:true})
+  row?.scrollIntoView({block:'center'})
 }
+defineExpose({reveal})
 function move(from, to) {
   if (from < 0 || to < 0 || to >= rows.value.length || from === to) return
   const [row] = rows.value.splice(from, 1)
@@ -44,10 +49,11 @@ function drop(index) {
 </script>
 
 <template>
-  <el-collapse><el-collapse-item title="手工调整节点分裂与剪枝">
+  <el-collapse v-model="expanded"><el-collapse-item name="edits" title="手工调整节点分裂与剪枝">
     <p class="muted">留空时使用自动训练的树。调整从上到下执行，节点 0 为根节点。修改前一行后，请核对后续节点编号。</p>
-    <ol class="tree-edits">
+    <ol ref="list" class="tree-edits">
       <li v-for="(row, index) in rows" :key="row.id" :class="{target: over === row.id && dragged !== row.id}"
+          :data-edit-id="row.id" tabindex="-1"
           @dragover="dragOver($event, row.id)"
           @drop.prevent="drop(index)">
         <button type="button" class="handle" draggable="true" :aria-label="`调整第 ${index + 1} 行顺序`"
@@ -94,8 +100,8 @@ function drop(index) {
       </li>
     </ol>
     <div class="edit-actions">
-      <el-button :icon="Plus" @click="add('split')">添加分裂</el-button>
-      <el-button :icon="Plus" @click="add('prune')">添加剪枝</el-button>
+      <el-button :icon="Plus" @click="appendTreeEdit(rows,'split')">添加分裂</el-button>
+      <el-button :icon="Plus" @click="appendTreeEdit(rows,'prune')">添加剪枝</el-button>
       <template v-if="pending">
         <span class="muted" role="status">调整尚未应用，保留当前结果。</span>
         <el-button @click="emit('discard')">放弃调整</el-button>
@@ -108,7 +114,7 @@ function drop(index) {
 <style scoped>
 .tree-edits{list-style:none;padding:0;margin:0}
 .tree-edits li{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 12px;margin-bottom:8px;border:1px solid var(--border);border-radius:4px}
-.tree-edits li.target{outline:2px solid var(--accent-text);outline-offset:-2px}
+.tree-edits li.target,.tree-edits li:focus{outline:2px solid var(--accent-text);outline-offset:-2px}
 .handle{display:inline-flex;align-items:center;gap:4px;cursor:grab;color:var(--muted);background:transparent;border:0;padding:5px}
 .handle:active{cursor:grabbing}
 .action{font-weight:600}

@@ -1,9 +1,41 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {treeEditPayload,treeEditRow} from '../src/tree-edits.js'
+import {appendTreeEdit,beginTreeEdit,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
 
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
+
+test('从拟合树选取根节点和跳号子节点，草稿与已应用的调整隔离',()=>{
+  const rows=[],applied=[]
+  assert.equal(beginTreeEdit(rows,applied,{node:0,action:'prune'}),1)
+  assert.deepEqual(treeEditPayload(rows[0],'binary',fields),{action:'prune',node:0})
+  assert.deepEqual(applied,[])
+  applied.push({...rows[0]})
+  assert.equal(beginTreeEdit(rows,applied,{node:17,action:'split'}),2)
+  assert.equal(rows[1].node,17)
+  assert.throws(()=>treeEditPayload(rows[1],'multiway',fields),/分裂字段/)
+  Object.assign(rows[1],{feature:'评分',values:'5,10'})
+  assert.deepEqual(treeEditPayload(rows[1],'multiway',fields),{action:'split',node:17,feature:'评分',thresholds:[5,10]})
+  assert.equal(applied.length,1)
+})
+
+test('点图补填空编号并保留分裂配置，重复选择同一节点不重复添加',()=>{
+  const rows=[]
+  const id=appendTreeEdit(rows,'split')
+  assert.equal(rows[0].node,null)
+  Object.assign(rows[0],{feature:'评分',values:'0'})
+  for(let i=0;i<2;i++)assert.equal(beginTreeEdit(rows,[],{node:0,action:'split'}),id)
+  assert.equal(rows.length,1)
+  assert.deepEqual(treeEditPayload(rows[0],'binary',fields),{action:'split',node:0,feature:'评分',threshold:0})
+})
+
+test('未应用的操作会改变节点编号，点图不覆盖草稿或对旧编号叠加操作',()=>{
+  const rows=[{...split,id:3}]
+  const before=JSON.stringify(rows)
+  assert.equal(beginTreeEdit(rows,[],{node:5,action:'prune'}),null)
+  assert.equal(beginTreeEdit(rows,[{...rows[0],node:1}],{node:2,action:'split'}),null)
+  assert.equal(JSON.stringify(rows),before)
+})
 
 test('分裂草稿保留零阈值，拒绝空阈值和失效字段', () => {
   const parse = overrides => treeEditPayload({...split, ...overrides}, 'binary', fields)

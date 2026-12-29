@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref} from 'vue'
+import {computed,nextTick,ref,watch} from 'vue'
 import {api} from '../api'
 import {useFieldLabels} from '../use-field-labels'
 import {strategyChart,useStrategyPreview} from '../strategy-preview'
@@ -10,12 +10,27 @@ import DecisionTree from './DecisionTree.vue'
 import PairBinning from './PairBinning.vue'
 
 const props=defineProps({config:Object,primary:String,legacy:Boolean})
+const emit=defineEmits(['edit'])
 const {fieldLabel,conditionLabel}=useFieldLabels()
 const treeFields=computed(()=>props.legacy&&['binary','multiway'].includes(props.config.strategy_mode))
 const selected=ref('')
 const activeField=computed(()=>props.config.features.includes(selected.value)?selected.value:props.config.features[0])
 const request=computed(()=>treeFields.value?{...props.config,features:[activeField.value]}:props.config)
 const {result,loading,error,retry}=useStrategyPreview(request,api,()=>props.legacy)
+const graph=ref(null),panel=ref(null)
+let adjustment=null
+function showAdjustment(node){
+  adjustment=node
+  nextTick(revealAdjustment)
+}
+function revealAdjustment(){
+  if(loading.value||adjustment===null)return
+  if(graph.value)graph.value.reveal(adjustment)
+  else panel.value?.scrollIntoView({block:'nearest'})
+  adjustment=null
+}
+watch(loading,revealAdjustment,{flush:'post'})
+defineExpose({showAdjustment})
 const mode=computed(()=>treeFields.value?'single':props.config.strategy_mode)
 const leafOnly=computed(()=>props.config.library_params?.tree_report?.leaf_only===true)
 const title=computed(()=>({single:'单变量分箱',pair:'二维分箱',binary:'二叉树',multiway:'多叉树'})[mode.value]+
@@ -40,7 +55,7 @@ function format(key,value){
 </script>
 
 <template>
-  <section class="panel strategy-preview" aria-label="策略分析预览" :aria-busy="loading">
+  <section ref="panel" class="panel strategy-preview" aria-label="策略分析预览" :aria-busy="loading">
     <header class="panel-heading">
       <h2>{{title}}分析 <span class="muted" :title="fields">/ {{fields}}</span></h2>
       <el-select v-if="treeFields&&config.features.length>1" class="compact-choice" filterable :model-value="activeField"
@@ -62,7 +77,7 @@ function format(key,value){
         <span v-if="result.excluded">剔除样本 <strong>{{result.excluded.toLocaleString()}}</strong></span>
         <span v-if="result.nodes">统计{{leafOnly?'叶节点':'节点'}} <strong>{{rows.length}}</strong> 个<template v-if="!leafOnly">，含 {{result.rows.length}} 个叶节点。父子样本有重叠。</template></span>
       </div>
-      <DecisionTree v-if="result.tree?.nodes.length" :tree="result.tree" :options="config.library_params?.tree_plot"/>
+      <DecisionTree v-if="result.tree?.nodes.length" ref="graph" :tree="result.tree" :options="config.library_params?.tree_plot" @edit="emit('edit',$event)"/>
       <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"/>
       <el-empty v-else-if="!rows.length" description="当前筛选条件下没有可统计的节点" :image-size="52"/>
       <template v-else>
