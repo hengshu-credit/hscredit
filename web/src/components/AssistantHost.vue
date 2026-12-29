@@ -90,7 +90,6 @@ function toggle(){
   if(props.full)back()
   else emit('update:modelValue',!props.modelValue)
 }
-defineExpose({back})
 function back(){
   emit('update:modelValue',true)
   location.hash=props.source
