@@ -33,7 +33,7 @@ function shade(value){
         <el-radio-button v-for="key in metrics" :key="key" :value="key">{{key}}</el-radio-button>
       </el-radio-group>
     </div>
-    <div class="matrix-scroll" tabindex="0" role="region" aria-label="二维分箱图" @mouseleave="hover=null" @scroll="hover=null">
+    <div data-assistant-stats class="matrix-scroll" tabindex="0" role="region" aria-label="二维分箱图" @mouseleave="hover=null" @scroll="hover=null">
       <table :style="{'--cols':chart.x.length}">
         <thead>
           <tr><th class="axis" :title="rowName" rowspan="2">{{rowName}}</th><th :colspan="chart.x.length" :title="columnName">{{columnName}}</th></tr>
@@ -61,11 +61,11 @@ function shade(value){
     <PairFeaturePanels v-if="marginals?.length===2" :marginals="marginals" :grid="detail"/>
     <section aria-label="合并分箱表">
       <h3>合并分箱表 <span class="muted">{{summary.length}} 个分箱</span></h3>
-      <DataTable compact continuous :rows="summary" :column-groups="regionColumns" :format-value="binValue" :show-tools="summary.length>10" :height="380"/>
+      <DataTable data-assistant-stats compact continuous :rows="summary" :column-groups="regionColumns" :format-value="binValue" :show-tools="summary.length>10" :height="380"/>
     </section>
     <section aria-label="逐格明细表">
       <h3>逐格明细表 <span class="muted">{{chart.y.length}} 行 × {{chart.x.length}} 列{{detail.some(r=>r.分箱===-2)?'，另含特殊值箱':''}}</span></h3>
-      <DataTable compact continuous :rows="detail" :column-groups="cellColumns" :format-value="binValue" :height="420"/>
+      <DataTable data-assistant-stats compact continuous :rows="detail" :column-groups="cellColumns" :format-value="binValue" :height="420"/>
     </section>
   </div>
 </template>

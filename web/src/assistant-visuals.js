@@ -1,4 +1,4 @@
-// 图表只用于本机预览。会话正文只保留随机编号，像素不随引用发送。
+// 图表像素和超出消息预算的统计表只用于本机预览，会话正文只保留随机编号。
 const mb=1024*1024
 const memory=new Map()
 let owner,writing=Promise.resolve()
@@ -19,9 +19,16 @@ function validate(images){
   if(!rows.length||rows.length>64)return null
   let size=0
   for(const [name,value] of rows){
-    if(!/^p\d{1,6}$/.test(name)||typeof value!=='string')return null
-    size+=value.length
-    if(size>8*mb||!/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value))return null
+    if(!/^p\d{1,6}$/.test(name))return null
+    if(value?.kind==='stats'){
+      if(!Array.isArray(value.header)||!Array.isArray(value.widths)||!Array.isArray(value.rows)||
+        !value.rows.every(row=>Array.isArray(row)&&row.every(cell=>typeof cell==='string')))return null
+      size+=JSON.stringify(value).length*2
+    }else{
+      if(typeof value!=='string'||!/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value))return null
+      size+=value.length
+    }
+    if(size>8*mb)return null
   }
   return {images:Object.freeze(Object.fromEntries(rows)),size}
 }

@@ -67,7 +67,7 @@ function format(key,value){
       <el-empty v-else-if="!rows.length" description="当前筛选条件下没有可统计的节点" :image-size="52"/>
       <template v-else>
         <ChartFrame :label="title"><Chart :option="chart" :aria-label="title+'样本分布与坏样本率'"/></ChartFrame>
-        <DataTable compact continuous :rows="rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="rows.length>10" :aria-label="title+'统计表'"/>
+        <DataTable data-assistant-stats compact continuous :rows="rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="rows.length>10" :aria-label="title+'统计表'"/>
       </template>
     </template>
     <el-empty v-else description="当前配置没有可展示的分组" :image-size="52"/>

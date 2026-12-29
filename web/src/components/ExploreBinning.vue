@@ -71,12 +71,12 @@ const twoDRows=computed(()=>twoDCurrent.value?.rows||[])
       <p class="muted">{{data.trend.date?'时间频率 '+data.trend.freq:''}}{{data.trend.date&&data.trend.group?' · ':''}}{{data.trend.group?'分组 '+data.trend.group:''}}</p>
       <Chart v-if="trendCurrent?.panels?.length" :option="trendChart" :theme-key="themeKey"/>
       <el-empty v-else description="当前口径没有可用的趋势面板"/>
-      <DataTable continuous v-if="trendRows.length" :rows="trendRows" :height="260"/>
+      <DataTable data-assistant-stats continuous v-if="trendRows.length" :rows="trendRows" :height="260"/>
     </section>
     <section v-if="multiItems.length" class="binning-block" aria-label="多标签分箱">
       <div class="binning-heading"><h3>多标签分箱</h3><div class="binning-controls"><el-select filterable v-model="multiFeature" aria-label="多标签字段"><el-option v-for="item in multiItems" :key="item.feature" :value="item.feature" :label="fieldLabel(item.feature)"/></el-select></div></div>
       <Chart v-if="multiCurrent?.labels?.length" :option="multiChart" :theme-key="themeKey"/>
-      <DataTable continuous v-if="multiRows.length" :rows="multiRows" :height="260"/>
+      <DataTable data-assistant-stats continuous v-if="multiRows.length" :rows="multiRows" :height="260"/>
     </section>
     <section v-if="twoDItems.length" class="binning-block" aria-label="二维分箱">
       <div class="binning-heading"><h3>二维分箱</h3><div class="binning-controls"><span class="muted">{{twoDCurrent?.features?.map(fieldLabel).join(' × ')}}</span><el-select filterable v-if="twoDItems.length>1" v-model="twoDLabel" aria-label="二维分箱标签"><el-option v-for="item in twoDItems" :key="item.name" :value="item.name" :label="conditionLabel(item.name)"/></el-select></div></div>

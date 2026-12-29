@@ -154,7 +154,7 @@ const count=n=>n?.toLocaleString()??'—'
       </el-popover></div></header>
     <section v-if="targetCounts.length" class="target-results" aria-label="目标标签概况">
       <h3>目标标签概况</h3>
-      <DataTable :rows="targetCounts" :column-groups="labelColumns" :format-value="formatLabel" :show-tools="targetCounts.length>1" :height="230"/>
+      <DataTable data-assistant-stats :rows="targetCounts" :column-groups="labelColumns" :format-value="formatLabel" :show-tools="targetCounts.length>1" :height="230"/>
       <div class="target-controls"><label>图表目标标签 <el-select class="compact-choice" filterable v-model="targetName" size="small" :empty-values="[null, undefined]"><el-option value="" label="全部样本"/><el-option v-for="row in targetCounts" :key="row['标签']" :value="row['标签']" :label="targetLabel(row['标签'])"/></el-select></label>
         <label v-if="targetName">样本范围 <el-select class="compact-choice" v-model="population" size="small" :empty-values="[null, undefined]"><el-option value="valid" label="有效样本"/><el-option value="good" label="好样本"/><el-option value="bad" label="坏样本"/></el-select></label>
         <span v-if="targetName&&!loadingSample&&!targetError" class="muted">当前样本 {{count(result.total)}} 行</span>
@@ -183,7 +183,7 @@ const count=n=>n?.toLocaleString()??'—'
             <div v-if="item.option" class="grid-chart"><Chart :option="item.option" :groups="item.categories" :theme-key="themeKey"/></div>
             <KeepAlive><ExplorePivot fill v-if="item.format==='table'" :axes="result.axes" :row-fields="[item.names[1]]" :column-fields="[item.names[0]]" :view-key="viewKey" :job="job" :field-preview="fieldPreview" :group="item.group" :target="appliedTarget" :population="appliedPopulation" @summary="pivotBrief=$event"/></KeepAlive>
           </div>
-          <details v-if="item.format==='means'" open><summary>均值与配对样本数</summary><DataTable :rows="item.pair.means.filter(r=>item.group===null||r['标签']===item.group)" :height="260"/></details>
+          <details v-if="item.format==='means'" open><summary>均值与配对样本数</summary><DataTable data-assistant-stats :rows="item.pair.means.filter(r=>item.group===null||r['标签']===item.group)" :height="260"/></details>
         </section>
       <section v-else-if="brief&&pairBrief" class="subplot brief">
         <header><h4>交叉摘要</h4></header>
@@ -220,13 +220,13 @@ const count=n=>n?.toLocaleString()??'—'
             <Chart :option="card.option" :groups="card.groups.length&&card.index===-1?fieldGroups:[]" :theme-key="themeKey"/>
             <div v-if="card.pieLabels" class="pie-labels"><span v-for="name in card.pieLabels" :key="name" :title="name">{{name}}</span></div>
           </div>
-          <DataTable v-else fill :rows="card.rows" :header-filters="!!card.groups.length" :total-key="card.groups.length?'区间':undefined" :format-value="card.groups.length?profileValue:undefined" :height="270"/>
+          <DataTable data-assistant-stats v-else fill :rows="card.rows" :header-filters="!!card.groups.length" :total-key="card.groups.length?'区间':undefined" :format-value="card.groups.length?profileValue:undefined" :height="270"/>
           <p v-if="card.sparse" class="muted">分组与区间较多，仅列出非空区间和合计。</p>
           <p v-if="card.format==='box'" class="muted">须线为最小值和最大值，箱体显示上下四分位数及中位数。</p>
           <p v-else-if="card.dist.kind==='date'" class="muted">{{card.dist.distribution_note}}</p>
           <p v-else-if="card.dist.kind==='text'" class="muted">按非缺失文本的字符数统计。</p>
         </div>
-        <details v-if="card.overview.length" open><summary>按 {{fieldLabel(result.target)}} 汇总</summary><DataTable header-filters total-key="分组标签" :rows="card.overview" :format-value="profileValue" :height="260"/></details>
+        <details v-if="card.overview.length" open><summary>按 {{fieldLabel(result.target)}} 汇总</summary><DataTable data-assistant-stats header-filters total-key="分组标签" :rows="card.overview" :format-value="profileValue" :height="260"/></details>
       </section>
       </ExploreChartGrid>
     </template>

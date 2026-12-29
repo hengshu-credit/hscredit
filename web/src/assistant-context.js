@@ -1,4 +1,5 @@
 import {snapshot} from './assistant-snapshot.js'
+import {cellText,statisticsOwner,statisticsTable} from './assistant-tables.js'
 import {elementInfo,elementName,inspectable,inspectCaption,inspectChain,omitted} from './assistant-inspector.js'
 
 // 只读取可见的界面标题及控件文案。表单仅允许重建外框，禁止采集选中项、输入值或占位符。
@@ -179,6 +180,13 @@ function inspect(element,full=false){
   if(element.closest(protectedContent+','+privateInput))return fallback(name+'（内容已隐藏）')
   const cell=element.closest(cells)
   if(cell){
+    const table=statisticsOwner(cell)
+    if(table&&allowed(cell,assetBlocked)){
+      const text=cellText(cell,clean)
+      const heading=table.querySelector('thead tr:only-child')?.cells[cell.cellIndex]
+      const name=heading&&cellText(heading,clean)
+      return fallback(name?name+' · '+text:text||'统计单元格')
+    }
     const owner=tableTarget(element,cell)
     const row=cellDescription(cell,owner||cell)
     return row?{...row,element}:fallback('表格单元格（明细已隐藏）')
@@ -256,9 +264,12 @@ export function pageQuotes(){
 function selectionSnapshot(row,limit){
   const root=row.element
   const simple=()=>snapshot([row],root,limit)
+  if(root.matches('.decision-tree .tree-viewport svg')&&!root.closest(protectedContent)){
+    return snapshot([{element:root,tree:root,chart:true,text:'拟合决策树'}],root,limit,false,true)
+  }
   const container=root.childElementCount>1&&!Array.from(root.childNodes).some(n=>n.nodeType===3&&n.textContent.trim())
   if(root.closest(protectedContent+','+cells+','+inputs+','+buttons+',svg,.stat-card')||
-    !container&&!root.matches('canvas')&&!root.querySelector('canvas,header,section,article,h1,h2,h3,h4,.panel-heading,.chart,'+tables))return simple()
+    !container&&!root.matches('canvas,.decision-tree .tree-viewport')&&!statisticsOwner(root)&&!root.querySelector('canvas,header,section,article,h1,h2,h3,h4,.panel-heading,.chart,'+tables))return simple()
   const rows=[]
   const frame=root.getBoundingClientRect()
   let visited=0
@@ -266,10 +277,24 @@ function selectionSnapshot(row,limit){
     if(++visited>800||rows.length>=120||!inspectable(element)||element.closest(protectedContent+',[aria-hidden="true"],.is-hidden,.sr-only'))return
     const rect=element.getBoundingClientRect()
     if(rect.bottom<=frame.top||rect.top>=frame.bottom||rect.right<=frame.left||rect.left>=frame.right)return
+    if(element.matches('.decision-tree .tree-viewport')){
+      const tree=element.querySelector('svg')
+      if(tree)rows.push({element,tree,chart:true,text:'拟合决策树'})
+      return
+    }
     if(element.matches('.chart,canvas')&&element.closest('.chart')){
       const text=clean(element.closest('.chart').getAttribute('aria-label')||'')||'分析图表'
       rows.push({element,text,chart:true})
       return
+    }
+    if(element===root||element.matches(tables+',table,.matrix-scroll')){
+      const stats=statisticsTable(element,clean)
+      if(stats){
+        const name=clean(element.closest('[data-assistant-stats]')?.getAttribute('aria-label')||'')||'统计表'
+        const count=stats.rows.length<stats.total?stats.rows.length+' / '+stats.total:stats.total
+        rows.push({element,stats,text:name+' · '+count+' 行 × '+stats.widths.length+' 列'})
+        return
+      }
     }
     if(element.matches(tables+',table')){
       rows.push({element,surface:true,text:'表格明细已隐藏'})
@@ -285,7 +310,7 @@ function selectionSnapshot(row,limit){
       return
     }
     if(element.matches('iframe,object,embed,svg,canvas')||element.closest(manualBlocked))return
-    if(element.matches('.height-resize-handle,[role="separator"]')){
+    if(element.matches('.height-resize-handle,.chart-resize-handle,[role="separator"]')){
       rows.push({element,box:true,text:''})
       return
     }
@@ -320,7 +345,9 @@ function selections(items){
     const row=inspect(item,true)
     if(!row)continue
     const {content,truncated}=selectionSnapshot(row,remaining)
-    const quote={application:'hscredit',page:{title},selection:[{label:row.label,element:elementInfo(item),...content}],truncated:!!row.truncated||truncated}
+    // 预览标签取完整的面板标题，避免把长字段名或下一项统计截在中间。
+    const label=content.tables||content.localTables?content.text.split('\n')[0].split(' / ')[0]:row.label
+    const quote={application:'hscredit',page:{title},selection:[{label:label||row.label,element:elementInfo(item),...content}],truncated:!!row.truncated||truncated}
     remaining-=JSON.stringify(quote).length
     if(remaining<0)throw new Error('选中的控件内容过长，请缩小选区。')
     quotes.push(quote)

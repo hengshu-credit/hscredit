@@ -9,8 +9,18 @@ const base='*{box-sizing:border-box;margin:0}body{padding:0}.item{display:flex;a
 const cardStyle='.item.stat-card{display:block}.stat-card .count{display:block;margin-top:8px;font-weight:600;font-size:clamp(20px,2.1vw,30px)}.stat-card .unit{font-weight:400;font-size:12px;margin-left:8px}'
 const tableStyle='.item.table-mask{padding-top:34px;justify-content:center;opacity:.65;background-image:repeating-linear-gradient(transparent 0 34px,currentColor 35px,transparent 35px 36px)}.table-mask span{padding:5px 12px;background-color:inherit}'
 const fieldStyle='.item .el-select__wrapper,.item .el-input__wrapper{display:flex;align-items:center;width:100%;height:100%;color:inherit;background-color:inherit}'
+const statsStyle=`
+.item.stats-preview{display:block;overflow:auto;scrollbar-width:thin;scrollbar-color:inherit;font-variant-numeric:tabular-nums}
+.stats-preview table{table-layout:fixed;border-spacing:0;min-width:100%;font:inherit;color:inherit}
+.stats-preview thead{position:sticky;top:0;z-index:1;background:var(--table-head)}
+.stats-preview :is(th,td){padding:0 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stats-preview th{height:34px;border-bottom:1px solid var(--table-rule)}
+.stats-preview tbody tr{background:var(--table-row)}
+.stats-preview tbody tr:nth-child(even){background:var(--table-stripe)}
+.stats-preview tbody tr:hover{background:var(--table-hover)}`
 const escape=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const px=value=>Math.round(value)+'px'
+const treeIcons=new Map([['缩小决策树','−'],['放大决策树','+'],['全屏查看决策树','⛶']])
 
 function styleOf(element){
   const style=getComputedStyle(element)
@@ -27,6 +37,7 @@ function styleOf(element){
 
 function presentation(row){
   const {element,masked,surface}=row
+  if(row.stats)return {tag:'div',name:'stats-preview'}
   if(row.chart)return {tag:'div',name:'chart-preview'}
   if(row.box)return {tag:'div',name:'region-box'}
   if(surface)return {tag:'div',name:row.text?'table-mask':element.matches('.panel')?'panel':'illustration'}
@@ -43,10 +54,41 @@ function presentation(row){
   return {tag:/^h[1-6]$/.test(tag)?tag:'div'}
 }
 
+// 只绘制决策树的几何图形和文字，不序列化 SVG、事件、外部引用或节点属性。
+function drawTree(ctx,tree,rect){
+  ctx.translate(-rect.left,-rect.top)
+  for(const node of tree.querySelectorAll('path,rect,circle,text')){
+    if(node.closest('[data-sensitive],[hidden],[aria-hidden="true"]'))continue
+    const style=getComputedStyle(node),matrix=node.getScreenCTM()
+    if(!matrix||style.visibility!=='visible'||style.display==='none'||style.opacity==='0')continue
+    ctx.save()
+    ctx.transform(matrix.a,matrix.b,matrix.c,matrix.d,matrix.e,matrix.f)
+    ctx.fillStyle=style.fill
+    const coord=name=>Number(node.getAttribute(name))||0
+    if(node.localName==='text'){
+      ctx.font=style.fontWeight+' '+style.fontSize+' '+style.fontFamily
+      ctx.textBaseline='middle'
+      ctx.textAlign=style.textAnchor==='middle'?'center':style.textAnchor
+      ctx.fillText(node.textContent,coord('x'),coord('y'))
+    }else{
+      const path=new Path2D(node.getAttribute('d')||'')
+      if(node.localName==='rect')path.rect(coord('x'),coord('y'),coord('width'),coord('height'))
+      if(node.localName==='circle')path.arc(coord('cx'),coord('cy'),coord('r'),0,Math.PI*2)
+      if(style.fill!=='none')ctx.fill(path)
+      if(style.stroke!=='none'){
+        ctx.strokeStyle=style.stroke
+        ctx.lineWidth=parseFloat(style.strokeWidth)
+        ctx.stroke(path)
+      }
+    }
+    ctx.restore()
+  }
+}
+
 // 只保存已经绘制的分析图层。画布像素留在本机，不把图片、图表选项或原始样本写进消息。
-function chartPixels(element,rect){
+function chartPixels(element,rect,tree){
   const layers=element.matches('canvas')?[element]:element.querySelectorAll('canvas')
-  if(!layers.length||!rect.width||!rect.height)return
+  if(!tree&&!layers.length||!rect.width||!rect.height)return
   const scale=Math.min(1,4096/Math.max(rect.width,rect.height),Math.sqrt(4000000/(rect.width*rect.height)))
   const canvas=document.createElement('canvas')
   canvas.width=Math.max(1,Math.round(rect.width*scale))
@@ -54,6 +96,10 @@ function chartPixels(element,rect){
   try{
     const ctx=canvas.getContext('2d')
     ctx.scale(canvas.width/rect.width,canvas.height/rect.height)
+    if(tree){
+      drawTree(ctx,tree,rect)
+      return canvas.toDataURL('image/png')
+    }
     let drawn=false
     for(const layer of layers){
       const r=layer.getBoundingClientRect()
@@ -85,7 +131,7 @@ export function snapshot(rows,root,limit,page=false,region=false){
   let css=base
   // 单项预览中的图标名称、脱敏说明可能长于原控件，允许换行并撑高。
   const positioned=page||region
-  const visuals={}
+  const visuals={},tables={}
   if(!positioned)css+='\n.item{white-space:normal;overflow-wrap:anywhere;min-width:fit-content}'
   const bg=getComputedStyle(document.documentElement).getPropertyValue('--page').trim()
   if(/^#[a-f0-9]{3,8}$/i.test(bg))css+='\nbody{background:'+bg+'}'
@@ -94,6 +140,12 @@ export function snapshot(rows,root,limit,page=false,region=false){
     if(region)css+='\n.chart-preview{justify-content:center}.item.region-text{overflow:visible}'
   }
   if(rows.some(row=>row.masked))css+='\n'+fieldStyle
+  if(rows.some(row=>row.stats)){
+    const theme=getComputedStyle(root)
+    const colors=['head','rule','row','stripe','hover'].map(name=>'--table-'+name)
+      .map(key=>key+':'+theme.getPropertyValue(key)).filter(rule=>!/[;{}<>@\\/]|url\s*\(/i.test(rule))
+    css+='\n:root{'+colors.join(';')+'}'+statsStyle
+  }
   if(rows.some(row=>row.element.matches('.stat-card')))css+='\n'+cardStyle
   if(rows.some(row=>row.surface&&row.text))css+='\n'+tableStyle+'\n.item.column-header{padding-inline:9px}'
   if(rows.some(row=>row.element.matches('.el-empty__image')))css+='\n.item.illustration{justify-content:center;opacity:.18;font-size:108px}'
@@ -108,22 +160,30 @@ export function snapshot(rows,root,limit,page=false,region=false){
     const key=styles.get(style)||'s'+styles.size
     const id='p'+parts.length
     // 沙箱字体与业务页可能相差几像素。原本单行的标签不重新折行，多行说明才允许换行。
-    const plain=region&&text&&!row.masked&&!row.surface&&!row.chart&&!action
+    const plain=region&&text&&!row.masked&&!row.surface&&!row.chart&&!row.stats&&!action
     const lineHeight=plain&&parseFloat(getComputedStyle(element).lineHeight)
     const wrap=lineHeight&&rect.height>lineHeight*1.5
     const geometry=(positioned?'position:absolute;left:'+px(left-frame.left)+';top:'+px(rect.top-frame.top)+';':'')+
       'width:'+px(plain?Math.ceil(right-left):right-left)+';'+(positioned?'height:':'min-height:')+px(rect.height)+
       (wrap?';white-space:normal;overflow-wrap:anywhere':'')
-    const rules=(styles.has(style)?'':'\n.'+key+'{'+style+'}')+'\n.'+id+'{'+geometry+'}'
+    let rules=(styles.has(style)?'':'\n.'+key+'{'+style+'}')+'\n.'+id+'{'+geometry+'}'
+    const bounds=row.tree?row.tree.getBoundingClientRect():rect
+    if(row.tree){
+      rules+='\n.item.'+id+'{display:block;overflow:auto;scrollbar-width:thin}'+
+        '.'+id+'.chart-preview img{width:'+px(bounds.width)+';height:'+px(bounds.height)+';margin:auto}'+
+        '.'+id+'::before{content:"";position:absolute;top:'+px(element.scrollTop||0)+';left:'+px(element.scrollLeft||0)+';width:1px;height:1px;scroll-initial-target:nearest}'
+    }
     const description=action?'// '+id+' · '+action+' · '+text:''
-    const body=bodyOf(name,text)
+    const treeIcon=element.closest('.tree-tools')&&treeIcons.get(text)
+    const body=bodyOf(name,treeIcon||text)
     const html='<'+tag+' class="item '+key+' '+id+(name?' '+name:'')+(plain?' region-text':'')+'">'+body+'</'+tag+'>'
     used+=rules.length+html.length+description.length+text.length+20
     if(used>limit&&parts.length)break
     if(row.chart){
-      const pixels=chartPixels(element,rect)
+      const pixels=chartPixels(element,bounds,row.tree)
       if(pixels)visuals[id]=pixels
     }
+    if(row.stats)tables[id]=row.stats
     styles.set(style,key)
     css+=rules
     parts.push(html)
@@ -134,6 +194,24 @@ export function snapshot(rows,root,limit,page=false,region=false){
   const javascript=actions.length?'// 交互摘要（不含事件源码和运行数据）\n'+actions.join('\n'):'// 未采集交互事件'
   const content={width,height,html,css,javascript,text:words.join('\n')}
   if(region)content.layout='region'
-  if(Object.keys(visuals).length)content.visualKey=saveVisuals(visuals)
-  return {content,truncated:parts.length<rows.length}
+  // 表格作为一个整体保存，避免大量单元格挤掉后续图表。超长表只保留在本机，明确提示发送范围。
+  let truncated=parts.length<rows.length
+  let remaining=limit-JSON.stringify(content).length-1200
+  for(const [id,table] of Object.entries(tables)){
+    const size=JSON.stringify(table).length+16
+    if(size<=remaining){
+      content.tables??={}
+      content.tables[id]=table
+      remaining-=size
+    }else{
+      visuals[id]=table
+      content.localTables=true
+    }
+    if(table.total>table.rows.length)truncated=true
+  }
+  if(Object.keys(visuals).length){
+    content.visualKey=saveVisuals(visuals)
+    if(!content.visualKey)truncated=true
+  }
+  return {content,truncated}
 }

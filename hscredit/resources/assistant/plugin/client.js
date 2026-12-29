@@ -947,8 +947,60 @@ window.__ModuleLoader__.load({
       parent.postMessage({channel, type: 'preview-visuals', key, sessionId, requestId}, origin)
     }
 
+    // 统计值只能写入文本节点。历史消息不能用它增加标签、样式、事件或链接。
+    function previewTable(target, data, detail) {
+      const {widths, aligns, height, header, rows} = data
+      if (!Array.isArray(widths) || !widths.length || widths.length > 2048 ||
+          !widths.every(n => Number.isFinite(n) && n >= 0 && n <= 50000) ||
+          !Array.isArray(rows) || rows.length * widths.length > 50000 ||
+          !rows.every(row => Array.isArray(row) && row.length === widths.length && row.every(value => typeof value === 'string')) ||
+          !Array.isArray(header) || header.length > 32 ||
+          !header.every(row => Array.isArray(row) && row.length <= widths.length && row.every(cell => typeof cell?.text === 'string'))) return
+      const table = element('table'), group = element('colgroup')
+      const total = widths.reduce((a, b) => a + b, 0) || 1
+      table.style.width = data.wide && !detail ? total + 'px' : '100%'
+      for (const width of widths) {
+        const col = element('col')
+        col.style.width = detail ? Math.max(108, Math.min(440, width)) + 'px' : (width / total * 100) + '%'
+        group.append(col)
+      }
+      table.append(group)
+      const align = i => ['left','center','right'].includes(aligns?.[i]) ? aligns[i] : 'left'
+      const head = table.createTHead()
+      for (const line of header) {
+        const tr = head.insertRow()
+        for (const cell of line) {
+          const th = element('th', cell.text)
+          th.title = cell.text
+          if (Number.isInteger(cell.cols)) th.colSpan = Math.max(1, Math.min(cell.cols, widths.length))
+          if (Number.isInteger(cell.rows)) th.rowSpan = Math.max(1, Math.min(cell.rows, header.length))
+          th.style.textAlign = header.length === 1 ? align(tr.cells.length) : 'center'
+          tr.append(th)
+        }
+      }
+      const body = table.createTBody()
+      for (const line of rows) {
+        const tr = body.insertRow()
+        if (Number.isFinite(height)) tr.style.height = Math.min(height, 500) + 'px'
+        line.forEach((value, i) => {
+          const td = tr.insertCell()
+          td.textContent = value
+          td.title = value
+          td.style.textAlign = align(i)
+        })
+      }
+      target.replaceChildren(table)
+      // 无脚本沙箱中用 CSS 还原原表滚动位置，未支持的浏览器从首行开始。
+      if (!detail && (data.top || data.left)) {
+        const anchor = element('span')
+        anchor.style.cssText = 'position:absolute;opacity:0;pointer-events:none;width:1px;height:1px;scroll-initial-target:nearest'
+        for (const key of ['top','left']) if (Number.isInteger(data[key])) anchor.style[key] = Math.min(1000000, Math.max(0, data[key])) + 'px'
+        target.append(anchor)
+      }
+    }
+
     // 历史消息可能是手工输入的。预览只保留快照格式允许的标签和类名，不执行引用中的脚本。
-    function webPreview(block, fit, single, status) {
+    function webPreview(block, fit, single, status, detail) {
       const fragment = document.createElement('template')
       fragment.innerHTML = block.html
       for (const node of fragment.content.querySelectorAll('*')) {
@@ -957,6 +1009,7 @@ window.__ModuleLoader__.load({
           continue
         }
         for (const attr of [...node.attributes]) if (attr.name !== 'class') node.removeAttributeNode(attr)
+        if (node.localName === 'button') node.disabled = true
       }
       const frame = document.createElement('iframe')
       frame.title = '网页预览'
@@ -966,7 +1019,16 @@ window.__ModuleLoader__.load({
       const width = Number(block.width)
       const region = block.layout === 'region'
       const reflow = single && !region
-      const canFit = reflow || (width > 0 && Number.isFinite(width) && CSS.supports('zoom', 'calc(1px / 1px)'))
+      const canFit = !detail && (reflow || (width > 0 && Number.isFinite(width) && CSS.supports('zoom', 'calc(1px / 1px)')))
+      if (detail) {
+        const panels = [...fragment.content.querySelectorAll('div.stats-preview')]
+        const sections = panels.map(panel => {
+          const section = element('section')
+          section.append(element('strong', panel.textContent), panel)
+          return section
+        })
+        fragment.content.replaceChildren(...sections)
+      }
       const scroll = getComputedStyle(fit.closest('dialog') || document.body).scrollbarColor
       const scrollbar = scroll && !/[;{}<>]/.test(scroll) && CSS.supports('scrollbar-color', scroll) ? 'scrollbar-color:' + scroll + ';' : ''
       const head = '<!doctype html><html><head><meta charset="utf-8">' +
@@ -974,7 +1036,14 @@ window.__ModuleLoader__.load({
         '<style>html{' + scrollbar + 'scrollbar-width:thin;color-scheme:' + (document.documentElement.dataset.hsTheme === 'dark' ? 'dark' : 'light') + '}' +
         (reflow ? 'body{margin:0;box-sizing:border-box;display:grid;justify-items:safe center;align-items:safe center;min-height:100vh}' :
           'body{margin:0;padding:0}main{margin-inline:auto!important} .chart-preview img{display:block;width:100%;height:100%}') +
-        css + '\n*{animation:none!important;transition:none!important}'
+        css + '\n*{animation:none!important;transition:none!important}' +
+        (detail ? `
+          body{padding:12px}
+          section+section{margin-top:18px}
+          section strong{display:block;margin:0 0 10px;font:600 13px/1.5 sans-serif;color:inherit}
+          body section .stats-preview{position:relative;inset:auto;width:100%;height:auto;max-height:calc(100dvh - 60px);font-size:13px}
+          body .stats-preview :is(td,th){white-space:normal;overflow-wrap:anywhere;line-height:1.6;padding:7px 10px}
+        ` : '')
       fit.hidden = !canFit
       function render(fitted) {
         fit.textContent = fitted ? '原始大小' : '适应宽度'
@@ -983,11 +1052,20 @@ window.__ModuleLoader__.load({
         const layout = reflow
           ? 'body{padding:16px;grid-template-columns:minmax(0,1fr)}body>.item{max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}'
           : 'main{zoom:min(1,calc((100vw - 12px) / ' + width + 'px))}'
-        frame.srcdoc = head + (fitted ? layout : '') + '</style></head><body inert>' + fragment.innerHTML + '</body></html>'
+        frame.srcdoc = head + (fitted ? layout : '') + '</style></head><body>' + fragment.innerHTML + '</body></html>'
       }
+      function tables(source) {
+        for (const [id, value] of Object.entries(source || {})) {
+          if (!/^p\d{1,6}$/.test(id) || value?.kind !== 'stats') continue
+          const target = fragment.content.querySelector('.stats-preview.' + id)
+          if (target) previewTable(target, value, detail)
+        }
+      }
+      if (region) tables(block.tables)
       if (region && block.visualKey) {
         previewImages(block.visualKey, images => {
           if (!frame.isConnected) return
+          tables(images)
           for (const [id, src] of Object.entries(images || {})) {
             if (!/^p\d+$/.test(id) || typeof src !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(src)) continue
             const target = fragment.content.querySelector('.chart-preview.' + id)
@@ -997,7 +1075,7 @@ window.__ModuleLoader__.load({
             image.src = src
             target.replaceChildren(image)
           }
-          if (!images) status.textContent = '本机没有保存这张图表，已保留布局和文字'
+          if (!images) status.textContent = '本机快照已失效，重新点选可恢复完整预览'
           render(canFit)
         })
       } else render(canFit)
@@ -1110,6 +1188,10 @@ window.__ModuleLoader__.load({
     function previewQuote({data, block, title, label}) {
       const dialog = element('dialog')
       dialog.className = 'hs-source-preview'
+      if (block.layout === 'region' && Number.isFinite(block.width) && Number.isFinite(block.height)) {
+        dialog.style.width = 'min(94vw,' + Math.max(840, block.width + 18) + 'px)'
+        dialog.style.height = 'min(90dvh,' + Math.max(430, block.height + 158) + 'px)'
+      }
       const header = element('header'), close = element('button', '×')
       const caption = label === title ? title : title + ' · ' + label
       dialog.setAttribute('aria-label', caption)
@@ -1131,21 +1213,23 @@ window.__ModuleLoader__.load({
       }
       footer.append(status, fit, copy)
       for (const [name, content] of [
-        ['网页预览', block.html], ['HTML', block.html], ['CSS', block.css],
+        ['网页预览', block.html], ['统计表', (block.tables || block.localTables) && block.html], ['HTML', block.html], ['CSS', block.css],
         ['JavaScript', block.javascript], ['完整上下文', JSON.stringify(data, null, 2)],
       ]) {
         if (typeof content !== 'string' || !content) continue
         const tab = element('button', name)
         tab.onclick = () => {
           for (const child of toolbar.children) child.setAttribute('aria-pressed', String(child === tab))
-          const preview = name === '网页预览'
+          const preview = name === '网页预览' || name === '统计表'
           fit.hidden = true
           fit.onclick = null
-          const next = preview ? webPreview(block, fit, data.selection.length > 0, status) : element('pre', content)
+          const next = preview ? webPreview(block, fit, data.selection.length > 0, status, name === '统计表') : element('pre', content)
           body.replaceWith(next)
           body = next
           status.textContent = (data.truncated ? '部分内容已截断 · ' : '') +
             (preview ? '静态预览 · 不运行脚本' : content.length.toLocaleString() + ' 字符')
+          if (preview && block.tables) status.textContent += ' · 统计表随引用发送'
+          if (preview && block.localTables) status.textContent += ' · 超长表仅本机可见'
           copy.hidden = preview
           copy.textContent = '复制内容'
         }

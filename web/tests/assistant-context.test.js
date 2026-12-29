@@ -360,3 +360,60 @@ test('选中分析面板保留标题、图表相对布局和本机图像，正�
   const {readVisuals}=await import('../src/assistant-visuals.js')
   assert.deepEqual(Object.values(await readVisuals(block.visualKey)),[png])
 })
+
+test('点选分析面板保留跨滚动区的统计行列、表头、顺序和节点条件，不包含样本明细或输入值',async t=>{
+  const {items,pointer,Element}=fixture(t)
+  const panel=new Element('section'),table=new Element('[data-assistant-stats]')
+  const head=new Element('thead'),body=new Element('tbody')
+  const makeRow=(parent,values)=>{
+    const tr=new Element('tr')
+    tr.cells=values.map((text,cellIndex)=>Object.assign(new Element(parent===head?'th':'td',text),{colSpan:1,rowSpan:1,cellIndex}))
+    tr.append(...tr.cells)
+    parent.append(tr)
+    return tr
+  }
+  head.rows=[makeRow(head,['节点编号','节点条件','样本总数'])]
+  body.rows=Array.from({length:15},(_,i)=>makeRow(body,[String(14-i),'评分 <= '+i,String(970-i)]))
+  body.rows[0].cells[1].append(new Element('[hidden]','隐形字段'))
+  body.rows[1].cells[1].append(new Element('input','不应出现在引用里'))
+  body.rows[2].cells[1].append(new Element('[data-sensitive]','内部值'))
+  body.rows[3].cells[1].append(new Element('span','https://example.com'))
+  table.append(head,body)
+  Object.assign(table,{scrollTop:114,scrollLeft:50,clientWidth:50,scrollWidth:150})
+  const raw=new Element('table')
+  raw.append(new Element('td','原始样本'))
+  panel.append(new Element('h2','二叉树全部节点分析'),table,raw)
+  async function select(node){
+    items.splice(0,items.length,node)
+    const pending=pickQuotes()
+    pointer('down',2)
+    pointer('up',2)
+    return (await pending)[0]
+  }
+  // 同一个节点既是标记过的统计区域，也是原生表格滚动容器。
+  const matches=table.matches.bind(table)
+  table.matches=selector=>matches(selector)||selector.split(',').includes('.matrix-scroll')
+  const quote=await select(panel)
+  const block=quote.selection[0]
+  const [stats]=Object.values(block.tables)
+  assert.equal(quote.truncated,false)
+  assert.match(block.html,/stats-preview/)
+  assert.deepEqual(stats.header[0].map(cell=>cell.text),['节点编号','节点条件','样本总数'])
+  assert.deepEqual([stats.left,stats.top,stats.rows.length],[50,114,15])
+  assert.deepEqual(stats.rows[0],['14','评分 <= 0','970'])
+  assert.deepEqual(stats.rows.at(-1),['0','评分 <= 14','956'])
+  assert.doesNotMatch(JSON.stringify(quote),/隐形字段|不应出现在引用里|内部值|example.com|原始样本/)
+  const row=(await select(body.rows[4])).selection[0]
+  assert.deepEqual(Object.values(row.tables)[0].rows,[stats.rows[4]])
+  const cell=(await select(body.rows.at(-1).cells[1])).selection[0]
+  assert.match(cell.text,/评分 <= 14/)
+  assert.doesNotMatch(cell.text,/评分 <= 13/)
+  body.rows=Array.from({length:800},(_,i)=>makeRow(body,[String(i),'这是一个较长的节点条件 且 评分 <= '+i,'970']))
+  const big=(await select(panel)).selection[0]
+  assert.equal(big.localTables,true)
+  assert.doesNotMatch(JSON.stringify(big),/评分 <= 799/)
+  const {readVisuals}=await import('../src/assistant-visuals.js')
+  const [local]=Object.values(await readVisuals(big.visualKey))
+  assert.equal(local.rows.length,800)
+  assert.match(local.rows.at(-1)[1],/评分 <= 799/)
+})

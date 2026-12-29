@@ -24,7 +24,7 @@ watch([()=>props.dataset.id,()=>props.dataset.revision||1,()=>props.dataset.dict
 <template>
   <section class="panel" aria-label="字段概况" :aria-busy="!result&&!error">
     <div class="panel-heading"><h2>字段概况</h2><span class="muted">{{datasetLabel(dataset)}} · 无标签</span></div>
-    <DataTable v-if="result" field-filters :rows="result.summary" :column-groups="result.summary_columns"/>
+    <DataTable data-assistant-stats v-if="result" field-filters :rows="result.summary" :column-groups="result.summary_columns"/>
     <div v-else-if="error" role="alert">{{error}} <el-button link type="primary" @click="retry++">重试</el-button></div>
     <p v-else class="muted" role="status">正在读取字段概况…</p>
   </section>

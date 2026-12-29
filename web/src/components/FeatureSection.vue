@@ -17,7 +17,7 @@ const image=computed(()=>plots.value.find(img=>img.file===plot.value))
 </script>
 <template><section class="variable-section"><h3>{{fieldLabel(feature)}}</h3>
   <el-select v-if="tables.length>1" v-model="table" aria-label="选择分箱表"><el-option v-for="([name]) in tables" :key="name" :value="name" :label="reportLabel(name.slice(prefix.length))"/></el-select>
-  <DataTable continuous :rows="rows" :report-headers="tableHeaders?.[table]"/>
+  <DataTable data-assistant-stats continuous :rows="rows" :report-headers="tableHeaders?.[table]"/>
   <el-select v-if="plots.length>1" v-model="plot" filterable aria-label="选择变量图表"><el-option v-for="img in plots" :key="img.file" :value="img.file" :label="reportLabel(img.title.slice(prefix.length))"/></el-select>
   <ReportImage v-if="image" lazy :key="image.file" :job="job" :file="image.file" :title="reportLabel(image.title.slice(prefix.length))"/>
 </section></template>

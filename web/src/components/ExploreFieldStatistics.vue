@@ -57,7 +57,7 @@ const byGroup=computed(()=>groupedFieldTable(source.value,displayed.value?.data.
   <section class="panel explore-summary-panel" aria-labelledby="field-statistics-title" :aria-busy="loading">
     <header class="panel-heading"><h2 id="field-statistics-title">基础字段统计</h2><div class="summary-actions"><span class="muted" role="status">{{loading?'正在计算… · ':''}}{{scope}}</span><slot/></div></header>
     <p v-if="error" role="alert">{{error}} <el-button link type="primary" @click="retry++">重新加载</el-button></p>
-    <DataTable compact header-filters v-if="displayed" :rows="source.rows" :column-groups="source.columns" :format-value="profileValue" aria-label="所选字段统计对比"/>
+    <DataTable data-assistant-stats compact header-filters v-if="displayed" :rows="source.rows" :column-groups="source.columns" :format-value="profileValue" aria-label="所选字段统计对比"/>
   </section>
   <section v-if="group" class="panel explore-summary-panel grouped-statistics" aria-labelledby="group-statistics-title" :aria-busy="loading">
     <header class="panel-heading">
@@ -65,7 +65,7 @@ const byGroup=computed(()=>groupedFieldTable(source.value,displayed.value?.data.
       <span class="muted">按 {{fieldLabel(group)}} 分组 · 全样本</span>
     </header>
     <p v-if="loading" role="status" class="muted">正在计算各组统计…</p>
-    <DataTable v-else-if="displayed?.data.grouped_summary" compact header-filters total-key="分组标签"
+    <DataTable data-assistant-stats v-else-if="displayed?.data.grouped_summary" compact header-filters total-key="分组标签"
       :rows="byGroup.rows" :column-groups="byGroup.columns" :format-value="profileValue" aria-label="字段分组统计明细"/>
     <p v-else-if="!error" class="muted">本次结果未保存分组统计，请重新运行分析。</p>
   </section>
