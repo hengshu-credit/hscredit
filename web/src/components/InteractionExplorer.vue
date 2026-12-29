@@ -12,7 +12,9 @@ import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
 import DataTable from './DataTable.vue'
 import ExplorePivot from './ExplorePivot.vue'
-import {chosenFormat,crossCounts,distributionRows,fieldChart,fieldChoices,kindNames,pairChart,pairChoices} from '../explore-formats'
+import {chosenFormat,crossCounts,fieldChoices,kindNames,pairChart,pairChoices} from '../explore-formats'
+import {distributionView,groupLabel} from '../grouped-distribution'
+import {profileValue} from '../column-profile'
 const {fieldLabel}=useFieldLabels()
 
 const Chart3D=defineAsyncComponent(()=>import('./Chart3D.vue'))
@@ -23,6 +25,8 @@ const filters=reactive(new Map()),show3D=ref(true),labelled=ref(true),jointView=
 const targetName=ref(props.result.target_counts?.[0]?.['标签']||''),population=ref('valid'),targetCounts=shallowRef(props.result.target_counts||[])
 const result=shallowRef(props.result),targetError=ref(''),loadingSample=ref(false),retry=ref(0)
 const groups=computed(()=>groupNames(props.result))
+const fieldGroups=computed(()=>groups.value.map(groupLabel))
+const groupPages=reactive(new Map())
 const appliedTarget=ref(''),appliedPopulation=ref('valid')
 let targetSelectionRestored=false
 const defaults={top:425,bottom:305,columns:3,chartHeight:280}
@@ -88,12 +92,17 @@ watch([targetName,population,retry],async ([name,sample],_,cleanup)=>{
   }catch(e){if(!controller.signal.aborted)targetError.value=e.message}
   finally{if(!controller.signal.aborted)loadingSample.value=false}
 },{immediate:true})
-const cards=computed(()=>(result.value?.distributions||[]).map((dist,i)=>{
+const cards=computed(()=>(result.value?.distributions||[]).map(dist=>{
   const choices=fieldChoices(dist.kind),format=chosenFormat(choices,props.formats.get(dist.feature))
   const options=props.axisSettings?.get(dist.feature)||{}
-  const visible=dist.kind==='boolean'&&options.showEmpty===false?{...dist,distribution:dist.distribution.filter(row=>row['样本数']>0)}:dist
-  return {dist:visible,i,choices,format,option:format==='table'?null:fieldChart(visible,format,options)}
+  const key=JSON.stringify([dist.feature,result.value.target,props.fieldPreview?.body.group_time||props.job?.config.group_time])
+  const view=distributionView(dist,format,options,filters.get(key),groupPages.get(key))
+  return {key,choices,format,...view}
 }))
+function selectGroup(card,index){
+  groupPages.delete(card.key)
+  filters.set(card.key,index<0?index:card.groups[index].name)
+}
 const pairs=computed(()=>(result.value?.pairs||[]).map(pair=>{
   const names=pair.indices.map(i=>result.value.axes[i].name)
   const key=JSON.stringify(names),choices=pairChoices(pair.indices.map(i=>result.value.axes[i].kind))
@@ -192,14 +201,32 @@ const count=n=>n?.toLocaleString()??'—'
       <section v-else-if="card" class="subplot marginal" :aria-label="card.dist.feature+'的分析结果'">
         <div class="plot-content">
           <header><h4>{{fieldLabel(card.dist.feature)}}</h4><el-select class="compact-choice" :data-assistant-format="card.choices.find(([id])=>id===card.format)?.[1]" :aria-label="card.dist.feature+'的结果图形'" :model-value="card.format" @update:model-value="emit('format',card.dist.feature,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in card.choices" :key="id" :value="id" :label="label"/></el-select></header>
-          <p class="muted">{{sampleScope?sampleScope+' · ':''}}{{kindNames[card.dist.kind]}} · 有效 {{count(card.dist.valid)}} · 缺失 {{count(card.dist.missing)}} · 唯一值 {{count(card.dist.unique)}}<template v-if="card.dist.invalid"> · 无效 {{count(card.dist.invalid)}}</template></p>
-          <div v-if="card.option" class="grid-chart"><Chart :option="card.option" :theme-key="themeKey"/></div>
-          <DataTable v-else fill :rows="distributionRows(card.dist)" :height="270"/>
+          <div class="pair-info">
+            <span class="muted">{{sampleScope?sampleScope+' · ':''}}{{kindNames[card.dist.kind]}} · 有效 {{count(card.dist.valid)}} · 缺失 {{count(card.dist.missing)}} · 唯一值 {{count(card.dist.unique)}}<template v-if="card.dist.invalid"> · 无效 {{count(card.dist.invalid)}}</template></span>
+            <div v-if="card.groups.length" class="field-groups">
+              <label>{{fieldLabel(result.target)}}
+                <el-select class="compact-choice" filterable :aria-label="card.dist.feature+'的分布分组'" :model-value="card.index" @update:model-value="selectGroup(card,$event)" size="small" :empty-values="[null, undefined]">
+                  <el-option :value="-1" label="全部分组"/>
+                  <el-option :value="-2" label="合计"/>
+                  <el-option v-for="(group,i) in card.groups" :key="group.name" :label="groupLabel(group.name)" :value="i"/>
+                </el-select>
+              </label>
+              <el-pagination v-if="card.pages>1" size="small" :current-page="card.current" :page-count="card.pages" layout="prev,slot,next" @update:current-page="groupPages.set(card.key,$event)">
+                <span>{{card.current}} / {{card.pages}} 页</span>
+              </el-pagination>
+            </div>
+          </div>
+          <div v-if="card.option" class="grid-chart">
+            <Chart :option="card.option" :groups="card.groups.length&&card.index===-1?fieldGroups:[]" :theme-key="themeKey"/>
+            <div v-if="card.pieLabels" class="pie-labels"><span v-for="name in card.pieLabels" :key="name" :title="name">{{name}}</span></div>
+          </div>
+          <DataTable v-else fill :rows="card.rows" :header-filters="!!card.groups.length" :total-key="card.groups.length?'区间':undefined" :format-value="card.groups.length?profileValue:undefined" :height="270"/>
+          <p v-if="card.sparse" class="muted">分组与区间较多，仅列出非空区间和合计。</p>
           <p v-if="card.format==='box'" class="muted">须线为最小值和最大值，箱体显示上下四分位数及中位数。</p>
           <p v-else-if="card.dist.kind==='date'" class="muted">{{card.dist.distribution_note}}</p>
           <p v-else-if="card.dist.kind==='text'" class="muted">按非缺失文本的字符数统计。</p>
         </div>
-        <details v-if="card.dist.by_group?.length" open><summary>按 {{fieldLabel(result.target)}} 汇总</summary><DataTable :rows="card.dist.by_group" :height="260"/></details>
+        <details v-if="card.overview.length" open><summary>按 {{fieldLabel(result.target)}} 汇总</summary><DataTable header-filters total-key="分组标签" :rows="card.overview" :format-value="profileValue" :height="260"/></details>
       </section>
       </ExploreChartGrid>
     </template>
@@ -228,6 +255,11 @@ const count=n=>n?.toLocaleString()??'—'
 .subplot details{margin:0 12px 12px;border-top:1px solid var(--line-soft)}
 .subplot summary{cursor:pointer;color:var(--accent-text);font-size:var(--font-body);padding-top:10px}
 .subplot header .el-select,.pair-info .el-select{width:145px;max-width:100%}.pair-info,.subplot p{font-size:var(--font-caption);margin:5px 0}
+.field-groups,.field-groups label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;overflow-wrap:anywhere}
+.field-groups .el-pagination{padding:0;margin:0}
+.pie-labels{display:flex;position:absolute;inset:auto 0 0;pointer-events:none;text-align:center;font-size:var(--font-caption)}
+.pie-labels span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.grid-chart:has(.pie-labels) :deep(.chart){height:calc(100% - 22px)}
 .grid-chart{flex:1 0 200px;min-width:240px;position:relative}.grid-chart :deep(.chart){position:absolute;inset:0;width:100%;height:100%}
 .brief dl{display:grid;grid-template-columns:auto 1fr;gap:12px;margin:14px 0;font-size:var(--font-body)}.brief dt{color:var(--muted)}.brief dd{margin:0;overflow-wrap:anywhere}
 .result-note{font-size:var(--font-caption);margin:10px 0 0}

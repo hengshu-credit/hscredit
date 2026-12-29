@@ -90,6 +90,8 @@ class FieldSummaryRequest(BaseModel):
 
     revision: int = Field(ge=1)
     features: List[str] = Field(min_items=1, max_items=3)
+    group: Optional[str] = Field(default=None, min_length=1)
+    group_time: Optional[str] = Field(default=None, min_length=1, max_length=32)
     labels: TargetPreviewRequest = Field(default_factory=TargetPreviewRequest)
     psi_dataset: Optional[DatasetBinding] = None
     library_params: Dict[str, Dict[str, Any]] = Field(default_factory=dict)

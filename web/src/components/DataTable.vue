@@ -1,13 +1,15 @@
 <script setup>
 import TableFrame from './TableFrame.vue'
-import {computed,inject,ref,watch} from 'vue'
+import {computed,inject,ref,shallowRef,watch} from 'vue'
 import TableFilters from './TableFilters.vue'
+import TableHeaderFilter from './TableHeaderFilter.vue'
 import {pageSizes, useTablePagination} from '../table-pagination'
 import {isFieldReference,isTargetReference,filterColumns} from '../field-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {filterRows, summaryFields, useTableFilters,valueLabel} from '../table-filters'
 import {reportColumns,featureBinValue} from '../report-columns'
-const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean})
+import {headerOptions,sortHeaderRows} from '../header-filters'
+const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,headerFilters:Boolean,totalKey:String,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean})
 const theme=inject('platformTheme',{table:'auto'})
 const {page, pageSize, pageRows} = useTablePagination()
 const search=ref(''),columnSearch=ref('')
@@ -47,7 +49,7 @@ const fields=computed(()=>summaryFields(columns.value).map(c=>{
   const describe=references.value.get(c.key)
   return describe?{...c,valueLabel:value=>valueLabel(describe(value))}:c
 }))
-const filtered=computed(()=>{
+const searched=computed(()=>{
   const subset=filterRows(props.rows,fields.value,conditions.value)
   const term=search.value.trim().toLowerCase()
   if(!term)return subset
@@ -60,15 +62,36 @@ const filtered=computed(()=>{
     return typeof v==='number'&&metrics?.has(key)&&String(format(v,metrics.get(key))).includes(term)
   }))
 })
+const headerConditions=shallowRef([]),sort=shallowRef(null)
+const headerValues=key=>headerConditions.value.find(item=>item.key===key)?.values
+const choices=column=>headerOptions(searched.value,fields.value,headerConditions.value,column,format)
+function applyHeader(key,values){
+  const next=headerConditions.value.filter(item=>item.key!==key)
+  if(values.length)next.push({key,values})
+  headerConditions.value=next
+}
+function sortChanged({prop,order}){
+  if(props.headerFilters)sort.value={prop,order}
+}
+const filtered=computed(()=>props.headerFilters
+  ?sortHeaderRows(filterRows(searched.value,fields.value,headerConditions.value),sort.value)
+  :searched.value)
+watch(()=>props.headerFilters&&fields.value,current=>{
+  if(!current){headerConditions.value=[];sort.value=null;return}
+  const keys=new Set(current.map(c=>c.key))
+  const next=headerConditions.value.filter(item=>keys.has(item.key))
+  if(next.length!==headerConditions.value.length)headerConditions.value=next
+  if(sort.value&&!keys.has(sort.value.prop))sort.value=null
+})
 watch(()=>props.rows,()=>{
   if(props.live){
     // 同一任务的统计预览会分批到达，保留正在使用的检索词和页码。
     page.value=Math.min(page.value,Math.max(1,Math.ceil(filtered.value.length/pageSize.value)))
     return
   }
-  page.value=1;search.value='';columnSearch.value='';drafts.value=[]
+  page.value=1;search.value='';columnSearch.value='';drafts.value=[];headerConditions.value=[]
 })
-watch([search,conditions],()=>page.value=1)
+watch([search,conditions,headerConditions,sort],()=>page.value=1)
 function format(v,col){
   const label=references.value.get(col.key)?.(v)
   if(label!=null&&label!==v)return label
@@ -79,23 +102,38 @@ function format(v,col){
   return typeof v==='object'?JSON.stringify(v):String(v)
 }
 function columnWidth(c){
-  if(c.minWidth)return c.minWidth
-  if((searchColumns.value&&aliases.value.has(c.key))||(references.value.has(c.key)&&aliases.value.size))return 184
-  return compactTable.value&&!c.fixed?100:124
+  const named=searchColumns.value&&aliases.value.has(c.key)||references.value.has(c.key)&&(aliases.value.size||props.headerFilters)
+  const width=c.minWidth||(named?184:compactTable.value&&!c.fixed?100:124)
+  // 同时预留筛选按钮、排序箭头和内边距，避免「字段类型」等短标题被截断。
+  return props.headerFilters?Math.max(width,Math.min(248,72+13*String(c.label).length)):width
 }
+const rowClass=({row})=>props.totalKey&&row[props.totalKey]==='合计'?'total-row':''
 </script>
-<template><div class="data-table" :class="{'data-table-fill':fill,'data-table-compact':compactTable}">
+<template><div class="data-table" :class="{'data-table-fill':fill,'data-table-compact':compactTable,'with-header-filters':headerFilters}">
   <TableFilters v-if="fieldFilters" v-model="drafts" :fields="fields" :rows="rows" :has-search="!!search" @reset="search=''">
     <template #search><el-input v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容"/></template>
   </TableFilters>
-  <div v-if="showTools" class="table-tools"><span class="muted" role="status">{{fieldFilters ? `显示 ${filtered.length} / ${rows.length} 个字段` : `共 ${filtered.length} 条`}}</span><el-input v-if="searchColumns" v-model="columnSearch" clearable aria-label="搜索表格字段" placeholder="搜索字段名或中文名称" style="width:220px"/><el-input v-if="!fieldFilters" v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容" style="width:240px"/></div>
+  <div v-if="showTools" class="table-tools">
+    <span class="muted" role="status">{{fieldFilters ? `显示 ${filtered.length} / ${rows.length} 个字段` : `共 ${filtered.length} 条`}}</span>
+    <el-button v-if="headerFilters&&headerConditions.length" class="clear-columns" link type="primary" @click="headerConditions=[]">清空列筛选（{{headerConditions.length}}）</el-button>
+    <el-input v-if="searchColumns" v-model="columnSearch" clearable aria-label="搜索表格字段" placeholder="搜索字段名或中文名称" style="width:220px"/>
+    <el-input v-if="!fieldFilters" v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容" style="width:240px"/>
+  </div>
   <p v-if="searchColumns&&!columns.length" role="status" class="muted">没有匹配的字段</p>
   <TableFrame v-else :fill="fill" :max-height="continuous||theme.table==='fixed'?height:''" v-slot="{tableSize}">
-    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compactTable" :scrollbar-always-on="compactTable||continuous"
+    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compactTable" :row-class-name="totalKey?rowClass:undefined" :scrollbar-always-on="compactTable||continuous" @sort-change="sortChanged"
       :scrollbar-tabindex="compactTable?0:undefined" :empty-text="fieldFilters?'没有符合条件的字段':'暂无结果'" style="width:100%">
       <template v-for="c in columns" :key="c.children?'group:'+(c.key||c.label):'column:'+c.key">
-        <el-table-column v-if="c.children" :label="c.label" align="center"><el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="columnWidth(child)" :align="alignColumn(child.key)" sortable show-overflow-tooltip><template #default="{row}">{{format(row[child.key],child)}}</template></el-table-column></el-table-column>
-        <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="columnWidth(c)" sortable show-overflow-tooltip><template #default="{row}">{{format(row[c.key],c)}}</template></el-table-column>
+        <el-table-column v-if="c.children" :label="c.label" align="center">
+          <el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="columnWidth(child)" :align="alignColumn(child.key)" :sortable="headerFilters?'custom':true" show-overflow-tooltip>
+            <template v-if="headerFilters" #header><TableHeaderFilter :column="child" :group="c.label" :values="headerValues(child.key)" :options="choices" @apply="applyHeader"/></template>
+            <template #default="{row}">{{format(row[child.key],child)}}</template>
+          </el-table-column>
+        </el-table-column>
+        <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="columnWidth(c)" :sortable="headerFilters?'custom':true" show-overflow-tooltip>
+          <template v-if="headerFilters" #header><TableHeaderFilter :column="c" :values="headerValues(c.key)" :options="choices" @apply="applyHeader"/></template>
+          <template #default="{row}">{{format(row[c.key],c)}}</template>
+        </el-table-column>
       </template>
     </el-table>
   </TableFrame>
@@ -103,6 +141,19 @@ function columnWidth(c){
     :total="filtered.length" :pager-count="5" layout="sizes,prev,pager,next,total"/>
 </div></template>
 <style scoped>
+.clear-columns{margin-right:auto}
+.with-header-filters :deep(tr.total-row>td.el-table__cell){background:var(--accent-soft);font-weight:600}
+.with-header-filters{container-type:inline-size}
+.with-header-filters :deep(th.is-leaf>.cell){display:flex;align-items:center;gap:2px}
+.with-header-filters :deep(th.is-leaf.is-right>.cell){justify-content:flex-end}
+.with-header-filters :deep(th.is-leaf>.cell .caret-wrapper){flex:none}
+/* 窄图卡或小屏中，避免两列冻结后挡住其余指标的筛选按钮。 */
+@container (max-width:540px){
+  .with-header-filters :deep(.el-table-fixed-column--left:not(:first-child)){position:relative!important;left:auto!important}
+}
+@container (max-width:360px){
+  .with-header-filters :deep(.el-table-fixed-column--left){position:relative!important;left:auto!important}
+}
 .data-table-compact{--scroll-height:0px;--header-rows:1}
 .data-table-compact:has(.el-table--scrollable-x){--scroll-height:12px}
 .data-table-compact:has(.el-table--group){--header-rows:2}

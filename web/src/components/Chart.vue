@@ -43,6 +43,10 @@ function draw(){
       entry.emphasis={...entry.emphasis,itemStyle:{borderColor:surface,borderWidth:1}}
       return entry
     }
+    if(semanticRole==='groupBox'){
+      entry.data=entry.data.map(d=>({...d,itemStyle:{color:groups.get(d.name),borderColor:groups.get(d.name)}}))
+      return entry
+    }
     const color=semanticRole==='badRate'?token('--chart-bad-alt')||bad:
       semanticRole==='bad'?bad:semanticRole==='good'?good:seriesColor(entry.name,groups,good,bad)
     if(!color)return entry

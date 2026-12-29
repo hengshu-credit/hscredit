@@ -14,7 +14,7 @@ from .explore_time import exploration_offset
 from .interactions import exploration_group_labels, interaction_axes, interactions
 from .exploration_binning import build_exploration_binning
 from .job_output import preview_table
-from .targets import iter_labels, preview_counts, source_columns, validate_columns
+from .targets import iter_labels, label_map, overdue_options, preview_counts, source_columns, validate_columns
 
 
 def bind_psi_dataset(workspace, source, binding, excluded):
@@ -88,26 +88,43 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
                 temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
-    summary = apply_summary_labels(summary, metadata)
     if summary_only:
-        return summary
+        return apply_summary_labels(summary, metadata)
+    reused = data is None
+    if reused:
+        fields = None
+        if axes:
+            fields = list(dict.fromkeys(c for c in [*axes, group, *_trend_fields(library_params), *source_columns(dict(config, kind="explore"))] if c))
+        data = workspace.read_snapshot_columns(metadata, fields)
+    if axes and group:
+        sources = source_columns(dict(config, kind="explore"))
+        _add_label_fields(summary, data, [name for name in axes if name in sources])
+        # 仅分组统计需要字典注解前的列结构，旧版单字段摘要可以没有列元数据。
+        columns = summary["summary_columns"]
+    summary = apply_summary_labels(summary, metadata)
     if metadata.get("dictionary_revision"):
         # 记录实际取用的字典版本，页面恢复历史任务时据此判断概况和报告能否复用。
         summary["dictionary_revision"] = metadata["dictionary_revision"]
     if progress:
         preview_table("字段概况", summary["summary"])
-        action = "已复用" if data is None else "已计算"
+        action = "已复用" if reused else "已计算"
         progress(55, f"{action} {summary['rows']:,} 行样本的字段概况，正在计算分布与关联统计")
-    if data is None:
-        fields = None
-        if axes:
-            fields = list(dict.fromkeys(c for c in [*axes, group, *_trend_fields(library_params), *source_columns(dict(config, kind="explore"))] if c))
-        data = workspace.read_snapshot_columns(metadata, fields)
     if axes:
         kinds = {c["name"]: c["kind"] for c in metadata["columns"]}
         group_labels = exploration_group_labels(data, group, group_time, kinds)
         charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options, group_labels=group_labels)
         charts["target_counts"] = list(preview_counts(data, dict(config, kind="explore")))
+        if group_labels is not None:
+            if progress:
+                progress(65, "正在按分组计算所选字段统计")
+            # 持久化的摘要仅含全样本结果。分组方式或分析轴不同，均在锁定版本上重新计算。
+            reference = options.get("val_df")
+            if psi_dataset and reference is None:
+                bound = config["psi_dataset"]
+                common = [name for name in axes if name in shared]
+                if common:
+                    reference = workspace.read_dataset(bound["id"], bound["revision"], columns=common)
+            _add_group_summaries(summary, columns, data, axes, dict(config, kind="explore"), group_labels, reference)
         if progress:
             progress(75, "正在生成分箱统计")
         binning = build_exploration_binning(
@@ -125,17 +142,21 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
     return {**summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data), **({"feature_map": names} if names else {})}
 
 
-def selected_field_summary(workspace, identifier, revision, features, labels, psi_dataset=None, library_params=None):
+def selected_field_summary(workspace, identifier, revision, features, labels, psi_dataset=None, library_params=None, group=None, group_time=None):
     """按所选字段投影版本快照，复用任务的标签、坏样本及 PSI 口径计算预览统计。"""
     source = workspace.dataset_version(identifier, revision, include_examples=False)
     sources = source_columns(dict(labels, kind="explore"))
     validate_library_params({"kind": "explore", "library_params": library_params or {}})
     params = (library_params or {}).get("summary", {})
     dimensions = [params[k] for k in ("date", "group") if isinstance(params.get(k), str) and params[k]]
-    columns = list(dict.fromkeys([*features, *sources, *dimensions]))
-    if len(set(features)) != len(features) or set(columns) - {c["name"] for c in source["columns"]}:
+    if group in features:
+        raise ValueError("分组标签不能同时作为探索字段")
+    columns = list(dict.fromkeys([*features, *sources, *dimensions, *([group] if group else [])]))
+    kinds = {c["name"]: c["kind"] for c in source["columns"]}
+    if len(set(features)) != len(features) or set(columns) - set(kinds):
         raise ValueError("请选择数据集中存在且不重复的分析字段")
     data = workspace.read_dataset(identifier, revision, columns=columns)
+    groups = exploration_group_labels(data, group, group_time, kinds)
     predictors = [f for f in features if f not in sources]
     reference = None
     if psi_dataset and predictors:
@@ -146,8 +167,17 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
         else:
             raise ValueError("PSI 对照样本缺少所选分析字段")
     result = explore_summary(data, **labels, val_df=reference, summary_params=params, features=predictors, include_dictionary=False) if predictors else None
-    # 标签源也可以放在分析轴上。只为这些字段补基础统计，监督效果列保持空值。
     target_axes = [f for f in features if f in sources]
+    result = _add_label_fields(result, data, target_axes)
+    columns = result["summary_columns"]
+    result = apply_summary_labels({"summary": result["summary"], "summary_columns": columns}, source)
+    if groups is not None:
+        _add_group_summaries(result, columns, data, features, dict(labels, kind="explore", summary_params=params), groups, reference)
+    return result
+
+
+def _add_label_fields(result, data, target_axes):
+    """标签源也可以放在分析轴上。只为这些字段补基础统计，监督效果列保持空值。"""
     if target_axes:
         basic = explore_summary(data[target_axes], include_dictionary=False)
         if result is None:
@@ -160,8 +190,49 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
                 elif col["label"] in {"统计详情", "分布详情"}:
                     mapping.update({c["label"]: c["key"] for c in col["children"]})
             result["summary"].extend({key: row.get(metric) for metric, key in mapping.items() if metric not in {"IV", "KS", "AUC", "趋势", "PSI"} and not metric.endswith("重要性")} for row in basic["summary"])
-    # 合并完普通特征和标签源后统一补齐字典列，避免只给标签源配置字典时丢失说明。
-    return apply_summary_labels({"summary": result["summary"], "summary_columns": result["summary_columns"]}, source)
+    return result
+
+
+def _summary_keys(columns):
+    return [child["key"] for col in columns for child in col.get("children", [col])]
+
+
+def _add_group_summaries(result, raw_columns, data, features, config, groups, reference):
+    """只投影所选字段，按组重算分布和标签指标；同一对照样本始终使用固定版本。"""
+    params = config.get("summary_params", {})
+    sources = source_columns(config)
+    predictors = [name for name in features if name not in sources]
+    target_axes = [name for name in features if name in sources]
+    dimensions = [params[key] for key in ("group", "date") if isinstance(params.get(key), str) and params[key]]
+    data = data[list(dict.fromkeys([*features, *sources, *dimensions]))]
+    # 既有标签只在全集确定坏样本取值和缺失口径，组内允许单类及全缺失。外部向量按行位置同步切片。
+    overdue = config.get("label_mode") == "overdue"
+    labels = {} if overdue or not predictors else label_map(data, config)
+    options = dict(label_mode="overdue", **overdue_options(data, config)) if overdue else {}
+    # 仅复用同一数据版本的字典列。小样本缺失的指标（如不足 100 行时的随机 PSI）按总表列顺序补空。
+    keys = _summary_keys(result["summary_columns"])
+    dictionary_keys = set(keys).difference(_summary_keys(raw_columns))
+    dictionary = {row[keys[0]]: {key: row[key] for key in dictionary_keys} for row in result["summary"] if row[keys[0]] in features}
+    if config.get("psi_dataset") and (reference is None or not any(name in reference for name in predictors)):
+        # 完整任务可能只有非分析轴字段存在于对照样本，不能用随机拆分 PSI 替代。
+        reference = None
+        params = dict(params, psi_method="group", group=None)
+    rows = []
+    for name, positions in groups.groupby(groups, observed=True).indices.items():
+        sample = data.iloc[positions]
+        if labels:
+            options = {"target": {key: values.iloc[positions] for key, values in labels.items()}}
+        if predictors:
+            subset = explore_summary(sample, **options, val_df=reference, summary_params=params, features=predictors, include_dictionary=False)
+        else:
+            subset = {"summary": [], "summary_columns": raw_columns}
+        _add_label_fields(subset, sample, target_axes)
+        aligned = []
+        for row in subset["summary"]:
+            row.update(dictionary[row[keys[0]]])
+            aligned.append({key: row.get(key) for key in keys})
+        rows.append({"name": str(name), "summary": aligned})
+    result["grouped_summary"] = rows
 
 
 def _trend_fields(library_params):

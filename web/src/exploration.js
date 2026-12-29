@@ -15,10 +15,18 @@ export function useFieldPreview({request, completed, api}){
     if(!current){view.value=null;return}
     const preview=JSON.parse(current)
     if(report){
-      view.value={...report,source:current}
-      return
+      const missingGroups=preview.body.group&&(!report.grouped_summary||report.interaction?.distributions?.some(d=>!d.group_distributions))
+      if(!missingGroups){
+        view.value={...report,source:current}
+        return
+      }
+      // 旧任务没有保存分组明细。仍按任务对应的样本和版本补取预览，不重新提交任务。
+      preview.datasetId=report.job.datasetId
+      preview.name=report.job.name
+      preview.path='/datasets/'+encodeURIComponent(preview.datasetId)+'/explore-preview'
+      preview.body.revision=report.job.revision
     }
-    if(view.value?.source===current && !view.value.job)return
+    if(view.value?.source===current&&view.value.preview?.datasetId===preview.datasetId&&!view.value.job)return
     view.value=null
     const controller=new AbortController()
     loading.value=true
@@ -152,6 +160,7 @@ export function useExploration({config,api,refresh,onError,clearError,runDataset
         const completedConfig = {...job.config,dataset_revision:job.dataset_revision||job.config.dataset_revision||1}
         // 仅图表变化时保留概况行及表头的引用，避免 DataTable 重置筛选和分页。
         const reuseSummary = eda.value && applied.value && (eda.value.dictionary_revision||0)===(result.dictionary_revision||0)
+          && !result.grouped_summary && !eda.value.grouped_summary
           && summaryKey(applied.value) === summaryKey(completedConfig)
         eda.value = reuseSummary
           ? {...result, summary: eda.value.summary, summary_columns: eda.value.summary_columns}

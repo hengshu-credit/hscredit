@@ -7,10 +7,11 @@ import pandas as pd
 
 from .analysis import explore_charts, validate_columns
 from .dictionary_labels import feature_map
-from .explore_time import exploration_offset, time_group_labels
+from .explore_time import _utc_dates, exploration_offset, time_group_labels
 from .storage import records
 
 MAX_GROUPS = 512
+_QUANTILES = [0, 0.25, 0.5, 0.75, 1]
 
 
 def exploration_group_labels(data, group, group_time=None, kinds=None):
@@ -79,6 +80,72 @@ def _axis_buckets(values, axis, bins):
         return pd.Series(pd.NA, index=values.index, dtype="string"), []
     cuts = pd.cut(values, bins=axis.get("bins", bins), duplicates="drop")
     return cuts.astype("string"), [str(interval) for interval in cuts.cat.categories]
+
+
+def _distribution_indices(series, values, axis, dist):
+    """将原始行映射到本次总体分布的桶序号，缺失和无效值沿用各类图表的口径。"""
+    rows = dist["distribution"]
+    if dist["kind"] == "boolean":
+        return series.map({True: 0, False: 1}).fillna(2).astype(int)
+    if dist["kind"] == "category":
+        # 只索引总体前 N 类，余下的类别统一落在最后一列。
+        order = {row["区间"]: i for i, row in enumerate(rows[: axis.get("top_n", 30)])}
+        return series.astype("string").fillna("（缺失）").map(order).fillna(len(order)).astype(int)
+    if dist["kind"] == "date":
+        # resample 的各期按时间递增。将同一批有效日期排序后按各期实际行数分配，
+        # 保留零频数期间、倍数时间间隔的起点和月末右闭边界，不为每组另起时间轴。
+        dates = _utc_dates(series).dropna().sort_values()
+        positions = np.repeat(np.arange(len(rows)), [row["样本数"] for row in rows])
+        return pd.Series(positions, index=dates.index)
+    # 与 explore_charts 共用全体有效值的等宽边界，内部切点归右桶，最大值留在末桶。
+    finite = values.dropna().astype(float)
+    edges = np.histogram_bin_edges(finite, bins=len(rows))
+    return pd.Series(np.searchsorted(edges[1:-1], finite, side="right"), index=finite.index)
+
+
+def _group_distributions(series, values, axis, dist, groups, outcomes):
+    """按全量行汇总组内分布，只传输非空桶，避免展开组数和时间段数的笛卡尔积。"""
+    valid = values.where(series.notna())
+    observed = valid.groupby(groups)
+    grouped = pd.DataFrame({"样本数": observed.size(), "有效数": observed.count(), "缺失数": series.isna().groupby(groups).sum()})
+    grouped["无效数"] = grouped["样本数"] - grouped["有效数"] - grouped["缺失数"]
+    total = {"样本数": len(series), "有效数": dist["valid"], "缺失数": dist["missing"], "无效数": dist["invalid"]}
+    boxes = {}
+    if dist["kind"] in {"numeric", "text"}:
+        metric = "平均字符数" if dist["kind"] == "text" else "均值"
+        grouped[metric] = observed.mean()
+        total[metric] = valid.mean()
+        if not grouped.empty:
+            boxes = observed.quantile(_QUANTILES).unstack().dropna().T.to_dict("list")
+    dist["by_group"] = records(grouped.rename_axis("分组标签").reset_index())
+    dist["group_total"] = records(pd.DataFrame([total]))[0]
+
+    indices = _distribution_indices(series, values, axis, dist)
+    cells = pd.DataFrame({"组": groups, "桶": indices})
+    if outcomes is not None:
+        cells["坏样本"] = outcomes
+    grouped_cells = cells.groupby(["组", "桶"], observed=True)
+    counts = grouped_cells.size().to_frame("样本数")
+    if outcomes is not None:
+        counts["坏样本"] = grouped_cells["坏样本"].sum()
+    by_name = {name: [] for name in grouped.index}
+    for name, bucket, *numbers in counts.reset_index().itertuples(index=False, name=None):
+        by_name[name].append([int(bucket), *map(int, numbers)])
+    unique = series.groupby(groups).nunique()
+    dist["group_distributions"] = []
+    for row in dist["by_group"]:
+        name = row["分组标签"]
+        dist["group_distributions"].append(
+            {
+                "name": name,
+                "valid": row["有效数"],
+                "missing": row["缺失数"],
+                "invalid": row["无效数"],
+                "unique": int(unique[name]),
+                "five_number": boxes.get(name, []),
+                "counts": by_name[name],
+            }
+        )
 
 
 def interaction_axes(data, features, kinds, axis_options=None):
@@ -153,18 +220,14 @@ def interactions(data, features, target=None, bins=20, freq="M", kinds=None, *, 
         dist["unique"] = int(series.nunique())
         if kind in {"numeric", "text"}:
             finite = encoded[feature].dropna()
-            dist["five_number"] = finite.quantile([0, 0.25, 0.5, 0.75, 1]).astype(float).tolist() if len(finite) else []
+            dist["five_number"] = finite.quantile(_QUANTILES).astype(float).tolist() if len(finite) else []
             if outcomes is not None:
                 dist["target_boxes"] = {}
                 for outcome, subset in finite.groupby(outcomes):
                     name = "坏样本" if outcome == 1 else "好样本"
-                    dist["target_boxes"][name] = subset.quantile([0, 0.25, 0.5, 0.75, 1]).astype(float).tolist()
+                    dist["target_boxes"][name] = subset.quantile(_QUANTILES).astype(float).tolist()
         if target:
-            observed = encoded[feature].where(series.notna()).groupby(groups)
-            grouped = pd.DataFrame({"样本数": observed.size(), "有效数": observed.count(), "缺失数": series.isna().groupby(groups).sum()})
-            if kind in {"numeric", "text"}:
-                grouped["平均字符数" if kind == "text" else "均值"] = observed.mean()
-            dist["by_group"] = records(grouped.rename_axis("分组标签").reset_index())
+            _group_distributions(series, encoded[feature], axis, dist, groups, outcomes)
 
     def scatter(frame):
         valid = frame.dropna()
