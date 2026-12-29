@@ -415,7 +415,8 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
     <div class="workspace" :style="{paddingRight:assistantSpace+'px'}">
       <header ref="topbar" class="topbar">
         <nav class="header-breadcrumb" aria-label="页面路径"><ol><li>
-          <el-icon><component :is="current.icon"/></el-icon><h1>{{current.name}}</h1>
+          <el-icon><TianshuAiLogo v-if="page==='ai'" animated/><component v-else :is="current.icon"/></el-icon>
+          <h1>{{current.name}}</h1>
         </li></ol></nav>
         <div class="header-right">
           <el-button v-if="page==='flow'" :icon="FolderOpened" text @click="navigate(flowSection==='library'?'flow/editor':'flow')">{{flowSection==='library'?'继续编辑':'画布管理'}}</el-button>

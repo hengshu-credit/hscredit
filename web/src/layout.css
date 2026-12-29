@@ -32,11 +32,12 @@
 .header-breadcrumb li,.assistant-title h2{display:flex;align-items:center;gap:9px;min-width:0}
 .header-breadcrumb li+li:before{content:'/';color:var(--muted)}
 .header-breadcrumb .el-icon,.assistant-title h2 .el-icon{font-size:17px;color:var(--accent-text);margin:0}
-.header-breadcrumb h1,.assistant-title h2{font-size:var(--font-title);font-weight:600;line-height:24px;margin:0}
+.header-breadcrumb h1,.assistant-title h2{font-weight:600;line-height:24px;margin:0}
+.header-breadcrumb h1{font-size:var(--font-title)}
+.assistant-title h2{font-size:var(--font-section)}
 .topbar .tianshu-ai-logo,.assistant-title .tianshu-ai-logo{width:1em;height:1em}
 /* 仅微调标题中的罗盘图形，图标容器与文字仍按行高居中。 */
-.header-breadcrumb .tianshu-ai-logo{mask-position:center calc(50% + 1px)}
-.assistant-title .tianshu-ai-logo{object-position:center calc(50% + 1px)}
+.header-breadcrumb .tianshu-ai-logo,.assistant-title .tianshu-ai-logo{object-position:center calc(50% + 1px)}
 .header-right,.asset-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .header-right{margin-left:auto;min-width:0}
 .header-right .el-button+.el-button,.asset-actions .el-button+.el-button{margin-left:0}
@@ -73,7 +74,7 @@ main{display:flex;flex:1;flex-direction:column;width:100%;max-width:none;min-wid
   .topbar{padding:8px 12px;gap:6px 10px}
   .header-right{gap:4px;max-width:100%}
   .header-right>.workspace-status{display:none}
-  .header-breadcrumb h1,.assistant-title h2{font-size:14px}
+  .header-breadcrumb h1{font-size:var(--font-section)}
   main{padding:12px}
   .dataset-selector>.el-select{width:100%!important}
   .feature-field>.field-select{flex-basis:100%}
