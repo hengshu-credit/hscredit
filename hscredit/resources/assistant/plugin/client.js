@@ -281,7 +281,9 @@ window.__ModuleLoader__.load({
       html[data-hs-theme] :is([role="menuitem"],[role="option"]):not([aria-disabled=true]):is(:hover,:focus-visible,[data-highlighted]) {
         background-color:var(--hs-hover)!important;color:var(--hs-accent-text)!important;
       }
-      html[data-hs-theme] :is([role="tab"][aria-selected=true],[role="option"][aria-selected=true]) {
+      /* 会话页签沿用 Harness 原生的主题色文字和底部指示线。 */
+      html[data-hs-theme] :not([data-conversation-tabs]) > [role="tab"][aria-selected=true],
+      html[data-hs-theme] [role="option"][aria-selected=true] {
         background:var(--hs-brand)!important;color:var(--hs-on-brand)!important;
       }
       html[data-hs-theme] [role="option"][id^="dsh-slash-option-"][aria-selected=true] {
