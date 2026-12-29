@@ -1,6 +1,7 @@
 <script setup>
 import {computed,ref} from 'vue'
 import {ArrowDown,ArrowRight,EditPen} from '@element-plus/icons-vue'
+import AssistantShareText from './AssistantShareText.vue'
 
 const props=defineProps({rows:{type:Array,required:true},readonly:Boolean})
 const selected=computed(()=>props.rows.filter(row=>row.included).length)
@@ -49,6 +50,7 @@ const stamp=time=>new Date(time).toLocaleTimeString('zh-CN',{hour12:false})
           <el-input v-model="row.event.title" aria-label="步骤标题" maxlength="160" :disabled="!row.included"/>
           <el-input v-model="row.event.text" type="textarea" :autosize="{minRows:2,maxRows:10}" aria-label="步骤内容" :disabled="!row.included"/>
         </div>
+        <AssistantShareText v-else-if="row.event.text&&row.event.kind==='answer'" class="body" :text="row.event.text"/>
         <div v-else-if="row.event.text&&(!detail(row.event)||open.has(i))" class="body">{{row.event.text}}</div>
       </li>
       <li v-if="!rows.length">当前会话暂无可分享的记录</li>

@@ -86,7 +86,7 @@ function elapsed(start, end) {
 }
 
 export function shareEvents(events) {
-  const rows = [], calls = new Map()
+  const rows = [], calls = new Map(), byName = new Map()
   let turnStart, stepStart, answer
   for (const {type, data = {}, surfaceOp, time} of events) {
     const add = (kind, title, text = '') => {
@@ -98,11 +98,13 @@ export function shareEvents(events) {
     if (type === 'turn/start') {
       turnStart = time
       calls.clear()
+      byName.clear()
       answer = undefined
     } else if (type === 'step/start' || type === 'step/end') {
       const label = Number.isSafeInteger(data.step) ? '第 ' + data.step + ' 步' : '步骤'
       if (type === 'step/start') {
         stepStart = time
+        byName.clear()
         answer = undefined
         add('step', label + '开始')
       } else add('step', label + '结束' + elapsed(stepStart, time))
@@ -118,8 +120,19 @@ export function shareEvents(events) {
     } else if (type === 'tool/call' || type === 'tool/ptc-dispatch-start') {
       answer = undefined
       const name = safeName(data.name)
-      calls.set(data.subCallId ?? data.callId, {name, time})
-      add('tool', name ? '调用工具 · ' + name : '调用工具', !name || privateTool(name) ? hidden : toolText(data.arguments))
+      const row = add('tool', name ? '调用工具 · ' + name : '调用工具', !name || privateTool(name) ? hidden : toolText(data.arguments))
+      // 同一步并行调用同名工具时，只用本次分组中的序号关联结果，原调用 ID 不进入分享。
+      const call = {name, time, row}
+      const first = byName.get(name)
+      if (first) {
+        first.row.pair = 1
+        if (first.result) first.result.pair = 1
+        row.pair = ++first.count
+      } else {
+        call.count = 1
+        byName.set(name, call)
+      }
+      calls.set(data.subCallId ?? data.callId, call)
     } else if ((type === 'tool/result' && surfaceOp === 'append') || type === 'tool/ptc-dispatch') {
       answer = undefined
       const message = type === 'tool/result' ? data.message : data
@@ -131,7 +144,11 @@ export function shareEvents(events) {
       else if (call?.name && !privateTool(call.name)) {
         text = message.content?.filter(block => block.type === 'text').map(block => toolText(block.text)).join('\n') || ''
       }
-      add('result', title + label + elapsed(call?.time, time), text)
+      const row = add('result', title + label + elapsed(call?.time, time), text)
+      if (call) {
+        call.result = row
+        if (call.row.pair) row.pair = call.row.pair
+      }
     } else if (type === 'llm/retry') {
       // llm/retry-started 是同一次重试的启动通知。assistant/attempt 仅含未提交的原始模型流。
       const count = Number.isSafeInteger(data.retry) ? ' ' + data.retry : ''

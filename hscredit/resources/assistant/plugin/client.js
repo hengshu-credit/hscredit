@@ -442,61 +442,7 @@ window.__ModuleLoader__.load({
         background:transparent;color:var(--dsw-alias-label-secondary);border:0;border-radius:var(--dsw-radius-sm);
       }
       [data-hs-help]:is(:hover,:focus-visible) {background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-brand-primary)}
-      html[data-hs-theme] body {
-        --dsh-font-family-text:var(--hs-app-font)!important;
-        --dsh-font-family-code:var(--hs-code-font)!important;
-        --dsh-content-font-size:var(--hs-font-body)!important;
-        --dsh-code-font-size:var(--hs-font-caption)!important;
-        --dsw-font-family:var(--hs-app-font);
-        --dsw-font-family-brand:var(--hs-app-font);
-        --dsw-radius-xs:var(--hs-radius);--dsw-radius-sm:var(--hs-radius);--dsw-radius-md:var(--hs-radius);
-        --dsw-radius-lg:var(--hs-radius);--dsw-radius-xl:var(--hs-radius);--dsw-radius-panel:var(--hs-radius);
-        --dsw-alias-bg-base:var(--hs-page);--dsw-alias-bg-module-platform:var(--hs-page);
-        --dsw-alias-bg-layer-1:var(--hs-surface);--dsw-alias-bg-layer-2:var(--hs-soft);
-        --dsw-alias-bg-layer-3:var(--hs-surface);--dsw-alias-bg-layer-4:var(--hs-surface);
-        --dsw-alias-bg-mask-1:var(--hs-mask);--dsw-alias-bg-skeleton:var(--hs-hover);
-        --dsw-alias-label-primary:var(--hs-text);--dsw-alias-label-primary-dimmed:var(--hs-text);
-        --dsw-alias-label-secondary:var(--hs-muted);--dsw-alias-label-tertiary:var(--hs-muted);
-        --dsw-alias-label-caption:var(--hs-muted);--dsw-alias-label-dimmed:var(--hs-muted);
-        --dsw-alias-label-disabled:color-mix(in srgb,var(--hs-muted) 65%,var(--hs-surface));
-        --dsw-alias-border-l1:var(--hs-line-soft);--dsw-alias-border-l2:var(--hs-border);
-        --dsw-alias-border-l3:var(--hs-border);--dsw-alias-border-l4:var(--hs-border);
-        --dsw-alias-brand-primary:var(--hs-accent-text);--dsw-alias-brand-text:var(--hs-accent-text);
-        --dsw-alias-brand-primary-new-colorprimary-new-color:var(--hs-accent-text);
-        --dsw-alias-state-business-primary:var(--hs-accent-text);--dsw-alias-link:var(--hs-accent-text);
-        --dsw-alias-state-business-tertiary:var(--hs-accent-soft);
-        --dsw-alias-state-success-primary:var(--hs-success);--dsw-alias-state-success-tertiary:var(--hs-success-bg);
-        --dsw-alias-state-error-primary:var(--hs-danger);--dsw-alias-label-error:var(--hs-danger);
-        --dsw-alias-state-warn-primary:var(--hs-warning);--dsw-alias-state-warn-label:var(--hs-warning);
-        --dsw-alias-state-warn-tertiary:var(--hs-warning-bg);
-        --dsw-alias-button-primary-fill:var(--hs-accent-text);--dsw-alias-label-primary-foreground:var(--hs-on-primary);
-        --dsw-alias-button-primary-hover:color-mix(in srgb,var(--hs-accent-text) 90%,var(--hs-text));
-        --dsw-alias-button-info-fill:var(--hs-accent-text);--dsw-alias-button-info-hover:var(--dsw-alias-button-primary-hover);
-        --dsw-alias-label-on-color:var(--hs-on-primary);--dsw-alias-button-elevated-fill:var(--hs-surface);
-        --dsw-focus-ring-color:var(--hs-accent-text);
-        --dsw-alias-interactive-bg:var(--hs-soft);--dsw-alias-interactive-bg-hover:var(--hs-hover);
-        --dsw-alias-interactive-bg-hover-solid:var(--hs-hover);--dsw-alias-interactive-bg-hover-danger:var(--hs-danger-bg);
-        --dsw-alias-interactive-bg-selected:var(--hs-accent-soft);--dsw-alias-interactive-bg-active:var(--hs-accent-soft);
-        --dsw-specific-sidebar-fill:var(--hs-surface);--dsw-specific-sidebar-nav-item-active:var(--hs-accent-soft);
-        --dsw-specific-sidebar-nav-item-active-accent:var(--hs-accent-soft);
-        --dsw-specific-input-major:var(--hs-surface);--dsw-specific-selector:var(--hs-soft);
-        --dsw-specific-bubble:var(--hs-accent-soft);--dsw-specific-bubble-highlight:var(--hs-hover);
-        --dsw-specific-menu:var(--hs-surface);--dsw-menu-surface-fill:var(--hs-surface);
-        --dsw-alias-markdown-code-block:var(--hs-soft);--dsw-alias-markdown-code-block-banner:var(--hs-surface);
-        --dsw-alias-markdown-inline-code:var(--hs-accent-soft);
-        --dsw-alias-scrollbar-bg-l1:var(--hs-scrollbar-thumb);--dsw-alias-scrollbar-bg-l2:var(--hs-scrollbar-thumb);
-        --dsw-alias-scrollbar-hover-l1:var(--hs-accent-text);--dsw-alias-scrollbar-hover-l2:var(--hs-accent-text);
-        color:var(--hs-text);background-color:var(--hs-page);font-size:var(--hs-font-body);
-      }
-      html[data-hs-theme] body, html[data-hs-theme] body :where(button,input,select,textarea,div,span,a,p,li,label,small,strong,h1,h2,h3,h4,h5,h6,table,th,td) {
-        font-family:var(--hs-app-font)!important;font-variation-settings:var(--hs-variation)!important;
-      }
-      html[data-hs-theme] body :is(pre,code,kbd,samp,.xterm,.monaco-editor),
-      html[data-hs-theme] body :is(pre,code,kbd,samp,.xterm,.monaco-editor) * {
-        font-family:var(--hs-code-font)!important;font-variation-settings:normal!important;
-      }
-      html[data-hs-theme] body * {scrollbar-color:var(--hs-scrollbar-thumb) var(--hs-scrollbar-track)}
-      html[data-hs-theme] body ::selection {background:var(--hs-accent-soft);color:var(--hs-text)}
+      /* hscredit:theme.css */
       html[data-hs-theme] [data-composer-card] {
         background:var(--hs-surface)!important;border:1px solid var(--hs-border)!important;
         border-radius:var(--hs-radius)!important;box-shadow:none!important;

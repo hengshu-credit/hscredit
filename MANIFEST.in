@@ -10,6 +10,7 @@ recursive-include hscredit *.py *.xlsx *.csv *.ttf py.typed
 recursive-include hscredit/resources/datasets *.parquet *.md *.svg
 include hscredit/resources/assistant/*.json hscredit/resources/assistant/*.mjs
 include hscredit/resources/assistant/plugin/*.js hscredit/resources/assistant/plugin/*.json hscredit/resources/assistant/plugin/*.yml
+include hscredit/resources/assistant/plugin/*.css
 include hscredit/resources/assistant/plugin/locale/*.json
 recursive-include hscredit/resources/platform *.html *.js *.css *.json *.txt *.svg *.woff2 *.ttf
 include hscredit/resources/platform/favicon.ico

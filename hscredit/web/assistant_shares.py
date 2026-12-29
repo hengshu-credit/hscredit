@@ -12,6 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, StrictStr, conint
 
+from .assistant_share_viewer import install_viewer
+
 _HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
 _HEADERS = {
     "Cache-Control": "private, no-store",
@@ -55,6 +57,7 @@ class _Event(BaseModel, extra="forbid"):
     title: StrictStr = Field(min_length=1, max_length=160)
     text: StrictStr
     time: Optional[conint(strict=True, ge=0, le=253402214399999)] = None
+    pair: Optional[conint(strict=True, ge=1, le=2**31 - 1)] = None
 
 
 class _Create(_Validity):
@@ -115,6 +118,7 @@ def _describe(row):
 
 def install_shares(app, workspace):
     """管理接口只由本机调用。公开路由仅凭完整链接读取一份不可变快照。"""
+    install_viewer(app)
     path = workspace.root / "assistant" / "shares.sqlite3"
     manager = APIRouter(prefix="/api/assistant/shares", dependencies=[Depends(_owner)])
 

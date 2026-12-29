@@ -28,6 +28,10 @@ export async function installContext(home, input, runtime, stringify, {managedSk
   const {tools, skills} = input
   const plugin = join(home, 'node_modules/dsh-hscredit-context')
   await cp(new URL('./', import.meta.url), plugin, {recursive: true})
+  // DSH 按普通脚本加载插件，安装时把共用样式写入模板，避免依赖额外的跨域请求。
+  const client = join(plugin, 'client.js')
+  const theme = await readFile(join(plugin, 'theme.css'), 'utf8')
+  await writeFile(client, (await readFile(client, 'utf8')).replace('/* hscredit:theme.css */', () => theme))
   await cp(new URL('../../platform/assets/hscredit-logo.svg', import.meta.url), join(plugin, 'lib/assets/hscredit-logo.svg'))
   // 升级前未绑定数据的通用会话中也写入过 hsflow。改用独立目录，不扫描旧的执行指引。
   const bound = tools.some(tool => tool.name === 'hscredit_flow_run')

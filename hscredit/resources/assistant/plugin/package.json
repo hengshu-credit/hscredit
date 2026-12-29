@@ -16,7 +16,7 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["client.js", "index.js", "share-events.js", "connector.js", "session.js", "profile.js", "cordis.patch.yml", "locale", "lib/assets"],
+  "files": ["client.js", "index.js", "theme.css", "share-events.js", "connector.js", "session.js", "profile.js", "cordis.patch.yml", "locale", "lib/assets"],
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml", "listedByDefault": true},
     "client": {
