@@ -108,7 +108,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
             <el-table-column label="规则名称" min-width="176"><template #default="{row}"><el-input v-model="row.name" aria-label="规则名称"/></template></el-table-column>
             <el-table-column v-if="ruleOptions.length" label="涉及字段" min-width="168" show-overflow-tooltip><template #default="{row}">{{ruleFields.get(row.id).map(fieldLabel).join('、')}}</template></el-table-column>
             <el-table-column v-for="metric in ['样本总数','样本占比','坏样本率','LIFT值']" :key="metric" :label="metric==='样本总数'?'命中样本数':metric" align="right" min-width="92"><template #default="{row}">{{binValue(metric,row.metrics?.[dataset]?.[metric])}}</template></el-table-column>
-            <el-table-column prop="expression" label="精确执行表达式" min-width="320">
+            <el-table-column prop="expression" label="精确执行表达式" min-width="320" show-overflow-tooltip>
               <template #default="{row}"><code class="rule-expr">{{row.expression}}</code></template>
             </el-table-column>
           </el-table>
@@ -148,7 +148,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
   </section>
 </template>
 <style scoped>
-.rule-expr{font:var(--font-caption)/1.6 var(--code-font);white-space:pre-wrap;overflow-wrap:anywhere}
+.rule-expr{font:var(--font-caption)/1.6 var(--code-font);white-space:nowrap}
 .report-visual-grid>.report-image:only-child{grid-column:1/-1}
 .result-sample{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}.result-sample .el-select{width:min(360px,100%)}
 .feature-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.feature-pair>section{min-width:0}@media(max-width:900px){.feature-pair{grid-template-columns:1fr}}

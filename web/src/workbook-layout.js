@@ -21,7 +21,6 @@ export function reportBlocks(page) {
   const blocks = []
   let group = [], pictures = []
   function table(left, right) {
-    const widths = Array(right-left+1).fill(64)
     const rows = group.map(l => {
       const cells = []
       for (let col=left; col<=right; col++) {
@@ -32,10 +31,6 @@ export function reportBlocks(page) {
         }
         if (cell.row!==l.row || cell.col!==col) continue
         cells.push(cell)
-        if (cell.colspan===1) {
-          const units = (cell.display ?? cell.text).slice(0,100).split('\n').map(s=>s.replace(/[^\x00-\x7f]/g,'xx').length)
-          widths[col-left] = Math.max(widths[col-left], Math.min(260,22 + Math.max(...units)*7))
-        }
       }
       const values = cells.filter(c=>c.text!=='')
       const header = values.length>0 && values.every(c=>c.bold)
@@ -94,7 +89,7 @@ export function reportBlocks(page) {
         return cell.align===align ? cell : {...cell,align}
       })
     }
-    return {type:'table', row:rows[0].row, left, rows, widths, grouped:rows.some(row=>row.groupedHeader), minWidth:widths.reduce((a,b)=>a+b,0)}
+    return {type:'table', row:rows[0].row, left, rows, columnCount:right-left+1, grouped:rows.some(row=>row.groupedHeader)}
   }
 
   function flush() {

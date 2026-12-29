@@ -3,6 +3,22 @@ import assert from 'node:assert/strict'
 import {reportBlocks} from '../src/workbook-layout.js'
 
 const cell = (row,col,text,options={}) => ({row,col,text,bold:false,numeric:false,rowspan:1,colspan:1,...options})
+test('报告保留完整长规则与链接，虚拟列数按合并范围和间隔计算',()=>{
+  const field='SEON.email_details.account_aggregates.personal.email_service.checked'
+  const expression='`'+field+'` <= 2.5 | `'+field+'`.isna()'
+  const target='First Instalment Overdue Days (original due date)（首期逾期天数） > 15'
+  const link={sheet:'分箱详情',col:'B',row:10}
+  const [block]=reportBlocks({first_row:1,rows:[[],[]],cells:[
+    cell(1,65,'组合策略',{bold:true,colspan:2}),cell(1,67,'目标标签',{bold:true}),
+    cell(2,65,expression,{colspan:2,link}),cell(2,67,target),
+    cell(1,69,'命中数',{bold:true}),cell(2,69,'6,618',{numeric:true}),
+  ]})
+  assert.deepEqual(block.tables.map(t=>[t.left,t.columnCount]),[[65,3],[69,1]])
+  const cells=block.tables[0].rows[1].cells
+  assert.deepEqual(cells.map(c=>c.text),[expression,target])
+  assert.deepEqual(cells[0].link,link)
+})
+
 test('旧报告的 KS 行、分档列和跨页父表头补数据条，保留原工作簿的色阶与空值',()=>{
   const head=(r,c,text,colspan=1)=>cell(r,c,text,{bold:true,colspan})
   const [table]=reportBlocks({first_row:51,rows:[[]],header_context:{first_row:4,last_row:5,cells:[

@@ -184,8 +184,8 @@ function blockStyle(block){
 function tableStyle(table,block){
   if (!wide.value) return {}
   const previous=block.tables?.[block.tables.indexOf(table)-1]
-  const start=previous?previous.left+previous.widths.length:1
-  return {marginLeft:columnLeft(table.left)-columnLeft(start)+'px',width:columnLeft(table.left+table.widths.length)-columnLeft(table.left)+'px'}
+  const start=previous?previous.left+previous.columnCount:1
+  return {marginLeft:columnLeft(table.left)-columnLeft(start)+'px',width:columnLeft(table.left+table.columnCount)-columnLeft(table.left)+'px'}
 }
 function retry(){if(openError.value)retryOpen.value++;else{error.value='';refresh()}}
 async function save() {
@@ -264,7 +264,12 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
               </div>
               <div v-else class="report-tables" :class="{parallel:block.tables}">
               <div v-for="part in (block.tables || [block])" :key="part.left" class="report-table-scroll" :style="tableStyle(part,block)" tabindex="0" role="region" :aria-label="reportTitle(preview.sheet)+'表格'">
-                <table :class="{'grouped-table':part.grouped}" :style="{minWidth:wide?'100%':part.minWidth+'px'}"><colgroup><col v-for="(w,i) in part.widths" :key="i" :style="{width:wide?columnLeft(part.left+i+1)-columnLeft(part.left+i)+'px':100*w/part.minWidth+'%'}"/></colgroup><tbody><tr v-for="r in part.rows" :key="r.row" :data-row="r.row" :data-row-match="selectedRow===r.row||undefined" :class="{'report-table-header':r.header,'grouped-header':r.groupedHeader}">
+                <table :class="{'grouped-table':part.grouped}">
+                  <!-- 常规表由浏览器按最终显示的字段名和表达式排版。虚拟列窗口与滚动定位共用列宽。 -->
+                  <colgroup v-if="wide">
+                    <col v-for="i in part.columnCount" :key="i" :style="{width:columnLeft(part.left+i)-columnLeft(part.left+i-1)+'px'}"/>
+                  </colgroup>
+                  <tbody><tr v-for="r in part.rows" :key="r.row" :data-row="r.row" :data-row-match="selectedRow===r.row||undefined" :class="{'report-table-header':r.header,'grouped-header':r.groupedHeader}">
                   <component :is="r.header?'th':'td'" v-for="c in r.cells" :key="c.col" :scope="r.header?(c.colspan>1?'colgroup':'col'):undefined"
                     :rowspan="c.rowspan" :colspan="c.colspan" :data-col="c.col" :style="cellStyle(c)" :class="{'number-cell':c.numeric,emphasis:c.bold,'group-label':c.groupLabel}" :title="cellLabel(c,r)" :data-field-match="located?.row===r.row&&located.column===c.col||undefined">
                     <button v-if="c.link" type="button" class="sheet-link" @click="follow(c.link)">{{cellLabel(c,r)}}</button>
