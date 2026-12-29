@@ -7,7 +7,8 @@ import {api} from '../api'
 import {pageQuotes,pickQuotes} from '../assistant-context'
 import {businessHash,contextQuote} from '../assistant-navigation'
 import {canvasPrompt,matchingFlows,sourceCanvas} from '../assistant-flow'
-import {dataReference,useAssistantData} from '../assistant-data'
+import {dataKey,dataReference,useAssistantData} from '../assistant-data'
+import {mentionCatalog} from '../assistant-mentions'
 import {useDatasetLabels} from '../dataset-labels'
 import {readDraft,writeDraft} from '../form-drafts'
 import {windowMessageBox} from '../window-message-box'
@@ -44,6 +45,11 @@ const visible=computed(()=>(props.full||props.modelValue)&&!picking.value)
 const busy=computed(()=>picking.value||writing.value)
 const {datasetLabel}=useDatasetLabels()
 const datasets=inject('platformDatasets')
+const primary=inject('fieldPickerDataset')
+const mentions=computed(()=>mentionCatalog({
+  datasets:datasets.value,datasetLabel,current:primary.value?.id,
+  menus:props.menus,source:props.source,recent:props.recent,
+}))
 const {dataset,selection}=useAssistantData(()=>datasets.value)
 const savedCanvas=computed(()=>sourceCanvas(props.source))
 const canQuote=computed(()=>!busy.value&&!!session.value)
@@ -86,21 +92,25 @@ function revealChat(){
   guideOpen.value=false
 }
 watch(visible,open=>{if(!open)revealChat()})
-async function suggest(text,withData=false){
-  if(!session.value)return
+async function suggest(text,withData=false,mention){
+  if(!canQuote.value||!visible.value)return
   revealChat()
-  const key=selection.value,expected=session.value
+  const key=mention?.key||selection.value,expected=session.value
+  const current=()=>visible.value&&expected===session.value&&(!!mention||key===selection.value)
   writing.value=true
   try{
     await nextTick()
-    if(key!==selection.value||expected!==session.value)return
+    if(!current())return
     if(withData){
-      const row=dataset.value
-      if(!row)return ElMessage.warning('请先在分析工具中选择数据集。')
+      const find=()=>datasets.value.find(row=>dataKey(row)===key)
+      const row=find()
+      if(!row)return ElMessage.warning(mention?'数据集已更新，请重新选择。':'请先在分析工具中选择数据集。')
       const reference=await dataReference(row,api)
-      if(key!==selection.value||!visible.value)return
-      const label=datasetLabel(row)+' · 版本 '+(row.revision||1)+' · 仅本轮'
-      if(!await native.value.quote(reference,label,expected))return
+      if(!current())return
+      if(!find())return ElMessage.warning('数据集已更新，请重新选择。')
+      const path=datasetLabel(row)
+      const summary={title:path,body:(row.name||path)+' · 版本 '+(row.revision||1)+' · 仅本轮'}
+      if(!await native.value.quote(reference,summary,expected,mention?.id))return
     }
     if(text)await native.value.suggest(text,expected)
   }catch(error){ElMessage.error(error.message)}
@@ -152,13 +162,17 @@ async function visit(hash,tab){
   if(tab&&hash==='#services')throw new Error('未找到可用的服务页签，请先确认已发布服务。')
   throw new Error('业务页仍在加载，请稍后重试。')
 }
-async function capture(method,expected=session.value,choose=method==='page'){
+function mention(target,id){
+  if(target.key)return suggest('',true,{key:target.key,id})
+  return capture('page',session.value,target,id)
+}
+async function capture(method,expected=session.value,chosen,mentionId){
   if(!canQuote.value||!visible.value)return
   const original=location.hash,origin=props.full?'#ai':businessHash(original||'#datasets')
   if(!origin)return ElMessage.warning('请从业务页或 AI 工作台发起引用。')
   writing.value=true
   try{
-    const choice=choose?await pages.value.open(method):{hash:businessHash(props.full?props.source:origin)}
+    const choice=chosen||await pages.value.open(method)
     const target=choice?.hash
     if(!target||location.hash!==original||session.value!==expected||!visible.value)return
     const source=target===origin?original:target
@@ -180,7 +194,7 @@ async function capture(method,expected=session.value,choose=method==='page'){
     for(const data of quotes){
       if(!visible.value||session.value!==expected)return
       const {text,summary}=contextQuote(data)
-      if(!await native.value.quote(text,summary,expected))return
+      if(!await native.value.quote(text,summary,expected,mentionId))return
     }
   }catch(error){ElMessage.error(error.message)}
   finally{
@@ -255,8 +269,8 @@ onBeforeUnmount(()=>{
       <el-button link :icon="FullScreen" @click="openWorkspace">在工作台打开</el-button>
       <el-button text :icon="Close" aria-label="关闭 AI 助手" @click="close"/>
     </div>
-    <AssistantNative ref="native" :visible="visible" :full="full"
-      @ready="session=$event" @pick="capture('pick',$event,true)" @pick-page="capture('pick',$event,true)" @page="capture('page',$event)"
+    <AssistantNative ref="native" :visible="visible" :full="full" :mentions="mentions"
+      @ready="session=$event" @pick="capture('pick',$event)" @pick-page="capture('pick',$event)" @page="capture('page',$event)" @mention="mention"
       @tools="toolsOpen=true" @guide="guideOpen=true" @files="openFiles" @restart="restart" @toggle="toggle"/>
   </section>
   <AssistantFiles ref="files"/>
@@ -284,11 +298,11 @@ onBeforeUnmount(()=>{
 <style scoped>
 .assistant-host{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--surface);color:var(--text);container-type:inline-size}
 .assistant-workbench{flex:1}
-.assistant-side{position:fixed;inset:0 0 0 auto;z-index:25;max-width:100%;border-left:1px solid var(--border);box-shadow:-3px 0 12px var(--shadow)}
+.assistant-side{position:fixed;inset:var(--assistant-nav-offset,0) 0 0 auto;z-index:25;max-width:100%;border-left:1px solid var(--border);box-shadow:-3px 0 12px var(--shadow)}
 .assistant-resizer{position:absolute;left:-5px;top:0;bottom:0;width:10px;z-index:2;cursor:ew-resize;touch-action:none}
 .assistant-resizer::before{position:absolute;content:'';top:calc(50% - 23px);left:3px;width:3px;height:46px;background:var(--border)}
 .assistant-resizer:is(:hover,:focus-visible)::before{background:var(--accent-text)}
-.assistant-title{display:flex;align-items:center;gap:8px;flex:none;padding:6px 12px;border-bottom:1px solid var(--line-soft)}
+.assistant-title{height:var(--assistant-header-height,auto);gap:8px;padding:6px 12px}
 .assistant-title h2{flex:1;margin:0}
 .assistant-title .el-icon{color:var(--accent-text)}
 .assistant-title .el-button{margin:0;font-size:var(--font-caption)}

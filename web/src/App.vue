@@ -61,6 +61,7 @@ const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeC
 const flowJobId=ref(''), serviceSource=ref(null)
 const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
 const assistantHost=ref(null)
+const topbar=ref(null)
 const recentPages=ref([businessSource.value])
 const referenceTarget=ref(null)
 const referenceTab=id=>referenceTarget.value?.hash==='#'+id?referenceTarget.value.tab:''
@@ -86,6 +87,23 @@ function selectPrimary(id){explicitlyEmpty=!id;datasetId.value=id||''}
 watch(datasetId,id=>writeDraft('primary-dataset',id))
 let saved;try{saved=JSON.parse(localStorage.getItem(THEME_KEY)||'{}')}catch{saved={}}
 const theme=reactive(normalizeTheme(saved)),themeKey=computed(()=>JSON.stringify(theme)),systemTheme=matchMedia('(prefers-color-scheme: dark)')
+// 业务工具栏和顶部导航都会换行。侧栏只在打开时跟随实际边框位置。
+watch([assistantOpen,()=>theme.layout,()=>theme.fixedSidebar],([open,layout,fixed],_,onCleanup)=>{
+  if(!open)return
+  const header=topbar.value,style=header.parentElement.style
+  const nav=layout==='top'&&document.getElementById('platform-sidebar')
+  const align=()=>{
+    const height=header.getBoundingClientRect().height
+    const offset=nav?Math.max(0,nav.getBoundingClientRect().bottom):0
+    style.setProperty('--assistant-header-height',height+'px')
+    style.setProperty('--assistant-nav-offset',offset+'px')
+  }
+  const observer=new ResizeObserver(align)
+  observer.observe(header,{box:'border-box'})
+  if(nav)observer.observe(nav,{box:'border-box'})
+  if(nav&&!fixed)window.addEventListener('scroll',align,{passive:true})
+  onCleanup(()=>{observer.disconnect();window.removeEventListener('scroll',align)})
+},{flush:'post'})
 let savedTheme=normalizeTheme(saved)
 provide('platformTheme',theme)
 function persistTheme(){try{localStorage.setItem(THEME_KEY,JSON.stringify(theme));return true}catch{ElMessage.warning('浏览器无法保存主题，本次设置仍然生效');return false}}
@@ -383,11 +401,11 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
 </script>
 
 <template>
-  <div class="shell" @keydown.esc="mobileSidebarOpen=false" :class="{'top-layout':theme.layout==='top',collapsed:sidebarCollapsed,'mobile-sidebar-open':compact&&mobileSidebarOpen,'services-layout':page==='services','ai-layout':page==='ai'}" :style="{'--sidebar-width':sidebarWidth+'px','--sidebar-space':(compact?64:sidebarWidth)+'px',paddingRight:assistantSpace+'px'}">
+  <div class="shell" @keydown.esc="mobileSidebarOpen=false" :class="{'top-layout':theme.layout==='top',collapsed:sidebarCollapsed,'mobile-sidebar-open':compact&&mobileSidebarOpen,'services-layout':page==='services','ai-layout':page==='ai'}" :style="{'--sidebar-width':sidebarWidth+'px','--sidebar-space':(compact?64:sidebarWidth)+'px'}">
     <PlatformSidebar :menus="menus" :active="page" :width="sidebarWidth" :collapsed="sidebarCollapsed" :resizable="!compact&&theme.layout==='left'" :top="theme.layout==='top'" @navigate="navigate" @toggle="toggleSidebar" @resize="sidebarPreview=$event" @resize-end="resizeSidebar"/>
     <button v-if="compact&&mobileSidebarOpen&&theme.layout==='left'" class="sidebar-backdrop" aria-label="关闭导航" @click="mobileSidebarOpen=false"/>
-    <div class="workspace">
-      <header class="topbar">
+    <div class="workspace" :style="{paddingRight:assistantSpace+'px'}">
+      <header ref="topbar" class="topbar">
         <nav class="header-breadcrumb" aria-label="页面路径"><ol><li>
           <el-button v-if="page==='ai'" link :icon="ArrowLeft" aria-label="返回业务页侧栏" title="返回业务页侧栏 · Ctrl + J" @click="assistantHost.back()"/>
           <el-icon><component :is="current.icon"/></el-icon><h1>{{current.name}}</h1>

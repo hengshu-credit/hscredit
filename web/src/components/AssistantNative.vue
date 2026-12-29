@@ -4,12 +4,14 @@ import {ElMessage} from 'element-plus'
 import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
 import {assistantFont,assistantTheme} from '../assistant-theme'
+import {mentionResults} from '../assistant-mentions'
 
-const props=defineProps({visible:Boolean,full:Boolean})
-const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide','files','restart'])
+const props=defineProps({visible:Boolean,full:Boolean,mentions:Object})
+const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide','files','restart','mention'])
 const frame=ref(null),url=ref(''),error=ref(''),session=ref('')
 const channel='hscredit-context'
 let controller,initTimer,deadline,origin='',pending,resume
+let choices=new Map()
 function stopInit(){
   clearInterval(initTimer)
   clearTimeout(deadline)
@@ -43,7 +45,7 @@ function handshake(){
   session.value=''
   emit('ready','')
   finishDelivery('工作台已重新加载，请检查输入框后重试。')
-  const init=()=>post({type:'init',hasPages:true,hasTools:true,hasFiles:true,theme:assistantTheme()})
+  const init=()=>post({type:'init',hasPages:true,hasTools:true,hasFiles:true,hasMentions:true,theme:assistantTheme()})
   init()
   initTimer=setInterval(init,500)
   deadline=setTimeout(()=>{
@@ -80,6 +82,7 @@ function receive(event){
     if(session.value===data.sessionId)return
     const first=!session.value
     finishDelivery('会话已切换，请确认目标会话后重新引用。')
+    choices.clear()
     session.value=data.sessionId
     if(first){
       syncTheme()
@@ -98,8 +101,17 @@ function receive(event){
     emit('ready',session.value)
   }else if(data.sessionId===session.value){
     if(data.type==='consumed'&&pending&&pending.id===data.requestId)finishDelivery()
+    if(data.type==='stale'&&pending&&pending.id===data.requestId)finishDelivery('草稿已变更，请重新输入 @ 选择引用。')
     if(!props.visible)return
-    if(data.type==='directory'&&typeof data.requestId==='string'&&data.requestId){
+    if(data.type==='mention-query'&&typeof data.query==='string'&&typeof data.requestId==='string'&&data.requestId){
+      const result=mentionResults(props.mentions,data.query,data.requestId)
+      choices=result.choices
+      post({type:'mention-results',sessionId:session.value,requestId:data.requestId,items:result.items})
+    }else if(data.type==='mention'&&choices.has(data.value)){
+      const choice=choices.get(data.value)
+      choices.clear()
+      emit('mention',choice,data.value)
+    }else if(data.type==='directory'&&typeof data.requestId==='string'&&data.requestId){
       emit('files',path=>post({type:'directory-result',requestId:data.requestId,sessionId:data.sessionId,path}))
     }else if(data.type==='help')emit('guide')
     else if(data.type==='files')emit('files')
@@ -107,7 +119,7 @@ function receive(event){
     else if(['pick','pick-page','page','toggle','tools'].includes(data.type))emit(data.type,session.value)
   }
 }
-function deliver(type,text,summary,expectedSession){
+function deliver(type,text,summary,expectedSession,mentionId){
   if(!session.value||!frame.value||!text||pending||(expectedSession&&expectedSession!==session.value)){
     ElMessage.warning(pending?'请等待上一条引用写入完成。':'请确认工作台已连接，且仍在原会话中。')
     return Promise.resolve(false)
@@ -116,7 +128,7 @@ function deliver(type,text,summary,expectedSession){
     const id=crypto.randomUUID()
     pending={id,resolve,timeout:setTimeout(()=>finishDelivery('未确认内容已写入，请检查工作台输入框后重试。'),8000)}
     // 插件只负责填入草稿。用户仍在原生会话内确认并手动发送。
-    post({type,text,summary,requestId:id,sessionId:session.value})
+    post({type,text,summary:summary?.body??summary,title:summary?.title,requestId:id,sessionId:session.value,mentionId})
   })
 }
 defineExpose({
@@ -124,14 +136,17 @@ defineExpose({
     resume={previous:session.value,draft}
     return connect(true)
   },
-  quote:(text,summary,expectedSession)=>deliver('quote',text,summary,expectedSession),
+  quote:(text,summary,expectedSession,mentionId)=>deliver('quote',text,summary,expectedSession,mentionId),
   suggest:(text,expectedSession)=>deliver('suggest',text,undefined,expectedSession),
 })
 onMounted(()=>{
   window.addEventListener('message',receive)
   window.addEventListener('hscredit-theme-change',syncTheme)
 })
-watch(()=>props.visible,visible=>{if(visible&&!controller)connect()},{immediate:true})
+watch(()=>props.visible,visible=>{
+  if(!visible)choices.clear()
+  if(visible&&!controller)connect()
+},{immediate:true})
 onBeforeUnmount(()=>{
   window.removeEventListener('message',receive)
   window.removeEventListener('hscredit-theme-change',syncTheme)

@@ -2,7 +2,8 @@ window.__ModuleLoader__.load({
   id: 'dsh-hscredit-context',
   factory(require) {
     const {createElement: h, Fragment, useEffect, useLayoutEffect, useRef, useState} = require('react')
-    const {Menu, IconChevronDownOutlineRegular} = require('@deepseek-ai/dsh-client-ui-primitives/client')
+    const {Menu, IconChevronDownOutlineRegular, IconDatabaseOutlineRegular, IconWindowOutlineRegular,
+      IconChevronRightOutlineRegular} = require('@deepseek-ai/dsh-client-ui-primitives/client')
     const channel = 'hscredit-context'
     const consumed = new Set()
     const parent = window.parent
@@ -59,6 +60,61 @@ window.__ModuleLoader__.load({
       }
     }
     let filesEnabled = false
+
+    // 使用 DSH 自带的 @ 列表、键盘导航和触发词范围。文件路径和目录下钻仍由原生来源处理。
+    let mentionsEnabled = false
+    let mention
+    function mentionIcon(item) {
+      if (item.expand) return IconChevronRightOutlineRegular
+      if (item.section !== '数据集') return IconWindowOutlineRegular
+      // 原生列表不提供 title 属性。通过自定义图标给截短的行保留完整数据路径。
+      return props => h('span', {style: {display: 'contents'}, ref: node => {
+        node?.closest('[role="option"]')?.setAttribute('title', item.path || item.name)
+      }}, h(IconDatabaseOutlineRegular, props))
+    }
+    function registerMentions(ctx) {
+      ctx.inject(['inputTriggers'], scope => {
+        if (!scope.inputTriggers) return
+        scope.effect(() => scope.inputTriggers.registerSource({
+          trigger: '@', name: 'hscredit', order: -10, showGroupTitle: false,
+          async candidates({sessionId}, {query, quoted, drilled, signal}) {
+            if (!mentionsEnabled || !origin || hostSession !== sessionId || quoted || drilled || signal.aborted) return []
+            const binding = ctx.sessions.binding(sessionId)
+            if (!binding || ctx.conversation.input.for(binding.ctx).state.getSnapshot().phase !== 'plain') return []
+            const requestId = crypto.randomUUID()
+            return new Promise(resolve => {
+              const cancel = () => finish([])
+              const timer = setTimeout(cancel, 2000)
+              function finish(rows) {
+                clearTimeout(timer)
+                signal.removeEventListener('abort', cancel)
+                window.removeEventListener('message', receive)
+                resolve(rows)
+              }
+              function receive(event) {
+                const data = event.data
+                if (event.source !== parent || event.origin !== origin || data?.channel !== channel ||
+                    data.type !== 'mention-results' || data.sessionId !== sessionId || data.requestId !== requestId) return
+                if (hostSession !== sessionId || !Array.isArray(data.items)) return cancel()
+                finish(data.items.map(item => ({...item, icon: mentionIcon(item)})))
+              }
+              window.addEventListener('message', receive)
+              signal.addEventListener('abort', cancel, {once: true})
+              parent.postMessage({channel, type: 'mention-query', sessionId, requestId, query}, origin)
+            })
+          },
+          onPick({session: {sessionId}, candidate, span}) {
+            if (!mentionsEnabled || sessionId !== hostSession) return
+            if (candidate.expand) return {text: '@' + candidate.expand, continue: true}
+            if (!candidate.value) return
+            // 保留原词直到引用就绪，取消、路由错误或数据更新均不清空输入框。
+            mention = {sessionId, id: candidate.value, span}
+            parent.postMessage({channel, type: 'mention', sessionId, value: candidate.value}, origin)
+            return 'handled'
+          },
+        }), 'hscredit: mentions')
+      })
+    }
 
     function installHeaderControls(ctx) {
       ctx.effect(() => {
@@ -228,6 +284,13 @@ window.__ModuleLoader__.load({
       html[data-hs-theme] :is([role="tab"][aria-selected=true],[role="option"][aria-selected=true]) {
         background:var(--hs-brand)!important;color:var(--hs-on-brand)!important;
       }
+      html[data-hs-theme] [role="option"][id^="dsh-slash-option-"][aria-selected=true] {
+        background:var(--hs-brand)!important;color:var(--hs-on-brand)!important;
+      }
+      html[data-hs-theme] [role="option"][id^="dsh-slash-option-"][aria-selected=true] > span {
+        color:inherit;
+      }
+      html[data-hs-theme] [id^="dsh-slash-option-hscredit-"] > [class*="_itemName"] {max-width:58%}
       html[data-hs-theme] :is([role="tab"],[role="tablist"],[role="dialog"],[data-message-bubble],[data-quote-preview],
         .hs-source-preview,.hs-source-preview button,.hscredit-context-actions button,.hs-context-tag) {border-radius:var(--hs-radius)!important}
       html[data-hs-theme] :is(button,a,input,select,textarea):focus-visible {outline-color:var(--hs-accent-text)}
@@ -1237,7 +1300,10 @@ window.__ModuleLoader__.load({
       const [pages, setPages] = useState(hasPages)
       const [tools, setTools] = useState(hasTools)
       function send(type, requestId) {
-        if (type === 'ready' && sessionId && origin && initialized) hostSession = sessionId
+        if (type === 'ready' && sessionId && origin && initialized) {
+          if (hostSession !== sessionId) mention = undefined
+          hostSession = sessionId
+        }
         if (origin) parent.postMessage({channel, type, sessionId, requestId}, origin)
       }
       useEffect(() => {
@@ -1252,6 +1318,7 @@ window.__ModuleLoader__.load({
               installDirectoryFlows(runtime)
             }
             initialized = true
+            mentionsEnabled = message.hasMentions === true
             hasPages = message.hasPages === true
             hasTools = message.hasTools === true
             setPages(hasPages)
@@ -1274,10 +1341,17 @@ window.__ModuleLoader__.load({
           if (typeof requestId !== 'string' || !requestId || typeof text !== 'string' || !text.trim()) return
           const key = JSON.stringify([sessionId, requestId])
           if (!consumed.has(key)) {
+            if (message.mentionId !== undefined) {
+              // 编辑器会核对草稿版本，再按原光标范围替换，避免慢请求覆盖后续输入。
+              if (type !== 'quote' || mention?.sessionId !== sessionId || mention.id !== message.mentionId ||
+                  !inputActions.insertText('', mention.span)) return send('stale', requestId)
+              mention = undefined
+            }
             const context = type === 'quote' && text.startsWith(prefix) && decodeQuote(text)
             const label = context ? context.label.slice(0, 120) : typeof summary === 'string' ? summary.trim().slice(0, 120) : ''
+            const title = context?.title || (typeof message.title === 'string' && message.title) || label
             const accepted = type === 'quote'
-              ? inputActions.insertQuote(text, label ? {label: '引用', title: context?.title || label, body: label} : undefined)
+              ? inputActions.insertQuote(text, label ? {label: '引用', title, body: label} : undefined)
               : inputActions.insertText(text, inputActions.captureInsertion())
             if (!accepted) return
             consumed.add(key)
@@ -1341,6 +1415,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         if (parent === window || (document.referrer && !origin)) return
         runtime = ctx
+        registerMentions(ctx)
         registerMessageTags(ctx)
         installTheme(ctx)
         registerConnector(ctx)
@@ -1353,7 +1428,7 @@ window.__ModuleLoader__.load({
         }, ContextActions))
         ctx.slots.inject('conversation.input.placeholder', () => ctx.slots.register({
           name: 'conversation.input.placeholder', id: 'hscredit-prompt', select: owner => owner.sessionId ? owner : null,
-        }, () => '问 HSCredit 用法，或请我演示分箱、建模…'))
+        }, () => '输入 @ 引用数据集或页面，问 HSCredit 用法或请我演示分箱、建模…'))
         ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
           name: 'conversation.hero.options', id: 'hscredit-examples', order: 30,
         }, ExampleQuestions))
