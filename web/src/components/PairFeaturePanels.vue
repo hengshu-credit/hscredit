@@ -7,8 +7,9 @@ import {strategyChart} from '../strategy-preview'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
 import PairDataTable from './PairDataTable.vue'
+import StrategyBinTables from './StrategyBinTables.vue'
 
-const props=defineProps({marginals:{type:Array,required:true},grid:{type:Array,required:true}})
+const props=defineProps({marginals:{type:Array,required:true},grid:{type:Array,required:true},tables:Array,amountLabel:String})
 const sizes=defineModel('sizes',{type:Object,default:()=>({})})
 const {fieldLabel}=useFieldLabels()
 const mode=ref('bins')
@@ -52,12 +53,14 @@ function rawValue(key,value){
       <ChartFrame v-model="sizes.joint" label="联合分布"><Chart :option="joint" aria-label="两个特征的分箱联合分布"/></ChartFrame>
       <PairDataTable v-model="sizes.jointTable" label="联合分布统计" :rows="observed" :column-groups="jointColumns" :format-value="binValue"/>
     </template>
-    <div v-else class="pair-columns">
+    <div v-else class="pair-columns" :class="{'full-bins':mode==='bins'&&tables?.length}">
       <article v-for="({dist,title,option,rows,height},i) in panels" :key="dist.feature" :aria-label="title+'的特征分布'">
         <h4 :title="title">特征 {{i+1}} · {{title}}</h4>
         <p class="muted">有效 {{dist.valid.toLocaleString()}} · 缺失 {{dist.missing.toLocaleString()}}<template v-if="dist.invalid"> · 无效 {{dist.invalid.toLocaleString()}}</template> · 唯一值 {{dist.unique.toLocaleString()}}</p>
         <ChartFrame v-model="sizes[mode+i]" :label="title" :style="{'--chart-height':height+'px'}"><Chart :option="option" :aria-label="title+(mode==='bins'?'的单特征分箱':'的原始分布')"/></ChartFrame>
-        <PairDataTable v-model="sizes[mode+i+'Table']" :key="mode" continuous :rows="rows" :column-groups="mode==='bins'?binColumns:rawColumns" :format-value="mode==='bins'?binValue:rawValue"
+        <StrategyBinTables v-if="mode==='bins'&&tables?.length" v-model="sizes[mode+i+'Table']" :tables="tables" :part="i"
+          :amount-label="amountLabel" :label="title+'的单特征分箱表'" :height="310"/>
+        <PairDataTable v-else v-model="sizes[mode+i+'Table']" :key="mode" continuous :rows="rows" :column-groups="mode==='bins'?binColumns:rawColumns" :format-value="mode==='bins'?binValue:rawValue"
           :show-tools="rows.length>10" :height="310" :label="title+(mode==='bins'?'的单特征分箱表':'的原始分布表')"/>
       </article>
     </div>
@@ -73,4 +76,5 @@ article{min-width:0;padding:12px;border:1px solid var(--border)}
 p{margin:6px 0 10px;font-size:var(--font-caption)}
 .chart-area{margin-bottom:10px}
 @container (max-width:880px){.pair-columns{grid-template-columns:1fr}}
+@container (max-width:1380px){.pair-columns.full-bins{grid-template-columns:1fr}}
 </style>

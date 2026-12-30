@@ -1,7 +1,7 @@
 <script setup>
 import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import {api} from '../api'
-import {useFieldLabels} from '../use-field-labels'
+import {useFieldLabels,useTargetLabels} from '../use-field-labels'
 import {strategyChart,useStrategyPreview} from '../strategy-preview'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
@@ -9,9 +9,11 @@ import DataTable from './DataTable.vue'
 import DecisionTree from './DecisionTree.vue'
 import TreeNodeStatistics from './TreeNodeStatistics.vue'
 import PairBinning from './PairBinning.vue'
+import StrategyBinTables from './StrategyBinTables.vue'
 
 const props=defineProps({config:Object,primary:String,legacy:Boolean,treeEditor:Object})
 const {fieldLabel,conditionLabel}=useFieldLabels()
+useTargetLabels(()=>props.config)
 const treeFields=computed(()=>props.legacy&&['binary','multiway'].includes(props.config.strategy_mode))
 const selected=ref('')
 const activeField=computed(()=>props.config.features.includes(selected.value)?selected.value:props.config.features[0])
@@ -80,13 +82,15 @@ function format(key,value){
       <DecisionTree v-if="result.tree?.nodes.length" ref="treeView" v-model:basis="basis" v-model:active-node="activeNode"
                     :tree="result.tree" :options="config.library_params?.tree_plot" :amount-label="amountLabel"
                     :editor="treeEditor" :apply-edit="applyTreeEdit" :history="history"/>
-      <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"/>
+      <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"
+                   :tables="result.bin_tables" :amount-label="amountLabel"/>
       <el-empty v-else-if="!rows.length" description="当前筛选条件下没有可统计的节点" :image-size="52"/>
       <TreeNodeStatistics v-else-if="result.nodes" :result="result" :config="config" :primary="primary" :basis="basis"
                           :side-by-side="treeView?.sideBySide" :amount-label="amountLabel" v-model:active-node="activeNode"/>
       <template v-else>
         <ChartFrame :label="title"><Chart :option="chart" :aria-label="title+'样本分布与坏样本率'"/></ChartFrame>
-        <DataTable data-assistant-stats compact continuous :rows="rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="rows.length>10" :aria-label="title+'统计表'"/>
+        <StrategyBinTables v-if="result.bin_tables?.length" :tables="result.bin_tables" :amount-label="amountLabel" :label="title+'统计表'" :height="390"/>
+        <DataTable v-else data-assistant-stats compact continuous :rows="rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="rows.length>10" :aria-label="title+'统计表'"/>
       </template>
     </template>
     <el-empty v-else description="当前配置没有可展示的分组" :image-size="52"/>

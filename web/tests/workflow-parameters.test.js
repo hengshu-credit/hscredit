@@ -87,6 +87,7 @@ test('三方、单变量和二维分箱优先展示各自的切点与分箱设�
   const pair=order('pair',[...source,'pair_binning.max_n_bins_x','pair_binning.max_n_bins_y','pair_binning.method_y','pair_binning.method_x','pair_binning.user_splits_x','pair_binning.user_splits_y'])
   assert.deepEqual(pair.slice(0,4),['pair_binning.method_x','pair_binning.method_y','pair_binning.max_n_bins_x','pair_binning.max_n_bins_y'])
   assert.ok(pair.includes('pair_binning.user_splits_x')&&pair.includes('pair_binning.user_splits_y'))
+  assert.deepEqual(order('pair',['sample_key','amount','bin_table.margins']),['amount','bin_table.margins','sample_key'])
 })
 
 test('树、规则、探索与画布优先列出当前用途的业务选项，完整目录保留全部条目',()=>{

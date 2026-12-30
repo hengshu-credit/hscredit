@@ -17,6 +17,7 @@ from .exploration_binning import BIN_METRICS, pair_distributions
 from .parameters import binning_params, library_options
 from .targets import label_map
 from .storage import records, write_json
+from .strategy_bins import PAIR_GRID_KEYS, strategy_bin_tables
 from .tree_preview import tree_preview
 from .job_output import preview_table
 
@@ -307,7 +308,6 @@ def _pair_candidates(pair, frame):
     return candidates
 
 
-_PAIR_GRID_KEYS = ["分箱", "分箱标签", "二维分箱", "二维分箱标签", "特征1分箱", "特征1标签", "特征2分箱", "特征2标签"]
 _PREVIEW_METRICS = BIN_METRICS
 _TREE_METRICS = {
     "样本总数": "n_samples",
@@ -323,7 +323,7 @@ _TREE_METRICS = {
 
 def _pair_grid(pair):
     """保留完整笛卡尔积，空格的坏率没有定义。"""
-    grid = pair.get_cross_table()[_PAIR_GRID_KEYS + _PREVIEW_METRICS + ["坏账改善", "风险拒绝比"]]
+    grid = pair.get_cross_table()[PAIR_GRID_KEYS + _PREVIEW_METRICS + ["坏账改善", "风险拒绝比"]]
     grid.loc[grid["样本总数"] == 0, ["坏样本率", "LIFT值", "分档WOE值", "分档IV值", "分档KS值"]] = np.nan
     return grid
 
@@ -400,6 +400,7 @@ def strategy_preview(data, config):
             other = {name: values for name, values in labels.items() if name != extra["node_primary_label"]}
             extra["node_labels"] = _additional_tree_statistics(tree, data, other, node_ids, leaf_only, amount)
     if mode in {"single", "pair"}:
+        extra["bin_tables"] = strategy_bin_tables(data, config, labels, pair if mode == "pair" else binner)
         columns = ["分箱", "分箱标签"]
         desc = bin_options(library_options(config, "bin_table"), data, features).get("desc")
         if desc:
@@ -526,6 +527,9 @@ def strategy_workflow(workspace, config, directory, progress):
     result = bundle.result(candidates=candidates, branches=branches, rule_fields=rule_fields, datasets=list(frames), features=features, strategy_mode=mode, note="所有分箱与树仅在训练集拟合；评估样本使用同一规则。未配置日期、分组或多标签时不生成相应图表。")
     if pair_views:
         result["pair_distributions"] = pair_views
+    if mode in {"single", "pair"}:
+        fitted = pair if mode == "pair" else binner
+        result["bin_tables"] = {name: strategy_bin_tables(frame, config, labels_by_dataset[name], fitted) for name, frame in frames.items()}
     return result
 
 

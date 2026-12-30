@@ -7,8 +7,9 @@ import PairDataTable from './PairDataTable.vue'
 import ChartFrame from './ChartFrame.vue'
 import ExploreChartGrid from './ExploreChartGrid.vue'
 import PairFeaturePanels from './PairFeaturePanels.vue'
+import StrategyBinTables from './StrategyBinTables.vue'
 
-const props=defineProps({features:Array,grid:Array,merged:Array,clip:Number,marginals:Array})
+const props=defineProps({features:Array,grid:Array,merged:Array,clip:Number,marginals:Array,tables:Array,amountLabel:String})
 const {fieldLabel}=useFieldLabels()
 const metric=ref('全部'),hover=shallowRef(null),heading=ref(null)
 const detail=computed(()=>gridRows(props.grid))
@@ -105,14 +106,16 @@ function shade(value,bound){
       </template>
       <template v-else>轮廓和编号表示合并后的分箱，无样本的格子显示「—」。{{overview?'点击任意图单独查看。':'格内显示'+firstChart.key+'。'}}</template>
     </div>
-    <PairFeaturePanels v-if="marginals?.length===2" v-model:sizes="sizes.features" :marginals="marginals" :grid="detail"/>
+    <PairFeaturePanels v-if="marginals?.length===2" v-model:sizes="sizes.features" :marginals="marginals" :grid="detail" :tables="tables" :amount-label="amountLabel"/>
     <section aria-label="合并分箱表">
       <h3>合并分箱表 <span class="muted">{{summary.length}} 个分箱</span></h3>
-      <PairDataTable v-model="sizes.summary" label="合并分箱表" continuous :rows="summary" :column-groups="regionColumns" :format-value="binValue" :show-tools="summary.length>10" :height="380"/>
+      <StrategyBinTables v-if="tables?.length" v-model="sizes.summary" label="合并分箱表" :tables="tables" :amount-label="amountLabel"/>
+      <PairDataTable v-else v-model="sizes.summary" label="合并分箱表" continuous :rows="summary" :column-groups="regionColumns" :format-value="binValue" :show-tools="summary.length>10" :height="380"/>
     </section>
     <section aria-label="逐格明细表">
       <h3>逐格明细表 <span v-if="firstChart" class="muted">{{firstChart.y.length}} 行 × {{firstChart.x.length}} 列{{detail.some(r=>r.分箱===-2)?'，另含特殊值箱':''}}</span></h3>
-      <PairDataTable v-model="sizes.detail" label="逐格明细表" continuous :rows="detail" :column-groups="cellColumns" :format-value="binValue" :height="420"/>
+      <StrategyBinTables v-if="tables?.length" v-model="sizes.detail" label="逐格明细表" :tables="tables" part="grid" :amount-label="amountLabel" :height="420"/>
+      <PairDataTable v-else v-model="sizes.detail" label="逐格明细表" continuous :rows="detail" :column-groups="cellColumns" :format-value="binValue" :height="420"/>
     </section>
   </div>
 </template>

@@ -4,6 +4,7 @@ import TableFrame from './TableFrame.vue'
 import {computed,ref,watch} from 'vue'
 import FeatureSection from './FeatureSection.vue'
 import PairFeaturePanels from './PairFeaturePanels.vue'
+import StrategyBinTables from './StrategyBinTables.vue'
 import DeferredPanel from './DeferredPanel.vue'
 import DataTable from './DataTable.vue'
 import ReportImage from './ReportImage.vue'
@@ -65,6 +66,8 @@ const downloads=computed(()=> (props.job?.artifacts||[]).filter(file=>!file.ends
 const activeRows=computed(()=>result.value.tables?.[tableName.value]||[])
 const primaryTable=computed(()=>relevantTables.value.find(([name])=>name===dataset.value+' / 2D分箱表'||name.startsWith('树规则表')&&(!name.includes(' / ')||name.endsWith(' / '+dataset.value)))?.[0])
 const gridTable=computed(()=>result.value.tables?.[dataset.value+' / 2D分箱明细表'])
+const binTables=computed(()=>result.value.bin_tables?.[dataset.value])
+const amountLabel=computed(()=>props.job.config?.amount?fieldLabel(props.job.config.amount):'')
 // 工作簿图片由 Excel 预览按需读取。先过滤再拼模型名，避免同一张图在图表页重复列出。
 const standalone=img=>!img.title.startsWith('报告预览')
 const images=computed(()=>[
@@ -123,19 +126,28 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
       </section>
       <section v-if="primaryTable">
         <div class="report-visual-grid"><ReportImage v-for="(img,index) in primaryImages" lazy :key="job.id+img.file" :images="primaryImages" :index="index"/></div>
-        <PairFeaturePanels v-if="gridTable&&result.pair_distributions?.[dataset]?.length===2" :marginals="result.pair_distributions[dataset]" :grid="gridTable"/>
+        <PairFeaturePanels v-if="gridTable&&result.pair_distributions?.[dataset]?.length===2" :marginals="result.pair_distributions[dataset]" :grid="gridTable"
+                           :tables="binTables" :amount-label="amountLabel"/>
         <h3>{{result.strategy_mode==='pair'?'合并分箱表':tableLabel(primaryTable)}}</h3>
-        <DataTable data-assistant-stats :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]" :report-headers="result.table_headers?.[primaryTable]"/>
-        <template v-if="gridTable">
-          <h3>逐格明细表 · 主标签</h3>
-          <DataTable data-assistant-stats continuous :rows="gridTable" :format-value="binValue"/>
+        <template v-if="result.strategy_mode==='pair'&&binTables?.length">
+          <StrategyBinTables label="合并分箱表" :tables="binTables" :amount-label="amountLabel"/>
+          <h3>逐格明细表</h3>
+          <StrategyBinTables label="逐格明细表" :tables="binTables" part="grid" :amount-label="amountLabel" :height="420"/>
+        </template>
+        <template v-else>
+          <DataTable data-assistant-stats :continuous="result.strategy_mode==='pair'" :rows="result.tables[primaryTable]" :report-headers="result.table_headers?.[primaryTable]"/>
+          <template v-if="gridTable">
+            <h3>逐格明细表 · 主标签</h3>
+            <DataTable data-assistant-stats continuous :rows="gridTable" :format-value="binValue"/>
+          </template>
         </template>
       </section>
       <section v-if="result.features?.length">
         <h3>各变量分箱与稳定性</h3>
         <div :class="{'feature-pair':result.strategy_mode==='pair'}">
           <DeferredPanel v-for="feature in result.features" :key="job.id+feature" :label="fieldLabel(feature)">
-            <FeatureSection :feature="feature" :job="job.id" :dataset="dataset" :tables="tables" :table-headers="result.table_headers" :images="images"/>
+            <FeatureSection :feature="feature" :job="job.id" :dataset="dataset" :tables="tables" :table-headers="result.table_headers" :images="images"
+                            :bin-tables="result.strategy_mode==='single'?binTables:undefined" :amount-label="amountLabel"/>
           </DeferredPanel>
         </div>
       </section>

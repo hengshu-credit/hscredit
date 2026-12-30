@@ -165,7 +165,7 @@ const commonByContext={
   legacy_strategy:[...binningKeys,'mining','min_lift','min_samples','top_n'],
   pair:['pair_binning.method_x','pair_binning.method_y','pair_binning.max_n_bins_2d','pair_binning.max_n_bins_x','pair_binning.max_n_bins_y',
     'pair_binning.user_splits_x','pair_binning.user_splits_y','pair_binning.min_bin_size_x','pair_binning.min_bin_size_y',
-    'pair_binning.missing_separate','method','max_n_bins','min_bin_size','min_n_bins','sample_key'],
+    'pair_binning.missing_separate','method','max_n_bins','min_bin_size','min_n_bins','amount','bin_table.margins','sample_key'],
   binary:['tree_depth','tree_min_samples','binary_tree.criterion','binary_tree.min_samples_split','binary_tree.missing',...treeReport,'random_state'],
   multiway:['tree_depth','tree_min_samples','multiway_tree.criterion','multiway_tree.min_samples_split','multiway_tree.alpha','multiway_tree.missing_separate',...treeReport],
   ruleset:['ruleset_analysis.filter_cols','ruleset_analysis.long_format','rule_report.margins','rule_report.long_format',
