@@ -10,6 +10,7 @@ import {profileValue} from '../column-profile'
 import BatchResultPicker from './BatchResultPicker.vue'
 import TaskOutput from './TaskOutput.vue'
 import WorkbookReport from './WorkbookReport.vue'
+import ModelComparison from './ModelComparison.vue'
 import ReportImage from './ReportImage.vue'
 import {chartImages} from '../use-image'
 import DataTable from './DataTable.vue'
@@ -109,6 +110,8 @@ async function save(file) {
       <p class="muted">报告仍在生成，最多预览 2000 个字段。完成后可下载完整 Excel 报告。</p>
       <DataTable :rows="preview.rows" :format-value="profileValue" live/>
     </section>
+    <ModelComparison v-if="!liveOnly&&job.status==='成功'&&job.result?.model_comparison?.performance?.length" :key="'comparison-'+id" class="panel"
+      :report="job.result.model_comparison" :downloadable="files.includes('comparison.xlsx')" @download="save"/>
     <section v-if="job.status==='成功'&&tuningTables.length" class="panel"><h2>超参数搜索结果</h2>
       <details v-for="[name,rows] in tuningTables" :key="name" :open="name.endsWith(' / 最佳参数')"><summary>{{reportLabel(name)}}</summary><DataTable :rows="rows"/></details>
     </section>
@@ -131,7 +134,8 @@ async function save(file) {
         <el-button v-for="file in files.filter(f=>!f.endsWith('.xlsx')&&!f.endsWith('.png'))" :key="file" @click="save(file)">{{file}}</el-button></div></el-collapse-item>
       <el-collapse-item title="本次运行配置" name="config"><pre v-if="panels.includes('config')">{{JSON.stringify(job.config,null,2)}}</pre></el-collapse-item>
     </el-collapse></section>
-    <WorkbookReport v-if="!liveOnly&&job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job" :field-source="fieldSource||null"/>
+    <WorkbookReport v-if="!liveOnly&&job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job" :field-source="fieldSource||null"
+      :preferred-file="job.result?.model_comparison?'comparison.xlsx':undefined"/>
   </template>
   <p v-else-if="!error" class="panel muted" role="status">正在读取任务详情…</p>
 </template>

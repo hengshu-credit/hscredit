@@ -29,8 +29,10 @@ def experiment(workspace, config, directory, progress):
         config = {**config, "features": selected, "selector": "none"}
         progress(40, f"已从 {len(screening)} 个字段选出 {len(selected)} 个，正在读取训练数据")
     frames = bound_frames(workspace, config)
-    training = frames.pop(next(iter(frames)))
-    result = train(training, config, directory, progress if screening is None else lambda p, msg: progress(40 + p * 3 // 5, msg), extra_frames=frames)
+    training_name = next(iter(frames))
+    training = frames.pop(training_name)
+    options = {"source_name": training_name.partition(" · ")[2]} if config.get("model_mode") == "compare" else {}
+    result = train(training, config, directory, progress if screening is None else lambda p, msg: progress(40 + p * 3 // 5, msg), extra_frames=frames, **options)
     if screening is not None:
         from .job_reports import write_result_workbook
         from .storage import records

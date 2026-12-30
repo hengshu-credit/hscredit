@@ -340,7 +340,7 @@ def _report_callback(progress, label_index=0, label_count=1, prefix=""):
     return notify
 
 
-def train(data, config, directory, progress, extra_frames=None):
+def train(data, config, directory, progress, extra_frames=None, *, source_name=None):
     from hscredit.utils import init_setting
     from . import flow_training
     from hscredit.report import auto_model_report, compare_models
@@ -384,14 +384,14 @@ def train(data, config, directory, progress, extra_frames=None):
     table_headers = {}
     source = report_dictionary(data, *(extra_frames or {}).values())
     names = feature_map(source, features, library_options(config, "model_excel").get("feature_map"))
+    report_frames = {"训练集": data.loc[X_train.index]}
+    if config.get("use_holdout", True) and not external:
+        report_frames["留出测试集"] = data.loc[X_test.index]
+    # 先在原样本上绑定标签，再按实际训练和留出行取值，兼容按行传入的标签数组。
+    report_labels = {name: {key: y.loc[frame.index] for key, y in labels.items()} for name, frame in report_frames.items()}
+    report_labels.update({name: label_map(frame, config, evaluation=True) for name, frame in (extra_frames or {}).items()})
+    report_frames.update(extra_frames or {})
     if config.get("workflow"):
-        report_frames = {"训练集": data.loc[X_train.index]}
-        if config.get("use_holdout", True) and not external:
-            report_frames["留出测试集"] = data.loc[X_test.index]
-        # 先在原样本上绑定标签，再按实际训练和留出行取值，兼容按行传入的标签数组。
-        report_labels = {name: {key: y.loc[frame.index] for key, y in labels.items()} for name, frame in report_frames.items()}
-        report_labels.update({name: label_map(frame, config, evaluation=True) for name, frame in (extra_frames or {}).items()})
-        report_frames.update(extra_frames or {})
         background = X_train.sample(min(50, len(X_train)), random_state=config["random_state"])
         background.attrs.pop("_hs_dictionary", None)
         background.to_parquet(directory / "explanation_background.parquet")
@@ -405,6 +405,7 @@ def train(data, config, directory, progress, extra_frames=None):
     del labels
     model_count = len(config["models"])
     holdout_probabilities = {}
+    summaries = {}
     for index, key in enumerate(config["models"]):
         name = catalog[key]["name"]
         progress(5 + int(index / model_count * 30), f"训练模型 {index+1}/{model_count} · {name}")
@@ -427,6 +428,7 @@ def train(data, config, directory, progress, extra_frames=None):
                 options["groups"] = data.loc[X_train.index, config["sample_key"]].to_numpy()
             tuning = dict(search_space=(config["search_spaces"].get(key) or catalog[key]["search"]) if config["search"] else {}, metric="auto", cv=cv, n_trials=config["n_iter"] if config["search"] else 1, sampler=options.pop("sampler", "random"), sampler_kwargs=library_options(config, "sampler"), tuner_options=options)
         estimator, summary = flow_training.train(X_train, y_train, recipe=recipe, fit_params=fit_options, tuning=tuning)
+        summaries[key] = summary or {}
         if summary:
             scores[key] = float(summary["最佳得分"])
             for trial in summary["试验"]:
@@ -443,6 +445,12 @@ def train(data, config, directory, progress, extra_frames=None):
         progress(5 + int((index + 1) / model_count * 30), f"训练完成 {index+1}/{model_count} · {name} · 已生成 {len(predictions):,} 行预测")
 
     # 先完成所有候选模型的训练与预测，再逐个导出报告。共享数据只在本次任务内生效。
+    best_key = max(scores, key=scores.get) if scores else config["models"][0]
+    comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
+    if comparison_mode:
+        from .model_comparison import add_candidate, comparison_context
+
+        comparison_result = comparison_context(report_frames, report_labels, config, source_name, dropped)
     comparison_cache = {} if model_count > 1 else None
     primary_stats = {}
     for index, key in enumerate(config["models"]):
@@ -472,6 +480,8 @@ def train(data, config, directory, progress, extra_frames=None):
             importance = importance.copy(deep=False)
             importance.insert(0, "中文名称", importance.index.map(names).fillna(""))
         tables[f"{name} / 特征重要性"] = display_table(importance)
+        if comparison_mode:
+            add_candidate(comparison_result, key, catalog[key], config, report_frames, report_labels, report, probabilities, importance, summaries[key], best_key)
         for section, table in report.get_training_process().items():
             if isinstance(table, pd.DataFrame) and not table.empty:
                 tables[f"{name} / {section}"] = display_table(table)
@@ -520,12 +530,18 @@ def train(data, config, directory, progress, extra_frames=None):
             artifacts.extend(extra["artifacts"])
             visuals[key]["images"].extend(extra["images"])
             artifacts.append(f"model_{key}.joblib")
-    best_key = max(scores, key=scores.get) if scores else config["models"][0]
-    comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
     if comparison_mode:
+        from hscredit.report.model_comparison import write_model_comparison
+
         progress(96, "正在生成模型对比报告")
-        comparison = compare_models({catalog[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, X_test, y_test, save=str(directory / "comparison.xlsx"), n_jobs=1, **library_options(config, "comparison"))
+        options = dict(library_options(config, "comparison"))
+        sheet = options.pop("sheet", None)
+        test_args = (X_test, y_test) if population != "训练集" else ()
+        comparison = compare_models({catalog[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, *test_args, n_jobs=1, **options)
         tables = {"模型对比": display_table(comparison, headers=table_headers.setdefault("模型对比", {})), **tables}
+        write_model_comparison(directory / "comparison.xlsx", comparison_result, sheet=sheet)
+        # 任务详情按需读取这份汇总，避免加载所有模型的工作簿预览、曲线和逐行数据。
+        write_json(directory / "comparison.json", comparison_result)
         artifacts.append("comparison.xlsx")
     if validate_candidates:
         tables[validation_label + "与搜索"] = trials
@@ -537,10 +553,10 @@ def train(data, config, directory, progress, extra_frames=None):
     note = f"按{validation_label} AUC 选优，在全部训练样本上拟合最终模型。" if validate_candidates else "已在全部训练样本上直接拟合所选模型。"
     note += " 评估与分箱来自 ModelReport，图表由 hscredit 绘图函数生成。"
     if comparison_mode:
-        note += " 模型对比来自 compare_models。"
+        note += " 各模型按同一主标签训练，按各标签独立评估。分类指标采用任务阈值。"
     if not config.get("use_holdout", True) and not external:
         note += " 本次未绑定测试集或划分留出集，测试位置展示训练样本内结果，不能视为独立验证。"
-    return {"tables": tables, "table_headers": table_headers, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note}
+    return {"tables": tables, "table_headers": table_headers, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note, **({"model_comparison": comparison_result} if comparison_mode else {})}
 
 
 def third_party(data, config, directory, progress):

@@ -9,6 +9,7 @@ import DataTable from './DataTable.vue'
 import ReportImage from './ReportImage.vue'
 import {chartImages} from '../use-image'
 import WorkbookReport from './WorkbookReport.vue'
+import ModelComparison from './ModelComparison.vue'
 import TaskOutput from './TaskOutput.vue'
 import {taskStatusType} from '../task-center'
 import {download} from '../api'
@@ -59,7 +60,7 @@ function matchesDataset(name){
 }
 const relevantTables=computed(()=>tables.value.filter(([name])=>!name.startsWith('候选规则 / ')&&!name.startsWith('跨样本指标 / ')&&matchesDataset(name)))
 watch(relevantTables,items=>{tableName.value=items[0]?.[0]||''},{immediate:true})
-const workbook=computed(()=>result.value.workbooks?.[dataset.value])
+const workbook=computed(()=>result.value.model_comparison?'comparison.xlsx':result.value.workbooks?.[dataset.value])
 const downloads=computed(()=> (props.job?.artifacts||[]).filter(file=>!file.endsWith('.png')&&!file.endsWith('.xlsx')))
 const activeRows=computed(()=>result.value.tables?.[tableName.value]||[])
 const primaryTable=computed(()=>relevantTables.value.find(([name])=>name===dataset.value+' / 2D分箱表'||name.startsWith('树规则表')&&(!name.includes(' / ')||name.endsWith(' / '+dataset.value)))?.[0])
@@ -89,6 +90,8 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
     <p v-if="result.best_model" class="muted">默认制品 model.joblib · {{result.visuals?.[result.best_model]?.name||result.best_model}}<template v-if="result.validation_scores?.[result.best_model]!=null"> · 验证 AUC {{result.validation_scores[result.best_model].toFixed(4)}}</template> · 分类阈值 {{job.config.threshold}}</p>
     <p v-if="result.note" class="muted">{{result.note}}</p>
     <template v-if="job.status==='成功'">
+      <ModelComparison v-if="result.model_comparison?.performance?.length" :key="'comparison-'+job.id" :report="result.model_comparison"
+        :downloadable="job.artifacts?.includes('comparison.xlsx')" @download="save"/>
       <div v-if="datasets.length>1" class="result-sample"><label>查看评估样本</label><el-select v-model="dataset" aria-label="查看评估样本"><el-option v-for="label in datasets" :key="label" :value="label" :label="reportLabel(label)"/></el-select></div>
       <section v-if="comparisons.length">
         <div class="panel-heading"><h3>跨样本指标</h3><el-select v-if="comparisons.length>1" v-model="comparisonName" aria-label="选择模型和评估标签" style="width:min(320px,100%)">

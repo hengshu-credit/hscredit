@@ -1,0 +1,143 @@
+<script setup>
+import {computed,inject,ref} from 'vue'
+import {Download} from '@element-plus/icons-vue'
+import {comparisonColumns,comparisonSlice,metricChart,metricValue,sampleChart} from '../model-comparison'
+import {profileValue} from '../column-profile'
+import Chart from './Chart.vue'
+import ChartFrame from './ChartFrame.vue'
+import DataTable from './DataTable.vue'
+
+const props=defineProps({report:{type:Object,required:true},downloadable:Boolean})
+defineEmits(['download'])
+const {targetLabel,reportLabel}=inject('targetLabels')
+const tab=ref('performance'),sizes=ref({})
+const axis=ref(props.report.datasets.length===1&&props.report.labels.length>1?'标签':'数据集')
+const label=ref(props.report.primary_label),dataset=ref(props.report.preferred_dataset)
+const metricName=ref(props.report.metrics[0].name)
+const metrics=computed(()=>new Map(props.report.metrics.map(item=>[item.name,item])))
+const metric=computed(()=>metrics.value.get(metricName.value))
+const multipleAxes=computed(()=>props.report.datasets.length>1&&props.report.labels.length>1)
+const slice=computed(()=>comparisonSlice(props.report,axis.value,label.value,dataset.value))
+const chart=computed(()=>metricChart(slice.value,props.report.models,metric.value,axis.value==='标签'?targetLabel:reportLabel))
+const allRows=ref(false)
+const performanceRows=computed(()=>allRows.value?props.report.performance:slice.value.rows)
+const performanceColumns=computed(()=>comparisonColumns([
+  '模型',...(allRows.value?['数据集','标签']:[axis.value]),metricName.value,...metrics.value.keys(),'有效样本数','坏样本率',
+]))
+const hasValues=computed(()=>slice.value.rows.some(row=>Number.isFinite(row[metricName.value])))
+const dimensions=computed(()=>[...new Set(props.report.distribution.map(row=>row.维度))])
+const dimension=ref(dimensions.value.includes('总体')?'总体':dimensions.value[0])
+const overall=computed(()=>dimension.value==='总体')
+const sampleRows=computed(()=>props.report.distribution.filter(row=>row.标签===label.value&&row.维度===dimension.value&&(overall.value||row.数据集===dataset.value)))
+const sampleAxis=computed(()=>overall.value?'数据集':'分组')
+const distribution=computed(()=>sampleChart(sampleRows.value,sampleRows.value.map(row=>overall.value?reportLabel(row.数据集):row.分组)))
+const distributionColumns=computed(()=>comparisonColumns([sampleAxis.value,...Object.keys(sampleRows.value[0]||{}).filter(name=>!['标签','分组','数据集','维度'].includes(name))]))
+const chooseLabel=computed(()=>tab.value==='samples'||axis.value==='数据集')
+const chooseDataset=computed(()=>tab.value==='samples'?!overall.value:axis.value==='标签')
+const amountFormat=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+function format(name,value){
+  if(name==='数据集')return reportLabel(value)
+  if(metrics.value.has(name))return metricValue(metrics.value.get(name),value)
+  if(name==='验证AUC')return metricValue(metrics.value.get('AUC'),value)
+  if(['金额合计','有效金额','坏样本金额'].includes(name)&&Number.isFinite(value))return amountFormat.format(value)
+  return profileValue(name,value)
+}
+</script>
+
+<template>
+  <section class="model-comparison" aria-label="模型对比报告">
+    <header>
+      <h3>模型对比 <span class="muted">{{report.models.length}} 个模型 · {{report.datasets.length}} 个数据集 · {{report.labels.length}} 个标签</span></h3>
+      <div class="exports">
+        <el-button tag="a" href="/model-comparison-template.docx" download="模型对比报告模板.docx" :icon="Download">Word 评审模板</el-button>
+        <el-button v-if="downloadable" type="primary" plain :icon="Download" @click="$emit('download','comparison.xlsx')">下载模型对比报告（Excel）</el-button>
+      </div>
+    </header>
+    <el-tabs v-model="tab">
+      <el-tab-pane label="效果对比" name="performance"/>
+      <el-tab-pane label="样本分布" name="samples"/>
+      <el-tab-pane label="模型摘要" name="models"/>
+    </el-tabs>
+    <div v-if="tab!=='models'" class="filters">
+      <template v-if="tab==='performance'">
+        <el-radio-group v-if="multipleAxes" v-model="axis" aria-label="对比维度">
+          <el-radio-button value="数据集">按数据集</el-radio-button>
+          <el-radio-button value="标签">按标签</el-radio-button>
+        </el-radio-group>
+        <label>对比指标
+          <el-select v-model="metricName" aria-label="对比指标">
+            <el-option v-for="item in report.metrics" :key="item.name" :value="item.name"/>
+          </el-select>
+        </label>
+      </template>
+      <label v-else-if="dimensions.length>1">分布维度
+        <el-select v-model="dimension" aria-label="分布维度">
+          <el-option v-for="name in dimensions" :key="name" :value="name"/>
+        </el-select>
+      </label>
+      <label v-if="chooseLabel" class="scope">评估标签
+        <el-select v-if="report.labels.length>1" v-model="label" aria-label="对比评估标签" filterable>
+          <el-option v-for="item in report.labels" :key="item.标签" :value="item.标签" :label="targetLabel(item.标签)"/>
+        </el-select>
+        <strong v-else>{{targetLabel(label)}}</strong>
+      </label>
+      <label v-if="chooseDataset" class="scope">数据集
+        <el-select v-if="report.datasets.length>1" v-model="dataset" aria-label="对比数据集" filterable>
+          <el-option v-for="item in report.datasets" :key="item.数据集" :value="item.数据集" :label="reportLabel(item.数据集)"/>
+        </el-select>
+        <strong v-else>{{reportLabel(dataset)}}</strong>
+      </label>
+    </div>
+    <template v-if="tab==='performance'">
+      <p class="muted"><strong>{{metric.name}} · {{metric.direction==='min'?'越低越好':'越高越好'}}</strong>　{{metric.description}}<template v-if="['准确率','精确率','召回率','F1'].includes(metric.name)">　坏样本概率 ≥ {{report.threshold}} 判为坏样本。</template></p>
+      <ChartFrame v-if="hasValues" v-model="sizes.performance" label="模型效果对比">
+        <Chart :option="chart" :aria-label="'各模型按'+axis+'对比'+metric.name"/>
+      </ChartFrame>
+      <p v-else class="empty muted" role="status">当前范围没有可绘制的 {{metric.name}} 数值</p>
+      <header v-if="multipleAxes" class="details">
+        <h4>指标明细</h4>
+        <el-switch v-model="allRows" active-text="展示全部数据集和标签" aria-label="展示全部数据集和标签"/>
+      </header>
+      <DataTable :key="axis+metricName+allRows" data-assistant-stats compact :show-tools="performanceRows.length>10" :rows="performanceRows"
+        :column-groups="performanceColumns" :format-value="format"/>
+    </template>
+    <template v-else-if="tab==='samples'">
+      <ChartFrame v-if="sampleRows.length" v-model="sizes.samples" label="样本分布">
+        <Chart :option="distribution" :aria-label="dimension+'样本数与坏样本率'"/>
+      </ChartFrame>
+      <DataTable data-assistant-stats compact :show-tools="sampleRows.length>10" :rows="sampleRows" :column-groups="distributionColumns" :format-value="format"/>
+      <h4>数据集介绍</h4>
+      <DataTable compact :show-tools="false" :rows="report.datasets" :column-groups="comparisonColumns(Object.keys(report.datasets[0]))" :format-value="format"/>
+      <h4>标签定义</h4>
+      <DataTable compact :show-tools="false" :rows="report.labels" :column-groups="comparisonColumns(Object.keys(report.labels[0]))" :format-value="format"/>
+    </template>
+    <template v-else>
+      <p class="muted">训练标签 <strong>{{targetLabel(report.primary_label)}}</strong> · 分类阈值 {{report.threshold}}<template v-if="report.models.length>1"> · 默认模型按训练内验证 AUC 选出</template></p>
+      <DataTable compact :show-tools="false" :rows="report.models" :column-groups="comparisonColumns(Object.keys(report.models[0]))" :format-value="format"/>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.model-comparison{container-type:inline-size;min-width:0;margin-bottom:16px}
+header,.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between}
+.exports{display:flex;flex-wrap:wrap;gap:8px}
+.exports .el-button{margin:0;text-decoration:none}
+h3{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:0}
+h4{margin:16px 0 8px}
+.details{margin-bottom:8px}
+.details h4{margin:0}
+.muted{font-weight:400;margin:0;overflow-wrap:anywhere}
+strong{font-weight:600;color:var(--text);overflow-wrap:anywhere}
+.filters{margin-bottom:10px}
+.filters>.el-radio-group{flex-wrap:nowrap}
+.filters>label{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;min-width:0;width:min(216px,100%);font-size:var(--font-caption);color:var(--muted)}
+.filters>label.scope{width:min(324px,100%)}
+.empty{display:grid;place-items:center;min-height:140px;background:var(--soft)}
+.chart-area,.empty,p.muted{margin-bottom:10px}
+@container (max-width:520px){
+  .filters>label,.filters>label.scope{width:100%}
+  .model-comparison :deep(.el-table-fixed-column--left){position:relative!important;left:auto!important}
+}
+</style>
