@@ -6,17 +6,12 @@ import {useFieldLabels} from '../use-field-labels'
 import CodeEditor from './CodeEditor.vue'
 import FieldSelect from './FieldSelect.vue'
 
-const props=defineProps({row:Object,mode:String,fields:Array,node:Object,inline:Boolean,appendTo:Object,disabled:Boolean})
+const props=defineProps({row:Object,mode:String,fields:Array,inline:Boolean,appendTo:Object,disabled:Boolean})
 const {fieldLabel}=useFieldLabels(()=>props.fields)
 const choice=computed(()=>props.row.splitMode||'manual')
 const group=computed(()=>splitModeGroup(choice.value))
 const manualLabel=computed(()=>props.mode==='binary'?'指定字段和阈值':'指定切点或类别组')
 const missingLabel='仅按缺失与非缺失分裂'
-const canAdjustCuts=computed(()=>{
-  if(!props.node||props.node.is_leaf)return false
-  const original=props.fields.find(item=>item.name===(props.node.split?.feature??props.node.split_feature)||fieldLabel(item.name)===props.node.split_feature)
-  return !usesCategoryGroups(props.mode,original)
-})
 const field=computed(()=>props.fields.find(item=>item.name===props.row.feature))
 const categorical=computed(()=>usesCategoryGroups(props.mode,field.value))
 const schema=computed(()=>categoryGroupsSchema(field.value))
@@ -45,10 +40,6 @@ const dropdown=computed(()=>props.inline?{appendTo:props.appendTo,popperClass:'t
         <el-option v-if="mode==='multiway'" value="grow" label="继续自动生长"/>
       </el-select>
     </div>
-    <el-checkbox v-if="inline&&mode==='multiway'&&group==='manual'&&(canAdjustCuts||choice==='thresholds')"
-                 :model-value="choice==='thresholds'" :disabled="disabled" @update:model-value="row.splitMode=$event?'thresholds':'manual'">
-      调整原节点切点
-    </el-checkbox>
     <el-checkbox v-if="inline&&mode==='multiway'&&group==='auto'" :model-value="choice==='grow'" :disabled="disabled"
                  @update:model-value="row.splitMode=$event?'grow':'auto'">继续自动生长</el-checkbox>
     <div v-if="['manual','feature','missing'].includes(choice)" class="field">

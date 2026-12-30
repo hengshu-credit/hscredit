@@ -118,7 +118,7 @@ onBeforeUnmount(()=>{
       <span class="muted" v-else-if="!node.is_leaf&&confirmation.edit.split_mode!=='grow'">这次分裂会替换该节点现有的下级分支。</span>
     </div>
     <div v-else class="node-body">
-      <TreeSplitFields v-if="draft" :row="draft.row" :mode="editor.mode" :fields="editor.fields" :node="node"
+      <TreeSplitFields v-if="draft" :row="draft.row" :mode="editor.mode" :fields="editor.fields"
                        inline :append-to="overlays" :disabled="saving"/>
       <p v-if="error&&!draft" role="alert">{{error}}</p>
     </div>
@@ -144,7 +144,7 @@ onBeforeUnmount(()=>{
 .node-popup :deep(.el-input__inner),.node-popup :deep(.el-textarea__inner){font-size:var(--font-body)}
 header,footer{display:flex;align-items:center;gap:8px}
 .node-popup .el-button{margin:0}
-.node-popup.multiway{height:434px}
+.node-popup.multiway{height:404px}
 .node-popup .node-body{flex:1;scrollbar-gutter:stable}
 .review{overflow-wrap:anywhere}
 .review strong{display:block;margin:0 0 8px}
