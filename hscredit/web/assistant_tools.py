@@ -10,9 +10,10 @@ from jsonschema import Draft202012Validator
 
 from hscredit.core.binning import OptimalBinning
 from hscredit.exceptions import HSCreditError
+from hscredit.utils.overdue import overdue_label
 
 from .dictionary_labels import feature_map
-from .form_catalog import JOB_FEATURE_LIMIT, METHOD_NAMES
+from .form_catalog import METHOD_NAMES
 from .models import model_catalog
 from .storage import records
 from .targets import label_map, preview_counts, training_label, validate_columns
@@ -34,6 +35,7 @@ _MODELS = [
     "random_forest",
     "extra_trees",
     "gradient_boosting",
+    "svm",
     "decisiontreeclassifier",
     "xgboost",
     "lightgbm",
@@ -44,7 +46,8 @@ _MODEL_OPTIONS = {
     "models": {"type": "array", "items": {"type": "string", "enum": _MODELS}, "uniqueItems": True, "minItems": 1, "maxItems": 6, "description": "默认 logistic。多选进行模型对比，原生 WOE 评分卡选 scorecard"},
     "scorecard": {"type": "boolean", "description": "是否在模型基础上做概率评分转换，默认关闭"},
     "test_size": {"type": "number", "minimum": 0.1, "maximum": 0.5, "default": 0.25},
-    "selector": {"type": "string", "enum": ["none", "iv", "null"], "description": "训练折内筛选方法，默认 none"},
+    "selector": {"type": "string", "enum": ["none", "iv", "null", "iv_batch"], "description": "默认 none。iv 和 null 在训练折内筛选，iv_batch 按训练集分批预筛，仅用于无交叉验证的单模型。"},
+    "sample_key": {**_FIELD, "description": "可选分组标识字段，同组样本不跨训练和测试分区，不能同时选作特征。"},
     "selector_threshold": {"type": "number", "minimum": 0, "maximum": 1},
     "cv": {"type": "integer", "minimum": 2, "maximum": 10, "description": "交叉验证折数，默认关闭"},
     "threshold": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.5, "description": "预测正类的概率阈值"},
@@ -57,13 +60,19 @@ _REPORT_OPTIONS = {
     "amount": {**_FIELD, "description": "特征分析报告的金额字段"},
     "freq": {"type": "string", "enum": ["D", "W", "M", "Q"], "description": "报告日期分组周期，默认按月"},
     "corr": {"type": "boolean", "description": "生成特征分析报告的相关性分析"},
+    "pictures": {"type": "array", "items": {"type": "string", "enum": ["bin", "ks", "hist"]}, "uniqueItems": True, "description": "报告图表，默认分箱图和 KS 图，传空数组关闭这些图表。"},
+    "dropna": {"type": "boolean", "description": "按特征单独剔除缺失样本，默认保留。"},
+    "margins": {"type": "boolean", "description": "是否添加分箱合计行，默认开启。"},
+    "long_format": {"type": "boolean", "description": "是否按长表输出分箱结果，默认关闭。"},
 }
 _KINDS = {"model": "模型训练", "strategy": "策略挖掘", "explore": "数据探索", "third_party": "特征分析报告"}
 JOB_NAMES = {**_KINDS, "flow": "流程画布", "interaction": "多变量交互", "ruleset": "规则集评估", "explain": "样本预测解释"}
 _JOB_OPTIONS = {
     "kind": {"type": "string", "enum": list(_KINDS)},
-    "features": {"type": "array", "items": _FIELD, "minItems": 1, "maxItems": JOB_FEATURE_LIMIT, "uniqueItems": True},
+    "features": {"type": "array", "items": _FIELD, "minItems": 1, "uniqueItems": True, "description": "显式列出全部选定字段。model 与 third_party 支持宽表，strategy 选 1~2 个，explore 选 1~3 个。"},
     **_LABEL,
+    "target": {**_FIELD, "description": "目标或逾期天数字段。仅 explore 无标签探索时可省略，同时省略 positive_label 和 dpd。"},
+    "dpds": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": True, "items": {"type": "integer", "minimum": 0, "maximum": 36500}, "description": "仅 third_party，可按指定顺序批量统计 target 严格大于各阈值的结果。不可同时传 dpd 或 positive_label。字段概况使用首个阈值。"},
     **_BINS,
     **_MODEL_OPTIONS,
     **_REPORT_OPTIONS,
@@ -103,11 +112,10 @@ _TOOLS = [
     ),
     _tool(
         "hscredit_plan_job",
-        "配置普通任务并用当前版本真实预检，返回可复用的提交参数，不创建任务。model 训练或对比，strategy 单/双变量，explore 全表概况和 1~3 个字段探索，third_party 特征分析报告。",
+        "配置普通任务并用当前版本真实预检，返回可复用的提交参数，不创建任务。model 训练或对比，strategy 单/双变量，explore 全表概况和 1~3 个字段探索（标签可选），third_party 特征分析报告。",
         _JOB_OPTIONS,
         "kind",
         "features",
-        "target",
     ),
     _tool(
         "hscredit_submit_job",
@@ -115,7 +123,6 @@ _TOOLS = [
         _JOB_OPTIONS,
         "kind",
         "features",
-        "target",
     ),
     _tool(
         "hscredit_jobs",
@@ -201,6 +208,18 @@ def _fields(metadata, query="", page=1, page_size=20):
     return {"数据版本": metadata.get("revision", 1), "样本数": metadata["rows"], "字段数": len(metadata["columns"]), "匹配数": matches, "页码": page, "字段列表": fields}
 
 
+def read_skill_frame(workspace, meta, columns, args, *, action="读取指定版本的字段"):
+    """统一投影和正类检查，避免不同工具在 1/2 等编码中各自猜测正类。"""
+    try:
+        data = workspace.read_snapshot_columns(meta, columns)
+    except Exception:
+        raise ValueError(f"{action}失败，请确认数据集仍然可用") from None
+    target = args.get("target")
+    if target and not {"dpd", "dpds", "positive_label"}.intersection(args) and not data[target].dropna().isin([0, 1]).all():
+        raise ValueError("请确认二分类坏样本取值并传 positive_label，逾期天数请指定 dpd")
+    return data
+
+
 def _label_config(args):
     target = args["target"]
     if "dpd" in args:
@@ -239,7 +258,15 @@ def _binning(data, labels, feature, method="quantile", bins=5):
 def _job_options(args, metadata):
     kind = args["kind"]
     features = args["features"]
-    config = {"kind": kind, "features": features, "workflow": True, **_label_config(args)}
+    config = {"kind": kind, "features": features, "workflow": True}
+    if "dpds" in args:
+        if kind != "third_party" or "target" not in args or {"dpd", "positive_label"} & args.keys():
+            raise ValueError("dpds 仅用于特征报告，需提供逾期天数字段 target，且不可同时指定 dpd 或 positive_label")
+        config.update(label_mode="overdue", overdue=[args["target"]], dpds=args["dpds"], overdue_operator=">")
+    elif "target" in args:
+        config.update(_label_config(args))
+    elif kind != "explore" or {"positive_label", "dpd"} & args.keys():
+        raise ValueError("请指定目标字段 target，仅无标签数据探索可省略")
     if kind == "explore":
         if len(features) > 3:
             raise ValueError("数据探索最多选择三个字段")
@@ -253,6 +280,10 @@ def _job_options(args, metadata):
         config["strategy_mode"] = "pair" if len(features) == 2 else "single"
     if kind == "model":
         config.update({key: args[key] for key in _MODEL_OPTIONS if key in args})
+        if "sample_key" in args:
+            validate_features(metadata, [args["sample_key"]], args["target"])
+            if args["sample_key"] in features:
+                raise ValueError("样本隔离字段不能同时作为训练特征")
         if "selector_threshold" in args and args.get("selector", "none") == "none":
             raise ValueError("请先指定特征筛选方法再设置阈值")
         if {"pdo", "base_score"} & args.keys() and not args.get("scorecard"):
@@ -275,24 +306,29 @@ def _job_options(args, metadata):
         if "date" in args and types[args["date"]] != "date":
             raise ValueError("请选择日期类型的报告日期字段")
     elif _REPORT_OPTIONS.keys() & args.keys():
-        raise ValueError("日期、金额、时间周期和相关性仅用于特征分析报告")
+        raise ValueError("报告维度、图表和分箱表输出选项仅用于特征分析报告")
     return config
 
 
 def _plan_summary(workspace, metadata, args, config):
     """在入队预检后复用训练时的留出划分，检查小样本和交叉验证是否可行。"""
-    target = args["target"]
-    data = workspace.read_snapshot_columns(metadata, [target])
     result = {
         "任务类型": _KINDS[config["kind"]],
         "数据版本": config["dataset_revision"],
         "预检": "通过，尚未提交",
-        "标签分布": next(preview_counts(data, config)),
         "特征数": len(args["features"]),
     }
+    if "target" not in args:
+        return {**result, "样本数": metadata["rows"], "提交参数": dict(args)}
+    columns = [args["target"]]
+    if args.get("sample_key"):
+        columns.append(args["sample_key"])
+    data = read_skill_frame(workspace, metadata, columns, args)
+    counts = preview_counts(data, config)
+    result["标签分布"] = list(counts) if "dpds" in args else next(counts)
     # 只回显助手工具接受的参数，避免回传带内部标识和整套平台默认值的 JobRequest。
     submit = dict(args)
-    if "dpd" not in args:
+    if not {"dpd", "dpds"} & args.keys():
         submit.setdefault("positive_label", 1)
     if config["kind"] != "explore":
         submit.update(method=config["method"], bins=config["max_n_bins"])
@@ -314,7 +350,7 @@ def _plan_summary(workspace, metadata, args, config):
             submit["selector_threshold"] = config["selector_threshold"]
         if config["scorecard"]:
             submit.update(base_score=config["base_score"], pdo=config["pdo"])
-    if len(json.dumps(submit, ensure_ascii=False)) <= 17000:
+    if len(json.dumps([result, submit], ensure_ascii=False)) <= 19000:
         result["提交参数"] = submit
     else:
         result["提交说明"] = "参数较长，请按本次预检的原始参数提交，保留全部特征。"
@@ -347,6 +383,7 @@ def brief_job(job):
 def _failure_hint(message):
     """仅披露与平台错误匹配的排查建议，原文可能包含样本取值或路径。"""
     hints = (
+        (("SHAP基础依赖", "Numba needs NumPy"), "请检查任务环境的 SHAP、Numba 与 NumPy 版本兼容性，再生成模型解释报告。"),
         (("交叉验证折数", "n_splits"), "核对训练集最少类别的样本数，减少交叉验证折数或补充样本。"),
         (("两类标签", "两个非空类别", "坏样本取值", "only one class"), "检查标签定义、坏样本取值和留出划分，确保训练集和测试集都有好坏样本。"),
         (("缺少字段", "字段不存在", "不存在的字段"), "核对数据版本和所选字段名，检查是否有字段被改名或移除。"),
@@ -485,11 +522,11 @@ class AssistantTools:
             return self._jobs(**arguments)
         if name == "hscredit_job":
             return self._job(meta, **arguments)
-        target = arguments["target"]
+        target = arguments.get("target")
         features = [arguments["feature"]] if name == "hscredit_binning" else arguments.get("features", [])
         validate_features(meta, features, target)
         selected = set(features)
-        if any(column["kind"] == "date" and column["name"] in selected for column in meta["columns"]):
+        if arguments.get("kind") != "explore" and any(column["kind"] == "date" and column["name"] in selected for column in meta["columns"]):
             raise ValueError("请选择数值或类别特征")
         if name in {"hscredit_plan_job", "hscredit_submit_job"}:
             payload = {"dataset_id": self.dataset_id, "dataset_revision": self.revision, **_job_options(arguments, meta)}
@@ -498,11 +535,13 @@ class AssistantTools:
                     raise ValueError("当前环境未连接平台任务预检")
                 config = self.plan_job(payload)["config"]
                 return _plan_summary(self.workspace, meta, arguments, config)
+            if target and not {"positive_label", "dpd", "dpds"}.intersection(arguments):
+                read_skill_frame(self.workspace, meta, [target], arguments)
             return _job_summary(self.submit_job(payload))
         labels = _label_config(arguments)
         if meta["rows"] * (len(features) + 1) > 5_000_000:
             raise ValueError("投影超过 500 万个单元格，请使用平台后台任务")
-        data = self.workspace.read_snapshot_columns(meta, [target, *features])
+        data = read_skill_frame(self.workspace, meta, [target, *features], arguments)
         if name == "hscredit_target":
             try:
                 result = next(preview_counts(data, labels))
@@ -548,7 +587,14 @@ class AssistantTools:
                 params.update(_numbers(config, {"test_size"}))
             if config.get("selector") in {"iv", "iv_batch", "null"}:
                 params.update(selector=config["selector"], **_numbers(config, {"selector_threshold"}))
+            if config.get("sample_key") in {column["name"] for column in metadata["columns"]}:
+                params["sample_key"] = config["sample_key"][:128]
             summary["训练参数"] = params
+        if job["kind"] == "third_party":
+            fields = {column["name"] for column in metadata["columns"]}
+            summary["报告参数"] = {key: config[key] for key, option in _REPORT_OPTIONS.items() if key in config and Draft202012Validator(option).is_valid(config[key]) and (key not in {"date", "amount"} or config[key] in fields)}
+            if summary.get("逾期字段") and summary.get("逾期阈值") and "逾期比较符" in summary:
+                summary["字段概况标签"] = overdue_label(summary["逾期字段"][0], summary["逾期阈值"][0], summary["逾期比较符"])
         if job["status"] == "失败":
             summary["排查建议"] = _failure_hint(job.get("message", ""))
         if job["status"] != "成功":

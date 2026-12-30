@@ -1,17 +1,15 @@
 """hsbin 分箱可视化操作适配器。"""
 
-from .binning import _target_parameters
-
 from collections import OrderedDict
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
 
 from ...core.viz import bin_2d_plot, bin_overdues_plot, bin_plot, bin_trend_plot
+from ..artifacts import summarize_dataframe
 from ..errors import SkillExecutionError
 from ..registry import OperationSpec
-from .binning import _data, _parameters, _overdue_summary
+from .binning import _data, _parameters, _overdue_summary, _target_parameters, _write_workbook
 
 _PLOTS = OrderedDict(
     [
@@ -51,15 +49,17 @@ def _plot_handler(function):
         params = _target_parameters(context, params)
         staged = context.artifacts.stage_path(f"{context.request.output.name}.{output_format}")
 
-        if function is bin_overdues_plot and "bin_table" in context.request.inputs:
+        if function in (bin_plot, bin_overdues_plot) and "bin_table" in context.request.inputs:
             table = context.resolver.resolve(context.request.inputs["bin_table"])
-            if not isinstance(table, pd.DataFrame):
+            if not isinstance(table, pd.DataFrame) or table.empty:
                 raise SkillExecutionError(
                     code="SCHEMA_INVALID",
-                    message="inputs.bin_table 必须解析为 DataFrame",
+                    message="inputs.bin_table 必须解析为非空 DataFrame",
                     field="inputs.bin_table",
                 )
-            result = function(table, bin_table=table, save=str(staged), **params)
+            if function is bin_overdues_plot:
+                params["bin_table"] = table
+            result = function(table, save=str(staged), **params)
         elif function is bin_2d_plot and "binner" in context.request.inputs:
             binner = context.resolver.resolve(context.request.inputs["binner"])
             result = function(binner, binner=binner, save=str(staged), **params)
@@ -89,6 +89,10 @@ def _plot_handler(function):
             plt.close(figure)
         else:
             summary = {"format": output_format}
+        if function is bin_plot and params.get("result"):
+            _, table = result
+            _write_workbook(context, [("分箱统计", table)])
+            summary["table"] = summarize_dataframe(table)
         if function is bin_overdues_plot and "bin_table" not in context.request.inputs:
             summary.update(_overdue_summary(params, default_operator=">=", paired=True))
         return {"summary": summary}

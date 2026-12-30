@@ -1,1 +1,40 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["version","operation"],"properties":{"version":{"const":"1"},"operation":{"enum":["model_fit","model_tune","model_calibrate","model_explain","loss_info"]},"inputs":{"type":"object"},"parameters":{"type":"object"},"output":{"type":"object"},"environment":{"type":"object"}}}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operation"],
+  "properties": {
+    "version": {"const": "1"},
+    "operation": {"enum": ["model_fit", "model_predict", "model_evaluate", "compare_models", "model_tune", "model_calibrate", "model_explain", "component_create", "loss_info"]},
+    "inputs": {"type": "object"},
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "model": {"enum": ["LogisticRegression","RandomForest","ExtraTrees","GradientBoosting","SVM","DecisionTreeClassifier","XGBoost","LightGBM","CatBoost","NGBoost","ScoreCard","RoundScoreCard","ProbabilityScoreCard","RulesClassifier"]},
+        "model_params": {"type": "object"},
+        "fit_params": {"type": "object"},
+        "method": {"type": "string"},
+        "tuner": {"enum": ["AutoTuner", "ModelTuner"]},
+        "tuner_params": {"type": "object"},
+        "features": {"oneOf": [{"type": "string"}, {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}}]},
+        "target": {"type": ["string", "null"]}
+      }
+    },
+    "output": {"type": "object"},
+    "environment": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"operation": {"not": {"enum": ["component_create", "loss_info"]}}}},
+      "then": {"required": ["inputs"], "properties": {"inputs": {"required": ["data"]}}}
+    },
+    {
+      "if": {"properties": {"operation": {"enum": ["model_predict", "model_evaluate", "model_calibrate", "model_explain"]}}},
+      "then": {"properties": {"inputs": {"required": ["model"]}}}
+    },
+    {
+      "if": {"properties": {"operation": {"const": "compare_models"}}},
+      "then": {"required": ["parameters"], "properties": {"parameters": {"required": ["models"]}}}
+    }
+  ]
+}

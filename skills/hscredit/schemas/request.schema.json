@@ -1,1 +1,20 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["version","operation"],"properties":{"version":{"const":"1"},"operation":{"enum":["capabilities"]},"parameters":{"type":"object"},"inputs":{"type":"object"},"output":{"type":"object"},"environment":{"type":"object"}}}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operation"],
+  "properties": {
+    "version": {"const": "1"},
+    "operation": {"const": "capabilities"},
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skill": {"enum": ["hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel"]}
+      }
+    },
+    "inputs": {"type": "object"},
+    "output": {"type": "object"},
+    "environment": {"type": "object"}
+  }
+}

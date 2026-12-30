@@ -3,7 +3,7 @@
 from math import isfinite
 
 from ..core.rules.rule import Rule
-from .assistant_tools import _FIELD, _LABEL, _label_config, _tool, validate_features
+from .assistant_tools import _FIELD, _LABEL, _label_config, _tool, read_skill_frame, validate_features
 from .targets import label_map
 
 _CONDITION = {
@@ -100,8 +100,8 @@ def _compare_rules(workspace, meta, args):
     if meta["rows"] * max(len(fields) + 1, scans) > 5_000_000:
         raise ValueError("规则评估规模过大，请减少规则数量或使用平台后台任务")
     labels = _label_config(args)
+    data = read_skill_frame(workspace, meta, [*fields, target], args, action="规则对比")
     try:
-        data = workspace.read_snapshot_columns(meta, [*fields, target])
         return {"数据版本": meta.get("revision", 1), **_compare(data, args, labels)}
     except Exception:
         raise ValueError("规则对比失败，请核对数据版本、有效标签与坏样本条件。金额须是非空有限非负数。") from None

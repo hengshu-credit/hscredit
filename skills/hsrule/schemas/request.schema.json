@@ -1,1 +1,24 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["version","operation"],"properties":{"version":{"const":"1"},"operation":{"enum":["rule_report","ruleset_analysis","rule_swap_analysis","rule_flow_report"]},"inputs":{"type":"object"},"parameters":{"type":"object"},"output":{"type":"object"},"environment":{"type":"object"}}}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operation", "inputs", "parameters"],
+  "properties": {
+    "version": {"const": "1"},
+    "operation": {"enum": ["rule_report", "ruleset_analysis", "rule_swap_analysis", "rule_flow_report"]},
+    "inputs": {"type": "object", "required": ["data"]},
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "rules": {"oneOf": [{"type": "string"}, {"type": "object"}, {"type": "array", "minItems": 1}]},
+        "overdue_operator": {"enum": [">", ">=", "<", "<=", null]},
+        "mode": {"enum": ["serial", "sequential", "parallel", "串行", "并行"]}
+      }
+    },
+    "output": {"type": "object"},
+    "environment": {"type": "object"}
+  },
+  "if": {"properties": {"operation": {"const": "rule_swap_analysis"}}},
+  "then": {"properties": {"parameters": {"required": ["score"]}}},
+  "else": {"properties": {"parameters": {"required": ["rules"]}}}
+}

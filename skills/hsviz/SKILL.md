@@ -1,12 +1,12 @@
 ---
 name: hsviz
-description: Render allowlisted hscredit model, score, strategy, drift, tree, and binning visualizations to PNG or SVG. Use for standalone charts; use hsbin for a binning workflow that also computes tables.
+description: 使用 HSCredit 生成分箱、模型、评分、策略、稳定性和图结构可视化，支持多特征趋势图批量导出、PNG、SVG 和 Pyecharts 交互式 HTML。
 ---
 
 # HSCredit 可视化
 
-使用 `plot`，通过 `parameters.plot` 选择当前 hscredit 可视化白名单中的绘图入口。输入对象通过 `inputs` 按参数名映射，例如 `data`、`y_true`、`y_score`、`model`、`X`。绘图参数放在 `kwargs`；输出格式支持 PNG/SVG。
+使用 `plot` 操作，`parameters.plot` 选择图形，`parameters.kwargs` 传递绘图参数。按图形签名传入 `inputs.data`、`inputs.df`、`inputs.model`、`inputs.X` 或独立向量。多特征趋势使用 `batch_bin_trend_plot`，按特征逐张交付。需要分箱统计表及图时可用 `hsbin`。
 
-显式 `anchor`、`figsize`、`title`、`save` 语义以 hscredit 当前实现为准。图片保存为 artifact manifest，不把 Figure 对象放入 JSON。
+静态图输出 PNG 或 SVG。Pyecharts 交互图输出 HTML。路径由 `output` 统一管理。沿用 HSCredit 字体和主题配色，坏样本与好样本标签按实际目标口径解读。
 
-默认沿用 hscredit 字体与公共配色，不在 Skill 层重新着色。好样本 `y=0` 使用主题蓝，坏样本 `y=1` 使用珊瑚红；同指标和同一对比对象保持配色一致。SHAP 图的输入与方向说明见 [操作参考](references/operations.md)。
+参阅[操作参考](references/operations.md)选择输入、批量参数和模型解释图。

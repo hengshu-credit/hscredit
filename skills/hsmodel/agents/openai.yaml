@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit 模型"
-  short_description: "训练、调优、校准和解释 hscredit 模型"
-  default_prompt: "Use $hsmodel to train or analyze an hscredit model and save the artifacts."
+  short_description: "训练、预测、评估与比较模型，完成调参、概率校准和解释"
+  default_prompt: "请用 $hsmodel 训练模型并比较测试集指标，交付模型制品和评估表。"

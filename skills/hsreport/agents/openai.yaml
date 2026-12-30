@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit 分析报告"
-  short_description: "生成 hscredit 特征、模型和策略 Excel 分析报告"
-  default_prompt: "Use $hsreport to assemble the data and generate the requested Excel report."
+  short_description: "生成多字段特征分析、多数据集模型评估或策略迭代 Excel 报告"
+  default_prompt: "使用 $hsreport 按分析目标生成 Excel 报告，核对工作表和报告完成情况。"

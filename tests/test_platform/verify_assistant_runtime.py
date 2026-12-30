@@ -762,6 +762,40 @@ def test_workspace_market_preserves_manual_install_and_uninstall(tmp_path):
         assert policy.read_text(encoding="utf-8") == '{"allow": ['
 
 
+def test_workspace_skills_follow_published_multi_feature_contracts(tmp_path, monkeypatch):
+    """实际 MCP 回合可组合无标签筛选、多字段分箱、组合规则和批量绘图。"""
+    reference = {}
+
+    def select(body):
+        reference["reference"] = json.loads(body["messages"][-1]["content"])["数据集"][0]["reference"]
+        return "run_skill", {**reference, "skill": "hsselect", "operation": "selector_fit", "selector": "NullSelector", "features": ["评分", "渠道"]}
+
+    conditions = [{"feature": "评分", "operator": "<", "threshold": 10}, {"feature": "额度", "operator": ">", "threshold": 4}]
+    actions = [
+        lambda _: ("datasets", {}),
+        select,
+        lambda _: ("run_skill", {**reference, "skill": "hsbin", "operation": "feature_bin_stats", "features": ["评分", "渠道"], "target": "FPD"}),
+        lambda _: ("run_skill", {**reference, "skill": "hsrule", "operation": "rule_report", "rules": conditions, "logic": "all", "target": "FPD"}),
+        lambda _: ("export_skill", {**reference, "skill": "hsviz", "plot": "hist_plot", "features": ["评分", "额度"]}),
+        lambda _: None,
+    ]
+    with _mock_model(monkeypatch, actions=actions) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            frame = pd.DataFrame({"评分": range(40), "额度": range(40), "渠道": ["保密类别甲", "保密类别乙"] * 20, "FPD": [1, 0, 0, 0] * 10})
+            client.app.state.workspace.add_dataset(frame, "演示贷款")
+            _native_prompt(client, "对演示贷款先筛缺失率，再按 FPD 分箱并核对组合门槛。请导出评分和额度直方图。", binding={"workspace": True})
+            assert answered.wait(40) and len(requests) == len(actions)
+            assert "保密类别" not in str(requests)
+            selection, bins, rule, plots = [json.loads(body["messages"][-1]["content"]) for _, _, body in requests[2:]]
+            assert selection["入选特征"] == ["评分", "渠道"]
+            assert [item["字段"] for item in bins["逐字段统计"]] == ["评分", "渠道"]
+            assert rule["规则效果"][0]["样本总数"] == 5
+            assert [item["字段"] for item in plots["图片清单"]] == ["评分", "额度"]
+            for item in plots["图片清单"]:
+                response = client.get("/api/assistant/files/download", params={"path": item["工作区文件"]})
+                assert response.status_code == 200 and response.content.startswith(b"\x89PNG")
+
+
 def test_workspace_loads_builtin_skill_and_delivers_workbook(tmp_path, monkeypatch):
     """原生 skill 工具可在未引用数据时加载内置说明，导出仅在本轮选定快照后开放。"""
 

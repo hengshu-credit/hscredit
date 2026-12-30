@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit 可视化"
-  short_description: "生成模型、评分、策略和稳定性图表"
-  default_prompt: "Use $hsviz to render the requested hscredit chart and save it as an image artifact."
+  short_description: "生成模型、分箱及策略图表，按特征批量导出趋势图或生成交互图"
+  default_prompt: "请用 $hsviz 绘制多个特征的月度风险趋势图，并分别保存为 PNG。"

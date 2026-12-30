@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit 分箱分析"
-  short_description: "调用 hscredit 完成分箱统计、评估和分箱可视化"
-  default_prompt: "Use $hsbin to analyze this credit-risk feature and save the requested artifacts."
+  short_description: "多字段分箱、二维交叉统计、方法与分组对比、规则导出及绘图"
+  default_prompt: "使用 $hsbin 对选定字段进行分箱分析，按需求保存统计表、分箱规则、分箱器及图表。"

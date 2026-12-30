@@ -1,14 +1,16 @@
 # hsreport 操作参考
 
-## 0.1.5 输出接口
+## 工作簿输出与章节校验
 
 报告保存位置统一由 `output.directory` 与 `output.name` 管理，运行时通过公开 API 的 `save` 参数写入暂存文件。不要在 `parameters` 中传入 `save`、`excel_path`、`excel_writer` 或 `output_dir`。报告工作表使用 `sheet`；文件输入的 Excel 页选择仍使用 `inputs.*.sheet_name`。
 
 默认条件格式按指标取色：样本占比、金额占比、通过率使用黄绿，规则命中率与坏样本率使用珊瑚红。显式 `condition_color` 优先。将所有逾期字段、阈值和数据集放入同一次请求，保留各标签独立有效样本口径。
 
+在 `artifacts` 中按 `type="excel"` 取工作簿，`summary.sheets` 给出发布前重新打开确认的工作表名。特征和模型报告均支持 `return_result=true` 与 `mode="strict"` 或 `"best_effort"`，具体执行情况见 `summary.mode`、`summary.complete`、`summary.sections` 及 `warnings`。严格模式下必需章节失败会阻止发布。模型报告还支持 `transactional=true`，同一次交付中包含报告状态 JSON。
+
 ## auto_feature_analysis
 
-需要 `inputs.data`。常用参数包括 `features`、`target`、`overdue`、`dpds`、`date`、`amount`、`feature_map`、`pictures`、`bin_params` 和并行配置。
+需要 `inputs.data`。常用参数包括 `features`、`target`、`overdue`、`dpds`、`date`、`amount`、`feature_map`、`pictures`、`bin_params`、`condition_color` 和并行配置。同一份报告的所有特征放入一个 `features` 列表。
 
 ```json
 {
@@ -39,7 +41,7 @@
 
 ## auto_model_report
 
-需要 `inputs.model`，并在 `inputs` 中提供一个或多个数据集。`parameters.datasets` 的值是 `inputs` 键，不是隐藏的文件路径。
+需要 `inputs.model`，并在 `inputs` 中提供一个或多个数据集。`parameters.datasets` 的值是 `inputs` 键。每个键可指向文件、DataFrame 或同进程的 `(X, y)`。按需使用 `include_sample_records=false` 排除订单示例，用 `explain_config` 配置模型解释。字段信息表可通过 `feature_info={"input":"字段信息"}` 引用单独的输入表。
 
 ```json
 {
@@ -68,7 +70,7 @@
 
 ## swap_out_report
 
-需要 `inputs.data` 和 `parameters.rules`。规则可以是表达式字符串；同进程调用也可通过运行时扩展使用 Rule 对象。
+需要 `inputs.data` 和 `parameters.rules`。规则可用表达式字符串、`{"expr":"score < 560","name":"低分"}` 配置或 `{"input":"r"}` 引用同进程的 Rule 对象。多条规则放进一个列表，可另用 `prior_rules` 指定先验规则。
 
 传入 `overdue + dpds` 时，`overdue_operator` 默认为 `>`；运行摘要通过 `overdue_operator` 和 `label_combinations` 记录实际标签定义。
 
@@ -93,11 +95,12 @@
 }
 ```
 
-产物必须同时包含“策略迭代”和“变量分箱”工作表。
+默认同时生成“策略迭代”和“变量分箱”工作表。使用 `sheet` 自定义策略页名时以回执中的实际工作表为准。
 
 ## 安全边界
 
-- Pickle/joblib 模型必须 `trusted=true`。
+- Pickle/joblib 模型必须 `trusted=true`，可附加 `sha256` 校验和 `metadata_policy` 元数据检查策略。
+- DataFrame 输入支持 `columns`、`max_rows` 和 `max_frame_bytes`，文件另支持 `max_file_bytes`。超限会报错，不能用于抽样。独立文件提供标签时，用 `columns` 选择一列，并保证与分析数据逐行对应。
 - 输出参数不允许出现在 `parameters`。
 - 请求不能指定安装包、包索引、Git URL、Python 文件或 shell 命令。
 - 大表只返回摘要和受限预览，完整结果留在 Excel。

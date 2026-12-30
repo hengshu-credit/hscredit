@@ -26,7 +26,7 @@ TEMPLATE = {
     "required": ["kind"],
     "properties": {
         "kind": {"type": "string", "enum": list(RECIPES), "description": "；".join(f"{k}={v}" for k, v in RECIPES.items())},
-        "target": {**_NAME, "description": "表格必填。二分类字段、连续目标或与 dpd 配合的逾期天数"},
+        "target": {**_NAME, "description": "二分类字段、连续目标或与 dpd 配合的逾期天数。表格仅 exploration 无标签探索可省略。"},
         "features": {"type": "array", "items": _NAME, "minItems": 1, "maxItems": 200, "uniqueItems": True, "description": "表格必填，仅选择决策时可用字段"},
         "dpd": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "严格大于阈值为坏样本"},
         "positive_label": {"type": ["number", "string", "boolean"], "maxLength": 64, "description": "二分类正类，默认 1"},
@@ -117,8 +117,10 @@ def build_template(config, metadata):
     if metadata.get("kind") == "graph":
         raise ValueError("请使用 graph 模板，或先切换为表格数据集")
     target, features = config.get("target"), config.get("features")
-    if not target or not features:
+    if not features or (not target and kind != "exploration"):
         raise ValueError("请先核对目标及决策时点可用特征，填写 target 和 features")
+    if not target and {"positive_label", "dpd"} & config.keys():
+        raise ValueError("无标签探索无需正类或逾期口径，请去掉 positive_label 和 dpd 或提供 target")
     validate_features(metadata, features, target)
     regression = kind == "regression"
     if regression and {"positive_label", "dpd"} & config.keys() or "dpd" in config and "positive_label" in config:
@@ -133,8 +135,9 @@ def build_template(config, metadata):
     if set(roles.values()) & {target, *features} or len(set(roles.values())) < len(roles):
         raise ValueError("报告用金额、日期、标签和特征不可重复")
     add("source", "pandas_frame")
-    add("label", "label_definition", "source", **label)
-    add("fields", "field_set", "label", "data", mode="keep", fields=features, **roles)
+    if target:
+        add("label", "label_definition", "source", **label)
+    add("fields", "field_set", "label" if target else "source", "data" if target else "out", mode="keep", fields=features, **roles)
     if kind in {"exploration", "feature_report"}:
         if "test_size" in config:
             raise ValueError("探索和批量特征报告使用全量样本，无需设置 test_size")

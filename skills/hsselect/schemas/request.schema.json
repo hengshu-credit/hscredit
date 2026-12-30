@@ -1,1 +1,42 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["version","operation"],"properties":{"version":{"const":"1"},"operation":{"const":"selector_fit"},"inputs":{"type":"object"},"parameters":{"type":"object"},"output":{"type":"object"},"environment":{"type":"object"}}}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operation", "inputs"],
+  "properties": {
+    "version": {"const": "1"},
+    "operation": {"const": "selector_fit"},
+    "inputs": {"type": "object", "required": ["data"]},
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selector": {"enum": ["TypeSelector","RegexSelector","NullSelector","ModeSelector","CardinalitySelector","VarianceSelector","CorrSelector","VIFSelector","IVSelector","KSSelector","LiftSelector","PSISelector","FeatureImportanceSelector","NullImportanceSelector","RFESelector","SequentialFeatureSelector","StepwiseSelector","BorutaSelector","MutualInfoSelector","Chi2Selector","FTestSelector","StabilityAwareSelector","ScorecardFeatureSelection","CompositeFeatureSelector"]},
+        "selector_params": {"type": "object"},
+        "features": {"oneOf": [{"type": "string"}, {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}}]},
+        "target": {"type": ["string", "null"]},
+        "overdue": {"oneOf": [{"type": "string"}, {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string"}}]},
+        "dpds": {"oneOf": [{"type": ["number", "string"]}, {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": ["number", "string"]}}]},
+        "overdue_operator": {"enum": [">", ">=", "<", "<="]},
+        "del_grey": {"type": "boolean"},
+        "handle_missing_target": {"enum": ["drop", "positive", "negative", "raise"]}
+      },
+      "dependentRequired": {
+        "overdue": ["dpds"],
+        "dpds": ["overdue"],
+        "overdue_operator": ["overdue"],
+        "del_grey": ["overdue"],
+        "handle_missing_target": ["overdue"]
+      }
+    },
+    "output": {"type": "object"},
+    "environment": {"type": "object"}
+  },
+  "if": {"required": ["parameters"], "properties": {"parameters": {"required": ["overdue"]}}},
+  "then": {
+    "properties": {
+      "inputs": {"not": {"required": ["y"]}},
+      "parameters": {"properties": {"target": {"type": "null"}, "selector_params": {"properties": {"target": {"type": "null"}}}}}
+    }
+  }
+}

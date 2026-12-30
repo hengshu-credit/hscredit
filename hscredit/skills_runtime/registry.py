@@ -53,6 +53,10 @@ class OperationRegistry:
         """按登记顺序列出 Skill 可调用操作。"""
         return tuple(name for registered_skill, name in self._operations if registered_skill == skill)
 
+    def list_skills(self) -> Tuple[str, ...]:
+        """按首次注册顺序列出技能，避免能力目录维护另一份名单。"""
+        return tuple(dict.fromkeys(skill for skill, _ in self._operations))
+
 
 DEFAULT_REGISTRY = OperationRegistry()
 _DEFAULT_OPERATIONS_LOADED = False

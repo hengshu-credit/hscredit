@@ -1,14 +1,12 @@
 ---
 name: hsmodel
-description: Train and serialize allowlisted hscredit models, run AutoTuner, inspect losses, calibrate probabilities, and generate model explanation tables. Use when the task is model lifecycle work rather than a complete Excel report.
+description: 使用 HSCredit 训练、预测、评估、比较多个信贷模型，执行调参、概率校准、模型解释或创建组件与损失制品。
 ---
 
 # HSCredit 模型
 
-登记操作：`model_fit`、`model_predict`、`model_evaluate`、`compare_models`、`model_tune`、`model_calibrate`、`model_explain`、`component_create`、`loss_info`。
+模型生命周期使用 `model_fit`、`model_predict`、`model_evaluate`、`compare_models`、`model_tune`、`model_calibrate` 和 `model_explain`。组件和损失使用 `component_create`、`loss_info`。
 
-`model_fit` 使用 `parameters.model` 和 `model_params` 选择当前公开模型；训练数据来自 `inputs.data`，目标字段由 `target` 指定。`model_tune` 使用 `AutoTuner.create`，需要 `n_trials`，缺少 Optuna 时使用隔离 `tune` extra。`model_calibrate` 和 `model_explain` 使用 `inputs.model` 的可信制品或同进程对象。
+`inputs.data` 接收训练或推理表，`parameters.features` 可指定多个特征。训练、评估和校准要提供目标列名 `target` 或外部 `inputs.y`。预测及解释可以只给特征。多模型对比使用 `parameters.models` 引用多个已训练模型。
 
-模型制品只在用户明确确认来源后用 `trusted=true` 载入。大表结果保存为 Excel，模型和 tuner 保存为 hscredit artifact。
-
-参数、资源保留和主题 Dashboard 的边界见 [操作参考](references/operations.md)。需要 SHAP 图片时使用 `hsviz` 的绘图操作；`model_explain` 返回解释表。
+模型文件只在用户确认来源可信后声明 `trusted=true`，同进程对象用 `object_ref`。查阅[操作参考](references/operations.md)核对输入、模型名、制品及调参范围。完整建模报告交给 `hsreport`，SHAP 图交给 `hsviz`。

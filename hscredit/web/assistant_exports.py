@@ -7,18 +7,51 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from .assistant_tools import _BINS, _FIELD, _LABEL, _STATS, _bin_table, _label_config, validate_features
+from .assistant_tools import _BINS, _FIELD, _LABEL, _STATS, _bin_table, _label_config, read_skill_frame, validate_features
 from .form_catalog import METHOD_NAMES
+from .targets import label_map
 
-BIN_FEATURES = {"type": "array", "items": _FIELD, "minItems": 1, "maxItems": 32, "uniqueItems": True, "description": "决策时可用的数值字段，PNG 仅一个，Excel 可传多个"}
+BIN_FEATURES = {"type": "array", "items": _FIELD, "minItems": 1, "maxItems": 32, "uniqueItems": True, "description": "决策时可用的字段。分箱支持数值和类别，按箱号显示类别"}
+PLOT_NAMES = {
+    "bin_plot": "分箱坏率图",
+    "hist_plot": "直方图",
+    "corr_plot": "相关性热力图",
+    "roc_plot": "ROC曲线",
+    "ks_plot": "KS曲线",
+    "pr_plot": "PR曲线",
+    "gain_plot": "累计增益曲线",
+    "lift_plot": "提升图",
+    "calibration_plot": "概率校准图",
+}
 EXPORT_PROPERTIES = {
-    "skill": {"type": "string", "enum": ["hsviz", "hsexcel"], "description": "hsviz 生成单特征分箱图 PNG，hsexcel 导出一个或多个特征的分箱统计 XLSX"},
+    "skill": {"type": "string", "enum": ["hsviz", "hsexcel"], "description": "hsviz 批量绘制 PNG，hsexcel 导出一个或多个数值特征的分箱统计 XLSX"},
     "features": BIN_FEATURES,
+    "plot": {"type": "string", "enum": list(PLOT_NAMES), "description": "仅 hsviz，默认 bin_plot。corr_plot 至少两个数值字段且不传标签，hist_plot 可不传标签，其余必须传 target"},
+    "score_direction": {"type": "string", "enum": ["higher_risk", "higher_safe"], "description": "仅 ROC、KS、PR、提升和增益图。默认值越大风险越高，高分安全填 higher_safe"},
     **_LABEL,
     **_BINS,
 }
-EXPORT_REQUIRED = ["skill", "features", "target"]
-_VALIDATOR = Draft202012Validator({"type": "object", "properties": EXPORT_PROPERTIES, "required": EXPORT_REQUIRED, "additionalProperties": False})
+EXPORT_SCHEMA = {
+    "type": "object",
+    "properties": EXPORT_PROPERTIES,
+    "required": ["skill", "features"],
+    "additionalProperties": False,
+    "dependentRequired": {"dpd": ["target"], "positive_label": ["target"]},
+    "not": {"required": ["dpd", "positive_label"]},
+    "oneOf": [
+        {"properties": {"skill": {"const": "hsexcel"}, "plot": False, "score_direction": False}, "required": ["target"]},
+        {"properties": {"skill": {"const": "hsviz"}, "plot": {"const": "bin_plot"}, "features": {"maxItems": 8}, "score_direction": False}, "required": ["target"]},
+        {"properties": {"skill": {"const": "hsviz"}, "plot": {"const": "hist_plot"}, "method": False, "score_direction": False, "features": {"maxItems": 8}}, "required": ["plot"]},
+        {"properties": {"skill": {"const": "hsviz"}, "plot": {"const": "corr_plot"}, "method": False, "bins": False, "target": False, "score_direction": False, "features": {"minItems": 2}}, "required": ["plot"]},
+        {
+            "properties": {"skill": {"const": "hsviz"}, "plot": {"enum": ["roc_plot", "ks_plot", "pr_plot", "lift_plot", "gain_plot", "calibration_plot"]}, "method": False, "features": {"maxItems": 8}},
+            "required": ["plot", "target"],
+            "if": {"properties": {"plot": {"const": "calibration_plot"}}},
+            "then": {"properties": {"score_direction": False}},
+        },
+    ],
+}
+_VALIDATOR = Draft202012Validator(EXPORT_SCHEMA)
 _BIN_FORMAT = {
     "percent_cols": ["样本占比", "坏样本率", "分档KS值"],
     "condition_cols": ["样本占比", "坏样本率"],
@@ -81,9 +114,9 @@ def validate_bins(meta, args):
     """读取前验证特征、标签口径和整块投影规模。"""
     features = args["features"]
     validate_features(meta, features, args["target"])
-    numeric = {col["name"] for col in meta["columns"] if col["kind"] == "numeric"}
-    if not numeric.issuperset(features):
-        raise ValueError("分箱导出请选择数值特征，查看其他类型的字段明细请用 fields")
+    kinds = {"numeric"} if args.get("skill") == "hsexcel" else {"numeric", "category"}
+    if not {col["name"] for col in meta["columns"] if col["kind"] in kinds}.issuperset(features):
+        raise ValueError("请选择可分箱的字段，类别分箱表请用工作簿的 binning 块")
     if isinstance(args.get("positive_label"), float) and not math.isfinite(args["positive_label"]):
         raise ValueError("正类取值必须为有限数值")
     _label_config(args)
@@ -96,8 +129,8 @@ def bin_tables(workspace, meta, args):
     labels, method = _label_config(args), args.get("method", "quantile")
     positive = args.get("positive_label", 1)
     condition = f"{target} > {args['dpd']}" if "dpd" in args else f"{target} = {positive if not isinstance(positive, str) else '指定正类'}"
+    data = read_skill_frame(workspace, meta, [*features, target], args, action="分箱导出")
     try:
-        data = workspace.read_snapshot_columns(meta, [*features, target])
         results = []
         for feature in features:
             label, table = _bin_table(data, labels, feature, method, int(args.get("bins", 5)))
@@ -120,12 +153,109 @@ def bin_blocks(workspace, meta, args):
         yield args.get("sheet_name", feature), title, table, _BIN_FORMAT
 
 
+def export_charts(workspace, meta, args, directory):
+    """相关性图一次使用全部字段，其余逐字段绘制。所有图片完成后再交给工作区。"""
+    if not _VALIDATOR.is_valid(args) or args["skill"] != "hsviz":
+        raise ValueError("请核对绘图参数")
+    features = args["features"]
+    plot = args.get("plot", "bin_plot")
+    validate_features(meta, features, args.get("target"))
+    if meta["rows"] * (len(features) + (1 if "target" in args else 0)) > 5_000_000:
+        raise ValueError("投影超过 500 万个单元格，请分批绘制")
+    if plot == "corr_plot" or len(features) == 1:
+        return [export_skill(workspace, meta, args, directory)]
+    if len(features) > 8:
+        raise ValueError("一次最多生成 8 张图片，请分批绘制")
+    return [export_skill(workspace, meta, {**args, "features": [feature]}, directory / str(i)) for i, feature in enumerate(features)]
+
+
+def _chart(workspace, meta, args, directory):
+    """将指定版本的数值列送到受控绘图入口，不向助手返回原始行。"""
+    import numpy as np
+
+    plot, features, target = args["plot"], args["features"], args.get("target")
+    if plot == "corr_plot":
+        if len(features) < 2 or set(args) - {"skill", "features", "plot"}:
+            raise ValueError("相关性热力图需要多个数值字段，不传标签或分箱参数")
+    elif len(features) != 1:
+        raise ValueError("每张图需要一个数值字段")
+    if "method" in args or ("bins" in args and plot not in {"hist_plot", "gain_plot", "lift_plot", "calibration_plot"}):
+        raise ValueError("该图不支持指定的分箱参数")
+    if "score_direction" in args and plot in {"hist_plot", "calibration_plot"}:
+        raise ValueError("直方图和校准图不接受评分方向")
+    if not target and (plot not in {"corr_plot", "hist_plot"} or {"dpd", "positive_label"}.intersection(args)):
+        raise ValueError("请指定目标字段 target")
+    validate_features(meta, features, target)
+    if not {c["name"] for c in meta["columns"] if c["kind"] == "numeric"}.issuperset(features):
+        raise ValueError("该图需要数值字段")
+    columns = features + ([target] if target else [])
+    if meta["rows"] * len(columns) > 5_000_000:
+        raise ValueError("投影超过 500 万个单元格，请分批绘制")
+    labels = _label_config(args) if target else None
+    data = read_skill_frame(workspace, meta, columns, args, action="绘图")
+    try:
+        data.attrs.clear()
+        data = data.replace([np.inf, -np.inf], np.nan)
+        name = PLOT_NAMES[plot]
+        options = {"dpi": 150}
+        summary = {"技能": "hsviz", "操作": "plot", "图表": name, "数据版本": meta.get("revision", 1)}
+        if plot == "corr_plot":
+            data.columns = [re.sub(r"[\x00-\x1f$]", " ", c) for c in features]
+            inputs = {"data": data}
+            options.update(annot=len(features) <= 12, figsize=(12, 10))
+            summary.update(字段=features, 样本数=len(data))
+        else:
+            feature = features[0]
+            score = data[feature]
+            valid = score.notna()
+            if target:
+                label = next(iter(label_map(data, labels).values()))
+                valid &= label.notna()
+                label = label[valid].astype(int)
+                if label.nunique() != 2:
+                    raise ValueError
+                summary.update(标签=target, 坏样本数=int(label.sum()))
+            score = score[valid].astype(float)
+            if score.empty:
+                raise ValueError
+            summary.update(字段=feature, 有效样本数=len(score))
+            options["title"] = re.sub(r"[\x00-\x1f$]", " ", f"{name} · {feature}")
+            if plot == "hist_plot":
+                inputs = {"score": score}
+                if target:
+                    inputs["y_true"] = label
+            else:
+                if plot == "calibration_plot":
+                    if not score.between(0, 1).all():
+                        raise ValueError
+                else:
+                    direction = args.get("score_direction", "higher_risk")
+                    summary["评分方向"] = "高分安全" if direction == "higher_safe" else "高分高风险"
+                    if plot in {"ks_plot", "roc_plot"}:
+                        options["score_direction"] = direction
+                    elif direction == "higher_safe":
+                        score = -score
+                inputs = {"score": score, "target": label} if plot == "ks_plot" else {"y_true": label, "y_score": score}
+            if "bins" in args:
+                options["bins" if plot == "hist_plot" else "n_bins"] = int(args["bins"])
+        path, _ = _render(directory, name, "plot", inputs, {"plot": plot, "kwargs": options})
+        return path, summary
+    except Exception:
+        raise ValueError("绘图失败，请检查有效数值、正类及标签分布。校准图需要 0 至 1 的坏样本概率") from None
+
+
 def export_skill(workspace, meta, args, output_dir):
     """兼容原单字段图表和回执，多字段分箱自动写入同一个工作簿。"""
     if not _VALIDATOR.is_valid(args):
         raise ValueError("请核对导出技能、字段、标签及分箱参数")
+    if args["skill"] == "hsexcel" and {"plot", "score_direction"}.intersection(args):
+        raise ValueError("绘图参数仅供 hsviz 使用")
+    if args.get("plot", "bin_plot") != "bin_plot":
+        return _chart(workspace, meta, args, output_dir)
+    if "target" not in args or "score_direction" in args:
+        raise ValueError("分箱需指定 target，不接受评分方向")
     if args["skill"] == "hsviz" and len(args["features"]) != 1:
-        raise ValueError("分箱图每次请选择一个数值字段")
+        raise ValueError("单张分箱图请选择一个数值字段或类别字段")
     if validate_bins(meta, args) > 5_000_000:
         raise ValueError("投影超过 500 万个单元格，请使用平台后台任务")
     if len(args["features"]) > 1:

@@ -1,6 +1,7 @@
 """模型训练、推理、调参、校准、解释及组件制品操作。"""
 
 import inspect
+from collections.abc import Mapping
 
 import pandas as pd
 
@@ -88,7 +89,9 @@ def compare_models(context):
     from ...report import compare_models as compare
 
     p = options(context, (*DATA, "models", "n_jobs", "parallel_backend", "parallel_config"))
-    models = resolve(context, p.pop("models"))
+    models = resolve(context, p.pop("models", None))
+    if not isinstance(models, Mapping) or not models:
+        raise invalid("models 必须是非空的模型名称到已训练模型的映射", "parameters.models")
     X, y = dataset(context, p)
     test = input_value(context, "test", required=False)
     kwargs = {k: p[k] for k in ("n_jobs", "parallel_backend", "parallel_config") if k in p}
@@ -108,6 +111,8 @@ def model_tune(context):
     allowed = wrapper | set(inspect.signature(ModelTuner).parameters)
     if set(p) - allowed:
         raise invalid(f"未知调参参数：{sorted(set(p) - allowed)}")
+    if p.get("tuner", "AutoTuner") not in ("AutoTuner", "ModelTuner"):
+        raise invalid("tuner 只支持 AutoTuner 或 ModelTuner", "parameters.tuner")
     X, y = dataset(context, p)
     ctor = {key: value for key, value in p.items() if key not in wrapper}
     ctor.update(p.get("tuner_params", {}))

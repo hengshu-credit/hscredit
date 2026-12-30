@@ -118,10 +118,14 @@ def install_file_browser(app):
 
     def publish(source):
         """只发布内置技能生成的图表与工作簿。与文件浏览器共用锁，独占创建且不接受调用方文件名。"""
+        from .assistant_exports import PLOT_NAMES
+
         titles = {".png": "分箱图", ".xlsx": "分箱统计"}
         if source.suffix not in titles or not source.is_file() or not _check(source).st_size:
             raise ValueError("技能没有生成有效的交付文件")
         title = source.stem if source.suffix == ".xlsx" and source.stem in {"数据集总览", "综合工作簿"} else titles[source.suffix]
+        if source.suffix == ".png" and source.stem in PLOT_NAMES.values():
+            title = source.stem
         name = f"{title}-{uuid4().hex[:12]}{source.suffix}"
         with lock:
             root = ensure_assistant_workspace(app.state.assistant_workspace)

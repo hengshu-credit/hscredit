@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit 规则"
-  short_description: "构建规则并生成规则策略分析"
-  default_prompt: "Use $hsrule to evaluate these credit-risk rules and save the analysis."
+  short_description: "按单条规则、规则集、规则置换和规则流评估策略，交付 Excel"
+  default_prompt: "请用 $hsrule 对多个字段的规则按不同逾期阈值进行评估，每条规则输出一个工作表。"

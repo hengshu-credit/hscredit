@@ -1,8 +1,7 @@
 """hsreport 完整 Excel 报告操作适配器。"""
 
-from .binning import _target_parameters
-
 from collections import OrderedDict
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -10,10 +9,13 @@ import pandas as pd
 from openpyxl import load_workbook
 
 from ...report import auto_feature_analysis, auto_model_report, swap_out_report
+from ...report.result import ReportResult
 from ..artifacts import summarize_dataframe
 from ..errors import SkillExecutionError
 from ..registry import OperationSpec
-from .binning import _data, _parameters, _label_combinations, _overdue_summary
+from .binning import _data, _parameters, _label_combinations, _overdue_summary, _target_parameters
+from .common import resolve
+from .components import rule
 
 _FEATURE_SUMMARY_COLUMNS = (
     "特征名",
@@ -32,14 +34,14 @@ def _stage_workbook(context) -> Path:
     return context.artifacts.stage_path(f"{context.request.output.name}.xlsx")
 
 
-def _validate_and_publish_workbook(context, staged: Path) -> None:
+def _validate_and_publish_workbook(context, staged: Path) -> list:
     if not staged.is_file():
         raise SkillExecutionError(code="ARTIFACT_WRITE_FAILED", message=f"报告未生成 Excel 文件：{staged.name}")
     try:
-        workbook = load_workbook(staged, read_only=True, data_only=False)
-        if not workbook.sheetnames:
-            raise ValueError("工作簿没有工作表")
-        workbook.close()
+        with closing(load_workbook(staged, read_only=True, data_only=False)) as workbook:
+            sheets = workbook.sheetnames
+            if not sheets:
+                raise ValueError("工作簿没有工作表")
     except Exception as exc:
         raise SkillExecutionError(
             code="ARTIFACT_WRITE_FAILED",
@@ -51,6 +53,18 @@ def _validate_and_publish_workbook(context, staged: Path) -> None:
         f"{context.request.output.name}.xlsx",
         artifact_type="excel",
     )
+    return sheets
+
+
+def _report_payload(summary, result):
+    """兼容结构化报告，保留执行诊断，不把暂存目录写入交付回执。"""
+    warnings = []
+    if isinstance(result, ReportResult):
+        summary.update(mode=result.mode, complete=result.complete, sections=summarize_dataframe(result.status_table()))
+        for name, section in result.sections.items():
+            if section.status in {"失败", "未执行"}:
+                warnings.append(f"{name}：{section.status}，{section.reason}")
+    return {"summary": summary, "warnings": warnings}
 
 
 def _publish_report_images(context, image_dir: Path) -> None:
@@ -136,23 +150,31 @@ def _auto_feature_analysis(context) -> dict:
     params = _target_parameters(context, params)
     staged = _stage_workbook(context)
     image_dir = context.artifacts.stage_path("report-images/.anchor").parent
-    end_row, end_col = auto_feature_analysis(
+    report = auto_feature_analysis(
         _data(context),
         save=str(staged),
         output_dir=str(image_dir),
         **params,
     )
+    if isinstance(report, ReportResult):
+        if "结束位置" not in report.metadata:
+            errors = [section.reason for section in report.sections.values() if section.status == "失败"]
+            raise SkillExecutionError(code="HSCREDIT_EXECUTION_FAILED", message="特征报告未完成：" + "、".join(errors))
+        end_row, end_col = report.metadata["结束位置"]
+    else:
+        end_row, end_col = report
     feature_summary = _extract_feature_summary(staged)
-    _validate_and_publish_workbook(context, staged)
+    sheets = _validate_and_publish_workbook(context, staged)
     _publish_report_images(context, image_dir)
     summary = {
         "end_row": int(end_row),
         "end_col": int(end_col),
+        "sheets": sheets,
         "label_combinations": _label_combinations(params),
         "feature_summary": summarize_dataframe(feature_summary),
     }
     summary.update(_overdue_summary(params))
-    return {"summary": summary}
+    return _report_payload(summary, report)
 
 
 def _resolve_model(context):
@@ -193,8 +215,12 @@ def _auto_model_report(context) -> dict:
         auto_model_report,
         context.request.parameters,
         reserved=("model", "save"),
+        extra=("explain_config", "binning_constraints", "feature_psi_params"),
     )
     params = _target_parameters(context, params)
+    for key in ("feature_info", "sample_weight", "prediction_method", "explain_config"):
+        if key in params:
+            params[key] = resolve(context, params[key])
     dataset_mapping = params.pop("datasets", None)
     datasets = _resolve_datasets(context, dataset_mapping)
     staged = _stage_workbook(context)
@@ -204,27 +230,27 @@ def _auto_model_report(context) -> dict:
         save=str(staged),
         **params,
     )
-    _validate_and_publish_workbook(context, staged)
-    summary = {"datasets": list(datasets), "dataset_count": len(datasets)}
-    if report._is_overdue_cfg():
+    execution = report if isinstance(report, ReportResult) else getattr(report, "last_report_result_", None)
+    if params.get("transactional") and execution is not None:
+        # 内层事务生成带版本号的目录，按其实际制品清单交给外层技能事务。
+        for item in execution.artifacts:
+            path = Path(item["路径"])
+            if item["类型"] == "excel":
+                staged = path
+            else:
+                relative = path.relative_to(execution.metadata["版本目录"])
+                context.artifacts.publish(path, str(relative), artifact_type=item["类型"])
+    sheets = _validate_and_publish_workbook(context, staged)
+    summary = {"datasets": list(datasets), "dataset_count": len(datasets), "sheets": sheets}
+    if params.get("overdue") is not None:
         # 外部 (X, y) 的 y 优先，不把其标签错误归因于逾期比较符。
         generated_datasets = [name for name, value in datasets.items() if isinstance(value, pd.DataFrame) or (len(value) == 2 and value[1] is None)]
         if generated_datasets:
-            overdue, dpds = report._overdue_dpds()
-            summary.update(
-                _overdue_summary(
-                    {
-                        "overdue": overdue,
-                        "dpds": dpds,
-                        "overdue_operator": report.overdue_operator,
-                        "del_grey": report.del_grey,
-                    }
-                )
-            )
+            summary.update(_overdue_summary(params))
             summary["label_datasets"] = generated_datasets
-    if not report._is_overdue_cfg():
+    else:
         summary.update(_overdue_summary(params))
-    return {"summary": summary}
+    return _report_payload(summary, execution if params.get("return_result") or params.get("mode") else None)
 
 
 def _swap_out_report(context) -> dict:
@@ -234,14 +260,16 @@ def _swap_out_report(context) -> dict:
         reserved=("data", "save"),
     )
     params = _target_parameters(context, params)
-    rules = params.get("rules")
-    rule_count = 1 if isinstance(rules, str) else len(rules or [])
-    if rule_count == 0:
+    rules = resolve(context, params.get("rules"))
+    if rules is None or (isinstance(rules, (str, list, tuple)) and not rules):
         raise SkillExecutionError(code="SCHEMA_INVALID", message="parameters.rules 不能为空", field="parameters.rules")
+    params["rules"] = [rule(item, context) for item in (rules if isinstance(rules, (tuple, list)) else [rules])]
+    if params.get("prior_rules") is not None:
+        params["prior_rules"] = rule(params["prior_rules"], context)
     staged = _stage_workbook(context)
     swap_out_report(_data(context), save=str(staged), **params)
-    _validate_and_publish_workbook(context, staged)
-    return {"summary": {"rules": int(rule_count), **_overdue_summary(params)}}
+    sheets = _validate_and_publish_workbook(context, staged)
+    return {"summary": {"rules": len(params["rules"]), "sheets": sheets, **_overdue_summary(params)}}
 
 
 def register_report_operations(registry) -> None:

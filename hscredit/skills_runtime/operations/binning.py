@@ -31,12 +31,14 @@ def _parameters(
     *,
     reserved: Iterable[str] = ("data",),
     allow_var_keyword: bool = False,
+    extra: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """校验目标函数参数，并可按需放行 ``**kwargs`` 。"""
     signature = inspect.signature(function)
     has_var_keyword = any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in signature.parameters.values())
     allowed = {name for name, parameter in signature.parameters.items() if parameter.kind not in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}}
-    reserved = set(reserved)
+    allowed.update(extra)
+    reserved = set(reserved) | {"save", "output_dir", "excel_path", "excel_writer"}
     allowed.difference_update(reserved)
     unknown = sorted(set(parameters) - allowed)
     if allow_var_keyword and has_var_keyword:
@@ -62,6 +64,15 @@ def _data(context) -> pd.DataFrame:
     return value
 
 
+def _vector(value, name):
+    """CSV、Excel、Parquet 的单列投影保持索引，供一维标签及业务字段使用。"""
+    if isinstance(value, pd.DataFrame):
+        if value.shape[1] != 1:
+            raise SkillExecutionError(code="SCHEMA_INVALID", message=f"{name} 需要一列数据，请通过 columns 指定单列", field=name)
+        return value.iloc[:, 0]
+    return value
+
+
 def _target_parameters(context, parameters):
     """统一装配标签和 date/group/amount 的数据对象引用。"""
     from .common import resolve
@@ -74,6 +85,11 @@ def _target_parameters(context, parameters):
             params[name] = context.resolver.resolve(context.request.inputs[name])
         elif name in params:
             params[name] = resolve(context, params[name])
+        if name in params:
+            if name == "target" and isinstance(params[name], Mapping):
+                params[name] = {key: _vector(value, f"target.{key}") for key, value in params[name].items()}
+            else:
+                params[name] = _vector(params[name], name)
     return params
 
 
@@ -134,21 +150,13 @@ def _safe_sheet_name(name: str, used: set) -> str:
 
 def _write_workbook(context, tables: Iterable[Tuple[str, pd.DataFrame]]) -> None:
     staged = context.artifacts.stage_path(f"{context.request.output.name}.xlsx")
-    writer = ExcelWriter()
-    used = set()
-    try:
+    with ExcelWriter().set_filename(str(staged)) as writer:
+        used = {title.casefold() for title in writer.workbook.sheetnames}
         for raw_name, table in tables:
             if not isinstance(table, pd.DataFrame):
                 continue
             sheet_name = _safe_sheet_name(raw_name, used)
             dataframe2excel(table, writer, sheet_name=sheet_name, index=True, auto_width=True)
-        writer.save(str(staged))
-    except Exception:
-        try:
-            writer.close()
-        except Exception:
-            pass
-        raise
     context.artifacts.publish(
         staged,
         f"{context.request.output.name}.xlsx",
@@ -156,23 +164,47 @@ def _write_workbook(context, tables: Iterable[Tuple[str, pd.DataFrame]]) -> None
     )
 
 
-def _feature_bin_stats(context) -> dict:
-    params = _parameters(feature_bin_stats, context.request.parameters, allow_var_keyword=True)
-    params = _target_parameters(context, params)
-    result = feature_bin_stats(_data(context), **params)
+def _bin_stats(context, function, sheet):
+    """完整保留统计表、显式请求的分箱规则和可复用分箱器。"""
+    from .common import artifact, input_value, invalid, json_artifact, resolve
+
+    params = _target_parameters(context, _parameters(function, context.request.parameters, allow_var_keyword=True))
+    if "binner" in context.request.inputs:
+        if params.get("binner") is not None:
+            raise invalid("inputs.binner 与 parameters.binner 不能重复指定", "parameters.binner")
+        params["binner"] = input_value(context, "binner")
+    elif "binner" in params:
+        params["binner"] = resolve(context, params["binner"])
+    if function is feature_bin_stats_2d and "return_rules" in params:
+        raise invalid("二维分箱请使用 return_binner 保存分箱器", "parameters.return_rules")
+    result = function(_data(context), **params)
     table = result[0] if isinstance(result, tuple) else result
-    if not context.summary_only:
-        _write_workbook(context, [("分箱统计", table)])
-    return {"summary": _summarize_binning_table(table, params)}
+    if context.summary_only:
+        # 工作台对输入字段和箱数另有限制，须完整返回所有箱，含单列的缺失箱。
+        return {"summary": {**summarize_dataframe(table, preview_rows=len(table)), **_overdue_summary(params)}}
+    _write_workbook(context, [(sheet, table)])
+    summary = _summarize_binning_table(table, params)
+    if params.get("return_rules"):
+        json_artifact(context, result[1], "-rules")
+    if params.get("return_binner"):
+        fitted = result[-1]
+        if isinstance(fitted, Mapping):
+            summary["binners"] = {}
+            for index, (feature, binner) in enumerate(fitted.items(), start=1):
+                suffix = f"-binner-{index}"
+                artifact(context, binner, suffix)
+                summary["binners"][feature] = f"{context.request.output.name}{suffix}.joblib"
+        else:
+            artifact(context, fitted)
+    return {"summary": summary}
+
+
+def _feature_bin_stats(context) -> dict:
+    return _bin_stats(context, feature_bin_stats, "分箱统计")
 
 
 def _feature_bin_stats_2d(context) -> dict:
-    params = _parameters(feature_bin_stats_2d, context.request.parameters, allow_var_keyword=True)
-    params = _target_parameters(context, params)
-    result = feature_bin_stats_2d(_data(context), **params)
-    table = result[0] if isinstance(result, tuple) else result
-    _write_workbook(context, [("二维分箱统计", table)])
-    return {"summary": _summarize_binning_table(table, params)}
+    return _bin_stats(context, feature_bin_stats_2d, "二维分箱统计")
 
 
 def _benchmark_binning_methods(context) -> dict:
@@ -185,9 +217,8 @@ def _benchmark_binning_methods(context) -> dict:
     table = benchmark_binning_methods(_data(context), **params)
     _write_workbook(context, [("方法对比", table)])
     summary_params = dict(params)
-    if summary_params.get("target") is None:
-        summary_params.setdefault("overdue", "MOB1")
-        summary_params.setdefault("dpds", [3, 0])
+    if all(summary_params.get(key) is None for key in ("target", "overdue", "dpds")):
+        summary_params.update(overdue="MOB1", dpds=[3, 0])
     return {"summary": _summarize_binning_table(table, summary_params)}
 
 
@@ -206,7 +237,7 @@ def _flatten_tables(tables: Mapping[str, Any]) -> Iterable[Tuple[str, pd.DataFra
 
 
 def _feature_binning_summary(context) -> dict:
-    params = _parameters(feature_binning_summary, context.request.parameters)
+    params = _parameters(feature_binning_summary, context.request.parameters, reserved=("data", "return_rules", "return_binner"), allow_var_keyword=True)
     params = _target_parameters(context, params)
     tables, summary = feature_binning_summary(_data(context), **params)
     workbook_tables = [("分箱摘要", summary), *_flatten_tables(tables)]
@@ -215,7 +246,7 @@ def _feature_binning_summary(context) -> dict:
 
 
 def _feature_group_binning_summary(context) -> dict:
-    params = _parameters(feature_group_binning_summary, context.request.parameters)
+    params = _parameters(feature_group_binning_summary, context.request.parameters, reserved=("data", "return_rules", "return_binner"), allow_var_keyword=True)
     params = _target_parameters(context, params)
     tables, summary = feature_group_binning_summary(_data(context), **params)
     workbook_tables = [("分组摘要", summary), *_flatten_tables(tables)]
@@ -308,7 +339,7 @@ def _fit_inputs(context, parameters: Dict[str, Any]) -> Tuple[pd.DataFrame, pd.S
         )
     target = parameters.pop("target", "target")
     if "y" in context.request.inputs:
-        y = context.resolver.resolve(context.request.inputs["y"])
+        y = _vector(context.resolver.resolve(context.request.inputs["y"]), "inputs.y")
         y = y if isinstance(y, pd.Series) else pd.Series(y, index=data.index, name=str(target))
     else:
         if target not in data.columns:
@@ -319,22 +350,6 @@ def _fit_inputs(context, parameters: Dict[str, Any]) -> Tuple[pd.DataFrame, pd.S
             )
         y = data[target]
     return data[features].copy(), y, features, str(target)
-
-
-def _constructor_parameters(cls, parameters: Mapping[str, Any], reserved: Iterable[str]) -> Dict[str, Any]:
-    signature = inspect.signature(cls)
-    allowed = {name for name, parameter in signature.parameters.items() if parameter.kind not in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}}
-    params = dict(parameters)
-    for name in reserved:
-        params.pop(name, None)
-    unknown = sorted(set(params) - allowed)
-    if unknown:
-        raise SkillExecutionError(
-            code="SCHEMA_INVALID",
-            message=f"{cls.__name__} 不支持构造参数：{'、'.join(unknown)}",
-            field=f"parameters.{unknown[0]}",
-        )
-    return params
 
 
 def _save_binner(context, binner: Any) -> None:
@@ -361,7 +376,8 @@ def _optimal_binning_fit(context) -> dict:
     params = dict(context.request.parameters)
     metric = params.pop("metric", "indices")
     X, y, features, target = _fit_inputs(context, params)
-    ctor = _constructor_parameters(OptimalBinning, params, {"features", "target"})
+    # 方法专属参数统一交给 OptimalBinning 的参数白名单校验。
+    ctor = _parameters(OptimalBinning, params, allow_var_keyword=True)
     binner = OptimalBinning(target=target, **ctor)
     binner.fit(X, y)
     transformed = binner.transform(X, metric=metric)
@@ -423,7 +439,7 @@ def _optimal_binning_2d_fit(context) -> dict:
             message="OptimalBinning2D 必须且只能接收两个特征",
             field="parameters.features",
         )
-    ctor = _constructor_parameters(OptimalBinning2D, params, {"features", "target"})
+    ctor = _parameters(OptimalBinning2D, params)
     binner = OptimalBinning2D(target=target, **ctor)
     binner.fit(X, y, features=features)
     transformed = binner.transform(X, metric=metric)

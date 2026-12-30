@@ -37,6 +37,7 @@
 
 - `input` 必须是已声明的命名输入。省略 `sheet_name` 时使用输入名。完全相同的表名在同页顺序追加，自动保留一行空白。非法字符会被替换，长名称会截短，重名会自动编号，以 `summary.sheets` 为准。
 - 各块继承顶层参数。用 `title` 指定标题，`options` 可覆盖 `index`、`percent_cols`、`figures` 等。只在顶层指定 `writer_params` 和第一块的 `start_row`。用 `decimal: null` 保持数值精度。
+- 冻结窗格用 `freeze_panes` 指定首个可滚动单元格，如 `"C5"`。单表放在 `parameters` 下，分表时可放在每块的 `options` 中。同一工作表只设一个冻结位置。
 - 平台的 `hscredit_export_workbook` 直接接收 `blocks`。目录总览可用 `{"blocks":[{"type":"catalog"},{"type":"catalog_fields"}]}`。指定表格的 `fields` 和 `binning` 需要本轮引用。Web 工具不接受文件路径或独立版的 `options`。
 
 ## 条件格式

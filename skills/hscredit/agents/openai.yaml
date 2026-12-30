@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit Skills 总入口"
-  short_description: "选择并调用当前 hscredit 领域 Skill"
-  default_prompt: "Use $hscredit to choose the correct hscredit Skill for this request."
+  short_description: "查询可用的分析技能、模型、筛选器和图表，按任务选择对应入口"
+  default_prompt: "请用 $hscredit 查询可用技能，选择适合这次分析的操作并说明所需输入。"

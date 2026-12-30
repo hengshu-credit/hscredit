@@ -21,7 +21,7 @@ FLOW_SKILL = {
     "guide": (
         "先确认数据版本、标签、正类、特征可用时点和留出方案。复杂分析或需复用时优先做画布。"
         "用 hscredit_flow_catalog 和 hscredit_flow_operator 查实际算子和端口。"
-        "先向 hscredit_flow_template 传入 kind、target、features，例如 classification；图学习用 graph。"
+        "向 hscredit_flow_template 传入 kind、target、features，例如 classification。无标签探索用 exploration 并省略 target，图学习用 graph。"
         "模板返回可编辑的 graph，可直接传给 hscredit_flow_validate 和 hscredit_flow_save；"
         "也可传 template 对象配合 changes 批量修改指定节点的参数，例如 "
         '{"template":{"kind":"classification","target":"FPD","features":["评分"]},"changes":{"model":{"params":{"C":0.5}}}}。'
@@ -69,7 +69,7 @@ def _tool(suffix, description, properties, *required):
 
 
 _TOOLS = [
-    _tool("template", "生成可编辑模板并实际校验，不保存不执行。表格传 target 和 features，图数据仅传 kind=graph 和可选 models。", TEMPLATE["properties"], "kind"),
+    _tool("template", "生成可编辑模板并实际校验，不保存不执行。表格传 features 和 target，无标签探索可省略 target，图数据仅传 kind=graph 和可选 models。", TEMPLATE["properties"], "kind"),
     _tool("list", "列出当前快照下的命名画布与版本号。", {"query": {"type": "string", "maxLength": 80}, "page": _PAGE}),
     _tool("get", "读取当前快照安全画布的节点与连线。大图按页读取，同一图须核对版本。", {**_FLOW, "page": _PAGE}, "flow_id"),
     _tool("validate", "检查节点参数、上下游端口、字段、模型依赖和执行顺序，不训练。" + _SOURCE, _BUILD),
@@ -274,6 +274,8 @@ class AssistantFlows:
             ops = {n.id: n.op for n in graph.nodes}
             # 一次拆分会登记多个分区端口，同一执行步骤只向助手报告一次。
             result["产出节点"] = [{"节点": key, "算子": ops.get(key), "步骤": step} for key, value in outputs.items() for step in dict.fromkeys(port["step"] for port in value.get("ports", {}).values())][:80]
+        else:
+            result["结果提示"] = "结果文件缺失或超过 16 MiB，请在画布报告中查看完整结果。"
         return result
 
     def call(self, name, arguments):

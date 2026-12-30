@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit 特征筛选"
-  short_description: "运行筛选器并输出选中特征与中文报告"
-  default_prompt: "Use $hsselect to select stable credit-risk features and save the selection report."
+  short_description: "无标签或有监督的多字段筛选与组合筛选，导出选中特征和报告"
+  default_prompt: "请用 $hsselect 先按缺失率再按 IV 筛选候选字段，输出筛选明细。"

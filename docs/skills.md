@@ -9,14 +9,18 @@ Skill 负责校验请求、调用真实 hscredit API，并交付 Excel、图片�
 |:---|:---|:---|
 | `$hsbin` | 变量分箱、分箱统计、效率评估、分箱器拟合与分箱图 | Excel、PNG/SVG、规则 JSON、分箱器 artifact |
 | `$hsreport` | 特征分析、模型评估和策略迭代完整报告 | 多 Sheet Excel 报告及报告图片 |
-| `$hscredit` | 查询并路由当前领域操作 | 能力目录摘要 |
+| `$hscredit` | 查询操作、模型、筛选器及绘图白名单 | 能力目录摘要 |
 | `$hsmodel` | 模型训练、调参、Loss、评分卡、校准和解释 | 模型/tuner artifact、预测和解释表 |
 | `$hsrule` | Rule、RuleFlow、规则报告和 Swap 分析 | 规则分析 Excel |
-| `$hsselect` | 公开 Selector 拟合和筛选报告 | 选中特征 Excel、JSON 报告 |
-| `$hsviz` | 模型、评分、策略、稳定性和树图 | PNG/SVG |
+| `$hsselect` | 无标签筛选、单一逾期口径、监督筛选及组合筛选 | 选中特征 Excel、JSON 报告 |
+| `$hsviz` | 模型、评分、策略、稳定性、图数据和树图 | 静态 PNG/SVG 或交互式 HTML |
 | `$hsexcel` | 将目录、字段明细和分析结果分表或同表排版 | 样式 Excel |
 
 其他尚未拆分为独立 Skill 的方向见 `skills/ROADMAP.md`。
+
+独立版和工作台使用不同的输入。独立版可接收已授权的文件或同进程对象。工作台通过当前会话的引用读取指定数据版本，按[工作台工具说明](platform.md)调用。工作台还提供 `/hsflow` 创建和校验画布、`/hsguide` 查用法和 Python 签名。
+
+查询独立版时，使用 `hscredit` 的 `capabilities` 操作。省略 `parameters.skill` 查看全部操作，指定 `hsmodel`、`hsselect` 或 `hsviz` 还会返回 `model`、`selector` 或 `plot` 的允许值。具体环境中的可选依赖可能不同。
 
 从当前源码安装 hscredit 即可校验 Skill 请求和读写 Parquet，模型调参另需 `hscredit[tune]`。独立安装的 Skill 使用各自 `runtime.json` 中的发布标签构建隔离环境，启动器会安装该标签所需的扩展。默认按 Python 版本、hscredit 来源和所需扩展复用缓存。
 
@@ -112,7 +116,7 @@ $hsbin 使用训练好的 outputs/binner.joblib，
 ```
 
 Agent 会根据任务选择 `feature_bin_stats`、`optimal_binning_fit`、`bin_plot` 等具体操作。
-如果用户只需要单张统计表或图片，应使用 `$hsbin`，不必生成完整报告。
+已有分箱表可直接用 `$hsexcel` 编排，单独绘制模型或评分曲线可用 `$hsviz`。
 
 ### 完整报告
 
@@ -274,7 +278,6 @@ launcher 输出一个 JSON 信封：
 
 ## 查看完整操作契约
 
-- `skills/hsbin/references/operations.md`
-- `skills/hsreport/references/operations.md`
-- `skills/hsbin/schemas/request.schema.json`
-- `skills/hsreport/schemas/request.schema.json`
+八个技能使用相同的目录结构。将 `<技能名>` 换成上表中的名称（不含美元符号），在 `skills/<技能名>/references/operations.md` 查看输入和产物，在 `skills/<技能名>/schemas/request.schema.json` 查看请求结构。
+
+独立安装后若本地运行时与说明中的操作不一致，可先用 `capabilities` 核对安装的版本。使用本仓库新增功能时，选用已安装当前源码的解释器，设置 `"environment": {"mode": "current", "install_missing": false}`。工作台内置技能随平台更新，重启后重新生成使用说明。

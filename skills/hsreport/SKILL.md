@@ -1,6 +1,6 @@
 ---
 name: hsreport
-description: Generate complete hscredit Excel deliverables for feature analysis, trained-model evaluation, or rule-strategy iteration. Use when the user wants a polished multi-section Excel report; use hsbin for standalone bin statistics, reusable binners, or individual binning plots.
+description: 使用 HSCredit 生成多字段、多标签特征分析报告，已训练模型跨训练集、测试集、跨期样本的评估与部署报告，以及多规则策略迭代 Excel 报告。独立分箱与分箱图用 hsbin，已有表格组合排版用 hsexcel。
 ---
 
 # HSCredit 分析报告
@@ -12,8 +12,8 @@ description: Generate complete hscredit Excel deliverables for feature analysis,
 需要参数和示例时读取 [operations.md](references/operations.md)。只允许以下操作：
 
 - `auto_feature_analysis`：变量有效性、分箱、分布和时间分析报告。
-- `auto_model_report`：已训练模型的完整评估与部署信息报告。
-- `swap_out_report`：规则策略迭代、业务影响、稳定性和变量分箱报告。
+- `auto_model_report` 可在同一份报告中比较多个数据集，生成已训练模型的评估与部署信息。无需订单示例时用 `include_sample_records=false`。
+- `swap_out_report` 支持单条或多条规则，导出策略迭代、业务影响、稳定性和变量分箱工作表。
 
 ## 输入与执行
 
@@ -27,7 +27,7 @@ description: Generate complete hscredit Excel deliverables for feature analysis,
 python scripts/run.py request.json
 ```
 
-向用户返回 `artifacts` 中的 Excel 绝对路径以及必要的摘要。不要把完整工作簿内容粘贴进 Chat。
+向用户返回 `artifacts` 中的 Excel 绝对路径和 `summary.sheets` 中的实际工作表。特征和模型报告可设置 `return_result=true` 获取章节状态，检查 `summary.complete` 与 `warnings`，明确说明未完成的章节。不要把完整工作簿内容粘贴进 Chat。
 
 ## 报告约束
 

@@ -1,27 +1,54 @@
 # hsmodel 操作
 
-| operation | 主要参数 | 产物 |
+| 操作 | 输入与选项 | 默认产物 |
 |---|---|---|
-| `model_fit` | `model`, `model_params`, `target`, `features` | 预测 Excel、模型 artifact |
-| `model_predict` | `inputs.model`, `method`, `features` | 预测 Excel |
-| `model_evaluate` | `inputs.model`, `target`, `features` | 模型评估 Excel |
-| `compare_models` | `models` 输入映射、训练/测试数据 | 模型对比 Excel |
-| `model_tune` | `model_type`, `n_trials`, `metric`, `search_space` | tuner 和最佳模型 artifact |
-| `model_calibrate` | `inputs.model`, `method`, `target` | 校准模型 artifact |
-| `model_explain` | `inputs.model`, `importance_type`, `top_n` | 解释 Excel |
-| `component_create` | `component`, `params` | 通用组件 artifact |
-| `loss_info` | `loss`, `params` | Loss/Metric 元数据摘要 |
+| `model_fit` | `inputs.data`，`model`、`model_params`、`fit_params`、`prediction_params` | 训练集预测 Excel、模型制品 |
+| `model_predict` | `inputs.model`、`inputs.data`，`method` 默认 `predict_proba`，也可用模型支持的 `predict` 或 `predict_score` | 预测 Excel |
+| `model_evaluate` | 已训练模型、数据与目标，可传 `report_params` | 模型评估 Excel |
+| `compare_models` | `models` 映射、训练数据与目标，可另传含目标列的 `inputs.test` | 模型对比 Excel |
+| `model_tune` | 训练数据与目标，`model_type`、`n_trials`、`metric`、`search_space` 等 | 调参历史 Excel、调参器和最佳模型两份制品 |
+| `model_calibrate` | 已训练模型、校准数据与目标，`method` 默认 `platt`，可传 `calibrator_params` | 校准概率 Excel、校准模型制品 |
+| `model_explain` | 已训练模型、数据，`importance_type`、`top_n`、`normalize` | 解释表 Excel |
+| `component_create` | `component` 及 `params` | 组件制品、描述 JSON |
+| `loss_info` | `loss` 及 `params`，默认 `FocalLoss` | 同组件创建，附名称与类名摘要 |
 
-## 调参与资源保留
+## 训练与推理
 
-`model_tune` 可通过 `tuner_params` 传递 `ModelTuner` 支持的参数，例如 `cv`、`random_state` 和内存保留策略。默认完整保留；`predictions`、`summary`、`best` 的功能差异以运行时的 ModelTuner 契约为准，不承诺已释放的逐折模型仍可读取。
-
-当前 Skill 的 `model_tune` 只创建内存 Study，不支持 `storage`、`artifact_dir` 或 `retention="disk"`，也没有恢复 `inputs.tuner` 的操作。用户需要持久化调参或浏览看板时，应在 Python/Notebook 中创建带 `storage` 的 tuner，并通过独立命令启动：
-
-```bash
-hscredit dashboard sqlite:///hscredit.db
+```json
+{
+  "version": "1", "operation": "model_fit",
+  "inputs": {"data": {"kind": "file", "path": "examples/hscredit_yyp.xlsx"}},
+  "parameters": {
+    "model": "LogisticRegression", "model_params": {"max_iter": 300},
+    "target": "FPD", "features": ["衡枢鉴真分老客版", "近六个月非银多头机构数", "青云24"]
+  },
+  "output": {"directory": "outputs", "name": "信贷模型"}
+}
 ```
 
-这个命令使用 hscredit 配色与包内字体；它不是 Skill JSON operation，不应把启动长期服务混入一次性制品请求。
+训练默认保存模型并调用支持的 `predict`、`predict_proba`。用 `save_model`、`predict`、`predict_proba` 分别关闭。评分卡 `ScoreCard` 和 `RoundScoreCard` 拟合须显式传 `fit_params.input_type` 为 `raw` 或 `woe`。可选模型见[请求定义](../schemas/request.schema.json)，Boosting 模型需当前环境中相应的可选依赖。
 
-`model_explain` 用于解释表。全局 SHAP 图和单样本力图/瀑布图使用 `hsviz.plot`，分别选择 `plot_model_feature_importance` 与 `plot_model_sample_shap`，输入名应与绘图方法参数一致。
+后续操作使用回执中的模型制品路径，或在同进程直接传模型对象。模型比较示例采用同进程对象，`lr` 与 `rf` 均须已拟合。
+
+```json
+{
+  "version": "1", "operation": "compare_models",
+  "inputs": {
+    "data": {"kind": "object_ref", "ref": "train"},
+    "lr": {"kind": "object_ref", "ref": "lr"},
+    "rf": {"kind": "object_ref", "ref": "rf"}
+  },
+  "parameters": {
+    "models": {"逻辑回归": {"input": "lr"}, "随机森林": {"input": "rf"}},
+    "target": "FPD", "features": ["衡枢鉴真分老客版", "近六个月非银多头机构数", "青云24"]
+  },
+  "environment": {"mode": "current", "install_missing": false},
+  "output": {"directory": "outputs", "name": "模型对比"}
+}
+```
+
+## 调参
+
+`model_tune` 需要 `tune` 依赖组。默认 `tuner="AutoTuner"`、`model_type="lr"`、`n_trials=10`。指定 `tuner="ModelTuner"` 时用 `model` 选择模型。`tuner_params` 可配置 `cv`、`random_state` 和保留策略，精简保留时无法读取已释放的逐折模型。
+
+本操作使用内存 Study，不接受 `storage`、`artifact_dir`、`retention="disk"` 或恢复已有调参器。持久化研究请在 Python 或 Notebook 中设置存储，再使用独立命令 `hscredit dashboard sqlite:///hscredit.db` 查看看板。

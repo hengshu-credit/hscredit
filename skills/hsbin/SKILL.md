@@ -1,6 +1,6 @@
 ---
 name: hsbin
-description: Use hscredit to bin credit-risk variables, calculate bin statistics and efficiency, compare methods, fit reusable one- or two-dimensional binners, and render binning plots. Use for variable binning work; use hsreport instead when the requested deliverable is a complete feature, model, or strategy Excel report.
+description: 使用 HSCredit 对单个或多个数值、类别字段分箱，生成二维交叉统计、逾期多标签、按时间或分组的多工作表对比，导出可复用分箱器、规则及图表。完整特征、模型或策略报告用 hsreport，已有表格组合导出用 hsexcel。
 ---
 
 # HSCredit 分箱分析
@@ -13,10 +13,10 @@ description: Use hscredit to bin credit-risk variables, calculate bin statistics
 
 常用选择：
 
-- 单个或多个变量的分箱统计：`feature_bin_stats`
+- 单个或多个变量的分箱统计用 `feature_bin_stats`，两个字段的交叉分箱用 `feature_bin_stats_2d`。需要复用时设置 `return_binner=true`，一维统计还可设置 `return_rules=true`。
 - 手工与自动分箱效率对比：`feature_efficiency_analysis`
-- 多方法或跨分组摘要：`benchmark_methods`、`feature_binning_summary`、`feature_group_binning_summary`
-- 可复用分箱器：`optimal_binning_fit`、`optimal_binning_transform`、`optimal_binning_2d_fit`
+- 单字段方法对比用 `benchmark_binning_methods`。多字段、多方法的摘要与明细分表导出用 `feature_binning_summary`，按日期或分组再拆分用 `feature_group_binning_summary`。
+- 分箱器拟合与复用支持 `optimal_binning_fit`、`optimal_binning_fit_transform`、`optimal_binning_transform`、`optimal_binning_2d_fit`、`optimal_binning_2d_transform`。
 - 分箱图片：`bin_plot`、`bin_trend_plot`、`bin_overdues_plot`、`bin_2d_plot`
 
 ## 组装请求
@@ -38,7 +38,7 @@ description: Use hscredit to bin credit-risk variables, calculate bin statistics
 python scripts/run.py request.json
 ```
 
-脚本输出一个 JSON 信封。向用户交付 `artifacts` 中的绝对路径，并简要说明 `summary` 和 `warnings`。不要把完整明细表复制进 Chat。
+脚本输出一个 JSON 信封。向用户交付 `artifacts` 中的绝对路径，并简要说明 `summary` 和 `warnings`。表格预览默认最多 10 行，完整箱数看 `summary.rows`，核对完整结果时读取工作簿。不要把完整明细表复制进 Chat。
 
 ## 约束
 

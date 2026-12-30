@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 
 from ..utils.dates import date_groups
 from .assistant_rules import RULE_TOOL, _compare_rules
-from .assistant_tools import _FIELD, _LABEL, _label_config, _outcome, _tool, table_snapshot, validate_features
+from .assistant_tools import _FIELD, _LABEL, _label_config, _outcome, _tool, read_skill_frame, table_snapshot, validate_features
 from .explore_time import _utc_dates
 from .targets import label_map
 
@@ -195,8 +195,8 @@ class AssistantAnalysis:
             labels = _label_config(arguments) if target else None
         if meta["rows"] * len(fields) > 5_000_000:
             raise ValueError("投影超过 500 万个单元格，请分批选择字段或使用平台后台任务")
+        data = read_skill_frame(self.workspace, meta, fields, arguments, action="诊断")
         try:
-            data = self.workspace.read_snapshot_columns(meta, fields)
             if name == "hscredit_profile":
                 return {**result, **_inspect(data)}
             return {"数据版本": self.revision, **_trend(data, arguments, labels)}
