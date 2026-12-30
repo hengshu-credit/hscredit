@@ -340,7 +340,10 @@ def test_bin_2d_ks_titles_fit_long_feature_names(width, fontsize):
             bounds = ax.get_window_extent(renderer)
             assert bounds.x0 <= box.x0 < box.x1 <= bounds.x1
             label = next(text for text in ax.texts if text.get_text().startswith("KS="))
-            assert not box.overlaps(label.get_window_extent(renderer))
+            label_box = label.get_window_extent(renderer)
+            assert not box.overlaps(label_box)
+            assert bounds.x0 < label_box.x0 < label_box.x1 < bounds.x1
+            assert bounds.y0 < label_box.y0 < label_box.y1 < bounds.y1
         assert fig.texts[0].get_text() == f"{x} × {y} 二维交叉分箱分析"
         assert fig.axes[3].get_ylabel() == f"特征1：{x}"
         assert fig.axes[7].get_xlabel() == f"特征2：{y}"
@@ -348,20 +351,26 @@ def test_bin_2d_ks_titles_fit_long_feature_names(width, fontsize):
         plt.close(fig)
 
 
-def test_bin_2d_ks_titles_keep_short_names_with_peak_at_top_center():
-    """完全区分好坏样本时，顶边正中的 KS 标注也不能盖住短标题。"""
+@pytest.mark.parametrize("figsize, fontsize", [((15, 13), 10), ((5, 4), 20)])
+def test_bin_2d_ks_labels_stay_inside_at_top_center_and_origin(figsize, fontsize):
+    """完全区分与没有区分度时，顶边正中和左下角的 KS 标注都须留在框内。"""
     import matplotlib.pyplot as plt
 
-    frame = pd.DataFrame({"特征甲": np.arange(200) % 10, "特征乙": np.arange(200) % 2})
-    binner = OptimalBinning2D(user_splits_x=[3, 6], user_splits_y=[0.5]).fit(frame, frame["特征乙"])
-    fig = bin_2d_plot(binner)
+    frame = pd.DataFrame({"特征甲": np.repeat([0, 1], 100), "特征乙": np.arange(200) % 2})
+    binner = OptimalBinning2D(user_splits_x=[0.5], user_splits_y=[0.5]).fit(frame, frame["特征乙"])
+    fig = bin_2d_plot(binner, figsize=figsize, fontsize=fontsize)
     try:
         fig.canvas.draw()
-        ax = fig.axes[0]
-        assert ax.get_title() == "特征乙 KS曲线"
-        label = next(text for text in ax.texts if text.get_text() == "KS=100.00%")
         renderer = fig.canvas.get_renderer()
-        assert not ax.title.get_window_extent(renderer).overlaps(label.get_window_extent(renderer))
+        for ax, feature, expected in [(fig.axes[0], "特征乙", "KS=100.00%"), (fig.axes[8], "特征甲", "KS=0.00%")]:
+            if figsize == (15, 13):
+                assert ax.get_title() == f"{feature} KS曲线"
+            label = next(text for text in ax.texts if text.get_text() == expected)
+            bounds = ax.get_window_extent(renderer)
+            box = label.get_window_extent(renderer)
+            assert not ax.title.get_window_extent(renderer).overlaps(box)
+            assert bounds.x0 < box.x0 < box.x1 < bounds.x1
+            assert bounds.y0 < box.y0 < box.y1 < bounds.y1
     finally:
         plt.close(fig)
 
