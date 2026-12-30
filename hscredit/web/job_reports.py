@@ -283,6 +283,27 @@ def workbook_image(path, sheet, index):
         return archive.read(image), mimetypes.guess_type(image)[0]
 
 
+def image_thumbnail(path, sheet=None, index=None):
+    """按文件版本复用缩略图，不保留原图或打开的工作簿。"""
+    stat = path.stat()
+    return _image_thumbnail(path, stat.st_mtime_ns, stat.st_size, sheet, index)
+
+
+@lru_cache(maxsize=128)
+def _image_thumbnail(path, modified, size, sheet, index):
+    from PIL import Image as PillowImage
+
+    source = path if sheet is None else BytesIO(workbook_image(path, sheet, index)[0])
+    try:
+        with PillowImage.open(source, formats=("PNG", "JPEG", "GIF", "WEBP")) as image:
+            image.thumbnail((240, 144))
+            output = BytesIO()
+            image.convert("RGBA").save(output, format="PNG")
+            return output.getvalue()
+    except (OSError, ValueError, SyntaxError, PillowImage.DecompressionBombError) as exc:
+        raise ValueError("图片格式不支持或内容损坏，无法生成缩略图") from exc
+
+
 def cell_text(cell):
     value = cell.value
     if value is None:

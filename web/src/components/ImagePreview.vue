@@ -1,15 +1,16 @@
 <script setup>
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
-import {Aim,ArrowLeft,ArrowRight,CopyDocument,Download,FullScreen,Refresh,RefreshLeft,RefreshRight,ScaleToOriginal,ZoomIn,ZoomOut} from '@element-plus/icons-vue'
+import {Aim,ArrowLeft,ArrowRight,CopyDocument,Download,FullScreen,Grid,Refresh,RefreshLeft,RefreshRight,ScaleToOriginal,ZoomIn,ZoomOut} from '@element-plus/icons-vue'
 import {copyPreviewImage,imageBounds,imageFilename,moveImage} from '../image-preview'
 import {useImage} from '../use-image'
+import ImagePreviewStrip from './ImagePreviewStrip.vue'
 
 const props=defineProps({images:Array,index:Number,thumbnail:Object})
 const emit=defineEmits(['close'])
 // 全屏阅读 Excel 时，弹窗必须是全屏元素的后代。
 const target=document.fullscreenElement||document.body
-const index=ref(props.index)
+const index=ref(props.index),showStrip=ref(true)
 const item=computed(()=>props.images[index.value])
 const {image,error,retry}=useImage(()=>item.value?.path,props.thumbnail)
 const stage=ref(null), frame=ref(null), size=ref(null), angle=ref(0), view=ref(null)
@@ -133,6 +134,8 @@ function keyboard(event){
   }
   if(event.ctrlKey||event.metaKey||event.altKey)return
   switch(event.key){
+    case 'Home':index.value=0;break
+    case 'End':index.value=props.images.length-1;break
     case 'ArrowLeft':step(-1);break
     case 'ArrowRight':step(1);break
     case '+':case '=':case 'ArrowUp':zoom(current.value.scale*1.25);break
@@ -157,6 +160,10 @@ function keyboard(event){
           <span>{{index+1}} / {{images.length}}</span>
           <button type="button" aria-label="下一张" title="下一张（→）" :disabled="index===images.length-1" @click="step(1)"><ArrowRight width="17" height="17"/></button>
         </div>
+        <button v-if="images.length>1" type="button" aria-label="缩略图" :aria-pressed="showStrip"
+          :title="showStrip?'收起缩略图':'显示缩略图'" @click="showStrip=!showStrip">
+          <Grid width="17" height="17"/><span>缩略图</span>
+        </button>
         <button type="button" title="复制图片到剪贴板" aria-label="复制图片" aria-keyshortcuts="Control+c Meta+c"
           :disabled="!size||copying||!!error" @click="copy">
           <CopyDocument width="17" height="17"/><span>复制图片</span>
@@ -176,6 +183,7 @@ function keyboard(event){
       <img v-if="image&&!error" ref="picture" :key="image.src" :src="image.src" :alt="item.title" draggable="false"
         :style="{transform,visibility:bounds?'visible':'hidden'}" @load="loaded" @error="error='图片无法显示'"/>
     </div>
+    <ImagePreviewStrip v-if="images.length>1&&showStrip" :images="images" :index="index" :thumbnail="thumbnail" @select="index=$event"/>
     <div class="preview-tools" role="group" aria-label="图片操作">
       <span class="preview-hint">滚轮缩放 · 拖动平移 · 双击切换比例</span>
       <button type="button" title="缩小（−）" aria-label="缩小" :disabled="!bounds||current.scale<=bounds.min" @click="zoom(current.scale/1.25)"><ZoomOut width="17" height="17"/></button>
@@ -194,6 +202,7 @@ function keyboard(event){
 </template>
 <style>
 .el-dialog.image-preview{height:92dvh;padding:0;container-type:inline-size}
+.el-dialog.image-preview:has(.preview-strip){min-height:min(320px,calc(100dvh - 12px))}
 html:has(.image-preview.preview-fullscreen){scrollbar-gutter:auto}
 .el-dialog.image-preview.preview-fullscreen{
   width:100vw!important;height:100dvh!important;max-width:none;max-height:none;margin:0
@@ -229,13 +238,15 @@ html:has(.image-preview.preview-fullscreen){scrollbar-gutter:auto}
   .image-preview .preview-tools i{margin:0 2px}
 }
 @container (max-width:460px){
-  .image-preview>.el-dialog__header{padding:4px 42px 4px 10px}
+  .image-preview>.el-dialog__header{padding:4px 8px}
+  .image-preview .el-dialog__headerbtn{width:36px;height:34px}
   .image-preview .preview-bar{flex-wrap:wrap;justify-content:flex-end}
-  .image-preview .preview-bar strong{flex:1 0 100%;line-height:26px}
+  .image-preview .preview-bar strong{flex:1 0 100%;padding-right:32px;line-height:26px}
   .image-preview .preview-paging{margin-right:auto}
 }
 @container (max-width:340px){
   .image-preview .preview-tools i{display:none}
-  .image-preview .preview-tools button,.image-preview .preview-bar button{padding:0;min-width:28px}
+  .image-preview .preview-tools button,.image-preview .preview-bar :is(button,a){padding:0;min-width:28px}
+  .image-preview .preview-paging{gap:0;font-size:var(--font-caption)}
 }
 </style>

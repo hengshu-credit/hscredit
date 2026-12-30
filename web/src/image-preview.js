@@ -4,6 +4,13 @@ export function imageFilename({file,title},type){
   return title.replace(/[\\/:*?"<>|]/g,'-')+'.'+ext
 }
 
+// 已完整显示的缩略图留在原位。跨屏切换时将目标移到中间，首尾按轨道宽度限制。
+export function thumbnailOffset(index,count,step,width,left){
+  const start=index*step
+  const offset=start>=left&&start+step<=left+width?left:start+(step-width)/2
+  return Math.max(0,Math.min(count*step-width,Math.round(offset)))
+}
+
 // 剪贴板统一写入 PNG。直接复用原始 PNG，其他格式按原始分辨率转换，不包含预览变换和工具栏。
 function asPng(img){
   return new Promise((resolve,reject)=>{

@@ -76,6 +76,51 @@ def test_native_report_matches_download_across_sheets_and_pages(jobs):
     assert client.get(url + "/workbooks/other.xlsx").status_code == 404
 
 
+def test_thumbnail_preserves_aspect_ratio_and_original_downloads(jobs):
+    client, record = jobs
+    directory, url = record(["report.xlsx", "chart.png"])
+    chart = directory / "chart.png"
+    PillowImage.new("RGBA", (960, 320), (12, 40, 90, 128)).save(chart)
+    original = chart.read_bytes()
+    route = url + "/files/chart.png"
+    response = client.get(route, params={"thumbnail": True})
+    assert response.headers["content-type"] == "image/png"
+    with PillowImage.open(BytesIO(response.content)) as thumb:
+        assert thumb.size == (240, 80)
+        assert thumb.convert("RGBA").getpixel((10, 10))[3] == 128
+    assert client.get(route).content == original
+    assert client.get(route, params={"inline": True}).headers["content-disposition"].startswith("inline")
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "分箱与评估"
+    for index, size in enumerate(((300, 600), (60, 20))):
+        source = directory / f"{index}.jpg"
+        PillowImage.new("RGB", size, "blue").save(source)
+        sheet.add_image(Image(source), f"B{index * 50 + 1}")
+    book.save(directory / "report.xlsx")
+    book.close()
+    for index, expected in enumerate(((72, 144), (60, 20))):
+        route = url + f"/workbooks/report.xlsx/images/{index}"
+        response = client.get(route, params={"sheet": sheet.title, "thumbnail": True})
+        assert response.headers["content-type"] == "image/png"
+        with PillowImage.open(BytesIO(response.content)) as thumb:
+            assert thumb.format == "PNG" and thumb.size == expected
+        assert client.get(route, params={"sheet": sheet.title}).content == (directory / f"{index}.jpg").read_bytes()
+
+
+def test_thumbnail_rejects_non_images_and_unpublished_files(jobs):
+    client, record = jobs
+    directory, url = record(["result.json", "broken.png"])
+    for name in ("result.json", "broken.png"):
+        (directory / name).write_bytes(b"{}")
+        response = client.get(url + "/files/" + name, params={"thumbnail": True})
+        assert response.status_code == 400
+        assert "图片" in response.json()["detail"]
+    PillowImage.new("RGB", (10, 20)).save(directory / "private.png")
+    assert client.get(url + "/files/private.png?thumbnail=true").status_code == 404
+
+
 def test_report_keeps_merged_labels_internal_navigation_and_number_formats(jobs):
     from openpyxl.styles import Alignment, Font
 
@@ -270,6 +315,7 @@ def test_partial_workbooks_stay_private(jobs, status):
     (directory / "report.xlsx").touch()
     for route in ("/files/report.xlsx", "/workbooks/report.xlsx", "/workbooks/report.xlsx/images/0?sheet=表"):
         assert client.get(url + route).status_code == 404
+    assert client.get(url + "/workbooks/report.xlsx/images/0?sheet=表&thumbnail=true").status_code == 404
 
 
 def test_workbook_page_carries_only_headers_for_a_continuing_table(jobs):
@@ -434,6 +480,8 @@ def test_image_catalog_shared_by_reader_and_figures_but_not_replaced_books(tmp_p
             assert page["image_count"] == n
             assert page["pictures"] == [{"row": 1 + 50 * i, "col": 3, "index": i}]
             assert job_reports.workbook_image(path, ws.title, i) == (png.read_bytes(), "image/png")
+            with PillowImage.open(BytesIO(job_reports.image_thumbnail(path, ws.title, i))) as thumb:
+                assert thumb.size == (4, n)
     assert calls == ["Sheet", "Sheet"]
 
 

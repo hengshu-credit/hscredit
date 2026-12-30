@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {effectScope,nextTick,ref} from 'vue'
-import {copyPreviewImage,imageBounds,imageFilename,moveImage} from '../src/image-preview.js'
+import {copyPreviewImage,imageBounds,imageFilename,moveImage,thumbnailOffset} from '../src/image-preview.js'
+import {horizontalWindow} from '../src/preview-window.js'
 
 const frame={width:800,height:600}
 const image={width:2000,height:800}
 const bounds=imageBounds(image,frame,0)
 const original={x:0,y:0,scale:1}
+
+test('缩略图保持可见项位置，从非首张打开、跨屏和缩放窗口时只渲染附近图片',()=>{
+  assert.equal(thumbnailOffset(5,80,128,800,200),200)
+  assert.equal(thumbnailOffset(1,2,128,800,0),0)
+  for(const width of [246,375,1280,3530]){
+    const step=width<440?96:128
+    for(const index of [0,1,89,888,1999]){
+      const left=thumbnailOffset(index,2000,step,width,8000)
+      assert(left>=0&&left+width<=2000*step)
+      assert(index*step>=left&&(index+1)*step<=left+width)
+      const {start,end}=horizontalWindow(2000,left,width,step,1)
+      assert(start>=0&&end<=2000&&start<=index&&end>index)
+      assert(end-start<=Math.ceil(width/step)+3)
+    }
+  }
+})
 
 test('按旋转后的宽高完整显示横图、竖图、超宽树图，小图不拉伸',()=>{
   assert.equal(bounds.fit,0.4)
@@ -115,4 +132,46 @@ test('图集按需鉴权加载，跳过过期响应，重试与关闭只释放�
   assert.deepEqual(released,[])
   scope.stop()
   assert.deepEqual(released,['blob:4'])
+})
+
+test('缩略图复用首图，限制并发并在跳转和收起时取消离屏请求、释放小图',async t=>{
+  globalThis.location={hash:''}
+  globalThis.sessionStorage={getItem:()=> '测试令牌'}
+  const requests=[],released=[],scope=effectScope()
+  t.after(()=>{scope.stop();delete globalThis.location;delete globalThis.sessionStorage})
+  t.mock.method(globalThis,'fetch',(url,options)=>new Promise(resolve=>requests.push({url,options,resolve})))
+  t.mock.method(URL,'createObjectURL',blob=>'blob:'+blob.size)
+  t.mock.method(URL,'revokeObjectURL',src=>released.push(src))
+  const {useThumbnails}=await import('../src/use-image.js')
+  const thumbnail={path:'/0',src:'blob:已有'}
+  const book='/jobs/abc/workbooks/表.xlsx/images/1?sheet=甲%26乙'
+  const paths=ref(['/0',book,'/2','/3','/4','/5'])
+  const source=scope.run(()=>useThumbnails(paths,thumbnail))
+  assert.equal(source('/0'),thumbnail.src)
+  assert.equal(requests.length,3)
+  assert.equal(requests[0].url,'/api'+book+'&thumbnail=true')
+  assert.equal(requests[1].url,'/api/2?thumbnail=true')
+  assert.equal(requests[1].options.headers.Authorization,'Bearer 测试令牌')
+  const settle=()=>new Promise(resolve=>setImmediate(resolve))
+  requests[0].resolve(new Response('abc'))
+  await settle()
+  assert.equal(source(book),'blob:3')
+  assert.equal(requests[3].url,'/api/4?thumbnail=true')
+  paths.value=['/3','/4','/999']
+  await nextTick()
+  assert.deepEqual(released,['blob:3'])
+  assert(requests[1].options.signal.aborted)
+  assert(!requests[2].options.signal.aborted)
+  assert.equal(requests.length,5)
+  assert.equal(requests[4].url,'/api/999?thumbnail=true')
+  requests[1].resolve(new Response('过期'))
+  requests[2].resolve(new Response('',{status:404}))
+  requests[4].resolve(new Response('abcd'))
+  await settle()
+  assert.equal(source('/2'),undefined)
+  assert.equal(source('/3'),null)
+  assert.equal(source('/999'),'blob:4')
+  scope.stop()
+  assert(requests[3].options.signal.aborted)
+  assert.deepEqual(released,['blob:3','blob:4'])
 })

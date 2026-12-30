@@ -1202,15 +1202,23 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         return locate_workbook_field(workbook_path(identifier, filename), sheet, field)
 
     @app.get("/api/jobs/{identifier}/workbooks/{filename}/images/{index}")
-    def preview_workbook_image(identifier: str, filename: str, index: int, sheet: str):
-        from .job_reports import workbook_image
+    def preview_workbook_image(identifier: str, filename: str, index: int, sheet: str, thumbnail: bool = False):
+        from .job_reports import image_thumbnail, workbook_image
 
-        data, media_type = workbook_image(workbook_path(identifier, filename), sheet, index)
+        path = workbook_path(identifier, filename)
+        if thumbnail:
+            return Response(image_thumbnail(path, sheet, index), media_type="image/png")
+        data, media_type = workbook_image(path, sheet, index)
         return Response(data, media_type=media_type)
 
     @app.get("/api/jobs/{identifier}/files/{filename}")
-    def download(identifier: str, filename: str, inline: bool = False):
-        return FileResponse(artifact_path(identifier, filename), filename=filename, content_disposition_type="inline" if inline and filename.endswith(".png") else "attachment")
+    def download(identifier: str, filename: str, inline: bool = False, thumbnail: bool = False):
+        path = artifact_path(identifier, filename)
+        if thumbnail:
+            from .job_reports import image_thumbnail
+
+            return Response(image_thumbnail(path), media_type="image/png")
+        return FileResponse(path, filename=filename, content_disposition_type="inline" if inline and filename.endswith(".png") else "attachment")
 
     from .serving import install_serving
 
