@@ -1,9 +1,56 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {appendTreeEdit,beginTreeEdit,nodeEditDraft,splitModeGroup,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
+import {appendTreeEdit,beginTreeEdit,nodeEditDraft,setTreeSplitInput,splitModeGroup,treeEditPayload,treeEditRow,treeSplitChoice} from '../src/tree-edits.js'
 
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
+
+test('多叉手工切点沿用分箱器的缺失位置，单个标记只区分非缺失和缺失',()=>{
+  const row=nodeEditDraft(split,'multiway')
+  const parse=values=>treeEditPayload({...row,values},'multiway',fields)
+  const base={action:'split',node:2,feature:'评分'}
+  for(const text of ['[null]','[]','[None]','[np.nan]','[""]']){
+    assert.deepEqual(parse(text),{...base,thresholds:[],missing_separate:true})
+  }
+  assert.deepEqual(parse('[1,2,12]'),{...base,thresholds:[1,2,12],missing_separate:true})
+  for(const index of [0,1,2,3]){
+    const thresholds=[1,2,12]
+    thresholds.splice(index,0,null)
+    const edit=parse(JSON.stringify(thresholds))
+    assert.deepEqual(edit,{...base,thresholds})
+    assert.deepEqual(treeEditPayload(treeEditRow(edit,0),'multiway',fields),edit)
+    const saved=treeEditRow({...base,thresholds:[1,2,12],missing_branch:index},0)
+    assert.deepEqual(JSON.parse(nodeEditDraft(saved,'multiway',3).values),thresholds)
+  }
+  assert.deepEqual(parse('[1,"",2,12]'),parse('[1,null,2,12]'))
+  assert.deepEqual(parse('[1,np.nan,2,12]'),parse('[1,null,2,12]'))
+  assert.throws(()=>parse('[1,null,2,null]'),/分裂阈值.*最多包含一个缺失标记/)
+  for(const text of ['','[1,null,2,null]','[1,"",null]','[1,"null",2]','[null,1,1]'])assert.throws(()=>parse(text))
+})
+
+test('旧缺失操作仍可重放，多叉编辑时映射到手动模式并按新输入更新',()=>{
+  const original={action:'split',node:0,split_mode:'missing',feature:'评分',grow:true}
+  const saved=treeEditRow(original,0)
+  assert.equal(treeSplitChoice(saved,'binary'),'missing')
+  assert.equal(treeSplitChoice(saved,'multiway'),'manual')
+  assert.deepEqual(treeEditPayload(saved,'multiway',fields),original)
+  const row=nodeEditDraft(saved,'multiway')
+  assert.equal(row.values,'[null]')
+  setTreeSplitInput(row,'values','[1,2,12,null]')
+  assert.deepEqual(treeEditPayload(row,'multiway',fields),{action:'split',node:0,feature:'评分',thresholds:[1,2,12,null]})
+})
+
+test('多叉类别区分空字符串与缺失，标记位置决定合并或独立分组',()=>{
+  const columns=[{name:'渠道',kind:'category'}]
+  const row=nodeEditDraft({...split,feature:'渠道'},'multiway')
+  const base={action:'split',node:2,feature:'渠道'}
+  const parse=categories=>treeEditPayload({...row,categories},'multiway',columns)
+  assert.deepEqual(parse('[["甲"],[""]]'),{...base,category_groups:[['甲'],['']],missing_separate:true})
+  assert.deepEqual(parse('[["甲",null],[""]]'),{...base,category_groups:[['甲',null],['']]})
+  assert.deepEqual(parse('[["甲"],[null],[""]]'),{...base,category_groups:[['甲'],[null],['']]})
+  assert.deepEqual(parse('[null]'),{...base,split_mode:'missing'})
+  assert.throws(()=>parse('[["甲",null],[null],[""]]'))
+})
 
 test('继续分裂开关默认关闭，只对当前多叉分裂生效，历史操作仍可重放',()=>{
   const rows=[]
@@ -53,7 +100,8 @@ test('多叉切点中的 null 可以指定缺失分支，回填时区分用户�
   const parse=values=>treeEditPayload({...previous,values},'multiway',fields)
   assert.deepEqual(parse(previous.values),edit)
   for(const thresholds of [[null,1],[1,null]])assert.deepEqual(parse(JSON.stringify(thresholds)),{...edit,thresholds})
-  for(const invalid of ['[null]','[null,1,null]','[1,null,1]','[2,null,1]','[false,null,1]'])assert.throws(()=>parse(invalid))
+  assert.deepEqual(parse('[null]'),{action:'split',node:0,feature:'评分',thresholds:[],missing_separate:true})
+  for(const invalid of ['[null,null]','[null,1,null]','[1,null,1]','[2,null,1]','[false,null,1]'])assert.throws(()=>parse(invalid))
   const applied=[previous]
   for(const branch of [0,1]){
     const rows=[...applied]
@@ -88,7 +136,7 @@ test('从拟合树选取根节点和跳号子节点，草稿与已应用的调�
   assert.equal(rows[1].node,17)
   assert.throws(()=>treeEditPayload(rows[1],'multiway',fields),/分裂字段/)
   Object.assign(rows[1],{feature:'评分',values:'5,10'})
-  assert.deepEqual(treeEditPayload(rows[1],'multiway',fields),{action:'split',node:17,feature:'评分',thresholds:[5,10]})
+  assert.deepEqual(treeEditPayload(rows[1],'multiway',fields),{action:'split',node:17,feature:'评分',thresholds:[5,10],missing_separate:true})
   assert.equal(applied.length,1)
 })
 

@@ -3,7 +3,7 @@ export const isSplitParameter = name => /^(user_splits|special_codes)(_[xy])?$/.
 const isRuleKey = key => isSplitParameter(key) || key === 'rules' || /^user_splits_fixed(_[xy])?$/.test(key)
 const missing = new Set(['np.nan', 'NaN', 'nan', 'None', 'pd.NA', '空'])
 
-function normalizeSplits(values, feature) {
+export function normalizeSplits(values, feature) {
   if (!Array.isArray(values)) throw Error(`${feature} 的分箱规则需要切点数组或嵌套的类别数组`)
   const categorical = values.some(Array.isArray)
   if (categorical && values.some(group => !Array.isArray(group) || !group.length)) {

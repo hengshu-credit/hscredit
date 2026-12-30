@@ -10,11 +10,11 @@ const node=props.selection.node
 const popup=ref(null),draft=ref(null),confirmation=ref(null),saving=ref(false),error=ref('')
 const controller=new AbortController()
 const editorHeight=ref(null)
-const split=node.missing_only?{...node.split,split_mode:'missing'}:node.split
-try{draft.value=props.editor.begin({action:'split',node:node.node_id,split})}
+const split=node.missing_only&&!node.split?.category_groups?{...node.split,split_mode:'missing'}:node.split
+try{draft.value=props.editor.begin({action:'split',node:node.node_id,split,missingCount:node.missing_count})}
 catch(e){error.value=e.message}
 const pruning=computed(()=>confirmation.value?.edit.action==='prune')
-const showErrorInBody=computed(()=>!draft.value||draft.value.row.splitMode==='missing')
+const showErrorInBody=computed(()=>!draft.value||draft.value.row.splitMode==='missing'&&props.editor.mode==='binary')
 const summary=computed(()=>{
   const edit=confirmation.value?.edit
   if(!edit||pruning.value)return ''
@@ -25,7 +25,8 @@ const summary=computed(()=>{
   if(edit.split_mode==='feature')return field+' · 自动选择分裂条件'
   if(edit.category_groups)return field+' · 类别组 '+JSON.stringify(edit.category_groups)
   const cuts=edit.thresholds??[edit.threshold]
-  return field+(cuts.length?' · 切点 '+cuts.map(c=>c===null?'缺失':c).join('，'):' · 区分缺失与非缺失')
+  if(props.editor.mode==='binary')return field+' · 阈值 '+edit.threshold
+  return field+(cuts.length?' · 切点 '+JSON.stringify(cuts):' · 非缺失与缺失各一箱')
 })
 const parsed=computed(()=>{
   if(!draft.value)return {}
@@ -33,6 +34,16 @@ const parsed=computed(()=>{
   catch(e){return {warning:e.message}}
 })
 watch(parsed,()=>{if(draft.value)error.value=''})
+const missingHint=computed(()=>{
+  if(props.editor.mode!=='multiway')return ''
+  const edit=parsed.value.edit
+  if(!edit)return ''
+  if(edit.split_mode==='missing'||edit.thresholds?.length===0)return '非缺失与缺失各一箱'
+  if(edit.missing_separate)return '缺失值单独成箱'
+  const index=edit.thresholds?.indexOf(null)??edit.category_groups?.findIndex(g=>g.includes(null))
+  if(index==null||index<0)return ''
+  return edit.category_groups?.[index]?.length===1?'缺失值单独成箱':'缺失值并入第 '+(index+1)+' 箱'
+})
 let observer,initialHeight
 
 function position(){
@@ -120,6 +131,7 @@ onBeforeUnmount(()=>{
     <div v-if="confirmation" class="node-body review" role="alertdialog" :aria-label="pruning?'确认剪枝':'确认分裂'">
       <strong>{{pruning?'确认剪除下级分支？':'确认应用分裂条件？'}}</strong>
       <p v-if="!pruning">{{summary}}<template v-if="confirmation.edit.grow"> · 继续分裂</template></p>
+      <p v-if="!pruning&&missingHint&&(confirmation.edit.thresholds?.length||confirmation.edit.category_groups)">{{missingHint}}</p>
       <span class="muted" v-if="pruning">将移除该节点的所有下级分支，节点 {{node.node_id}} 会成为叶节点。</span>
       <span class="muted" v-else-if="!node.is_leaf&&confirmation.edit.split_mode!=='grow'">这次分裂会替换该节点现有的下级分支。</span>
     </div>
@@ -135,7 +147,7 @@ onBeforeUnmount(()=>{
     <footer v-else>
       <el-button v-if="!node.is_leaf" type="danger" link :icon="Scissor" @click="review('prune')">剪枝</el-button>
       <span v-if="error&&!showErrorInBody" role="alert" :title="error">{{error}}</span>
-      <span v-else class="muted">{{parsed.warning}}</span>
+      <span v-else class="muted">{{parsed.warning||missingHint}}</span>
       <el-button @click="cancel">取消</el-button>
       <el-button type="primary" :disabled="!parsed.edit" @click="review('split')">应用调整</el-button>
     </footer>

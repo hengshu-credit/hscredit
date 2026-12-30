@@ -95,7 +95,7 @@ function beginNodeEdit(edit){
   const original=JSON.stringify(draft.rows)
   const rows=copyRows(draft.rows)
   if(beginTreeEdit(rows,draft.appliedRows,edit)===null)throw Error('已有未应用的手工调整。请先应用或放弃这些调整，以免节点编号变化。')
-  rows[rows.length-1]=nodeEditDraft(rows.at(-1),mode.value)
+  rows[rows.length-1]=nodeEditDraft(rows.at(-1),mode.value,edit.missingCount)
   return {row:rows.at(-1),commit(){
     if(draft!==drafts[mode.value]||JSON.stringify(draft.rows)!==original)throw Error('调整列表已变化，请重新选择节点。')
     draft.rows=rows

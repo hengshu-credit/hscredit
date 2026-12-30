@@ -1,4 +1,26 @@
-// 将一行草稿转换为一次树操作，保留校验错误所在行。
+import {normalizeBinningJson,normalizeSplits} from './binning-input.js'
+
+// 与单轴手工分箱共用缺失标记解析。空白字符串只在数值切点中表示缺失。
+function splitArray(text,categorical){
+  let parsed
+  try{parsed=JSON.parse(normalizeBinningJson(text,'user_splits'))}
+  catch{throw Error(categorical?'请输入有效的类别组 JSON':'请填写有效的切点数组，如 [28, 36]')}
+  if(!Array.isArray(parsed))throw Error(categorical?'请使用嵌套数组填写类别组':'请输入数值切点数组')
+  return normalizeSplits(parsed,categorical?'类别组':'分裂阈值')
+}
+
+// 老任务中的缺失分裂仍可回放。在多叉树表单中将它显示为手动输入的 [null]。
+export function treeSplitChoice(row,mode){
+  return mode==='multiway'&&row.splitMode==='missing'?'manual':row.splitMode||'manual'
+}
+
+export function setTreeSplitInput(row,key,text){
+  if(row.splitMode==='missing')row.splitMode='manual'
+  row[key]=text
+  row.missing='bins'
+  row.missingBranch=null
+}
+
 export function usesCategoryGroups(mode, field) {
   return mode === 'multiway' && field && (field.kind !== 'numeric' || /bool/i.test(field.dtype))
 }
@@ -32,11 +54,11 @@ export function beginTreeEdit(rows,applied,{action,node,split}) {
       const last=applied.findLast(item=>item.node===node)
       if(last?.feature===split.feature&&last.action==='split'&&last.splitMode==='manual'){
         if(split.thresholds&&last.values?.includes('null')){
-          const cuts=JSON.parse(last.values)
+          const cuts=splitArray(last.values,false)
           if(cuts.indexOf(null)===split.missing_branch&&JSON.stringify(cuts.filter(v=>v!==null))===row.values)row.values=last.values
         }
         if(split.category_groups&&last.categories?.includes('null')){
-          const groups=JSON.parse(last.categories)
+          const groups=splitArray(last.categories,true)
           if(groups[split.missing_branch]?.includes(null)&&JSON.stringify(groups.map(g=>g.filter(v=>v!==null)))===row.categories)row.categories=last.categories
         }
       }
@@ -47,22 +69,30 @@ export function beginTreeEdit(rows,applied,{action,node,split}) {
 
 export function appendTreeEdit(rows,action,node=null) {
   const id=rows.reduce((highest,row)=>Math.max(highest,row.id),0)+1
-  rows.push({id,action,node,splitMode:'manual',feature:'',values:'',categories:'',missing:'default',missingBranch:null,grow:false})
+  rows.push({id,action,node,splitMode:'manual',feature:'',values:'',categories:'',missing:'bins',missingBranch:null,grow:false})
   return id
 }
 
-// 图上重分裂时只回填切点或类别。旧分支编号是上一次拟合的结果，
-// 切换字段或修改切点后应让当前节点重新选择缺失方向。
-export function nodeEditDraft(row,mode) {
+// 图上将已有节点实际合并的缺失位置写回数组，编辑时不再暗中沿用旧分支号。
+export function nodeEditDraft(row,mode,missingCount=0) {
   if(mode!=='multiway'||row.action!=='split')return row
-  const draft={...row,missing:'default',missingBranch:null,grow:false}
-  if(row.missing==='separate'&&row.categories){
-    // 独立缺失类别组在模型中可能被保存为省略的末组，在编辑区显式呈现。
-    try{
-      const groups=JSON.parse(row.categories)
-      if(Array.isArray(groups)&&!groups.flat().includes(null))draft.categories=JSON.stringify([...groups,[null]])
-    }catch{ /* 保留未完成的类别草稿，由提交校验提示。 */ }
-  }
+  const draft={...row,missing:'bins',missingBranch:null,grow:false}
+  if(row.splitMode==='missing')return {...draft,splitMode:'manual',values:'[null]',categories:'[null]'}
+  try{
+    if(row.missing==='separate'&&row.values==='[]')draft.values='[null]'
+    if(row.categories){
+      const groups=splitArray(row.categories,true)
+      if(!groups.flat().includes(null)){
+        if(row.missing==='separate')groups.push([null])
+        else if(missingCount&&row.missing==='branch')groups[row.missingBranch].push(null)
+        draft.categories=JSON.stringify(groups)
+      }
+    }else if(missingCount&&row.missing==='branch'&&row.values){
+      const cuts=splitArray(row.values,false)
+      if(!cuts.includes(null))cuts.splice(row.missingBranch,0,null)
+      draft.values=JSON.stringify(cuts)
+    }
+  }catch{ /* 未完成的草稿原样保留，交由提交校验提示。 */ }
   return draft
 }
 
@@ -103,23 +133,22 @@ export function treeEditPayload(row, mode, fields) {
   if (choice === 'auto') return edit
   const field = choice === 'thresholds' ? null : fields.find(field => field.name === row.feature)
   if (choice !== 'thresholds' && !field) throw Error('请从当前分析字段中选择分裂字段')
-  // 显式的 [] 保留缺失与非缺失两支；清空输入框只是未完成的草稿。
-  if(multi&&row.missing==='default'&&['manual','thresholds'].includes(choice)&&
-     !usesCategoryGroups(mode,field)&&/^\s*\[\s*\]\s*$/.test(row.values))edit.missing_separate=true
-  if (field) edit.feature = field.name
-  if (choice === 'feature' || choice === 'missing') return edit
+  if (choice === 'feature' || choice === 'missing') return {...edit,feature:field.name}
   if (usesCategoryGroups(mode, field)) {
-    let groups
-    try { groups = JSON.parse(row.categories) } catch { throw Error('请输入有效的类别组 JSON') }
-    if (!Array.isArray(groups) || !groups.length || groups.some(group => !Array.isArray(group) || !group.length)) {
+    const groups=splitArray(row.categories,true)
+    if(groups.length===1&&groups[0]===null){
+      return {action:row.action,node:row.node,split_mode:'missing',...(row.grow?{grow:true}:{}),feature:field.name}
+    }
+    if (!groups.length || groups.some(group => !Array.isArray(group) || !group.length)) {
       throw Error('请使用嵌套数组填写非空类别组')
     }
-    return {...edit, category_groups: groups}
+    if(row.missing==='bins'&&!groups.flat().includes(null))edit.missing_separate=true
+    return {...edit,feature:field.name,category_groups:groups}
   }
   const text=row.values.trim()
   let thresholds
   if(multi&&text.startsWith('[')){
-    try{thresholds=JSON.parse(text)}catch{throw Error('请填写有效的切点数组，如 [28, 36]')}
+    thresholds=splitArray(text,false)
   }else{
     // 旧草稿和粘贴的逗号列表仍可直接应用。
     const parts=text.split(/[,，]/).map(value=>value.trim())
@@ -127,16 +156,19 @@ export function treeEditPayload(row, mode, fields) {
   }
   const cuts=multi?thresholds.filter(value=>value!==null):thresholds
   if(cuts.length!==thresholds.length){
-    if(!cuts.length||cuts.length!==thresholds.length-1)throw Error('切点中最多可填一个 null，仅区分缺失请选「区分缺失」')
     if(edit.missing_branch!=null||edit.missing_separate)throw Error('切点中的 null 不能与指定分支或独立缺失分支同时使用')
+    // 单独的标记没有普通切点可合并。树需要两个分支，按非缺失和缺失分开。
+    if(!cuts.length){thresholds=[];edit.missing_separate=true}
   }
   if(!cuts.every(Number.isFinite))throw Error('请输入有效的数值阈值')
   if (mode === 'binary') {
     if (thresholds.length !== 1) throw Error('二叉树只需一个阈值')
-    return {...edit,threshold:thresholds[0],...(row.missingLeftField===row.feature?{missing_left:true}:{})}
+    return {...edit,feature:field.name,threshold:thresholds[0],...(row.missingLeftField===row.feature?{missing_left:true}:{})}
   }
+  if(text&&!thresholds.includes(null)&&(row.missing==='bins'||(!thresholds.length&&row.missing==='default')))edit.missing_separate=true
   if(!thresholds.length&&!edit.missing_separate)throw Error('请填写分裂阈值，如 [28, 36]')
   if (cuts.some((value, i) => i > 0 && value <= cuts[i - 1])) throw Error('请按递增顺序填写阈值')
   if (edit.missing_branch > thresholds.length) throw Error('缺失分支序号不能超过切点数')
+  if(field)edit.feature=field.name
   return {...edit, thresholds}
 }

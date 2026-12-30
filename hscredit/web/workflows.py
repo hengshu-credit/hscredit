@@ -194,10 +194,22 @@ def _split_tree_node(tree, training, mode, node, edit):
     options = {key: edit[key] for key in ("grow", "missing_branch", "missing_separate") if key in edit}
     if "grow" in options and type(options["grow"]) is not bool:
         raise ValueError("继续生长必须为布尔值")
+    thresholds = edit.get("thresholds")
+    if isinstance(thresholds, list) and len(thresholds) == 1:
+        from hscredit.core.binning._contracts import parse_numerical_user_splits
+
+        # 单独一个缺失标记没有普通切点可合并，按 Web 编辑器的“非缺失 / 缺失”简写处理。
+        # 含普通切点的数组保持原样，分支位置仍由分箱器解析。
+        _, marker = parse_numerical_user_splits(feature or "分裂字段", thresholds)
+        if marker is not None:
+            if options.get("missing_branch") is not None or options.get("missing_separate") is False:
+                raise ValueError("仅区分缺失与非缺失时不能指定合并分支")
+            thresholds = []
+            options["missing_separate"] = True
     if choice == "thresholds":
-        tree.set_thresholds(node, edit["thresholds"], **options)
+        tree.set_thresholds(node, thresholds, **options)
     else:
-        tree.manual_split(training, feature=feature, thresholds=edit.get("thresholds"), category_groups=edit.get("category_groups"), node=node, **options)
+        tree.manual_split(training, feature=feature, thresholds=thresholds, category_groups=edit.get("category_groups"), node=node, **options)
 
 
 def apply_tree_edits(tree, training, mode, edits):
