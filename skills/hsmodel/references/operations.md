@@ -26,7 +26,7 @@
 }
 ```
 
-训练默认保存模型并调用支持的 `predict`、`predict_proba`。用 `save_model`、`predict`、`predict_proba` 分别关闭。评分卡 `ScoreCard` 和 `RoundScoreCard` 拟合须显式传 `fit_params.input_type` 为 `raw` 或 `woe`。可选模型见[请求定义](../schemas/request.schema.json)，Boosting 模型需当前环境中相应的可选依赖。
+训练默认保存模型并调用支持的 `predict`、`predict_proba`。用 `save_model`、`predict`、`predict_proba` 分别关闭。评分卡 `ScoreCard` 和 `RoundScoreCard` 拟合须显式传 `fit_params.input_type` 为 `raw` 或 `woe`。可选模型见[请求定义](../schemas/request.schema.json)。隔离模式会按训练或调参所选模型准备 Boosting 扩展。可在技能目录运行 `python scripts/run.py --prepare --boost --tune` 预建完整的 Boosting 调参环境。
 
 后续操作使用回执中的模型制品路径，或在同进程直接传模型对象。模型比较示例采用同进程对象，`lr` 与 `rf` 均须已拟合。
 

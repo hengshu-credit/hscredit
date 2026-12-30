@@ -42,7 +42,7 @@ test('独立 Windows 控制台保留中文标准输出、错误、参数字面�
   const system = join(SystemRoot, 'System32')
   const shell = join(system, 'WindowsPowerShell', 'v1.0')
   const exe = join(shell, 'powershell.exe')
-  // 与 DSH 一样隔离用户目录。只需要系统模块，避免首次启动扫描运行器上安装的第三方模块。
+  // 与 DSH 一样隔离用户目录。
   const env = terminalEnvironment('win32', {
     SystemRoot, SystemDrive, WINDIR:SystemRoot, PATHEXT, ComSpec:join(system, 'cmd.exe'),
     PATH:[system, SystemRoot, shell].join(';'), PSModulePath:join(shell, 'Modules'),
@@ -50,7 +50,11 @@ test('独立 Windows 控制台保留中文标准输出、错误、参数字面�
     APPDATA:join(home, 'AppData', 'Roaming'), LOCALAPPDATA:join(home, 'AppData', 'Local'),
   })
   for (const dir of [env.APPDATA, env.LOCALAPPDATA]) mkdirSync(dir, {recursive:true})
+  // Windows PowerShell 5.1 启动时会把 Program Files 下的模块目录重新加到搜索路径前面。
+  // 在子进程内按绝对路径加载原生 cmdlet，避免 Write-Output 首次执行时遍历运行器上的第三方模块。
   const command = 'if ([Console]::OutputEncoding.CodePage -ne 65001) {exit 18}; ' +
+    '$env:PSModulePath = "$PSHOME\\Modules"; ' +
+    'Import-Module -Name "$PSHOME\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop; ' +
     'Write-Output "中文目录 & %PATH%"; Write-Error "中文错误"; exit 17'
   const manifest = new URL('../../hscredit/resources/assistant/package.json', import.meta.url)
   const lock = readFileSync(new URL('./package-lock.json', manifest), 'utf8').replaceAll('\r\n','\n')
@@ -68,6 +72,7 @@ test('独立 Windows 控制台保留中文标准输出、错误、参数字面�
   assert.equal(result.status, 17, result.stderr)
   assert.equal(result.stdout.trim(), '中文目录 & %PATH%')
   assert.match(result.stderr, /中文错误/)
+  assert.match(result.stderr, /Microsoft\.PowerShell\.Commands\.WriteErrorException/)
   assert.doesNotMatch(result.stderr, /\uFFFD|CannotCreateType|PropertySetterNotSupported/)
 })
 

@@ -4,7 +4,8 @@
   "hscredit": {
     "package": "hscredit",
     "repository": "https://github.com/hengshu-credit/hscredit.git",
-    "ref": "v0.1.7"
+    "ref": "859e1309de8bd03a49b2fc39ee78fdc00458f1ec",
+    "sha256": "86055cdcc9e3c77b70eac4bdee24a691ff78dd2dac181a9617d2d80fded2047e"
   },
   "extras": []
 }

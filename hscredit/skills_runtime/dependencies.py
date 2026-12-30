@@ -1,25 +1,13 @@
 """Agent Skills 受控依赖和隔离环境规划。"""
 
-import hashlib
-import json
-import os
-import platform
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence, Tuple
 
+from . import standalone
 from .errors import SkillExecutionError
 
-_OPERATION_EXTRAS = {
-    "hsbin": {},
-    "hsreport": {},
-    "hscredit": {},
-    "hsmodel": {"model_tune": ("tune",)},
-    "hsrule": {},
-    "hsselect": {},
-    "hsviz": {},
-    "hsexcel": {},
-}
+_SKILLS = {"hsbin", "hsreport", "hscredit", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel"}
 
 
 @dataclass(frozen=True)
@@ -32,45 +20,21 @@ class EnvironmentPlan:
     reuse: bool
 
 
-def _contains_object_ref(value: Any) -> bool:
-    if isinstance(value, Mapping):
-        if value.get("kind") == "object_ref":
-            return True
-        return any(_contains_object_ref(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_contains_object_ref(item) for item in value)
-    return False
-
-
 def resolve_required_extras(skill: str, operation: str, request: Mapping[str, Any]) -> Tuple[str, ...]:
-    """只从内部映射计算允许安装的 extras。"""
-    skill_map = _OPERATION_EXTRAS.get(skill)
-    if skill_map is None:
+    """只按技能和白名单模型选择依赖组，不透传用户提供的扩展名。"""
+    if skill not in _SKILLS:
         raise SkillExecutionError(code="OPERATION_NOT_ALLOWED", message=f"未登记 Skill“{skill}”")
-    return skill_map.get(operation, ())
+    return standalone._extras({**request, "operation": operation}) if skill == "hsmodel" else ()
 
 
 def environment_key(source: str, extras: Sequence[str], python_version: str) -> str:
-    """生成与顺序无关的短环境键。"""
-    payload = {
-        "source": str(source),
-        "extras": sorted(set(str(extra) for extra in extras)),
-        "python": str(python_version),
-    }
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()[:16]
+    """生成与依赖次序无关的短环境键。"""
+    return standalone.environment_key(source, extras, python_version)
 
 
 def resolve_cache_root() -> Path:
-    """返回跨平台的 hscredit Skill 用户缓存目录。"""
-    system = platform.system()
-    if system == "Windows":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    elif system == "Darwin":
-        base = Path.home() / "Library" / "Caches"
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    return (base / "hscredit" / "skills" / "envs").resolve()
+    """返回跨平台的技能缓存目录。"""
+    return standalone._cache_root()
 
 
 def plan_environment(
@@ -89,9 +53,11 @@ def plan_environment(
         raise SkillExecutionError(code="SCHEMA_INVALID", message=f"不支持的环境模式“{mode}”", field="environment.mode")
     install_missing = environment.get("install_missing", mode == "isolated")
     reuse = environment.get("reuse", True)
+    if not isinstance(reuse, bool) or not isinstance(install_missing, bool):
+        raise SkillExecutionError(code="SCHEMA_INVALID", message="install_missing 和 reuse 只能是布尔值", field="environment")
     extras = resolve_required_extras(skill, operation, request)
 
-    if mode == "isolated" and _contains_object_ref(request.get("inputs", {})):
+    if mode == "isolated" and standalone._contains_object_ref(request.get("inputs", {})):
         raise SkillExecutionError(
             code="OBJECT_REF_REQUIRES_CURRENT_ENV",
             message="object_ref 不能传入隔离解释器；请使用 environment.mode=current 或先保存为可信制品",

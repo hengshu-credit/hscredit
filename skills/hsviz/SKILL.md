@@ -10,3 +10,5 @@ description: 使用 HSCredit 生成分箱、模型、评分、策略、稳定性
 静态图输出 PNG 或 SVG。Pyecharts 交互图输出 HTML。路径由 `output` 统一管理。沿用 HSCredit 字体和主题配色，坏样本与好样本标签按实际目标口径解读。
 
 参阅[操作参考](references/operations.md)选择输入、批量参数和模型解释图。
+
+使用本技能的 [scripts/run.py](scripts/run.py) 运行 UTF-8 [JSON 请求](schemas/request.schema.json)。在数据目录执行 `python <技能目录>/scripts/run.py 请求.json`，默认自动准备隔离环境，无需本地源码。命令行使用文件输入，`object_ref` 仅适用于同进程的 `execute_skill`。

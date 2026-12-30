@@ -34,6 +34,9 @@ def test_hsexcel_documented_workbook_request(tmp_path):
     manual = (directory / "references/operations.md").read_text(encoding="utf-8")
     request = json.loads(manual.split("```json", 1)[1].split("```", 1)[0])
     Draft202012Validator(schema).validate(request)
+    assert request["environment"]["mode"] == "isolated"
+    # 仓库单测与其余启动器用例共用执行模式，独立安装由 verify_standalone_install.py 另行实跑。
+    request["environment"].update(mode=EXECUTION_MODE, install_missing=EXECUTION_MODE == "isolated")
     pd.DataFrame({"数据集": ["训练集"]}).to_csv(tmp_path / "目录.csv", index=False, encoding="utf-8")
     with pd.ExcelWriter(tmp_path / "分析结果.xlsx", engine="openpyxl") as writer:
         pd.DataFrame({"缺失率": [0.125]}).to_excel(writer, sheet_name="统计", index=False)

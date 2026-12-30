@@ -1683,11 +1683,13 @@ hscredit 风控平台是本地运行的可视化工作台，用于三方数据�
 
 ### 客户端接入
 
-这些 Skills 采用 `SKILL.md` 格式，运行环境需能执行 Python 并访问分析数据。在仓库根目录运行下列命令，Codex、Cursor 和 Gemini CLI 可从当前项目的 `.agents/skills` 加载整套 Skills。Claude Code 使用 `.claude/skills`，GitHub Copilot（VS Code）使用 `.github/skills`，安装时相应调整 `--target-dir`。ChatGPT 桌面端也可在启用相应 Skill 后调用。[Skills 安装与调用指南](docs/skills.md)
+八个技能可以单独安装。首次准备需有 Python 和网络，启动器会校验固定提交的归档并将 hscredit 安装到用户隔离环境。之后可在任意数据目录执行，机器上无需保留源码仓库。运行以下命令可为项目内的 Codex、Cursor 和 Gemini CLI 准备整套技能。Claude Code 使用 `.claude/skills`，GitHub Copilot（VS Code）使用 `.github/skills`，可相应调整 `--target-dir`。[Skills 安装与调用指南](docs/skills.md)
 
 ```bash
-python skills/install.py --suite hscredit --target-dir .agents/skills
+python skills/install.py --suite hscredit --target-dir .agents/skills --prepare
 ```
+
+解压独立包后将 `skills/install.py` 换成 `install.py`。更新已安装的技能时加 `--upgrade`，安装器会在技能扫描目录外备份旧版。省略 `--prepare` 时在第一次调用时自动准备环境。
 
 ### 调用示例与交付物
 

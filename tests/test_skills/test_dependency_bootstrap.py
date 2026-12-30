@@ -1,6 +1,7 @@
 """Skills 依赖隔离和引导测试。"""
 
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -8,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from hscredit.skills_runtime.bootstrap import install_requirement
+from hscredit.skills_runtime import standalone
+from hscredit.skills_runtime.bootstrap import ensure_environment, install_requirement
 from hscredit.skills_runtime.dependencies import environment_key, plan_environment, resolve_required_extras
 from hscredit.skills_runtime.errors import SkillExecutionError
 
@@ -54,11 +56,10 @@ def test_parquet_input_uses_only_the_operation_extras():
 
 
 @pytest.mark.parametrize("skill", ["hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel"])
-def test_standalone_launchers_use_base_parquet_dependency_and_release_ref(skill):
-    """独立安装的 Skill 与运行时必须使用相同依赖，并绑定对应发布版本。"""
-    from hscredit import __version__
-
+def test_standalone_launchers_use_base_parquet_dependency_and_verified_commit(skill):
+    """相同版本号的旧标签不含本次技能能力。八个独立包必须锁定同一份已复核的精确归档。"""
     directory = Path(__file__).parents[2] / "skills" / skill
+    assert (directory / "scripts/run.py").read_text(encoding="utf-8") == Path(standalone.__file__).read_text(encoding="utf-8")
     launcher = runpy.run_path(str(directory / "scripts" / "run.py"))
     request = {"operation": "capabilities", "inputs": {"data": {"kind": "file", "path": "sample.parquet"}}}
     extras = launcher["_extras"](request)
@@ -66,12 +67,61 @@ def test_standalone_launchers_use_base_parquet_dependency_and_release_ref(skill)
     assert launcher["_extras"]({**request, "operation": "model_tune"}) == ("tune",)
     config = json.loads((directory / "runtime.json").read_text(encoding="utf-8"))
     assert config["extras"] == (["tune"] if skill == "hsmodel" else [])
-    assert launcher["_requirement"](config, extras, directory) == (str(directory), True)
-    assert launcher["_requirement"](config, ("tune",), directory) == (f"{directory}[tune]", True)
-    requirement, editable = launcher["_requirement"](config, extras, None)
-    assert requirement.endswith("@v" + __version__)
-    package = "hscredit[skills]" if config["hscredit"]["ref"] == "v0.1.6" else "hscredit"
-    assert requirement.startswith(f"{package} @ ") and not editable
+    assert config["skill"] == skill
+    source = launcher["_source"](config)
+    assert source == "https://codeload.github.com/hengshu-credit/hscredit/tar.gz/859e1309de8bd03a49b2fc39ee78fdc00458f1ec#sha256=86055cdcc9e3c77b70eac4bdee24a691ff78dd2dac181a9617d2d80fded2047e"
+    assert launcher["_requirement"](source, extras) == f"hscredit @ {source}"
+    assert launcher["_requirement"](source, ("tune",)) == f"hscredit[tune] @ {source}"
+    assert launcher["_requirement"](str(directory), extras) == str(directory)
+    assert launcher["_requirement"](str(directory), ("tune",)) == f"{directory}[tune]"
+    assert "_repo_root" not in launcher
+
+
+def test_locked_sources_and_operation_extras_cannot_be_injected():
+    request = {"operation": "model_tune", "parameters": {"model_type": "xgb", "extras": ["other-package"], "index_url": "https://invalid.local"}}
+    assert standalone._extras(request) == resolve_required_extras("hsmodel", "model_tune", request) == ("boost", "tune")
+    assert standalone._extras({"operation": "model_fit", "parameters": {"model": "CatBoost"}}) == ("boost",)
+    config = json.loads((Path(__file__).parents[2] / "skills/hsmodel/runtime.json").read_text(encoding="utf-8"))
+    for key, value in [("ref", "main"), ("ref", "v0.1.7"), ("repository", "https://invalid.local"), ("sha256", "")]:
+        with pytest.raises(standalone.LauncherError):
+            standalone._source({"hscredit": {**config["hscredit"], key: value}})
+
+
+def test_isolation_preserves_venv_entrypoint_and_excludes_cwd(tmp_path, monkeypatch):
+    interpreter = tmp_path / "隔离环境" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    if os.name != "nt":
+        interpreter.symlink_to(sys.executable)
+    calls = []
+    monkeypatch.setattr(standalone.subprocess, "run", lambda command, **kwargs: calls.append(command) or subprocess.CompletedProcess(command, 0))
+    standalone.run_in_environment(interpreter, "hsbin", tmp_path / "请求.json")
+    assert calls[0][:6] == [str(interpreter), "-I", "-X", "utf8", "-m", "hscredit.skills_runtime"]
+
+
+def test_isolated_cache_is_shared_and_never_installs_when_forbidden(tmp_path, monkeypatch):
+    config = json.loads((Path(__file__).parents[2] / "skills/hsmodel/runtime.json").read_text(encoding="utf-8"))
+    calls = []
+
+    def install(directory, requirement):
+        calls.append(requirement)
+        python = standalone._venv_python(directory)
+        python.parent.mkdir(parents=True)
+        (directory / "pyvenv.cfg").touch()
+        python.touch()
+        return python
+
+    monkeypatch.setattr("hscredit.skills_runtime.bootstrap.install_requirement", install)
+    source = standalone._source(config)
+    with pytest.raises(standalone.LauncherError, match="禁止安装"):
+        standalone.ensure_isolated(source, (), install_missing=False, cache_root=tmp_path, install=install)
+    assert not calls and not list(tmp_path.iterdir())
+    prepared = ensure_environment(config, {"operation": "model_tune"}, cache_root=tmp_path)
+    assert standalone.ensure_isolated(source, (), install_missing=False, cache_root=tmp_path) == prepared
+    assert len(calls) == 1
+    assert ensure_environment(config, {"operation": "model_tune", "environment": {"reuse": False}}, cache_root=tmp_path) != prepared
+    assert len(calls) == 2
+    with pytest.raises(standalone.LauncherError, match="禁止安装"):
+        standalone.ensure_isolated(source + "changed", (), install_missing=False, cache_root=tmp_path, install=install)
 
 
 def test_environment_key_is_order_independent():

@@ -22,9 +22,9 @@ Skill 负责校验请求、调用真实 hscredit API，并交付 Excel、图片�
 
 查询独立版时，使用 `hscredit` 的 `capabilities` 操作。省略 `parameters.skill` 查看全部操作，指定 `hsmodel`、`hsselect` 或 `hsviz` 还会返回 `model`、`selector` 或 `plot` 的允许值。具体环境中的可选依赖可能不同。
 
-从当前源码安装 hscredit 即可校验 Skill 请求和读写 Parquet，模型调参另需 `hscredit[tune]`。独立安装的 Skill 使用各自 `runtime.json` 中的发布标签构建隔离环境，启动器会安装该标签所需的扩展。默认按 Python 版本、hscredit 来源和所需扩展复用缓存。
+独立技能只需 Python 3.9–3.15 及其标准库 `venv` 和 `ensurepip`。安装器和启动器可在仓库外运行。首次准备需要联网访问 GitHub 和 Python 包索引。八个技能共用 `runtime.json` 中固定的官方提交和归档 SHA256，pip 在安装前校验下载内容。运行时装入用户缓存，工作目录中的同名 Python 包不会替代它。
 
-Skill 文件与 Python 包需要分别更新。`environment.mode="current"` 使用当前解释器中的 hscredit，请先升级到匹配版本；安装器仍保留不覆盖已有 Skill 目录的行为。新主题看板通过 `hscredit dashboard` 启动，原生透视表通过 `ExcelWriter` Python API 创建，两者不属于当前 Skill JSON 操作。
+普通文件请求保留默认隔离模式。显式选择 `environment.mode="current"` 时使用当前解释器已安装的版本，适用于开发调试。主题看板通过 `hscredit dashboard` 启动，原生透视表通过 `ExcelWriter` Python API 创建。
 
 ## 两种技术路线
 
@@ -34,15 +34,17 @@ Skill 文件与 Python 包需要分别更新。`environment.mode="current"` 使�
 
 ## 安装 Skills
 
-### 从仓库安装
+### 独立安装和升级
 
-在 hscredit 仓库根目录安装当前已实现的整套 Skill：
+拿到包含 `install.py` 和八个技能目录的独立包后，在解压目录运行以下命令。它预先安装基础和调参依赖，通过导入检查后才发布技能文件。只复制单个技能目录时，首次调用也会自动创建运行环境。
 
 ```bash
-python skills/install.py --suite hscredit
+python install.py --suite hscredit --prepare
 ```
 
-只安装一个 Skill：
+如已安装旧版，运行 `python install.py --suite hscredit --upgrade --prepare`。安装器会将选中的旧版移到技能目录旁的 `skill-backups`，成功后显示备份路径。默认遇到重名目录时停止。工作台内置技能随平台升级。
+
+从 Git 仓库根目录运行时将 `install.py` 写为 `skills/install.py`。也可以只安装所需技能。
 
 ```bash
 python skills/install.py --skills hsbin
@@ -61,7 +63,7 @@ python skills/install.py --skills hsbin hsreport --target-dir /path/to/agent/ski
 ```
 
 未指定 `--target-dir` 时，安装器优先使用 `$CODEX_HOME/skills`，否则使用
-`~/.codex/skills`。安装器不会覆盖已经存在的 Skill 目录；更新前应先检查并保留自己的修改。
+`~/.codex/skills`。更新前可用 `--target-dir` 指向独立测试目录验证。
 
 安装完成后，在 Agent 的下一轮对话中调用 Skill。
 
@@ -151,7 +153,7 @@ $hsexcel 把目录.csv 和分析结果.xlsx 中的“统计”按上下顺序放
 再把“字段”写入字段明细页。保留百分比格式，导出一份 Excel。
 ```
 
-使用 `workbook` 一次交付全部表格。默认按输入名分表。需要混排时，在更新后的源码环境使用 `environment.mode="current"`，按顺序填写 `parameters.blocks`。每块用 `input` 选择输入，用 `sheet_name` 指定工作表，用 `title` 和 `options` 设置标题和样式。同名工作表自动纵向追加并留空一行。平台数据集总览可直接在[本机工作台](platform.md)中使用 `/hsexcel`。
+使用 `workbook` 一次交付全部表格。默认按输入名分表。混排时按顺序填写 `parameters.blocks`。每块用 `input` 选择输入，用 `sheet_name` 指定工作表，用 `title` 和 `options` 设置标题和样式。同名工作表自动纵向追加并留空一行。平台数据集总览可直接在[本机工作台](platform.md)中使用 `/hsexcel`。
 
 ## 数据输入
 
@@ -206,7 +208,9 @@ artifact，或者在用户明确同意后使用当前环境安装。
 
 1. Skill 在用户缓存目录创建专用 venv。
 2. 安装 hscredit 及该版本执行当前操作所需的扩展。
-3. 后续请求按 Python 版本、hscredit 来源和 extras 复用同一环境。
+3. 后续请求按 Python 版本、归档地址与校验值、依赖组复用缓存。已预装扩展的环境也可以执行基础操作。只允许使用已有缓存时设置 `"install_missing": false`。
+
+文件路径以执行命令时的目录为准。运行 `python /path/to/hsmodel/scripts/run.py --prepare --tune --boost` 可预装调参和 Boosting 依赖。在默认隔离模式下，选择对应的训练模型也会按需安装扩展。安装其他工具生成的模型制品所需的可选依赖时，应先确认模型来源和类型。
 
 首次运行需要创建环境和安装依赖，耗时通常明显高于后续复用。Skill 不接受请求提供的任意包名、
 包索引或 Git URL。
@@ -273,11 +277,11 @@ launcher 输出一个 JSON 信封：
 | `COLUMN_MISSING` | 分析所需字段缺失 | 明确特征、目标、日期和金额字段 |
 | `ARTIFACT_UNTRUSTED` | 未授权加载 pickle/joblib | 验证来源后显式设置 `trusted=true` |
 | `ARTIFACT_EXISTS` | 输出文件已存在 | 更换名称，或明确设置 `overwrite=true` |
-| `OBJECT_REF_REQUIRES_CURRENT_ENV` | 实时对象不能跨隔离解释器 | 使用当前环境或先保存 artifact |
+| `OBJECT_REF_REQUIRES_CURRENT_ENV` | 命令行无法获取进程内对象 | 在同一进程调用 `execute_skill` 或先保存可信制品 |
 | `DEPENDENCY_INSTALL_FAILED` | 隔离依赖安装失败 | 检查网络、Python 版本和精简后的 pip 日志 |
 
 ## 查看完整操作契约
 
 八个技能使用相同的目录结构。将 `<技能名>` 换成上表中的名称（不含美元符号），在 `skills/<技能名>/references/operations.md` 查看输入和产物，在 `skills/<技能名>/schemas/request.schema.json` 查看请求结构。
 
-独立安装后若本地运行时与说明中的操作不一致，可先用 `capabilities` 核对安装的版本。使用本仓库新增功能时，选用已安装当前源码的解释器，设置 `"environment": {"mode": "current", "install_missing": false}`。工作台内置技能随平台更新，重启后重新生成使用说明。
+安装后可用 `capabilities` 核对操作清单。若旧技能的说明或操作落后，请用新版安装器加 `--upgrade --prepare` 更新。预建回执提供实际解释器位置和所用提交号。单凭 Python 包版本号无法区分同版本的不同提交。

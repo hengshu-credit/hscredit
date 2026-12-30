@@ -19,9 +19,9 @@ description: 使用 HSCredit 生成多字段、多标签特征分析报告，已
 
 请求必须符合 [request.schema.json](schemas/request.schema.json)。文件输入支持 CSV、XLSX 和 Parquet；模型可使用同进程 `object_ref` 或显式可信的 hscredit artifact。
 
-默认在隔离环境安装受控依赖。`object_ref` 需要当前进程，因此使用它时设置 `environment.mode="current"`；只有用户明确同意修改当前环境时才启用当前环境自动安装。
+文件请求默认在自动准备的隔离环境中执行，无需源码仓库。实时 `object_ref` 仅用于同一进程的 `execute_skill`，不能传给命令行。仅在用户明确要求时才修改当前 Python 环境。
 
-把请求保存为 UTF-8 JSON，然后运行：
+将请求保存为 UTF-8 JSON，运行本技能目录内的启动器。下例以技能目录为当前目录。也可使用启动器的绝对路径，数据相对路径从调用目录解析。
 
 ```powershell
 python scripts/run.py request.json

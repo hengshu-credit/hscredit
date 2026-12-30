@@ -10,3 +10,5 @@ description: 用 HSCredit 从多个字段中筛选特征，支持无标签的缺
 缺失率或方差筛选可以只给特征。IV、KS 等监督筛选可指定 `target` 字段、外部 `inputs.y`，或一组 `overdue` 和 `dpds`，例如按 MOB6 > 30 定义坏样本。顺序筛选、交集筛选用 `CompositeFeatureSelector`，各步骤可独立配置。详见[操作参考](references/operations.md)。
 
 交付所选特征 Excel 与中文筛选报告 JSON。
+
+使用本技能的 [scripts/run.py](scripts/run.py) 运行 UTF-8 [JSON 请求](schemas/request.schema.json)。在数据目录执行 `python <技能目录>/scripts/run.py 请求.json`，默认自动准备隔离环境，无需本地源码。命令行使用文件输入，`object_ref` 仅适用于同进程的 `execute_skill`。

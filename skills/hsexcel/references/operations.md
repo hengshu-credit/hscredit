@@ -29,11 +29,11 @@
     ]
   },
   "output": {"directory": "outputs", "name": "数据集总览", "overwrite": false},
-  "environment": {"mode": "current", "install_missing": false}
+  "environment": {"mode": "isolated", "reuse": true}
 }
 ```
 
-在含本次更新的源码环境用 `python skills/hsexcel/scripts/run.py 请求.json` 执行。已单独安装的技能默认隔离环境使用固定发布标签，旧版运行时不识别 `blocks`。同进程调用可把文件输入换成 `{"kind":"object_ref","ref":"目录"}`，向 `execute_skill` 传入相应 DataFrame。
+使用已安装技能目录中的 `scripts/run.py` 执行请求，默认隔离环境直接支持 `blocks` 和冻结窗格。输入输出相对路径以执行命令时的目录为准。同进程调用可把文件输入换成 `{"kind":"object_ref","ref":"目录"}`，向 `execute_skill` 传入相应 DataFrame。
 
 - `input` 必须是已声明的命名输入。省略 `sheet_name` 时使用输入名。完全相同的表名在同页顺序追加，自动保留一行空白。非法字符会被替换，长名称会截短，重名会自动编号，以 `summary.sheets` 为准。
 - 各块继承顶层参数。用 `title` 指定标题，`options` 可覆盖 `index`、`percent_cols`、`figures` 等。只在顶层指定 `writer_params` 和第一块的 `start_row`。用 `decimal: null` 保持数值精度。
