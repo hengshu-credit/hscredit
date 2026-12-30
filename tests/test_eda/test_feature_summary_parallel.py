@@ -51,24 +51,71 @@ def test_summary_appends_exact_value_shares_in_percentile_order():
             "空类别": [None] * 5,
         }
     )
-    result = df.summary(percentiles=[0.75, 0.25, 0.5, 1], n_jobs=2).set_index("特征名")
-    points = ["75%", "25%", "50%", "100%"]
-    shares = [f"{point}样本占比" for point in points]
-    assert result.columns[-8:].tolist() == points + shares
+    options = dict(percentiles=[0.75, 0.25, 0.5, 1], n_jobs=2)
+    result = df.summary(**options).set_index("特征名")
+    exact = df.summary(**options, percentile_share="point").set_index("特征名")
+    points = ["Q75", "Q25", "Q50", "Q100"]
+    shares = ["75%", "25%", "50%", "100%"]
+    intervals = ["25%", "50%", "75%", "100%"]
+    assert result.columns[-8:].tolist() == points + intervals
+    assert exact.columns[-8:].tolist() == points + shares
+    pdt.assert_frame_equal(result[points], exact[points])
     assert result.loc["数值", points].tolist() == [2.5, 1, 1.5, 4]
-    assert result.loc["数值", shares].tolist() == [0, 2 / 4, 0, 1 / 4]
+    assert exact.loc["数值", shares].tolist() == [0, 2 / 4, 0, 1 / 4]
+    assert result.loc["数值", intervals].tolist() == [2 / 4, 0, 1 / 4, 1 / 4]
     assert result.loc["类别", points].tolist() == ["甲", "甲", "甲", "乙"]
-    assert result.loc["类别", shares].tolist() == [3 / 4, 3 / 4, 3 / 4, 1 / 4]
-    assert result.loc["常量", shares].tolist() == [1.0] * 4
-    assert (result.loc[["空数值", "空类别"], shares] == 0).all().all()
+    assert exact.loc["类别", shares].tolist() == [3 / 4, 3 / 4, 3 / 4, 1 / 4]
+    assert result.loc["类别", intervals].tolist() == [3 / 4, 0, 0, 1 / 4]
+    assert exact.loc["常量", shares].tolist() == [1.0] * 4
+    assert result.loc["常量", intervals].tolist() == [1, 0, 0, 0]
+    for table in (result, exact):
+        assert (table.loc[["空数值", "空类别"], shares] == 0).all().all()
 
 
 def test_series_summary_percentile_shares_use_original_boolean_values():
     """布尔字段按 0、1 匹配分位值，插值和缺失填充值不增加频数。"""
     series = pd.Series([False, True, pd.NA], dtype="boolean", name="规则")
-    row = series.summary(percentiles=[0, 0.5, 1], fillna=0.5, return_type="dict", n_jobs=1)[0]
-    assert row["0%样本占比"] == row["100%样本占比"] == 0.5
-    assert row["50%样本占比"] == 0.0
+    options = dict(percentiles=[0, 0.5, 1], fillna=0.5, return_type="dict", n_jobs=1)
+    exact = series.summary(**options, percentile_share="point")[0]
+    assert exact["0%"] == exact["100%"] == 0.5
+    assert exact["50%"] == 0.0
+    row = series.summary(**options)[0]
+    assert list(row)[-5:] == ["Q0", "Q50", "Q100", "50%", "100%"]
+    assert row["50%"] == row["100%"] == 0.5
+
+
+def test_summary_percentile_intervals_count_tied_boundaries_once():
+    """重复分位值只计入首次命中的区间，相邻分位点的点占比仍可相同。"""
+    series = pd.Series([1, 2, 2, 2, 2, 3, 4, pd.NA], dtype="Int64", name="次数")
+    options = dict(percentiles=[0.25, 0.5, 0.75, 0.5], n_jobs=1)
+    row = series.summary(**options).iloc[0]
+    assert row["Q25"] == row["Q50"] == 2
+    assert row["Q75"] == 2.5
+    assert row["25%"] == 5 / 7
+    assert row["50%"] == row["75%"] == 0
+    assert row["100%"] == 2 / 7
+    exact = series.summary(**options, percentile_share="point").iloc[0]
+    assert exact["25%"] == exact["50%"] == 4 / 7
+    assert exact["75%"] == 0
+
+
+def test_summary_percentile_headers_keep_fractional_points_and_allow_empty_list():
+    series = pd.Series(range(101), name="次数")
+    series.iloc[28] = 29  # 29% 的相邻两项都取 29，避免浮点插值误差影响边界归属。
+    row = series.summary(percentiles=[0.005, 0.01, 0.29], n_jobs=1).iloc[0]
+    assert row["Q0.5"] == 0.5
+    assert row["Q1"] == 1
+    assert row["Q29"] == 29
+    assert row["0.5%"] == row["1%"] == 1 / 101
+    assert row["29%"] == 28 / 101
+    assert row["100%"] == 71 / 101
+    assert series.summary(percentiles=[], n_jobs=1).columns[-1] == "标准差"
+
+
+@pytest.mark.parametrize("options", [{"percentiles": [1.1]}, {"percentiles": [np.nan]}, {"percentile_share": "other"}])
+def test_invalid_summary_percentiles_fail_before_computing_categories(options):
+    with pytest.raises(ValueError, match="percentile"):
+        pd.Series(["甲", "乙"]).summary(**options)
 
 
 def test_categorical_unused_categories_do_not_count_as_observed_values():
@@ -485,7 +532,9 @@ def test_numeric_batch_failure_falls_back_to_individual_fields(monkeypatch):
     )
 
     assert [result["特征名"] for result in results] == ["first", "second"]
-    assert [result["50%样本占比"] for result in results] == [0, 0]
+    assert [result["Q50"] for result in results] == [1.5, 3.5]
+    assert [result["50%"] for result in results] == [0.5, 0.5]
+    assert df.summary(percentiles=[0.5], percentile_share="point")["50%"].tolist() == [0, 0]
 
 
 def test_feature_summary_preserves_order_and_mixed_statistics():
@@ -507,11 +556,11 @@ def test_feature_summary_preserves_order_and_mixed_statistics():
 
     assert result["特征名"].tolist() == ["number", "category", "constant"]
     number = _row(result, "number")
-    assert number["25%"] == -0.5
-    assert number["50%"] == 0.0
-    assert number["75%"] == 1.0
-    assert number["50%样本占比"] == 1 / 3
-    assert _row(result, "category")["50%"] == "a"
+    assert number["Q25"] == -0.5
+    assert number["Q50"] == 0.0
+    assert number["Q75"] == 1.0
+    assert number["50%"] == 1 / 3
+    assert _row(result, "category")["Q50"] == "a"
 
 
 def test_parallel_and_serial_basic_results_are_identical():
@@ -626,7 +675,7 @@ def test_basic_statistics_and_percentiles_keep_full_precision():
     assert row["最大值"] == series.max()
     assert row["平均值"] == series.mean()
     assert row["标准差"] == series.std()
-    assert row["37%"] == series.quantile(0.37)
+    assert row["Q37"] == series.quantile(0.37)
 
 
 def test_predictive_metrics_keep_full_precision():
@@ -692,7 +741,7 @@ def test_summary_nullable_boolean_ranking_fill_and_distribution():
     s = pd.Series([False, True, pd.NA, pd.NA], dtype="boolean", name="规则")
     row = s.summary(y=[0, 1, 0, 1], fillna=0.5, n_jobs=1).iloc[0]
     assert row["缺失率"] == 0.5
-    assert row["50%"] == 0.5
+    assert row["Q50"] == 0.5
     assert row["KS"] == 0.5
     assert row["AUC"] == 0.875
 

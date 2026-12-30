@@ -159,8 +159,12 @@ def test_summary_parameters_change_cache_and_exported_percentiles(tmp_path):
     source = workspace.add_dataset(data, "样本")["id"]
     first = explore_dataset(workspace, source, library_params={"summary": {"percentiles": [0.37]}})
     second = explore_dataset(workspace, source, library_params={"summary": {"percentiles": [0.61]}})
-    assert first["summary"][0]["37%"] == pytest.approx(data["分数"].quantile(0.37))
-    assert second["summary"][0]["61%"] == pytest.approx(data["分数"].quantile(0.61))
+    assert first["summary"][0]["Q37"] == pytest.approx(data["分数"].quantile(0.37))
+    assert second["summary"][0]["Q61"] == pytest.approx(data["分数"].quantile(0.61))
+    assert first["summary"][0]["37%"] == 0.37
+    assert second["summary"][0]["61%"] == 0.61
+    assert second["summary"][0]["100%"] == 0.39
+    assert "Q37" not in second["summary"][0]
     assert "37%" not in second["summary"][0]
 
 

@@ -4095,15 +4095,17 @@ def _write_metric_formats(writer, sheet, data, top, left, condition_cols, color_
 
 
 def _write_feature_summary(data, writer, worksheet, *, start_col=2, psi_percent=True, **kwargs):
-    """按摘要的末级指标格式化数值，分位点列名中的百分号不代表单元格单位。"""
+    """含 Q 分位列的摘要用百分号列展示占比，历史摘要的百分号列仍展示分位值。"""
     rates, decimals, counts = [], [], []
-    for offset, column in enumerate(data.columns):
-        name = str(column[-1]) if isinstance(column, tuple) else str(column).rsplit(" / ", 1)[-1]
-        if name.endswith(("率", "占比", "重要性%")) or name == "KS" or (name == "PSI" and psi_percent):
+    names = [str(col[-1]) if isinstance(col, tuple) else str(col).rsplit(" / ", 1)[-1] for col in data.columns]
+    has_quantiles = any(re.fullmatch(r"Q\d+(?:\.\d+)?", name) for name in names)
+    for offset, (column, name) in enumerate(zip(data.columns, names)):
+        percentile = re.fullmatch(r"\d+(?:\.\d+)?%", name)
+        if name.endswith(("率", "占比", "重要性%")) or name == "KS" or (name == "PSI" and psi_percent) or (has_quantiles and percentile):
             rates.append(column)
         elif name in {"样本数", "缺失数", "唯一值数", "众数频数", "零值数", "负值数", "重复数"}:
             counts.append(get_column_letter(start_col + offset))
-        elif name in {"IV", "AUC", "PSI", "平均值", "标准差", "最小值", "最大值"} or name.endswith("重要性") or re.fullmatch(r"\d+%", name):
+        elif name in {"IV", "AUC", "PSI", "平均值", "标准差", "最小值", "最大值"} or name.endswith("重要性") or percentile or re.fullmatch(r"Q\d+(?:\.\d+)?", name):
             decimals.append(column)
     end_row, end_col = dataframe2excel(data, writer, sheet_name=worksheet, start_col=start_col, decimal=None, percent_cols=rates, custom_cols=decimals, custom_format="0.0000", **kwargs)
     if not data.empty:

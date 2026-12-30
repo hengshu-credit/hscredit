@@ -521,6 +521,49 @@ def _infer_feature_type(
     return "categorical"
 
 
+def _percentile_summary(percentiles, quantiles, value_counts, non_null, percentile_share):
+    """Q 列保留分位值，百分号列给出区间占比或指定点的频率。"""
+    if not len(percentiles):
+        return {}
+
+    if not non_null:
+        values = [None] * len(percentiles) if quantiles is None else quantiles.tolist()
+        point_counts = upper_counts = [0] * len(percentiles)
+    elif quantiles is not None:
+        # 左、右两侧的累计频数之差是分位值本身的频数，未命中的插值自然为 0。
+        ordered = value_counts.sort_index()
+        observed = ordered.index.to_numpy()
+        cumulative = np.r_[0, ordered.to_numpy().cumsum()]
+        values = quantiles.to_numpy()
+        upper_counts = cumulative[np.searchsorted(observed, values, side="right")]
+        if percentile_share == "point":
+            point_counts = upper_counts - cumulative[np.searchsorted(observed, values, side="left")]
+    else:
+        # 类别已按频数降序排列。命中同一类别的分位点共用该类别的累计频数。
+        counts = value_counts.to_numpy()
+        cumulative = counts.cumsum()
+        positions = np.searchsorted(cumulative, [int(non_null * p) for p in percentiles], side="left")
+        values = value_counts.index.take(positions)
+        point_counts = counts[positions]
+        upper_counts = cumulative[positions]
+
+    names = {p: f"{p * 100:.12g}" for p in percentiles}
+    result = {f"Q{names[p]}": value for p, value in zip(percentiles, values)}
+    if percentile_share == "point":
+        result.update({f"{names[p]}%": _ratio(int(count), non_null) for p, count in zip(percentiles, point_counts)})
+        return result
+
+    # 首段包含最小值，后续各段左开右闭。显式指定 0 或 1 时不额外生成空区间。
+    start = 0
+    for p, value, count in sorted(zip(percentiles, values, upper_counts), key=lambda item: item[0]):
+        if 0 < p < 1:
+            end = start if non_null and quantiles is not None and pd.isna(value) else int(count)
+            result[f"{names[p]}%"] = _ratio(end - start, non_null)
+            start = end
+    result["100%"] = _ratio(non_null - start, non_null)
+    return result
+
+
 def _summarize_basic_feature(
     feature,
     series: pd.Series,
@@ -529,6 +572,7 @@ def _summarize_basic_feature(
     numeric_as_categorical: Sequence[Any],
     force_numeric: Sequence[Any],
     numeric_stats: Optional[_NumericBatchStats] = None,
+    percentile_share: str = "interval",
 ) -> Dict[str, Any]:
     """完成单字段基础统计，并复用高成本中间结果。"""
     non_null_series = series.dropna()
@@ -584,13 +628,7 @@ def _summarize_basic_feature(
         }
     )
 
-    percentile_shares = {}
-
-    def add_percentile(percentile, value, count):
-        column = f"{int(percentile * 100)}%"
-        result[column] = value
-        percentile_shares[f"{column}样本占比"] = _ratio(int(count), non_null)
-
+    quantiles = None
     if is_numeric:
         if numeric_stats is not None:
             minimum = numeric_stats.minimum.loc[feature]
@@ -615,25 +653,10 @@ def _summarize_basic_feature(
         else:
             values = non_null_series.astype(float) if pd.api.types.is_bool_dtype(series) else non_null_series
             quantiles = values.quantile(list(percentiles))
-        # 分位值按 0/1 插值，布尔索引需转成同一数值口径才能精确查频数。
-        if pd.api.types.is_bool_dtype(series):
-            value_counts.index = value_counts.index.astype(float)
-        for percentile, value in quantiles.items():
-            add_percentile(percentile, value, value_counts.get(value, 0))
     else:
         result.update({"最小值": None, "最大值": None, "平均值": None, "标准差": None})
-        counts = value_counts.to_numpy()
-        cumulative_counts = counts.cumsum()
-        for percentile in percentiles:
-            if value_counts.empty:
-                add_percentile(percentile, None, 0)
-                continue
-            target_count = int(non_null * percentile)
-            position = int(np.searchsorted(cumulative_counts, target_count, side="left"))
-            position = min(position, len(value_counts) - 1)
-            add_percentile(percentile, value_counts.index[position], counts[position])
 
-    result.update(percentile_shares)
+    result.update(_percentile_summary(percentiles, quantiles, value_counts, non_null, percentile_share))
     return result
 
 
@@ -868,6 +891,7 @@ def _summarize_complete_batch(
     reporter,
     binning_config: Optional[Dict[str, Any]] = None,
     fillna: Optional[float] = None,
+    percentile_share: str = "interval",
 ) -> List[Dict[str, Any]]:
     """在一个工作单元内完成字段批次的所有适用指标。"""
     results = []
@@ -894,6 +918,7 @@ def _summarize_complete_batch(
                 numeric_as_categorical,
                 force_numeric,
                 numeric_stats,
+                percentile_share,
             )
             for label in labels:
                 metrics = _predictive_metrics(feature, series.iloc[label.rows], label.values, max_n_bins, binning_config, fillna)
@@ -934,6 +959,7 @@ class _FeatureSummaryBatchTask:
     reporter: Any
     binning_config: Optional[Dict[str, Any]] = None
     fillna: Optional[float] = None
+    percentile_share: str = "interval"
 
 
 def _run_feature_summary_batch(
@@ -952,6 +978,7 @@ def _run_feature_summary_batch(
         task.reporter,
         task.binning_config,
         task.fillna,
+        task.percentile_share,
     )
 
 
@@ -979,6 +1006,7 @@ def build_feature_summary_fields(
     bin_params: Optional[Dict[str, Any]],
     fillna: Optional[float] = None,
     batch_callback=None,
+    percentile_share: str = "interval",
 ) -> pd.DataFrame:
     """按字段批次并行计算全部字段级摘要指标。"""
     # 在任何全表 PSI 预处理前校验，避免非法参数触发无意义的大表扫描。
@@ -1060,6 +1088,7 @@ def build_feature_summary_fields(
                 reporter=task_reporter,
                 binning_config=_slice_binning_config(effective_binning_config, batch),
                 fillna=fillna,
+                percentile_share=percentile_share,
             )
             for batch in batches
         ]

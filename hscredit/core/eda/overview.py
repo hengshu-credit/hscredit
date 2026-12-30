@@ -223,6 +223,7 @@ def feature_summary(
     method: str = "quantile",
     bin_params: Optional[Dict[str, Any]] = None,
     *,
+    percentile_share: Literal["interval", "point"] = "interval",
     batch_callback=None,
     fillna: Optional[float] = None,
     target: Optional[TargetInput] = None,
@@ -244,9 +245,10 @@ def feature_summary(
 
     - 类别型特征：分位数返回按类别样本数逆序排列后对应分位点的类别值
 
-    分位值列之后按相同顺序追加样本占比列。例如，``50%样本占比`` 是取值等于
-    ``50%`` 列所示分位值的样本数除以该字段的非缺失样本数。插值未命中原始取值
-    或字段全缺失时占比为 0。多个分位点取值相同时，占比也相同。
+    分位值按请求顺序排列，区间占比按上界升序排列。例如，``Q50`` 为中位数，
+    默认的 ``50%`` 为大于 Q25 且不超过 Q50 的样本占比。首段包含最小值，
+    ``100%`` 覆盖最后一个内部分位点以上的样本。类别按上述频数顺序统计。
+    占比均以该字段非缺失样本数为分母，字段全缺失时返回 0。
 
     :param df: 训练/基准数据集
     :type df: pd.DataFrame
@@ -300,6 +302,7 @@ def feature_summary(
     :type psi_test_size: float
     :param percentiles: 分位数点，默认[0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
     :type percentiles: List[float]
+    :param percentile_share: ``interval`` 按相邻分位值统计区间占比，``point`` 只统计恰好等于该分位值的样本占比。
     :param random_state: 默认值为 ``42`` 。随机种子
     :type random_state: int
     :param numeric_as_categorical: 默认值为 ``None`` 。强制视为分类变量的数值列名列表（仅当指定时才生效）
@@ -335,7 +338,7 @@ def feature_summary(
 
         - 基础统计: 特征名、字段类型、样本数、缺失数/率、唯一值数、众数等
 
-        - 分布统计: 最小值、最大值、平均值、标准差、各分位值及其样本占比
+        - 分布统计: 最小值、最大值、平均值、标准差、分位值及样本占比
 
         - 质量指标: 零值率、负值率、重复率
 
@@ -411,8 +414,17 @@ def feature_summary(
     report_result = ReportResult(mode=mode, metadata={"报告类型": "特征摘要"})
     validate_dataframe(df)
 
+    if percentile_share not in ("interval", "point"):
+        raise ValueError("percentile_share 必须为 'interval'（区间占比）或 'point'（点占比）")
     if percentiles is None:
         percentiles = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
+    else:
+        try:
+            percentiles = list(dict.fromkeys(float(p) for p in percentiles))
+        except (TypeError, ValueError):
+            raise ValueError("percentiles 请传入 0 到 1 之间的分位点列表") from None
+        if any(not 0 <= p <= 1 for p in percentiles):
+            raise ValueError("percentiles 的分位点必须在 [0, 1] 范围内")
 
     from ._feature_summary import _summary_labels, build_feature_summary_fields
 
@@ -433,6 +445,7 @@ def feature_summary(
         df=df,
         features=features,
         percentiles=percentiles,
+        percentile_share=percentile_share,
         numeric_as_categorical=numeric_as_categorical,
         force_numeric=force_numeric,
         labels=labels,

@@ -84,6 +84,7 @@ def _summary_method(
     method: str = "quantile",
     bin_params: Optional[Dict[str, Any]] = None,
     *,
+    percentile_share: Literal["interval", "point"] = "interval",
     batch_callback=None,
     fillna: Optional[float] = None,
     target: Optional[TargetInput] = None,
@@ -96,7 +97,8 @@ def _summary_method(
     """DataFrame 数据分布摘要统计.
 
     快速获取数据集特征详情，包括基础统计、IV、KS、AUC、趋势、PSI和特征重要性。
-    各分位值列之后按相同顺序追加样本占比列，如 ``50%样本占比`` 表示非缺失样本中取值等于中位数的比例。
+    ``Q25`` 为第 25 分位值，``25%`` 默认表示上一分位值到 Q25 的非缺失样本占比。
+    区间左开右闭，首段包含最小值，``100%`` 覆盖尾段。
 
     :param features: 特征列表，None则分析全部
     :param y: 目标变量，支持列名、数组、列表、元组或Series，不传则不计算IV/KS/AUC/趋势/特征重要性
@@ -118,6 +120,7 @@ def _summary_method(
     :param freq: 时间频率
     :param psi_test_size: 随机拆分比例
     :param percentiles: 分位数点，默认[0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
+    :param percentile_share: 分位占比口径，interval 统计区间，point 统计恰好等于分位值的样本。
     :param random_state: 随机种子
     :param return_type: 返回类型，'dataframe' 或 'dict'
     :param numeric_as_categorical: 强制视为分类变量的数值列
@@ -164,6 +167,7 @@ def _summary_method(
         freq=freq,
         psi_test_size=psi_test_size,
         percentiles=percentiles,
+        percentile_share=percentile_share,
         random_state=random_state,
         numeric_as_categorical=numeric_as_categorical,
         force_numeric=force_numeric,
@@ -208,6 +212,7 @@ def _series_summary_method(
     method: str = "quantile",
     bin_params: Optional[Dict[str, Any]] = None,
     *,
+    percentile_share: Literal["interval", "point"] = "interval",
     fillna: Optional[float] = None,
     target: Optional[TargetInput] = None,
     overdue: Optional[Union[pd.Series, pd.DataFrame]] = None,
@@ -218,7 +223,9 @@ def _series_summary_method(
 ) -> Union[pd.DataFrame, List[Dict[str, Any]]]:
     """Series 单字段综合摘要统计。
 
-    各分位值列之后按相同顺序追加样本占比列，如 ``50%样本占比`` 表示非缺失样本中取值等于中位数的比例。
+    ``Q25`` 为第 25 分位值，``25%`` 默认表示上一分位值到 Q25 的非缺失样本占比。
+    区间左开右闭，首段包含最小值，``100%`` 覆盖尾段。
+    传入 ``percentile_share="point"`` 可改为统计恰好等于各分位值的样本占比。
     y 支持数组、列表、元组或 Series。IV、趋势和 PSI 默认共用 quantile 等频
     10 分箱；显式参数优先于 bin_params，配置优先于默认值。
     user_splits 字典使用当前 Series 名称作为字段键。
@@ -257,6 +264,7 @@ def _series_summary_method(
         freq=freq,
         psi_test_size=psi_test_size,
         percentiles=percentiles,
+        percentile_share=percentile_share,
         random_state=random_state,
         numeric_as_categorical=numeric_as_categorical,
         force_numeric=force_numeric,

@@ -39,7 +39,7 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         overdue_operator = operator or ">"
     metadata = workspace.dataset_version(identifier, revision, include_examples=False)
     version = metadata.get("revision", 1)
-    config = {"format": 1, "revision": version, "targets": targets or [], "positive_labels": positive_labels or {}}
+    config = {"format": 2, "revision": version, "targets": targets or [], "positive_labels": positive_labels or {}}
     options = {} if handle_missing_target == "drop" else {"handle_missing_target": handle_missing_target}
     if label_mode == "overdue":
         options.update(label_mode=label_mode, overdue=overdue or [], dpds=dpds or [], overdue_operator=overdue_operator, del_grey=del_grey)
@@ -98,7 +98,7 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         data = workspace.read_snapshot_columns(metadata, fields)
     if axes and group:
         sources = source_columns(dict(config, kind="explore"))
-        _add_label_fields(summary, data, [name for name in axes if name in sources])
+        _add_label_fields(summary, data, [name for name in axes if name in sources], config.get("summary_params", {}))
         # 仅分组统计需要字典注解前的列结构，旧版单字段摘要可以没有列元数据。
         columns = summary["summary_columns"]
     summary = apply_summary_labels(summary, metadata)
@@ -168,7 +168,7 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
             raise ValueError("PSI 对照样本缺少所选分析字段")
     result = explore_summary(data, **labels, val_df=reference, summary_params=params, features=predictors, include_dictionary=False) if predictors else None
     target_axes = [f for f in features if f in sources]
-    result = _add_label_fields(result, data, target_axes)
+    result = _add_label_fields(result, data, target_axes, params)
     columns = result["summary_columns"]
     result = apply_summary_labels({"summary": result["summary"], "summary_columns": columns}, source)
     if groups is not None:
@@ -176,10 +176,11 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
     return result
 
 
-def _add_label_fields(result, data, target_axes):
+def _add_label_fields(result, data, target_axes, params):
     """标签源也可以放在分析轴上。只为这些字段补基础统计，监督效果列保持空值。"""
     if target_axes:
-        basic = explore_summary(data[target_axes], include_dictionary=False)
+        distribution = {key: params[key] for key in ("percentiles", "percentile_share") if key in params}
+        basic = explore_summary(data[target_axes], summary_params=distribution, include_dictionary=False)
         if result is None:
             result = basic
         else:
@@ -226,7 +227,7 @@ def _add_group_summaries(result, raw_columns, data, features, config, groups, re
             subset = explore_summary(sample, **options, val_df=reference, summary_params=params, features=predictors, include_dictionary=False)
         else:
             subset = {"summary": [], "summary_columns": raw_columns}
-        _add_label_fields(subset, sample, target_axes)
+        _add_label_fields(subset, sample, target_axes, params)
         aligned = []
         for row in subset["summary"]:
             row.update(dictionary[row[keys[0]]])

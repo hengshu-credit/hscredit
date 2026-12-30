@@ -8,7 +8,7 @@ import {isFieldReference,isTargetReference,filterColumns} from '../field-labels'
 import {useFieldLabels} from '../use-field-labels'
 import {filterRows, summaryFields, useTableFilters,valueLabel} from '../table-filters'
 import {reportColumns,featureBinValue} from '../report-columns'
-import {profileValue} from '../column-profile'
+import {hasQuantileValues,profileValue} from '../column-profile'
 import {isFeatureSummary,isKsMetric,ksColumns,ksStyle} from '../report-format'
 import {headerOptions,sortHeaderRows} from '../header-filters'
 const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,headerFilters:Boolean,totalKey:String,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean,externalSort:Boolean,highlightRow:Object})
@@ -30,6 +30,7 @@ const rawColumns=computed(()=>Object.keys(props.rows[0]||{}).map(name=>({name}))
 // 已配置的列和原始数据预览不走报告表头识别。
 const reportGroups=computed(()=>props.fieldHeaders||props.columnGroups.length?[]:reportColumns(props.rows,reportLabel,props.reportHeaders))
 const summary=computed(()=>!props.fieldHeaders&&isFeatureSummary(rawColumns.value.map(c=>c.name)))
+const hasQuantiles=computed(()=>hasQuantileValues(rawColumns.value.map(c=>c.name)))
 const compactTable=computed(()=>props.compact||summary.value||reportGroups.value.length>0)
 const binning=computed(()=>reportGroups.value.some(c=>c.key==='分箱详情'||c.key==='规则详情'))
 const searchColumns=computed(()=>!props.columnGroups.length&&!reportGroups.value.length&&(props.fieldHeaders||rawColumns.value.some(c=>!isFieldReference(c.name)&&aliases.value.has(c.name))))
@@ -112,7 +113,7 @@ function format(v,col,row){
   const label=references.value.get(col.key)?.(v)
   if(label!=null&&label!==v)return label
   if(ksCell(row,col.key)&&typeof v==='number')return profileValue('KS',v)
-  if(summary.value)return profileValue(col.label,v)
+  if(summary.value)return profileValue(col.label,v,hasQuantiles.value)
   if(props.formatValue)return props.formatValue(col.label,v)
   if(binning.value)return featureBinValue(col.label,v)
   if(v==null)return '—'

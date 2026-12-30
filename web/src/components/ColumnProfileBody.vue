@@ -1,7 +1,7 @@
 <script setup>
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {api} from '../api'
-import {profileChart, profileValue} from '../column-profile'
+import {hasQuantileValues, profileChart, profileValue} from '../column-profile'
 import Chart from './Chart.vue'
 
 const props = defineProps({datasetId: String, revision: Number, column: String, visible: Boolean, themeKey: String, summaryOnly:Boolean})
@@ -9,6 +9,7 @@ const emit = defineEmits(['resize'])
 const profile = ref(null), loading = ref(false), error = ref('')
 const option = computed(() => profile.value && profileChart(profile.value))
 const summary = computed(() => Object.entries(profile.value?.summary || {}).filter(([name]) => name !== '特征名'))
+const hasQuantiles = computed(() => hasQuantileValues(Object.keys(profile.value?.summary || {})))
 let controller
 
 async function load() {
@@ -54,7 +55,7 @@ onBeforeUnmount(() => controller?.abort())
     <p class="profile-note">{{profile.note}}<span v-if="profile.invalid"> 已排除 {{profile.invalid.toLocaleString()}} 个无效值。</span></p>
     <h3>字段概况 <small>summary · 无标签</small></h3>
     </template>
-    <dl class="profile-summary" aria-label="完整字段摘要"><div v-for="[name,value] in summary" :key="name"><dt>{{name}}</dt><dd :title="profileValue(name,value)">{{profileValue(name,value)}}</dd></div></dl>
+    <dl class="profile-summary" aria-label="完整字段摘要"><div v-for="[name,value] in summary" :key="name"><dt>{{name}}</dt><dd :title="profileValue(name,value,hasQuantiles)">{{profileValue(name,value,hasQuantiles)}}</dd></div></dl>
   </template>
 </template>
 

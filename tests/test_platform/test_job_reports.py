@@ -288,6 +288,20 @@ def test_summary_formats_only_metrics_and_keeps_raw_precision(jobs):
     book.close()
 
 
+def test_summary_quantile_and_interval_columns_have_distinct_number_formats(jobs):
+    from hscredit.web.job_reports import write_result_workbook
+
+    client, record = jobs
+    directory, url = record(["report.xlsx"], kind="explore")
+    rows = [{"特征名": "评分", "Q0.5": 2.34567, "0.5%": 0.0123, "100%": 0.9877}]
+    write_result_workbook(directory, {"tables": {"字段概况": rows}})
+    page = client.get(url + "/workbooks/report.xlsx").json()
+    assert page["rows"][1] == ["评分", "2.3457", "1.23%", "98.77%"]
+    book = load_workbook(BytesIO(client.get(url + "/files/report.xlsx").content))
+    assert [c.value for c in book["字段概况"][2]] == list(rows[0].values())
+    book.close()
+
+
 def test_legacy_model_ks_rows_and_prefixed_summary_keep_their_scope(jobs):
     client, record = jobs
     tables = {

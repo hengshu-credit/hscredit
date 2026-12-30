@@ -49,7 +49,8 @@ def test_group_summary_keeps_empty_fields_raw_totals_and_single_class(client):
     assert groups["a"]["金额"]["KS"] == 0
     assert groups["a"]["金额"]["AUC"] is None
     assert groups["b"]["金额"]["平均值"] == pytest.approx(16 / 3)
-    assert groups["b"]["金额"]["50%"] == 4
+    assert groups["b"]["金额"]["Q50"] == 4
+    assert groups["b"]["金额"]["50%"] == pytest.approx(1 / 3)
     assert groups["b"]["金额"]["AUC"] == 1
     assert groups["空值组"]["金额"]["平均值"] is None
     assert groups["空值组"]["金额"]["缺失率"] == 1
@@ -82,6 +83,10 @@ def test_group_summary_projects_version_labels_and_dictionary(client, monkeypatc
     # 甲组 x=1、2、3、4。目标 0011 完全区分，列表 0101 有 3/4 个正负样本对方向一致。
     assert a["x"]["目标 / AUC"] == 1
     assert a["x"]["列表 / AUC"] == pytest.approx(0.75)
+    custom = selected_field_summary(ws, ds["id"], 1, ["x", "y"], labels, group="分组", library_params={"summary": {"percentiles": [0.4]}})
+    group = _groups(custom)["甲"]
+    assert group["y"]["分布详情 / Q40"] == pytest.approx(0.2)
+    assert group["y"]["分布详情 / 40%"] == group["x"]["分布详情 / 40%"] == 0.5
 
 
 def test_month_summary_raw_and_overdue_are_reproducible_on_task_cache_hit(client, monkeypatch):
