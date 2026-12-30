@@ -1,5 +1,6 @@
 import {shareEvents} from './share-events.js'
 import {installRecovery} from './recovery.js'
+import {fileInfoHandler} from './file-info.js'
 
 // 普通附件和原生图片使用不同的存储接口。只从当前用户问题解析文件引用，
 // 不接受浏览器指定的文件路径或附件编号，也不向文件工作区开放 DSH_HOME。
@@ -159,6 +160,15 @@ export async function apply(ctx, config) {
     })
   })
   const scoped = new Set((config?.referenced || []).map(name => 'mcp__hscredit__' + name))
+  // 只有公共工作台配置了按引用开放的工具，旧版快照不对浏览器提供目录属性。
+  if (scoped.size) {
+    const fetch = fileInfoHandler()
+    ctx.inject(['connection'], scope => {
+      scope.connection.fetch.register({
+        path: '/api/hscredit/file-info', methods: ['POST'], requestBody: 'buffered', fetch,
+      })
+    })
+  }
   const turns = new WeakMap()
   if (scoped.size || config?.bound) {
     ctx.inject(['agents'], scope => {

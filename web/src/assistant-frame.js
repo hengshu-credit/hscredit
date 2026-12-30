@@ -2,7 +2,7 @@ import {ref} from 'vue'
 
 const channel='hscredit-context'
 const viewKey='hscredit-native-files-view'
-const views=['tree','list','icons']
+const views=['columns','list','icons']
 
 // 原生工作台重启会更换端口，平台仅持久化布局名称。
 function fileView(){
@@ -10,7 +10,7 @@ function fileView(){
     const saved=window.localStorage.getItem(viewKey)
     if(views.includes(saved))return saved
   }catch{/* 未开放本地存储时沿用默认目录树。 */}
-  return 'tree'
+  return 'columns'
 }
 
 // DSH 页面的生命周期与插件的安装、卸载相互独立。插件缺席时仍可直接使用原生页面。

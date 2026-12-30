@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs'
-import {tmpdir} from 'node:os'
+import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {createRequire} from 'node:module'
+import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 import {fileURLToPath} from 'node:url'
@@ -16,9 +19,11 @@ test('两种 Windows 沙箱只替换执行器的编码前缀，保留原程序�
   const command = 'Write-Output "中文 & %PATH% | $变量";\n' + prefix
   const argv = Object.freeze(['C:\\Program Files\\PowerShell\\7\\pwsh.exe', ...flags, prefix + command])
   for (const mode of ['read-only', 'workspace-write']) {
-    const wrapped = consoleArgv(argv, mode, prefix)
+    const binding = join(tmpdir(), 'node_modules', 'koffi', 'index.js')
+    const wrapped = consoleArgv(argv, mode, prefix, binding)
     assert.deepEqual(wrapped.slice(0, 2), [process.execPath, script])
-    assert.deepEqual(wrapped.slice(2, -1), argv.slice(0, -1))
+    assert.equal(wrapped[2], binding)
+    assert.deepEqual(wrapped.slice(3, -1), argv.slice(0, -1))
     assert.equal(wrapped.at(-1), '$OutputEncoding = [Console]::OutputEncoding; ' + command)
   }
   assert.equal(consoleArgv(argv, 'danger-full-access', prefix), argv)
@@ -41,16 +46,24 @@ test('独立 Windows 控制台保留中文标准输出、错误、参数字面�
   const env = terminalEnvironment('win32', {
     SystemRoot, SystemDrive, WINDIR:SystemRoot, PATHEXT, ComSpec:join(system, 'cmd.exe'),
     PATH:[system, SystemRoot, shell].join(';'), PSModulePath:join(shell, 'Modules'),
-    HOME:home, USERPROFILE:home, TEMP:home, TMP:home,
+    NODE_DEBUG:'hscredit-pwsh', HOME:home, USERPROFILE:home, TEMP:home, TMP:home,
     APPDATA:join(home, 'AppData', 'Roaming'), LOCALAPPDATA:join(home, 'AppData', 'Local'),
   })
   for (const dir of [env.APPDATA, env.LOCALAPPDATA]) mkdirSync(dir, {recursive:true})
   const command = 'if ([Console]::OutputEncoding.CodePage -ne 65001) {exit 18}; ' +
     'Write-Output "中文目录 & %PATH%"; Write-Error "中文错误"; exit 17'
-  const [node, ...args] = consoleArgv([exe, ...flags, prefix + command], 'read-only', prefix)
+  const manifest = new URL('../../hscredit/resources/assistant/package.json', import.meta.url)
+  const lock = readFileSync(new URL('./package-lock.json', manifest), 'utf8').replaceAll('\r\n','\n')
+  const version = createHash('sha256').update(lock).digest('hex').slice(0,16)
+  const runtime = createRequire(manifest)
+  const packaged = join(homedir(),'.hscredit','harness',version)
+  const acl = runtime.resolve('@deepseek-ai/dsh-sandbox-windows-acl', {paths:[fileURLToPath(new URL('.',manifest)),packaged]})
+  const binding = createRequire(acl).resolve('koffi')
+  const [node, ...args] = consoleArgv([exe, ...flags, prefix + command], 'read-only', prefix, binding)
   const result = spawnSync(node, args, {
     windowsHide: true, timeout: 15000, encoding: 'utf8', cwd:home, env, stdio:['ignore', 'pipe', 'pipe'],
   })
+  if (result.error) console.error('控制台启动记录',result.stderr)
   assert.ifError(result.error)
   assert.equal(result.status, 17, result.stderr)
   assert.equal(result.stdout.trim(), '中文目录 & %PATH%')

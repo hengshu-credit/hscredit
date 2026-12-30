@@ -99,7 +99,7 @@ test('文件布局只接受当前工作台的合法选项，重连换端口后�
   const origin='http://127.0.0.1:9010'
   frame.reset(origin)
   frame.onLoad()
-  assert.equal(sent.at(-1).fileView,'tree')
+  assert.equal(sent.at(-1).fileView,'columns')
   const receive=(type,fileView,sessionId='当前')=>frame.receive({source,origin,data:{channel:'hscredit-context',type,fileView,sessionId}})
   receive('ready')
   receive('file-view','icons')

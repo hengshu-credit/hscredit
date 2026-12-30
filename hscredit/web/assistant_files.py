@@ -57,6 +57,19 @@ def _child(root, name, new=False):
     return path
 
 
+def _creation_time(info):
+    """旧版 Python 在 Windows 用 ctime 表示创建时间，Unix 的 ctime 只记录元数据变化。"""
+    birth = getattr(info, "st_birthtime", None)
+    if birth is None and os.name == "nt":
+        birth = info.st_ctime
+    if not birth:
+        return None
+    try:
+        return datetime.fromtimestamp(birth, timezone.utc).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
 def _entry(path, root):
     info = _check(path)
     folder = stat.S_ISDIR(info.st_mode)
@@ -65,6 +78,7 @@ def _entry(path, root):
         "path": path.relative_to(root).as_posix(),
         "folder": folder,
         "size": None if folder else info.st_size,
+        "created": _creation_time(info),
         "modified": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
         "version": f"{info.st_ino}-{info.st_size}-{info.st_mtime_ns}-{info.st_ctime_ns}",
     }

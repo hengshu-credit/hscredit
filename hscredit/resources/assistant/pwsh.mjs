@@ -4,12 +4,13 @@ import {pathToFileURL} from 'node:url'
 import {consoleArgv} from './pwsh-console.mjs'
 
 const runtime = createRequire(process.argv[1])
+const binding = createRequire(runtime.resolve('@deepseek-ai/dsh-sandbox-windows-acl')).resolve('koffi')
 const {SandboxPwshExecutor} = await import(pathToFileURL(runtime.resolve('@deepseek-ai/dsh-pwsh-sandbox')))
 const {ENCODING_PREAMBLE} = await import(pathToFileURL(runtime.resolve('@deepseek-ai/dsh-pwsh-local')))
 
 export default class CreditPowerShell extends SandboxPwshExecutor {
   argv(spec) {
     const argv = super.argv(spec)
-    return process.platform === 'win32' ? consoleArgv(argv, spec.sandboxPolicy?.mode, ENCODING_PREAMBLE) : argv
+    return process.platform === 'win32' ? consoleArgv(argv, spec.sandboxPolicy?.mode, ENCODING_PREAMBLE, binding) : argv
   }
 }

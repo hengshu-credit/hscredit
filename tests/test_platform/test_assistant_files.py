@@ -2,13 +2,16 @@
 
 import io
 import os
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from hscredit.web import create_app
+from hscredit.web import assistant_files
 
 _URL = "/api/assistant/files"
 
@@ -20,6 +23,35 @@ def files(tmp_path, monkeypatch):
     with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 9000)) as client:
         client.headers["Authorization"] = "Bearer " + "x" * 24
         yield client
+
+
+def test_workspace_creation_time_uses_birth_time_not_unix_change_time(monkeypatch):
+    sample = SimpleNamespace(st_ctime=1710000000, st_birthtime=1600000000)
+    assert assistant_files._creation_time(sample) == datetime.fromtimestamp(sample.st_birthtime, timezone.utc).isoformat()
+    del sample.st_birthtime
+    monkeypatch.setattr(assistant_files, "os", SimpleNamespace(name="posix"))
+    assert assistant_files._creation_time(sample) is None
+    monkeypatch.setattr(assistant_files, "os", SimpleNamespace(name="nt"))
+    assert assistant_files._creation_time(sample) == datetime.fromtimestamp(sample.st_ctime, timezone.utc).isoformat()
+
+
+def test_workspace_file_times_and_sizes(files):
+    root = Path(files.get(_URL).json()["directory"])
+    folder = root / "中文目录"
+    folder.mkdir()
+    report = root / "概况.txt"
+    report.write_bytes("概况".encode("utf8"))
+    os.utime(report, (1600000000, 1600000000))
+    rows = files.get(_URL).json()["items"]
+    assert len(rows) == 2
+    for path, entry in zip((folder, report), rows):
+        info = path.stat()
+        birth = getattr(info, "st_birthtime", info.st_ctime if os.name == "nt" else None)
+        assert entry["created"] == (datetime.fromtimestamp(birth, timezone.utc).isoformat() if birth else None)
+        assert entry["modified"] == datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()
+        assert entry["size"] == (None if path.is_dir() else 6)
+        assert entry["folder"] is path.is_dir()
+    assert files.get(_URL, params={"path": report.name}).json()["created"] == rows[1]["created"]
 
 
 def test_workspace_file_lifecycle_and_external_edits(files):

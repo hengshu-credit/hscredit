@@ -31,7 +31,11 @@ export async function installContext(home, input, runtime, stringify, {managedSk
   // DSH 按普通脚本加载插件，安装时把共用样式写入模板，避免依赖额外的跨域请求。
   const client = join(plugin, 'client.js')
   const theme = await readFile(join(plugin, 'theme.css'), 'utf8')
-  await writeFile(client, (await readFile(client, 'utf8')).replace('/* hscredit:theme.css */', () => theme))
+  // 文件视图是独立的无依赖 ES 模块，内联到插件作用域后仍由 DSH 管理启停。
+  const views = await readFile(join(plugin, 'file-views.js'), 'utf8')
+  await writeFile(client, (await readFile(client, 'utf8'))
+    .replace('/* hscredit:theme.css */', () => theme)
+    .replace('/* hscredit:file-views.js */', () => views.replace(/^export /gm, '')))
   await cp(new URL('../../platform/assets/hscredit-logo.svg', import.meta.url), join(plugin, 'lib/assets/hscredit-logo.svg'))
   // 升级前未绑定数据的通用会话中也写入过 hsflow。改用独立目录，不扫描旧的执行指引。
   const bound = tools.some(tool => tool.name === 'hscredit_flow_run')

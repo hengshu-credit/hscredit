@@ -1,55 +1,72 @@
-import {computed,ref,shallowReactive,shallowRef} from 'vue'
+import {computed,ref,shallowRef} from 'vue'
 
 const key='hscredit-workspace-files-view'
-const views=['list','icons','tree']
+const views=['list','icons','columns']
+const parent=path=>path.split('/').slice(0,-1).join('/')
 
-// 文件窗口与原生文件页各自记住布局。路径、文件名与目录内容只保存在当前窗口内。
+export {fileDetails} from '../../hscredit/resources/assistant/plugin/file-views.js'
+
+// 每次只保留已打开路径上的目录。切换视图不会重新读取文件或替换编辑器。
 export function useWorkspaceFiles(read){
-  const folder=shallowRef(null),filter=ref(''),view=ref('list')
-  const branches=shallowReactive(new Map())
+  const trail=shallowRef([]),filter=ref(''),view=ref('list'),selected=shallowRef(null)
+  const folder=computed(()=>trail.value.at(-1)||null)
   try{
     const saved=window.localStorage.getItem(key)
-    if(views.includes(saved))view.value=saved
+    if(saved==='tree')setView('columns')
+    else if(views.includes(saved))view.value=saved
   }catch{/* 浏览器禁用存储时使用列表。 */}
   function setView(value){
     if(!views.includes(value))return
     view.value=value
+    if(value!=='columns'&&selected.value&&parent(selected.value.path)!==folder.value?.path)selected.value=null
     try{window.localStorage.setItem(key,value)}catch{/* 当前窗口仍能切换。 */}
   }
-  function showFolder(row){
-    folder.value=row
-    filter.value=''
-    branches.clear()
+  function select({path,name,folder,size,created,modified}){
+    const directory=trail.value.find(col=>col.path===parent(path))?.directory
+    if(!directory)return
+    const separator=directory.startsWith('/')?'/':'\\'
+    const fullPath=directory+(directory.endsWith(separator)?'':separator)+name
+    selected.value={path,name,folder,size,created,modified,fullPath}
   }
-  async function toggle(path){
-    if(branches.has(path)){
-      for(const name of branches.keys())if(name===path||name.startsWith(path+'/'))branches.delete(name)
-      return
+  function ancestors(path){
+    const index=trail.value.findIndex(col=>col.path===parent(path))
+    return trail.value.slice(0,index+1)
+  }
+  function showFolder(row){
+    trail.value=row?[...(row.path?ancestors(row.path):[]),row]:[]
+    filter.value=''
+    selected.value=null
+  }
+  async function openPath(path='',sheet='',expectedFolder){
+    const row=await read(path,sheet)
+    const isFolder=row.kind==='folder'
+    if(expectedFolder!==undefined&&isFolder!==expectedFolder)throw new Error('文件或目录已变化，请刷新文件。')
+    if(isFolder)showFolder(row)
+    else{
+      // 从左栏打开文件时，预览、新建和上传均属于该文件的父目录。
+      if(folder.value?.path!==parent(path)){
+        trail.value=ancestors(path)
+        filter.value=''
+      }
+      select(row)
     }
-    const result=await read(path)
-    if(result.kind!=='folder')throw new Error('目录已变化，请刷新文件。')
-    branches.set(path,result.items)
+    return row
   }
   function updateEntry(saved){
-    const parent=saved.path.split('/').slice(0,-1).join('/')
-    const replace=rows=>rows.map(row=>row.path===saved.path?saved:row)
-    if(folder.value.path===parent)folder.value={...folder.value,items:replace(folder.value.items)}
-    else if(branches.has(parent))branches.set(parent,replace(branches.get(parent)))
+    trail.value=trail.value.map(col=>col.path!==parent(saved.path)?col:
+      {...col,items:col.items.map(item=>item.path===saved.path?saved:item)})
+    if(selected.value?.path===saved.path)select(saved)
   }
   const items=computed(()=>{
-    const query=filter.value.trim().toLowerCase(),rows=[]
-    // 只筛选已加载的目录。保留匹配项的祖先，允许从结果直接折叠。
-    function append(entries,depth){
-      for(const row of entries){
-        const children=view.value==='tree'?branches.get(row.path):undefined
-        const at=rows.length
-        rows.push({...row,depth,expanded:!!children,empty:children?.length===0})
-        if(children)append(children,depth+1)
-        if(rows.length===at+1&&!row.name.toLowerCase().includes(query))rows.pop()
-      }
-    }
-    append(folder.value?.items||[],0)
-    return rows
+    const query=filter.value.trim().toLowerCase()
+    const entries=folder.value?.items||[]
+    return query?entries.filter(row=>row.name.toLowerCase().includes(query)):entries
   })
-  return {folder,filter,view,items,showFolder,setView,toggle,updateEntry}
+  const columns=computed(()=>{
+    const shown=view.value==='columns'?trail.value:trail.value.slice(-1)
+    return shown.map((col,index)=>({
+      ...col,opened:shown[index+1]?.path,items:index===shown.length-1?items.value:col.items,
+    }))
+  })
+  return {folder,filter,view,items,columns,selected,select,showFolder,setView,openPath,updateEntry}
 }
