@@ -4105,7 +4105,8 @@ def bin_2d_plot(
       特征1分箱图（横向，bin 落在 y 轴）置于第2行右列，与同行热力图（样本占比/坏样本率）
       按行对齐
 
-    - 两个 KS 曲线按一维分箱 WOE 风险方向，由分箱好坏样本计数重建，分置左上、右下角
+    - 两个 KS 曲线按一维分箱 WOE 风险方向，由分箱好坏样本计数重建，分置左上、右下角。
+      子图标题过宽时省略特征名中间部分，轴标签保留完整特征名。
 
     - 其余 5 格为两变量分箱交叉指标热力图（类似相关性图，均以百分数标注）：
       样本占比、坏样本率、LIFT、风险拒绝比、坏账改善
@@ -4287,7 +4288,7 @@ def bin_2d_plot(
     ax_ks_x = fig.add_subplot(gs[2, 2])  # 特征1 KS 曲线
 
     def _cell_title(ax, text):
-        ax.set_title(text, fontsize=fontsize + 2, color=axis_color, fontweight="semibold", pad=6)
+        return ax.set_title(text, fontsize=fontsize + 2, color=axis_color, fontweight="semibold", pad=6)
 
     # ---------- 5 个交叉指标热力图 ----------
     _cross_heatmap_cell(ax_prop, M_prop, colors[0], fmt=".1%", annot=annot, fontsize=fontsize, axis_color=axis_color)
@@ -4371,9 +4372,56 @@ def bin_2d_plot(
     ax_marg_x.set_xlabel("")
 
     # ---------- 两个 KS 曲线（仅 KS 曲线，去掉 ROC；按特征方向保留单侧坐标） ----------
+    def _ks_title(ax, name, label):
+        """按实际字宽省略字段名中段，保留可区分同前缀字段的末尾。"""
+        suffix = " KS曲线"
+        artist = _cell_title(ax, name + suffix)
+        if hasattr(fig.canvas, "get_renderer"):
+            renderer = fig.canvas.get_renderer()
+        else:
+            # SVG、PDF 等画布不提供常驻渲染器，仅用 Agg 度量文字。
+            from matplotlib.backends.backend_agg import RendererAgg
+
+            renderer = RendererAgg(1, 1, fig.dpi)
+        bounds = ax.get_window_extent(renderer)
+        title_box = artist.get_window_extent(renderer)
+        width = bounds.width
+        if label is not None:
+            box = label.get_window_extent(renderer)
+            if box.overlaps(title_box):
+                center = (bounds.x0 + bounds.x1) / 2
+                clear_width = 2 * max(box.x0 - center, center - box.x1)
+                if clear_width >= width / 2:
+                    width = min(width, clear_width)
+                else:
+                    # 峰值在上边缘中部时，移到峰值右下方，避免遮住居中标题。
+                    label.set_position((4, -4))
+                    label.set_ha("left")
+                    label.set_va("top")
+
+        width -= renderer.points_to_pixels(6)
+        if title_box.width <= width:
+            return
+
+        best = suffix.strip()
+        low, high = 0, len(name) - 1
+        while low <= high:
+            keep = (low + high) // 2
+            start = name[: (keep + 1) // 2].rstrip("._ ")
+            end = name[len(name) - keep // 2 :].lstrip("._ ")
+            candidate = f"{start}…{end}{suffix}"
+            artist.set_text(candidate)
+            if artist.get_window_extent(renderer).width <= width:
+                best = candidate
+                low = keep + 1
+            else:
+                high = keep - 1
+        artist.set_text(best)
+
     def _draw_feature_ks(ax, binner_1d, feat, show_x=False, show_y=False):
         """由一维分箱统计按 WOE 风险方向绘制 KS，避免依赖训练原始数据。"""
         curve = _binned_ks_curve(binner_1d.get_bin_table(feat))
+        ks_label = None
         if not curve.empty:
             positions = curve["累计样本占比"].to_numpy(dtype=float)
             ks_values = curve["KS值"].to_numpy(dtype=float)
@@ -4394,7 +4442,7 @@ def bin_2d_plot(
                 linewidth=1.2,
                 linestyle="--",
             )
-            ax.annotate(
+            ks_label = ax.annotate(
                 f"KS={ks_values[max_index]:.2%}",
                 xy=(positions[max_index], gap_high),
                 xytext=(0, 4),
@@ -4421,7 +4469,7 @@ def bin_2d_plot(
             ax.set_yticks([])
         setup_axis_style(ax, [axis_color])
         ax.tick_params(axis="both", colors=axis_color, labelsize=max(fontsize - 2, 7))
-        _cell_title(ax, f"{feat} KS曲线")
+        _ks_title(ax, str(feat), ks_label)
 
     _draw_feature_ks(ax_ks_y, b2d.binner_y_, feat_y, show_y=True)
     _draw_feature_ks(ax_ks_x, b2d.binner_x_, feat_x, show_x=True)

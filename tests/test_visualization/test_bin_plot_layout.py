@@ -317,6 +317,55 @@ def test_bin_2d_plot_uses_requested_grid(bin_2d_figure):
     ]
 
 
+@pytest.mark.parametrize("width, fontsize", [(15, 10), (10, 13)])
+def test_bin_2d_ks_titles_fit_long_feature_names(width, fontsize):
+    """两个 KS 标题应保留字段首尾，避开顶部 KS 标注，完整字段名仍可在总标题和轴标签查看。"""
+    import matplotlib.pyplot as plt
+
+    x = "SEON.email_details.account_aggregates.personal.dating.checked"
+    y = "SEON.email_details.associated_domain_registrations.first_registration_date days ago"
+    # 最后一个箱仅有一个好样本，使特征 2 的 KS 标注靠近子图右上角。
+    frame = pd.DataFrame({x: np.arange(200) % 10, y: [0] * 199 + [1], "目标": [0, 1] * 99 + [0, 0]})
+    binner = OptimalBinning2D(user_splits_x=[3, 6], user_splits_y=[0.5], min_bin_size=0.001)
+    binner.fit(frame, frame["目标"], features=[x, y])
+    fig = bin_2d_plot(binner, figsize=(width, 13), fontsize=fontsize)
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        for ax, feature in [(fig.axes[0], y), (fig.axes[8], x)]:
+            title = ax.get_title()
+            assert title.startswith(feature[:3]) and title.endswith(f"{feature[-3:]} KS曲线")
+            assert "…" in title
+            box = ax.title.get_window_extent(renderer)
+            bounds = ax.get_window_extent(renderer)
+            assert bounds.x0 <= box.x0 < box.x1 <= bounds.x1
+            label = next(text for text in ax.texts if text.get_text().startswith("KS="))
+            assert not box.overlaps(label.get_window_extent(renderer))
+        assert fig.texts[0].get_text() == f"{x} × {y} 二维交叉分箱分析"
+        assert fig.axes[3].get_ylabel() == f"特征1：{x}"
+        assert fig.axes[7].get_xlabel() == f"特征2：{y}"
+    finally:
+        plt.close(fig)
+
+
+def test_bin_2d_ks_titles_keep_short_names_with_peak_at_top_center():
+    """完全区分好坏样本时，顶边正中的 KS 标注也不能盖住短标题。"""
+    import matplotlib.pyplot as plt
+
+    frame = pd.DataFrame({"特征甲": np.arange(200) % 10, "特征乙": np.arange(200) % 2})
+    binner = OptimalBinning2D(user_splits_x=[3, 6], user_splits_y=[0.5]).fit(frame, frame["特征乙"])
+    fig = bin_2d_plot(binner)
+    try:
+        fig.canvas.draw()
+        ax = fig.axes[0]
+        assert ax.get_title() == "特征乙 KS曲线"
+        label = next(text for text in ax.texts if text.get_text() == "KS=100.00%")
+        renderer = fig.canvas.get_renderer()
+        assert not ax.title.get_window_extent(renderer).overlaps(label.get_window_extent(renderer))
+    finally:
+        plt.close(fig)
+
+
 def test_bin_2d_plot_draws_same_distinct_inset_boundaries_on_five_metric_axes(bin_2d_figure):
     """五个交叉指标子图必须复用同一组高区分度内缩彩色轮廓。"""
     axes = bin_2d_figure.axes[:9]
