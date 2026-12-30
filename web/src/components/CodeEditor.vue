@@ -19,6 +19,7 @@ const props = defineProps({
   fill: Boolean,
   fixedSuggestions: Boolean,
   compact: Boolean,
+  autoHeight: Boolean,
   binningInput: Boolean,
   pythonContext: Object,
   resize: {type:String, default:'vertical', validator:value=>['vertical','horizontal','both','none'].includes(value)},
@@ -53,6 +54,7 @@ const dimension=computed(()=>horizontal.value ? (vertical.value?'宽高':'宽度
 const height=computed(()=>{
   if(vertical.value&&chosenHeight.value!==null)return chosenHeight.value+'px'
   const initial=`calc(${props.rows} * var(--code-line-height) + 14px)`
+  if(props.autoHeight)return `max(${initial}, ${contentHeight.value}px)`
   return props.compact?initial:`max(${initial}, min(${contentHeight.value}px, calc(8 * var(--code-line-height) + 14px)))`
 })
 let drag=null

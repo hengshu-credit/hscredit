@@ -99,6 +99,80 @@ test('多叉树撤销和重做恢复原始切点与缺失开关，保留规范�
   assert.equal(requests,2)
 })
 
+test('手工调整按新顺序预检，首个失效节点定位到行，纠正和应用时只采用最新结果',async t=>{
+  const scope=effectScope()
+  t.after(()=>scope.stop())
+  const config=ref({strategy_mode:'multiway',dataset_id:'A',tree_edits:[]})
+  const proposed=ref(null),calls=[]
+  const parent={action:'split',node:0,feature:'次数',thresholds:[1,2]}
+  const child={action:'prune',node:4}
+  const api=async(path,{body})=>{
+    const edits=JSON.parse(body).tree_edits
+    calls.push(edits)
+    if(edits[0]?.node===4)throw Error('第 1 行手工调整失败：节点 4 不存在')
+    return {tree:{nodes:[{node_id:0}]},version:calls.length}
+  }
+  const state=scope.run(()=>useStrategyPreview(config,api,undefined,undefined,()=>proposed.value))
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,450))
+  await wait()
+  const current=state.result.value
+  assert.equal(current.version,1)
+  proposed.value=[child,parent]
+  await nextTick()
+  assert.equal(state.checking.value,true)
+  await wait()
+  assert.deepEqual(state.editFailure.value,{index:0,message:'节点 4 不存在'})
+  assert.equal(state.result.value,current)
+  assert.equal(state.history.value.canUndo,false)
+  proposed.value=[parent,child]
+  await nextTick()
+  assert.equal(state.editFailure.value,null)
+  await wait()
+  assert.equal(state.checking.value,false)
+  assert.equal(state.result.value,current)
+  await state.applyTreeEdits(proposed.value,new AbortController().signal,()=>{
+    config.value.tree_edits=proposed.value
+    proposed.value=null
+  })
+  assert.equal(state.result.value.version,3)
+  assert.equal(state.history.value.canUndo,true)
+  assert.deepEqual(calls,[[],[child,parent],[parent,child]])
+})
+
+test('调整未完成、放弃草稿或校验响应过期时，保留原树且不显示旧错误',async t=>{
+  const scope=effectScope()
+  t.after(()=>scope.stop())
+  const config=ref({strategy_mode:'binary',tree_edits:[]})
+  const proposed=ref(null)
+  const edits=[{action:'prune',node:2}]
+  let reject,signal,calls=0
+  const api=async(path,options)=>{
+    calls++
+    if(!JSON.parse(options.body).tree_edits.length)return {tree:{nodes:[{node_id:0}]}}
+    signal=options.signal
+    return new Promise((resolve,fail)=>{reject=fail})
+  }
+  const state=scope.run(()=>useStrategyPreview(config,api,undefined,undefined,()=>proposed.value))
+  proposed.value=edits
+  await nextTick()
+  proposed.value=null
+  await new Promise(resolve=>setTimeout(resolve,450))
+  assert.equal(calls,1)
+  const previous=state.result.value
+  proposed.value=edits
+  await nextTick()
+  const applying=state.applyTreeEdits(edits,new AbortController().signal,()=>assert.fail('不能提交旧草稿'))
+  proposed.value=null
+  await nextTick()
+  assert.ok(signal.aborted)
+  reject(Error('第 1 行手工调整失败：无效编号'))
+  await assert.rejects(applying,/无效编号/)
+  assert.equal(state.editFailure.value,null)
+  assert.equal(state.checking.value,false)
+  assert.equal(state.result.value,previous)
+  assert.equal(calls,2)
+})
+
 test('撤销和重做同步恢复表单和统计快照，失败不入栈，新分裂清空重做，切换样本清空历史',async t=>{
   const scope=effectScope()
   t.after(()=>scope.stop())

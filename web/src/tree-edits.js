@@ -109,6 +109,23 @@ export function appendTreeEdit(rows,action,node=null) {
   return id
 }
 
+// 同一节点可以连续重分裂。提示前一行的结果将被覆盖，仍允许按顺序回放历史。
+export function treeEditNotices(rows,errors){
+  return rows.map((row,index)=>{
+    if(errors[index])return errors[index]
+    const next=rows[index+1]
+    if(!next||errors[index+1]||row.node!==next.node||row.action!=='split'||next.action!=='split')return ''
+    if(['thresholds','grow'].includes(next.splitMode))return ''
+    return `第 ${index+2} 行将替换此分裂`
+  })
+}
+
+export function treeEditFailure(message){
+  const match=message?.match(/第\s*(\d+)\s*行手工调整(失败|缺少字段)[：:]\s*([\s\S]+)/)
+  if(!match)return null
+  return {index:Number(match[1])-1,message:match[2]==='缺少字段'?'缺少字段：'+match[3]:match[3]}
+}
+
 // 只沿用当前节点独立成箱的设置，不将拟合得出的合并序号带到新分裂。
 export function nodeEditDraft(row,mode) {
   if(mode!=='multiway'||row.action!=='split')return row

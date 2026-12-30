@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
+import {mkdirSync, mkdtempSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 import {fileURLToPath} from 'node:url'
 import {consoleArgv} from '../../hscredit/resources/assistant/pwsh-console.mjs'
+import {terminalEnvironment} from '../../hscredit/resources/assistant/terminal.mjs'
 
 const prefix = '原生编码初始化; '
 const flags = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
@@ -27,14 +30,28 @@ test('两种 Windows 沙箱只替换执行器的编码前缀，保留原程序�
 
 test('独立 Windows 控制台保留中文标准输出、错误、参数字面值及退出码', {
   skip: process.platform !== 'win32',
-}, () => {
-  const {SystemRoot, TEMP, TMP} = process.env
-  const exe = join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const command = 'Write-Output "中文目录 & %PATH%"; Write-Error "中文错误"; exit 17'
+}, t => {
+  const home = mkdtempSync(join(tmpdir(), 'hscredit-pwsh-'))
+  t.after(() => rmSync(home, {recursive:true, force:true, maxRetries:3}))
+  const {SystemRoot, SystemDrive, PATHEXT} = process.env
+  const system = join(SystemRoot, 'System32')
+  const shell = join(system, 'WindowsPowerShell', 'v1.0')
+  const exe = join(shell, 'powershell.exe')
+  // 与 DSH 一样隔离用户目录。只需要系统模块，避免首次启动扫描运行器上安装的第三方模块。
+  const env = terminalEnvironment('win32', {
+    SystemRoot, SystemDrive, WINDIR:SystemRoot, PATHEXT, ComSpec:join(system, 'cmd.exe'),
+    PATH:[system, SystemRoot, shell].join(';'), PSModulePath:join(shell, 'Modules'),
+    HOME:home, USERPROFILE:home, TEMP:home, TMP:home,
+    APPDATA:join(home, 'AppData', 'Roaming'), LOCALAPPDATA:join(home, 'AppData', 'Local'),
+  })
+  for (const dir of [env.APPDATA, env.LOCALAPPDATA]) mkdirSync(dir, {recursive:true})
+  const command = 'if ([Console]::OutputEncoding.CodePage -ne 65001) {exit 18}; ' +
+    'Write-Output "中文目录 & %PATH%"; Write-Error "中文错误"; exit 17'
   const [node, ...args] = consoleArgv([exe, ...flags, prefix + command], 'read-only', prefix)
   const result = spawnSync(node, args, {
-    windowsHide: true, timeout: 15000, encoding: 'utf8', env: {SystemRoot, TEMP, TMP},
+    windowsHide: true, timeout: 15000, encoding: 'utf8', cwd:home, env, stdio:['ignore', 'pipe', 'pipe'],
   })
+  assert.ifError(result.error)
   assert.equal(result.status, 17, result.stderr)
   assert.equal(result.stdout.trim(), '中文目录 & %PATH%')
   assert.match(result.stderr, /中文错误/)

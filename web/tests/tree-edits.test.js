@@ -1,9 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {appendTreeEdit,beginTreeEdit,nodeEditDraft,setTreeSeparation,setTreeSplitInput,splitModeGroup,treeEditPayload,treeEditRow,treeSeparation,treeSplitChoice} from '../src/tree-edits.js'
+import {appendTreeEdit,beginTreeEdit,nodeEditDraft,setTreeSeparation,setTreeSplitInput,splitModeGroup,treeEditPayload,treeEditRow,treeSeparation,treeSplitChoice,treeEditFailure,treeEditNotices} from '../src/tree-edits.js'
 
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
+
+test('调整表按当前行序提示覆盖，保留合法的重分裂、剪枝、继续生长和切点修改',()=>{
+  const rows=['[1,2,12]','[1,2,12,null]','[null,1,2,12]'].map((values,id)=>({...split,id,values}))
+  const errors=['','','']
+  assert.deepEqual(treeEditNotices(rows,errors),['第 2 行将替换此分裂','第 3 行将替换此分裂',''])
+  assert.deepEqual(errors,['','',''])
+  for(const next of [{action:'prune'},{splitMode:'grow'},{splitMode:'thresholds'},{node:3}]){
+    assert.deepEqual(treeEditNotices([rows[0],{...rows[1],...next}],[]),['',''])
+  }
+  assert.deepEqual(treeEditNotices(rows,['','阈值不合法','']),['','阈值不合法',''])
+  assert.deepEqual(treeEditFailure('策略预览失败：第 2 行手工调整失败：节点 5 不存在'),{index:1,message:'节点 5 不存在'})
+  assert.deepEqual(treeEditFailure('第 1 行手工调整缺少字段：分裂字段'),{index:0,message:'缺少字段：分裂字段'})
+  assert.equal(treeEditFailure('请先配置主标签'),null)
+})
 
 test('多叉手工切点前置或中间标记合并、末尾标记独立，单独标记只区分缺失',()=>{
   const row=nodeEditDraft(split,'multiway')

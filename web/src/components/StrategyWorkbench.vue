@@ -84,9 +84,15 @@ const draftEdits=computed(()=>parseEdits(treeRows.value,mode.value,splitFields.v
 const checkedEdits=computed(()=>parseEdits(drafts[mode.value].appliedRows,mode.value,splitFields.value))
 const pendingEdits=computed(()=>JSON.stringify(treeRows.value)!==JSON.stringify(drafts[mode.value].appliedRows))
 const previewPanel=ref(null)
+const proposed=computed(()=>pendingEdits.value&&!draftEdits.value.some(item=>item.error)
+  ?draftEdits.value.map(item=>item.payload):null)
+const rowErrors=computed(()=>{
+  const failure=pendingEdits.value&&!proposed.value?.length?null:previewPanel.value?.editFailure
+  return draftEdits.value.map((item,index)=>item.error||(failure?.index===index?failure.message:''))
+})
 const treeEditor=computed(()=>({
   mode:mode.value,fields:splitFields.value,begin:beginNodeEdit,pending:pendingEdits.value,
-  snapshotRows:()=>copyRows(drafts[mode.value].appliedRows),restore:restoreEdits,
+  snapshotRows:()=>copyRows(drafts[mode.value].appliedRows),restore:restoreEdits,proposed:proposed.value,
 }))
 function restoreEdits(edits,rows){
   const draft=drafts[mode.value]
@@ -106,7 +112,7 @@ function beginNodeEdit(edit){
   }}
 }
 async function applyEdits(){
-  if(draftEdits.value.some(row=>row.error))return
+  if(rowErrors.value.some(Boolean))return
   const draft=drafts[mode.value],rows=copyRows(draft.rows)
   try{
     await ElMessageBox.confirm(rows.length?'确认按列表顺序应用分裂和剪枝操作？':'确认清空手工调整并恢复自动拟合的树？',
@@ -205,7 +211,7 @@ onBeforeUnmount(()=>{request++})
       <el-form-item v-if="mode!=='ruleset'" label="分析字段" required><FieldSelect v-model="form.features" :fields="features.filter(c=>mode!=='binary'||c.kind==='numeric')" multiple :limit="mode==='single'?1:mode==='pair'?2:undefined" label="分析字段" :placeholder="mode==='single'?'选择 1 个字段':mode==='pair'?'选择 2 个字段':'选择一个或多个字段'"/></el-form-item>
     </div><OptionalParameters :context="mode" :key="mode" :specs="specs" :values="form" :extensions="scopeOptions(catalog,mode)" v-model:overrides="form.library_params" @change="(key,value)=>form[key]=value"/>
 </el-form>
-    <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="draftEdits.map(row=>row.error)"
+    <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="rowErrors" :checking="previewPanel?.checking"
       :pending="pendingEdits" @apply="applyEdits" @discard="discardEdits"/>
     <section v-if="mode==='ruleset'"><div class="form-grid"><label>规则集名称<el-input v-model="form.rule_name"/></label><label>组合逻辑<el-select v-model="form.rule_logic"><el-option label="任一命中（或）" value="or"/><el-option label="全部命中（且）" value="and"/></el-select></label></div><p class="muted">拖拽行调整顺序，也可使用上移／下移。调整后重新评估累积命中与增量效果。</p><div v-for="(rule,i) in selectedRules" :key="ruleKey(rule)" class="rule-row" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="move(dragIndex,i)"><span>{{i+1}}</span><el-input v-model="rule.name" aria-label="规则命名"/><CodeEditor v-model="rule.expression" :expression-context="{fields:features}" label="规则表达式" language="expression" :rows="1"/><el-button :disabled="i===0" @click="move(i,i-1)">上移</el-button><el-button :disabled="i===selectedRules.length-1" @click="move(i,i+1)">下移</el-button><el-button @click="selectedRules.splice(i,1)">移除</el-button></div><el-button @click="selectedRules.push({name:'手写规则 '+(selectedRules.length+1),expression:''})">添加手写规则</el-button></section>
   </section>

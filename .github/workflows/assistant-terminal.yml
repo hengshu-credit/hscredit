@@ -32,6 +32,8 @@ jobs:
           cache: npm
           cache-dependency-path: hscredit/resources/assistant/package-lock.json
       - name: 验证终端选择、断线恢复和 PowerShell 编码
+        # 在与被测命令相同的 Windows PowerShell 5.1 宿主上运行，分离系统首次启动和子进程执行耗时。
+        shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
         run: node --test web/tests/assistant-terminal.test.js web/tests/assistant-terminal-connection.test.js web/tests/assistant-pwsh.test.js
       - name: 按助手安装方式准备锁定依赖
         working-directory: hscredit/resources/assistant

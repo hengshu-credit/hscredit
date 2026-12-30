@@ -2,6 +2,7 @@
 import {computed,nextTick,ref,shallowRef,watch} from 'vue'
 import {distributionAxes} from './chart-labels.js'
 import {binMetrics,mergedBins} from './pair-binning.js'
+import {treeEditFailure} from './tree-edits.js'
 
 // 已打开的旧服务可能仍只提供探索接口。读取同一拟合样本的整体分箱，不提交报告任务。
 async function exploreBins(config,api,signal){
@@ -41,9 +42,42 @@ async function exploreBins(config,api,signal){
     rows:rows.map(row=>Object.fromEntries(columns.filter(key=>key in row).map(key=>[key,row[key]])))}
 }
 
-export function useStrategyPreview(config,api,legacy=()=>false,snapshotRows=()=>undefined){
+export function useStrategyPreview(config,api,legacy=()=>false,snapshotRows=()=>undefined,proposedEdits=()=>null){
   const result=shallowRef(null),loading=ref(false),error=ref(''),retry=ref(0)
   const key=computed(()=>config.value&&JSON.stringify(config.value))
+  // 节点编号会随前序分裂和剪枝改变。只对完整草稿按真实拟合顺序预检，不替换当前树。
+  const bodyFor=edits=>JSON.stringify({...config.value,tree_edits:edits})
+  const proposedBody=computed(()=>{
+    const edits=proposedEdits()
+    return !legacy()&&config.value&&edits?.length?bodyFor(edits):null
+  })
+  const checking=ref(false),draftFailure=shallowRef(null)
+  const editFailure=computed(()=>proposedBody.value?draftFailure.value:treeEditFailure(error.value))
+  let check=null
+  watch(proposedBody,(body,_,cleanup)=>{
+    draftFailure.value=null
+    checking.value=!!body
+    if(!body)return
+    const controller=new AbortController(),signal=controller.signal
+    let pending,timer
+    function run(){
+      clearTimeout(timer)
+      if(!pending){
+        pending=api('/strategy-preview',{method:'POST',body,signal})
+        pending.then(()=>{if(!signal.aborted)checking.value=false},e=>{
+          if(signal.aborted)return
+          checking.value=false
+          draftFailure.value=treeEditFailure(e.message)
+          // 网络等与行无关的临时错误，用户确认应用时可以重试。
+          if(!draftFailure.value)pending=null
+        })
+      }
+      return pending
+    }
+    check={body,run}
+    timer=setTimeout(run,400)
+    cleanup(()=>{clearTimeout(timer);controller.abort();check=null})
+  },{immediate:true})
   // 节点旁提交先验证候选树。只有同一份配置仍在展示时才提交草稿，
   // 并让配置监听器直接采用这次响应，避免清空画布和重复拟合。
   let prepared=null
@@ -74,14 +108,14 @@ export function useStrategyPreview(config,api,legacy=()=>false,snapshotRows=()=>
   async function applyTreeEdits(edits,signal,commit){
     if(updating.value)return
     const original=key.value
-    const candidate=JSON.parse(original)
-    candidate.tree_edits=edits
-    const body=JSON.stringify(candidate)
+    const body=bodyFor(edits)
     if(original===body){commit();return}
     updating.value=true
     try{
-      const response=await api('/strategy-preview',{method:'POST',body,signal})
-      if(signal.aborted||key.value!==original)return
+      // 确认与预检共用同一份请求。重排、修改参数或切换数据集后旧结果不可复用。
+      const validation=check?.body===body?check:null
+      const response=await (validation?validation.run():api('/strategy-preview',{method:'POST',body,signal}))
+      if(signal.aborted||key.value!==original||(validation&&check!==validation))return
       if(!response.tree?.nodes?.length)throw Error('未获取到调整后的决策树')
       const previous=current()
       await publish({body,response},commit)
@@ -94,6 +128,8 @@ export function useStrategyPreview(config,api,legacy=()=>false,snapshotRows=()=>
   watch([key,retry,legacy],([body,_,compatible],previous,cleanup)=>{
     if(prepared&&prepared.body===body&&!compatible){
       result.value=prepared.response
+      loading.value=false
+      error.value=''
       return
     }
     // 样本、标签、树类型或训练参数改变，旧树的节点编号不再适用。
@@ -117,7 +153,7 @@ export function useStrategyPreview(config,api,legacy=()=>false,snapshotRows=()=>
     },250)
     cleanup(()=>{clearTimeout(timer);controller.abort()})
   },{immediate:true})
-  return {result,loading,error,retry,applyTreeEdit,applyTreeEdits,history}
+  return {result,loading,error,retry,applyTreeEdit,applyTreeEdits,history,checking,editFailure}
 }
 
 export {matchesJob as matchesStrategyJob} from './job-config.js'
