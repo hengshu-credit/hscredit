@@ -4,7 +4,7 @@ import {ElMessage} from 'element-plus'
 import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
 import {assistantFont,assistantTheme} from '../assistant-theme'
-import {useAssistantFrame} from '../assistant-frame'
+import {useAssistantFrame,useAssistantRecovery} from '../assistant-frame'
 import {mentionResults} from '../assistant-mentions'
 import {readVisuals} from '../assistant-visuals'
 import AssistantShare from './AssistantShare.vue'
@@ -18,6 +18,14 @@ let choices=new Map()
 const {loaded,session,reset:resetFrame,onLoad,receive,post}=useAssistantFrame(frame,{
   theme:assistantTheme,ready,disconnect,message,
 })
+const recovery=useAssistantRecovery({locate,post,replace:showWorkspace})
+const {reconnecting,stalled}=recovery
+function reconnect(){
+  if(session.value&&url.value)recovery.start(session.value,new URL(url.value).origin)
+}
+function retryIfNeeded(){
+  if(stalled.value)reconnect()
+}
 function finishDelivery(message){
   if(!pending)return
   clearTimeout(pending.timeout)
@@ -26,6 +34,7 @@ function finishDelivery(message){
   if(message)ElMessage.warning(message)
 }
 function disconnect(){
+  recovery.cancel()
   resume=null
   share.value=null
   choices.clear()
@@ -48,27 +57,37 @@ function frameLoaded(){
   error.value=''
   onLoad()
 }
-async function connect(restore){
+async function locate(signal,restart=false){
+  const result=await api('/assistant/web',{method:'POST',body:JSON.stringify(restart?{workspace:true,restart:true}:{workspace:true}),signal})
+  let target
+  try{target=new URL(result.url)}catch{throw new Error('工作台地址无效，请重试。')}
+  if(!['127.0.0.1','localhost'].includes(target.hostname)||target.protocol!=='http:'||
+     target.hostname!==location.hostname||target.protocol!==location.protocol||!target.port||
+     target.origin===location.origin||target.username||target.password)throw new Error('工作台地址与当前平台的本机地址不匹配。')
+  return target
+}
+function showWorkspace(target,restore){
+  resetFrame(target.origin)
+  resume=restore
+  url.value=target.href
+  deadline=setTimeout(()=>{error.value='工作台加载超时，请检查服务后重试。'},45000)
+}
+async function connect(restore,restart=false){
   reset()
   controller=new AbortController()
   const {signal}=controller
   try{
-    const result=await api('/assistant/web',{method:'POST',body:JSON.stringify(restore?{workspace:true,restart:true}:{workspace:true}),signal})
-    if(signal.aborted)return
-    let target
-    try{target=new URL(result.url)}catch{throw new Error('工作台地址无效，请重试。')}
-    if(!['127.0.0.1','localhost'].includes(target.hostname)||target.protocol!=='http:'||
-       target.hostname!==location.hostname||target.protocol!==location.protocol||!target.port||
-       target.origin===location.origin||target.username||target.password)throw new Error('工作台地址与当前平台的本机地址不匹配。')
-    resetFrame(target.origin)
-    resume=restore
-    url.value=target.href
-    deadline=setTimeout(()=>{error.value='工作台加载超时，请检查服务后重试。'},45000)
+    const target=await locate(signal,restart)
+    if(!signal.aborted)showWorkspace(target,restore)
   }catch(failure){
-    if(!signal.aborted)error.value=failure.message
+    if(!signal.aborted){
+      resume=restore
+      error.value=failure.message
+    }
   }
 }
 function ready(sessionId,first,reply){
+  recovery.cancel()
   finishDelivery('会话已切换，请确认目标会话后重新引用。')
   choices.clear()
   if(first){
@@ -87,6 +106,9 @@ function ready(sessionId,first,reply){
   emit('ready',sessionId)
 }
 function message(data,reply){
+  if(data.type==='connection-lost')return reconnect()
+  if(data.type==='connection-restored')return recovery.cancel()
+  if(data.type==='draft-captured')return recovery.captured(data)
   if(data.type==='consumed'&&pending&&pending.id===data.requestId)finishDelivery()
   if(data.type==='stale'&&pending&&pending.id===data.requestId)finishDelivery('草稿已变更，请重新输入 @ 选择引用。')
   if(!props.visible)return
@@ -129,7 +151,7 @@ function deliver(type,text,summary,expectedSession,mentionId){
 }
 defineExpose({
   restart(draft){
-    return connect({previous:session.value,draft})
+    return connect({previous:session.value,draft},true)
   },
   quote:(text,summary,expectedSession,mentionId)=>deliver('quote',text,summary,expectedSession,mentionId),
   suggest:(text,expectedSession)=>deliver('suggest',text,undefined,expectedSession),
@@ -137,14 +159,19 @@ defineExpose({
 onMounted(()=>{
   window.addEventListener('message',receive)
   window.addEventListener('hscredit-theme-change',syncTheme)
+  window.addEventListener('hscredit-api-ready',retryIfNeeded)
+  window.addEventListener('online',retryIfNeeded)
 })
 watch(()=>props.visible,visible=>{
   if(!visible)choices.clear()
   if(visible&&!controller)connect()
+  else if(visible)retryIfNeeded()
 },{immediate:true})
 onBeforeUnmount(()=>{
   window.removeEventListener('message',receive)
   window.removeEventListener('hscredit-theme-change',syncTheme)
+  window.removeEventListener('hscredit-api-ready',retryIfNeeded)
+  window.removeEventListener('online',retryIfNeeded)
   reset()
 })
 </script>
@@ -155,14 +182,21 @@ onBeforeUnmount(()=>{
       <strong>暂时无法连接 DeepSeek Harness Web</strong>
       <p>{{error}}</p>
       <div>
-        <el-button :icon="Refresh" type="primary" @click="connect()">重试</el-button>
+        <el-button :icon="Refresh" type="primary" @click="connect(resume)">重试</el-button>
       </div>
     </div>
     <div v-else-if="!loaded" class="native-state" role="status">
       <el-icon class="is-loading"><Loading/></el-icon>
       <strong>正在启动 DeepSeek Harness Web…</strong>
     </div>
-    <iframe v-if="url" :class="{'is-hidden':!loaded||error}" ref="frame" :src="url" title="DeepSeek Harness Web"
+    <div v-if="reconnecting" class="native-offline" role="status">
+      <el-icon class="is-loading"><Loading/></el-icon> 正在重新连接助手，请稍后发送。
+    </div>
+    <div v-else-if="stalled" class="native-offline" role="alert">
+      助手连接已断开，草稿仍保留在当前页面。
+      <el-button size="small" :icon="Refresh" @click="reconnect">重新连接</el-button>
+    </div>
+    <iframe v-if="url" :key="url" :class="{'is-hidden':!loaded||error}" ref="frame" :src="url" title="DeepSeek Harness Web"
       referrerpolicy="no-referrer" allow="clipboard-read; clipboard-write" @load="frameLoaded"/>
     <AssistantShare v-if="share" :preview="share" @close="share=null"/>
   </section>
@@ -172,6 +206,7 @@ onBeforeUnmount(()=>{
 .assistant-native{position:relative;flex:1;min-height:0;min-width:0;overflow:hidden;background:var(--surface)}
 iframe,.native-state{position:absolute;inset:0;width:100%;height:100%;border:0}
 iframe.is-hidden{visibility:hidden}
+.native-offline{position:absolute;z-index:1;top:8px;left:50%;transform:translateX(-50%);width:max-content;max-width:95%;display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow);font-size:var(--font-caption)}
 .native-state{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;text-align:center;padding:18px;overflow:auto}
 .native-state p{margin:0;color:var(--muted);overflow-wrap:anywhere}
 .native-state .el-icon{font-size:22px;color:var(--accent-text)}

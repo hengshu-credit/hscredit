@@ -1,18 +1,27 @@
 <script setup>
 import {computed,ref,shallowRef} from 'vue'
 import {ElMessage} from 'element-plus'
-import {ArrowLeft,Delete,Document,DocumentAdd,Edit,Folder,FolderAdd,Refresh,Search,Upload,Download} from '@element-plus/icons-vue'
+import {ArrowDown,ArrowLeft,ArrowRight,Delete,Document,DocumentAdd,Edit,Folder,FolderAdd,FolderOpened,
+  Refresh,Search,Upload,Download} from '@element-plus/icons-vue'
 import {api,apiBlob,downloadBlob} from '../api'
+import {useWorkspaceFiles} from '../assistant-workspace-files'
 import {windowMessageBox} from '../window-message-box'
 import ImageThumbnail from './ImageThumbnail.vue'
 
-const visible=ref(false),busy=ref(false),folder=shallowRef(null),current=shallowRef(null)
-const filter=ref(''),editing=ref(false),draft=ref(''),pick=shallowRef(null)
+const visible=ref(false),busy=ref(false),current=shallowRef(null)
+const editing=ref(false),draft=ref(''),pick=shallowRef(null)
 const base='/assistant/files'
-const parts=computed(()=>folder.value?.path.split('/').filter(Boolean)||[])
-const items=computed(()=>folder.value?.items.filter(row=>row.name.toLowerCase().includes(filter.value.trim().toLowerCase()))||[])
-const join=name=>[folder.value?.path,name].filter(Boolean).join('/')
 const url=path=>'?'+new URLSearchParams({path})
+const read=path=>api(base+url(path))
+const {folder,filter,view,items,showFolder,setView,toggle,updateEntry}=useWorkspaceFiles(read)
+const modes=[
+  ['list','列表','M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11'],
+  ['icons','图标','M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'],
+  ['tree','层级目录','M4 4h6v5H4zM14 8h6v4h-6zM14 16h6v4h-6zM7 9v9h7M7 10h7'],
+]
+const filterLabel=computed(()=>view.value==='tree'?'筛选已展开项':'筛选当前目录')
+const parts=computed(()=>folder.value?.path.split('/').filter(Boolean)||[])
+const join=name=>[folder.value?.path,name].filter(Boolean).join('/')
 const formatSize=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KiB':(n/1048576).toFixed(1)+' MiB'
 const modified=row=>new Date(row.modified).toLocaleString()
 const uploader=ref(null)
@@ -34,11 +43,10 @@ async function discard(){
   }
 }
 async function load(path=''){
-  const row=await api(base+url(path))
+  const row=await read(path)
   reset()
   if(row.kind==='folder'){
-    folder.value=row
-    filter.value=''
+    showFolder(row)
   }else{
     current.value=row
     if(row.kind==='text')draft.value=row.text
@@ -50,7 +58,7 @@ function visit(path){
 function open(callback){
   if(visible.value||busy.value){callback?.('');return}
   pick.value=callback
-  folder.value=null
+  showFolder(null)
   reset()
   visible.value=true
   visit('')
@@ -62,6 +70,7 @@ function finish(directory=''){
     const respond=pick.value
     pick.value=null
     visible.value=false
+    showFolder(null)
     reset()
     respond?.(directory)
   })
@@ -98,7 +107,7 @@ function save(){
     const row=current.value
     const saved=await change({action:'save',path:row.path,version:row.version,text:draft.value})
     current.value={...row,...saved,text:draft.value}
-    folder.value={...folder.value,items:folder.value.items.map(item=>item.path===saved.path?saved:item)}
+    updateEntry(saved)
     editing.value=false
     ElMessage.success('文件已保存')
   })
@@ -147,17 +156,36 @@ function download(){
       </header>
       <div class="file-body">
         <aside>
-          <el-input v-model="filter" :prefix-icon="Search" clearable placeholder="筛选当前目录" aria-label="筛选当前目录"/>
-          <div class="file-list">
-            <p v-if="!busy&&!items.length" class="muted">{{filter?'没有匹配项':'此目录为空'}}</p>
-            <div v-for="row in items" :key="row.path" class="file-row" :class="{selected:current?.path===row.path}">
-              <button class="file-name" :aria-label="row.name" :title="row.name+' · '+modified(row)" @click="visit(row.path)">
-                <el-icon><component :is="row.folder?Folder:Document"/></el-icon>
-                <span>{{row.name}}</span><small v-if="!row.folder">{{formatSize(row.size)}}</small>
+          <div class="file-tools">
+            <el-input v-model="filter" :prefix-icon="Search" clearable :placeholder="filterLabel" :aria-label="filterLabel"/>
+            <div class="file-views" role="group" aria-label="文件显示方式">
+              <button v-for="[mode,label,icon] in modes" :key="mode" :aria-label="label" :title="label" :aria-pressed="view===mode" @click="setView(mode)">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                  stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+                  <path :d="icon"/>
+                </svg>
               </button>
-              <el-button link :icon="Edit" :aria-label="'重命名或移动 '+row.name" title="重命名或移动" @click="move(row)"/>
-              <el-button link :icon="Delete" :aria-label="'删除 '+row.name" title="删除" @click="remove(row)"/>
             </div>
+          </div>
+          <div class="file-list" :data-view="view">
+            <p v-if="!busy&&!items.length" class="muted">{{filter?'没有匹配项':'此目录为空'}}</p>
+            <template v-for="row in items" :key="row.path">
+              <div class="file-row" :class="{selected:current?.path===row.path}" :style="{'--level':row.depth}">
+                <div v-if="view==='tree'" class="file-branch">
+                  <button v-if="row.folder" :aria-expanded="row.expanded" :aria-label="(row.expanded?'折叠':'展开')+row.name"
+                    @click="execute(()=>toggle(row.path))">
+                    <el-icon><component :is="row.expanded?ArrowDown:ArrowRight"/></el-icon>
+                  </button>
+                </div>
+                <button class="file-name" :aria-label="row.name" :title="row.path+' · '+modified(row)" @click="visit(row.path)">
+                  <el-icon :class="{'file-icon':!row.folder}"><component :is="row.expanded?FolderOpened:row.folder?Folder:Document"/></el-icon>
+                  <span>{{row.name}}</span><small v-if="!row.folder">{{formatSize(row.size)}}</small>
+                </button>
+                <el-button link :icon="Edit" :aria-label="'重命名或移动 '+row.name" title="重命名或移动" @click="move(row)"/>
+                <el-button link :icon="Delete" :aria-label="'删除 '+row.name" title="删除" @click="remove(row)"/>
+              </div>
+              <small v-if="row.empty" class="file-empty" :style="{'--level':row.depth}">空目录</small>
+            </template>
           </div>
           <small class="muted">{{items.length}} 项</small>
         </aside>
@@ -208,6 +236,15 @@ nav button,.file-name{border:0;background:none;color:inherit;padding:0;white-spa
 nav button{color:var(--accent-text)}
 .file-body{border:1px solid var(--border)}
 aside{flex:none;width:34%;padding:10px;border-right:1px solid var(--border);background:var(--soft)}
+.file-tools,.file-views{display:flex;align-items:center}
+.file-tools{gap:6px}
+.file-tools .el-input{min-width:0;flex:1}
+.file-views{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+.file-views button,.file-branch button{display:grid;place-items:center;background:none;border:0;padding:0;color:var(--muted)}
+.file-views button{width:30px;height:30px;font-size:16px}
+.file-views button:hover,.file-branch button:hover{background:var(--hover);color:var(--text)}
+.file-views button:focus-visible,.file-branch button:focus-visible{outline:2px solid var(--accent-text);outline-offset:-2px}
+.file-views button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text)}
 .file-list,.sheet{min-height:0;overflow:auto;flex:1}
 .file-row{padding:0 6px;height:36px}
 .file-row:hover,.file-row:focus-within{background:var(--hover)}
@@ -215,6 +252,22 @@ aside{flex:none;width:34%;padding:10px;border-right:1px solid var(--border);back
 .file-name{text-align:left;height:100%}
 .file-name span,footer small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-name .el-icon,.placeholder .el-icon{color:var(--accent-text);font-size:16px}
+.file-list[data-view=tree] .file-row{padding-left:min(35%,calc(var(--level) * 16px));gap:4px}
+.file-branch,.file-branch button{width:20px;flex:none}
+.file-branch button{height:26px}
+.file-empty{display:block;margin:0 0 6px calc(min(35%,var(--level) * 16px) + 48px)}
+.file-list[data-view=icons]{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,100px),1fr));align-content:start;gap:6px}
+.file-list[data-view=icons] p{grid-column:1/-1}
+.file-list[data-view=icons] .file-row{height:auto;padding:6px;flex-wrap:wrap;justify-content:center;gap:4px 12px}
+.file-list[data-view=icons] .file-name{flex:0 0 100%;flex-direction:column;gap:4px;height:74px}
+.file-list[data-view=icons] .file-name .el-icon{font-size:30px}
+.file-list[data-view=icons] .file-name .file-icon{color:var(--muted)}
+@media (hover:hover){
+  .file-list[data-view=icons] .file-row:not(:hover,:focus-within) .el-button{opacity:0}
+}
+.file-list[data-view=icons] .file-name span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  white-space:normal;overflow-wrap:anywhere;line-height:1.4;text-align:center;max-width:100%;flex:none}
+.file-list[data-view=icons] .file-name small{display:none}
 small,.placeholder{color:var(--muted);font-size:var(--font-caption)}
 section{padding:12px;overflow:auto}
 .preview-head strong,.preview-head small{display:block;overflow-wrap:anywhere}

@@ -54,3 +54,65 @@ html[data-hs-theme] body :is(pre,code,kbd,samp,.xterm,.monaco-editor) * {
 }
 html[data-hs-theme] body * {scrollbar-color:var(--hs-scrollbar-thumb) var(--hs-scrollbar-track)}
 html[data-hs-theme] body ::selection {background:var(--hs-accent-soft);color:var(--hs-text)}
+
+[data-composer-card][data-hs-offline] button[aria-busy] {opacity:.45;cursor:wait}
+
+/* 文件页使用原生文件行，预览分栏和工作区搜索保持原来的目录结构。 */
+.hs-file-views {
+  display:inline-flex;align-items:center;gap:1px;padding:1px;border:1px solid var(--hs-border);
+  border-radius:var(--hs-radius);background:var(--hs-surface);
+}
+.hs-file-views > button,.hs-file-up {
+  display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;
+  border:0;background:transparent;color:var(--hs-muted);font:inherit;
+}
+.hs-file-views > button {width:26px;height:24px;padding:0;border-radius:var(--hs-radius)}
+.hs-file-views > button:enabled:hover,.hs-file-up:hover {background:var(--hs-hover);color:var(--hs-text)}
+.hs-file-views > button[aria-pressed=true] {background:var(--hs-accent-soft);color:var(--hs-accent-text)}
+.hs-file-views > button:disabled {cursor:default;opacity:.65}
+.hs-file-views > button:focus-visible,.hs-file-up:focus-visible {
+  outline:2px solid var(--hs-accent-text);outline-offset:-2px;
+}
+[data-files-page]:has(> .hs-file-up) > [data-files-content] {order:1}
+.hs-file-up {
+  flex:none;justify-content:flex-start;min-width:0;height:32px;padding:0 16px;
+  font-size:12px;white-space:nowrap;border-bottom:1px solid var(--hs-line-soft);
+}
+.hs-file-up > svg {flex:none}
+.hs-file-up > span {
+  min-width:0;margin-left:5px;padding-left:12px;border-left:1px solid var(--hs-border);
+  color:var(--hs-text);overflow:hidden;text-overflow:ellipsis;
+}
+[data-files-page] [data-files-body][data-files-view=tree] {
+  & ul:has([data-hs-file-level]) > li:not(:has([data-hs-file-level])),
+  & li:has([data-hs-file-level]) > div,
+  & [data-hs-file-level] > li > ul {display:none}
+  & ul:has([data-hs-file-level]), & [data-hs-file-level] {padding-left:0}
+  & [data-hs-file-level] > li > div {box-sizing:border-box}
+  & [data-hs-file-level=list] > [data-files-entry] > div {
+    border-bottom:1px solid var(--hs-line-soft);min-height:35px;
+  }
+  & [data-hs-file-level=list] [data-hs-file-type]::after {
+    content:attr(data-hs-file-type);flex:none;margin-left:auto;padding-left:6px;
+    font-size:12px;color:var(--hs-muted);
+  }
+  & [data-hs-file-level=icons] {
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,104px),1fr));gap:6px;
+  }
+  & [data-hs-file-level=icons] > [data-files-row] {grid-column:1/-1}
+  & [data-hs-file-level=icons] > [data-files-entry] {
+    min-width:0;
+    & > div {height:100%}
+    & > div > :is(button,span) {
+      height:100%;min-height:96px;padding:10px 6px;flex-direction:column;gap:8px;text-align:center;
+    }
+    & > div > :is(button,span) > svg {width:36px;height:36px}
+    & > div > :is(button,span) > span {
+      display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+      max-width:100%;overflow:hidden;white-space:normal;overflow-wrap:anywhere;line-height:1.35;
+    }
+  }
+  & [data-hs-file-level=icons] > [data-files-entry=directory] > div > button > svg {
+    color:var(--hs-accent-text);
+  }
+}

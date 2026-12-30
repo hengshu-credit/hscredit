@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {useAssistantFrame} from '../src/assistant-frame.js'
+import {useAssistantFrame,useAssistantRecovery} from '../src/assistant-frame.js'
 
 function fixture(t){
   t.mock.timers.enable({apis:['setTimeout']})
@@ -87,4 +87,96 @@ test('热切换无需重载页面，卸载后拒收迟到的确认和业务消�
   receive('tools','同一会话')
   assert.equal(events.at(-1)[0],'tools')
   assert.deepEqual(sent,['init','init','init'])
+})
+
+test('文件布局只接受当前工作台的合法选项，重连换端口后由平台交还偏好',t=>{
+  const storage=new Map(),sent=[]
+  globalThis.window={localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}}
+  t.after(()=>{delete globalThis.window})
+  const source={postMessage:data=>sent.push(data)}
+  const frame=useAssistantFrame({value:{contentWindow:source}},{theme:()=>({}),ready(){},disconnect(){},message(){}})
+  t.after(()=>frame.reset())
+  const origin='http://127.0.0.1:9010'
+  frame.reset(origin)
+  frame.onLoad()
+  assert.equal(sent.at(-1).fileView,'tree')
+  const receive=(type,fileView,sessionId='当前')=>frame.receive({source,origin,data:{channel:'hscredit-context',type,fileView,sessionId}})
+  receive('ready')
+  receive('file-view','icons')
+  receive('file-view','list','其它')
+  receive('file-view','未知')
+  frame.reset('http://127.0.0.1:9020')
+  frame.onLoad()
+  assert.equal(sent.at(-1).fileView,'icons')
+  assert.deepEqual([...storage.values()],['icons'])
+})
+
+function recoveryFixture(t,locate){
+  t.mock.timers.enable({apis:['setTimeout']})
+  const posted=[],opened=[]
+  const recovery=useAssistantRecovery({
+    locate,post:message=>posted.push(message),replace:(target,draft)=>opened.push([target,draft]),
+  })
+  t.after(recovery.cancel)
+  const start=()=>recovery.start('原会话','http://127.0.0.1:9010')
+  return {recovery,start,posted,opened}
+}
+
+test('服务换端口后才索取最新草稿，拒绝旧回执，接力只发生一次',async t=>{
+  const target=new URL('http://127.0.0.1:9020/')
+  const {recovery,start,posted,opened}=recoveryFixture(t,async()=>target)
+  start()
+  start()
+  t.mock.timers.tick(1000)
+  await Promise.resolve()
+  assert.equal(posted.length,1)
+  const {type,sessionId,requestId}=posted[0]
+  assert.equal(type,'capture-draft')
+  assert.equal(sessionId,'原会话')
+  assert.ok(requestId)
+  const draft={text:'继续分析'},files=[new File(['abc'],'示例.txt')]
+  const reply={sessionId,requestId,draft,files}
+  recovery.captured({...reply,sessionId:'另一会话'})
+  recovery.captured({...reply,requestId:'过期'})
+  assert.deepEqual(opened,[])
+  recovery.captured(reply)
+  recovery.captured(reply)
+  assert.deepEqual(opened,[[target,{previous:sessionId,draft,files}]])
+})
+
+test('同端口交回原生重连，切换会话或网络恢复后取消旧查询和延迟重试',async t=>{
+  const pending=[]
+  const {recovery,start,posted,opened}=recoveryFixture(t,signal=>new Promise(resolve=>pending.push({signal,resolve})))
+  start()
+  t.mock.timers.tick(1000)
+  pending[0].resolve(new URL('http://127.0.0.1:9010/'))
+  await Promise.resolve()
+  assert.deepEqual(posted,[])
+  t.mock.timers.tick(5000)
+  recovery.cancel()
+  assert.ok(pending[1].signal.aborted)
+  pending[1].resolve(new URL('http://127.0.0.1:9020/'))
+  await Promise.resolve()
+  t.mock.timers.tick(60000)
+  assert.deepEqual([posted,opened,pending.length],[[],[],2])
+})
+
+test('平台重启期间有限重试，保留旧页面，允许手动重新查询',async t=>{
+  let attempts=0
+  const {recovery,start,posted,opened}=recoveryFixture(t,async()=>{
+    attempts++
+    throw Error('服务未就绪')
+  })
+  start()
+  for(let i=0;i<10;i++){
+    t.mock.timers.tick(15000)
+    await Promise.resolve()
+  }
+  assert.ok(attempts>1&&attempts<10)
+  assert.equal(recovery.stalled.value,true)
+  const before=attempts
+  start()
+  t.mock.timers.tick(1000)
+  assert.equal(attempts,before+1)
+  assert.deepEqual([posted,opened],[[],[]])
 })
