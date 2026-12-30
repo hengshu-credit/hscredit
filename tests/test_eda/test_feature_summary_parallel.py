@@ -40,6 +40,37 @@ def test_feature_summary_returns_unrounded_ratio_values():
     assert cat["重复率"] == 1 / 3
 
 
+def test_summary_appends_exact_value_shares_in_percentile_order():
+    """先保留分位值，再按相同顺序给出各值在非缺失样本中的频率。"""
+    df = pd.DataFrame(
+        {
+            "数值": [1, 1, 2, 4, np.nan],
+            "类别": pd.Categorical(["甲", "甲", "甲", "乙", None], categories=["甲", "乙", "丙"]),
+            "常量": [7, 7, 7, 7, None],
+            "空数值": [np.nan] * 5,
+            "空类别": [None] * 5,
+        }
+    )
+    result = df.summary(percentiles=[0.75, 0.25, 0.5, 1], n_jobs=2).set_index("特征名")
+    points = ["75%", "25%", "50%", "100%"]
+    shares = [f"{point}样本占比" for point in points]
+    assert result.columns[-8:].tolist() == points + shares
+    assert result.loc["数值", points].tolist() == [2.5, 1, 1.5, 4]
+    assert result.loc["数值", shares].tolist() == [0, 2 / 4, 0, 1 / 4]
+    assert result.loc["类别", points].tolist() == ["甲", "甲", "甲", "乙"]
+    assert result.loc["类别", shares].tolist() == [3 / 4, 3 / 4, 3 / 4, 1 / 4]
+    assert result.loc["常量", shares].tolist() == [1.0] * 4
+    assert (result.loc[["空数值", "空类别"], shares] == 0).all().all()
+
+
+def test_series_summary_percentile_shares_use_original_boolean_values():
+    """布尔字段按 0、1 匹配分位值，插值和缺失填充值不增加频数。"""
+    series = pd.Series([False, True, pd.NA], dtype="boolean", name="规则")
+    row = series.summary(percentiles=[0, 0.5, 1], fillna=0.5, return_type="dict", n_jobs=1)[0]
+    assert row["0%样本占比"] == row["100%样本占比"] == 0.5
+    assert row["50%样本占比"] == 0.0
+
+
 def test_categorical_unused_categories_do_not_count_as_observed_values():
     """Categorical 中未使用的类别不能污染唯一值数和重复率。"""
     df = pd.DataFrame(
@@ -454,6 +485,7 @@ def test_numeric_batch_failure_falls_back_to_individual_fields(monkeypatch):
     )
 
     assert [result["特征名"] for result in results] == ["first", "second"]
+    assert [result["50%样本占比"] for result in results] == [0, 0]
 
 
 def test_feature_summary_preserves_order_and_mixed_statistics():
@@ -478,6 +510,7 @@ def test_feature_summary_preserves_order_and_mixed_statistics():
     assert number["25%"] == -0.5
     assert number["50%"] == 0.0
     assert number["75%"] == 1.0
+    assert number["50%样本占比"] == 1 / 3
     assert _row(result, "category")["50%"] == "a"
 
 

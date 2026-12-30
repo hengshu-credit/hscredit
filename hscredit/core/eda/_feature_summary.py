@@ -584,6 +584,13 @@ def _summarize_basic_feature(
         }
     )
 
+    percentile_shares = {}
+
+    def add_percentile(percentile, value, count):
+        column = f"{int(percentile * 100)}%"
+        result[column] = value
+        percentile_shares[f"{column}样本占比"] = _ratio(int(count), non_null)
+
     if is_numeric:
         if numeric_stats is not None:
             minimum = numeric_stats.minimum.loc[feature]
@@ -608,22 +615,25 @@ def _summarize_basic_feature(
         else:
             values = non_null_series.astype(float) if pd.api.types.is_bool_dtype(series) else non_null_series
             quantiles = values.quantile(list(percentiles))
+        # 分位值按 0/1 插值，布尔索引需转成同一数值口径才能精确查频数。
+        if pd.api.types.is_bool_dtype(series):
+            value_counts.index = value_counts.index.astype(float)
         for percentile, value in quantiles.items():
-            result[f"{int(percentile * 100)}%"] = value
-        return result
-
-    result.update({"最小值": None, "最大值": None, "平均值": None, "标准差": None})
-    if value_counts.empty:
+            add_percentile(percentile, value, value_counts.get(value, 0))
+    else:
+        result.update({"最小值": None, "最大值": None, "平均值": None, "标准差": None})
+        counts = value_counts.to_numpy()
+        cumulative_counts = counts.cumsum()
         for percentile in percentiles:
-            result[f"{int(percentile * 100)}%"] = None
-        return result
+            if value_counts.empty:
+                add_percentile(percentile, None, 0)
+                continue
+            target_count = int(non_null * percentile)
+            position = int(np.searchsorted(cumulative_counts, target_count, side="left"))
+            position = min(position, len(value_counts) - 1)
+            add_percentile(percentile, value_counts.index[position], counts[position])
 
-    cumulative_counts = value_counts.to_numpy().cumsum()
-    for percentile in percentiles:
-        target_count = int(non_null * percentile)
-        position = int(np.searchsorted(cumulative_counts, target_count, side="left"))
-        position = min(position, len(value_counts) - 1)
-        result[f"{int(percentile * 100)}%"] = value_counts.index[position]
+    result.update(percentile_shares)
     return result
 
 

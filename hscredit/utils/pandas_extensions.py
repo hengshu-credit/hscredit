@@ -96,6 +96,7 @@ def _summary_method(
     """DataFrame 数据分布摘要统计.
 
     快速获取数据集特征详情，包括基础统计、IV、KS、AUC、趋势、PSI和特征重要性。
+    各分位值列之后按相同顺序追加样本占比列，如 ``50%样本占比`` 表示非缺失样本中取值等于中位数的比例。
 
     :param features: 特征列表，None则分析全部
     :param y: 目标变量，支持列名、数组、列表、元组或Series，不传则不计算IV/KS/AUC/趋势/特征重要性
@@ -217,6 +218,7 @@ def _series_summary_method(
 ) -> Union[pd.DataFrame, List[Dict[str, Any]]]:
     """Series 单字段综合摘要统计。
 
+    各分位值列之后按相同顺序追加样本占比列，如 ``50%样本占比`` 表示非缺失样本中取值等于中位数的比例。
     y 支持数组、列表、元组或 Series。IV、趋势和 PSI 默认共用 quantile 等频
     10 分箱；显式参数优先于 bin_params，配置优先于默认值。
     user_splits 字典使用当前 Series 名称作为字段键。
