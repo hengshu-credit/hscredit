@@ -9,7 +9,6 @@ import {correlationColor} from '../correlation-chart'
 import {rememberForm} from '../form-drafts'
 import {restoreExploreLayout} from '../chart-layout'
 import Chart from './Chart.vue'
-import ChartFrame from './ChartFrame.vue'
 import DataTable from './DataTable.vue'
 import ExplorePivot from './ExplorePivot.vue'
 import {chosenFormat,crossCounts,fieldChoices,kindNames,pairChart,pairChoices} from '../explore-formats'
@@ -165,9 +164,7 @@ const count=n=>n?.toLocaleString()??'—'
     <details v-if="result.axes.length===3" class="three-d" :open="show3D" @toggle="show3D=$event.target.open"><summary><strong>三变量联合分析</strong><small class="muted">{{sampleScope?sampleScope+' · ':''}}{{count(result.valid)}} 行共同有效</small></summary>
       <template v-if="show3D"><div class="joint-toolbar"><el-radio-group v-model="jointView" size="small" aria-label="联合视图"><el-radio-button value="chart">三维分布</el-radio-button><el-radio-button value="pivot">多级透视表</el-radio-button></el-radio-group>
         <el-checkbox v-if="jointView==='chart'&&(result.target||appliedTarget)" v-model="labelled">按 {{result.target?fieldLabel(result.target):targetLabel(appliedTarget)}} 着色</el-checkbox></div>
-        <template v-if="jointView==='chart'">
-          <ChartFrame v-model="sizes.joint" label="三维分布" style="--chart-height:520px"><Chart3D :data="result" :groups="groups" :labelled="labelled" :theme-key="themeKey"/></ChartFrame>
-        </template>
+        <Chart3D v-if="jointView==='chart'" v-model="sizes.joint" :data="result" :groups="groups" :labelled="labelled" :theme-key="themeKey"/>
         <KeepAlive><ExplorePivot v-if="jointView==='pivot'" :axes="result.axes" :row-fields="result.axes.slice(0,2).map(a=>a.name)" :column-fields="[result.axes[2].name]" :view-key="viewKey" :job="job" :field-preview="fieldPreview" :target="appliedTarget" :population="appliedPopulation"/></KeepAlive>
       </template>
     </details>
