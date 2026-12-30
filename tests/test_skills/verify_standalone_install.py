@@ -262,6 +262,39 @@ def verify_workbook(run, frame, image, output):
         require([c.value for c in fields["B"][4:]] == list(frame.columns), "字段清单与输入表不一致")
 
 
+def verify_general_excel(run):
+    """无数据集的普通台账也必须能通过已安装的技能创建、补写并另存。"""
+    table = {"kind": "table", "columns": ["订单号", "品名", "数量", "单价", "金额"], "rows": [["0001", "笔记本", 10, 8.5, 85], ["0002", "文件夹", 5, 6, 30]]}
+    original = run("hsexcel", "采购清单", "workbook", {"采购": table}, title="办公用品采购", freeze_panes="C5", custom_cols=["金额", "单价"], custom_format="#,##0.00")
+    require(original["summary"]["theme_color"] == "#2639E9", "普通表默认主题色不符")
+    path = artifact(original, "excel")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    extra = {"kind": "table", "columns": ["订单号", "进度", "备注"], "rows": [["0001", 1, "已签收"], ["0002", 0.6, "分批到货"]]}
+    updated = run(
+        "hsexcel",
+        "采购清单与进度",
+        "workbook",
+        {"原件": file_input(path), "交付": extra},
+        template="原件",
+        theme_color="#D4145A",
+        blocks=[{"input": "交付", "sheet_name": "交付进度", "title": "交付进度", "options": {"percent_cols": ["进度"]}}],
+        cells=[
+            {"sheet_name": "采购", "cell": "C6", "value": "蓝色文件夹"},
+            {"sheet_name": "采购", "cell": "E7", "value": "合计"},
+            {"sheet_name": "采购", "cell": "F7", "formula": "=SUM(F5:F6)"},
+        ],
+    )
+    require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, "另存修改了原文件")
+    require(updated["summary"]["theme_color"] == "#D4145A", "新表主题色回执不符")
+    with closing(load_workbook(artifact(updated, "excel"))) as book:
+        require(book.sheetnames == ["采购", "交付进度"], "模板工作表顺序错误")
+        order, delivery = book.worksheets
+        require(order["B4"].fill.fgColor.rgb[-6:] == "2639E9" and delivery["B4"].fill.fgColor.rgb[-6:] == "D4145A", "原表或新增表实际主题色错误")
+        require(order["B5"].value == "0001" and order["C6"].value == "蓝色文件夹" and order.freeze_panes == "C5", "补写未保留编号或冻结位置")
+        require(order["F7"].data_type == "f" and order["F7"].value == "=SUM(F5:F6)", "指定公式不符")
+        require(delivery["C6"].value == 0.6 and "%" in delivery["C6"].number_format, "交付进度百分比格式错误")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--skills-root", type=Path, required=True, help="包含八个独立技能目录的安装根目录")
@@ -284,6 +317,7 @@ def main():
     frame = pd.read_excel(xlsx)
     image = verify_analysis(run, root, xlsx, frame)
     verify_workbook(run, frame, image, output)
+    verify_general_excel(run)
     require({item["技能"] for item in results} == set(SKILLS), "未执行全部技能")
     report = {"完成时间": datetime.now().astimezone().isoformat(), "启动解释器": python or sys.executable, "样本数": len(frame), "字段数": len(frame.columns), "验证结果": results}
     write_json(output / "验收结果.json", report)

@@ -69,7 +69,7 @@ def test_standalone_launchers_use_base_parquet_dependency_and_verified_commit(sk
     assert config["extras"] == (["tune"] if skill == "hsmodel" else [])
     assert config["skill"] == skill
     source = launcher["_source"](config)
-    assert source == "https://codeload.github.com/hengshu-credit/hscredit/tar.gz/859e1309de8bd03a49b2fc39ee78fdc00458f1ec#sha256=86055cdcc9e3c77b70eac4bdee24a691ff78dd2dac181a9617d2d80fded2047e"
+    assert source == "https://codeload.github.com/hengshu-credit/hscredit/tar.gz/088c75bb3469559f46790721af0110382822aabe#sha256=d83cdaf18fd4e58108f61bbb2880fe6bda323f9e9c670577d4544faab85e4557"
     assert launcher["_requirement"](source, extras) == f"hscredit @ {source}"
     assert launcher["_requirement"](source, ("tune",)) == f"hscredit[tune] @ {source}"
     assert launcher["_requirement"](str(directory), extras) == str(directory)
