@@ -53,6 +53,41 @@ window.__ModuleLoader__.load({
       hasTools = message.hasTools === true
     }
 
+    // 下拉菜单和快捷键都先查终端列表。只补发这一个只读请求，绝不重放创建或输入。
+    function installTerminalDiscovery(ctx) {
+      const rpc = ctx.connection?.rpc
+      if (!rpc?.call) return
+      ctx.effect(() => {
+        const call = rpc.call
+        let active = true
+        async function discover(...args) {
+          const signal = args[3]
+          for (let attempt = 0; ; attempt++) {
+            try { return await call.apply(rpc, args) }
+            catch (error) {
+              if (error?.name !== 'TypeError' || !active || signal?.aborted) throw error
+              if (attempt) {
+                // 同端口由原生连接恢复。进程已重启时，现有连接监听器会向平台索取新地址。
+                if (ctx.connection.state.getSnapshot() === 'connected') ctx.connection.reconnect()
+                return {ok: false, error: {code: 'gateway/internal', message: '连接中断，请稍后重试。', details: {}}}
+              }
+              await new Promise(resolve => setTimeout(resolve, 350))
+              if (!active || signal?.aborted) throw error
+            }
+          }
+        }
+        function invoke(...args) {
+          if (active && args[0] === '/api' && args[1] === 'terminal/shells') return discover(...args)
+          return call.apply(this, args)
+        }
+        rpc.call = invoke
+        return () => {
+          active = false
+          if (rpc.call === invoke) rpc.call = call
+        }
+      }, 'hscredit: terminal discovery')
+    }
+
     function installLifecycle(ctx) {
       ctx.effect(() => {
         function receive(event) {
@@ -2198,6 +2233,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
           name: 'conversation.hero.options', id: 'hscredit-examples', order: 30,
         }, TaskMenu))
+        installTerminalDiscovery(ctx)
         installLifecycle(ctx)
       }
     }

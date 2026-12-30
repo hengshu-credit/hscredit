@@ -1,0 +1,41 @@
+name: 助手终端跨平台验证
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "hscredit/resources/assistant/*.mjs"
+      - "hscredit/resources/assistant/package*.json"
+      - "hscredit/resources/assistant/plugin/client.js"
+      - "web/tests/assistant-terminal*.test.js"
+      - "web/tests/assistant-pwsh.test.js"
+      - "tests/test_platform/verify_assistant_terminal.mjs"
+      - ".github/workflows/assistant-terminal.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  terminal:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: hscredit/resources/assistant/package-lock.json
+      - name: 验证终端选择、断线恢复和 PowerShell 编码
+        run: node --test web/tests/assistant-terminal.test.js web/tests/assistant-terminal-connection.test.js web/tests/assistant-pwsh.test.js
+      - name: 按助手安装方式准备锁定依赖
+        working-directory: hscredit/resources/assistant
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: 启动本机终端并读取中文路径下的文件
+        working-directory: hscredit/resources/assistant
+        run: node --test ../../../tests/test_platform/verify_assistant_terminal.mjs

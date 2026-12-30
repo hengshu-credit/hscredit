@@ -608,6 +608,7 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
                         assert "skill" in names and "read" in names
                         assert {name for name in names if name.startswith("mcp__")} == {
                             "mcp__demo__welcome",
+                            "mcp__hscredit__hscredit_export_workbook",
                             "mcp__hscredit__hscredit_datasets",
                             "mcp__hscredit__hscredit_recent_jobs",
                             "mcp__hscredit__hscredit_skills",

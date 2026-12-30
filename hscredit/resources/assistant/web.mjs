@@ -1,10 +1,12 @@
 // 原生 Web 和 SDK 共享 MCP 连接器。公共工作台使用固定 DSH_HOME，保留旧版快照目录。
 import {spawn} from 'node:child_process'
 import {mkdir, writeFile} from 'node:fs/promises'
+import {createRequire} from 'node:module'
 import {dirname, join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
 import {enableWebExtensions} from './extensions.mjs'
+import {prepareMacPty, terminalConfig, terminalEnvironment} from './terminal.mjs'
 import {installContext} from './plugin/profile.js'
 
 export async function startWeb({input, bridge, provider, send, lines, pending, runtime, stringify}) {
@@ -34,6 +36,20 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
       'cua-runtime', 'ui-cua'].map(id => ({id, disabled: true})),
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
   ]
+  const terminals = terminalConfig(process.platform, process.env)
+  if (terminals) rows.push({id: 'terminal-controller', config: terminals})
+  if (process.platform === 'darwin') {
+    const subprocess = createRequire(runtime.resolve('@deepseek-ai/dsh-subprocess-local'))
+    prepareMacPty(dirname(subprocess.resolve('node-pty/package.json')), process.arch)
+  }
+  if (process.platform === 'win32') rows.push(
+    {id: 'subprocess', disabled: true},
+    {id: 'pwsh-sandbox', disabled: true},
+    {insert: [
+      {id: 'hscredit-subprocess', name: new URL('./subprocess-windows.mjs', import.meta.url).href},
+      {id: 'hscredit-pwsh', name: new URL('./pwsh.mjs', import.meta.url).href},
+    ]},
+  )
   if (input.workspace) rows.push(
     {insert: [
       {id: 'hscredit-workspace', name: new URL('./workspace.mjs', import.meta.url).href},
@@ -48,7 +64,13 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   )
   await writeFile(patch, stringify(rows), {mode: 0o600})
   const cli = join(dirname(runtime.resolve('@deepseek-ai/dsh/package.json')), 'lib/bin.js')
-  const env = {...process.env, DSH_HOME: home, HOME: userHome, USERPROFILE: userHome, DSH_PERMISSION_MODE: 'read-only'}
+  const env = {...terminalEnvironment(process.platform, process.env), DSH_HOME: home, HOME: userHome, USERPROFILE: userHome, DSH_PERMISSION_MODE: 'read-only'}
+  if (process.platform === 'win32') {
+    // 缺少 APPDATA 时 PSReadLine 会把命令历史写在工作区，文件浏览器和模型都可能读到。
+    env.APPDATA = join(userHome, 'AppData', 'Roaming')
+    env.LOCALAPPDATA = join(userHome, 'AppData', 'Local')
+    await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(dir => mkdir(dir, {recursive: true})))
+  } else if (terminals) env.SHELL = terminals.shell.path
   // 外部策略优先于工作台策略时，也不要后台请求赞助名单。
   if (input.workspace) env.DSH_MARKET_SPONSORS = '0'
   // 临时凭据仅通过本进程的预载模块传入，不写入可查看的插件配置。
