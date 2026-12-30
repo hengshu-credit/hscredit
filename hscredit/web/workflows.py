@@ -1,6 +1,7 @@
 """策略工作流：训练集拟合、跨样本评估和可部署规则制品。"""
 
 import json
+from dataclasses import replace
 from functools import reduce
 from itertools import islice
 
@@ -212,13 +213,54 @@ def _split_tree_node(tree, training, mode, node, edit):
         tree.manual_split(training, feature=feature, thresholds=thresholds, category_groups=edit.get("category_groups"), node=node, **options)
 
 
-def apply_tree_edits(tree, training, mode, edits):
+def _level_order(tree):
+    """以当前分支顺序逐层列出原生节点编号，含没有训练样本的空分支。"""
+    order = [0]
+    for key in order:
+        order.extend(tree.nodes_[key].children)
+    return order
+
+
+def _number_web_tree(tree, targets):
+    """回放结束后统一树图、规则和导出模型的编号。分支位置和缺失路由不变。"""
+    numbers = {key: index for index, key in enumerate(_level_order(tree))}
+    nodes = {}
+    for key, number in numbers.items():
+        node = tree.nodes_[key]
+        parent = None if node.parent is None else numbers[node.parent]
+        nodes[number] = replace(node, node_id=number, parent=parent, children=[numbers[child] for child in node.children])
+    tree.nodes_ = nodes
+    tree._next_id = len(nodes)
+    # 历史记录保留每一步执行时的编号。当前图中已被删除的节点不能指向同号的新节点。
+    for record, (_, step) in zip(tree.edit_history_[-len(targets) :], targets):
+        record["节点编号"] = step
+    return [{"step": step, "current": numbers.get(key)} for key, step in targets]
+
+
+def apply_tree_edits(tree, training, mode, edits, *, node_order="native"):
     """按页面行序调整当前树；旧任务未记录操作类型时按分裂处理。"""
+    numbered = mode == "multiway" and node_order == "level"
+    targets = []
     for index, edit in enumerate(edits, start=1):
         try:
             node = edit.get("node")
             if type(node) is not int or node < 0:
                 raise ValueError("节点编号必须为非负整数")
+            if numbered:
+                # 前面的重分裂可能删除或移动整个子树，必须用本步执行前的结构解析。
+                order = _level_order(tree)
+                numbering = edit.get("node_order", "level")
+                if numbering == "native":
+                    if node not in tree.nodes_:
+                        raise ValueError(f"原调整的节点 {node} 不存在，请重新指定节点编号")
+                    targets.append((node, order.index(node)))
+                elif numbering == "level":
+                    if node >= len(order):
+                        raise ValueError(f"节点 {node} 不存在")
+                    targets.append((order[node], node))
+                    node = order[node]
+                else:
+                    raise ValueError("不支持此节点编号方式")
             action = edit.get("action", "split")
             if "missing_left" in edit and (mode != "binary" or action != "split" or type(edit["missing_left"]) is not bool):
                 raise ValueError("missing_left 仅支持二叉树手工分裂的布尔值")
@@ -229,11 +271,13 @@ def apply_tree_edits(tree, training, mode, edits):
             else:
                 _split_tree_node(tree, training, mode, node, edit)
         except IndexError as exc:
-            raise ValueError(f"第 {index} 行手工调整失败：节点 {node} 不存在") from exc
+            raise ValueError(f"第 {index} 行手工调整失败：节点 {edit.get('node')} 不存在") from exc
         except KeyError as exc:
             raise ValueError(f"第 {index} 行手工调整缺少字段：{exc}") from exc
         except (TypeError, ValueError) as exc:
             raise ValueError(f"第 {index} 行手工调整失败：{exc}") from exc
+    if numbered:
+        return _number_web_tree(tree, targets)
 
 
 def _fit_pair(training, features, target, config):
@@ -274,21 +318,23 @@ def _pair_grid(pair):
     return grid
 
 
-def fit_tree(training, features, target, *, mode, depth, minimum, seed, edits, options=None):
+def fit_tree(training, features, target, *, mode, depth, minimum, seed, edits, options=None, node_order="native", edit_nodes=None):
     """预览、正式挖掘及画布使用同一拟合和手工编辑顺序。"""
     from hscredit.report.mining import ManualTreeExtractor, MultiwayTreeExtractor
 
     settings = dict(target=target, features=features, max_depth=depth, min_samples_leaf=minimum, n_jobs=1, **with_feature_map(options or {}, training, features))
     tree = ManualTreeExtractor(**settings, random_state=seed) if mode == "binary" else MultiwayTreeExtractor(**settings)
     tree.fit(training)
-    apply_tree_edits(tree, training, mode, edits)
+    numbers = apply_tree_edits(tree, training, mode, edits, node_order=node_order)
+    if numbers is not None and edit_nodes is not None:
+        edit_nodes.extend(numbers)
     return tree
 
 
-def _fit_tree(training, features, target, config):
+def _fit_tree(training, features, target, config, *, edit_nodes=None):
     mode = config["strategy_mode"]
     options = library_options(config, "binary_tree") if mode == "binary" else {"max_n_bins": config["max_n_bins"], **library_options(config, "multiway_tree")}
-    return fit_tree(training, features, target, mode=mode, depth=config["tree_depth"], minimum=config["tree_min_samples"], seed=config["random_state"], edits=config.get("tree_edits", []), options=options)
+    return fit_tree(training, features, target, mode=mode, depth=config["tree_depth"], minimum=config["tree_min_samples"], seed=config["random_state"], edits=config.get("tree_edits", []), options=options, node_order=config.get("tree_node_order", "native"), edit_nodes=edit_nodes)
 
 
 def strategy_preview(data, config):
@@ -307,7 +353,9 @@ def strategy_preview(data, config):
         extra["grid"] = records(_pair_grid(pair))
         extra["marginals"] = pair_distributions(pair, training, training[target])
     else:
-        tree = _fit_tree(training, features, target, config)
+        if mode == "multiway" and config.get("tree_node_order") == "level":
+            extra["edit_nodes"] = []
+        tree = _fit_tree(training, features, target, config, edit_nodes=extra.get("edit_nodes"))
         extra["tree"] = tree_preview(tree, mode)
         report = library_options(config, "tree_report")
         table = tree.get_rule_table(training, target=target, leaf_only=report.get("leaf_only", False), apply_rule_filter=report.get("apply_rule_filter", True), round_digits=False)

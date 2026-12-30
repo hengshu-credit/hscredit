@@ -66,13 +66,29 @@ export function splitModeGroup(choice) {
   return choice
 }
 
+// 旧草稿用模型的创建序号。保留原值用于回放，不能按大小猜测它是否为新编号。
+export function restoreTreeRows(rows,legacy){
+  return legacy?rows.map(row=>row.node==null?row:{...row,nativeNode:true}):rows
+}
+
+// 按稳定的调整行 ID 匹配已应用结果，拖动或删除行时不把其他行的编号带过来。
+export function treeRowNumbers(rows,applied,editNodes){
+  if(!editNodes?.length)return []
+  const original=new Map(applied.map((row,index)=>[row.id,{row,numbers:editNodes[index]}]))
+  return rows.map(row=>{
+    const previous=original.get(row.id)
+    if(previous&&previous.row.node===row.node&&previous.row.nativeNode===row.nativeNode)return previous.numbers
+  })
+}
+
 // 图上的编号属于已应用的树。前面的操作一旦改动，后续节点可能重排或被移除。
-export function beginTreeEdit(rows,applied,{action,node,split}) {
+export function beginTreeEdit(rows,applied,{action,node,split},editNodes) {
   const index=applied.length
   if(rows.length===index+1&&JSON.stringify(rows.slice(0,index))===JSON.stringify(applied)){
     const draft=rows[index]
     if(draft.action===action&&(draft.node==null||draft.node===node)){
       draft.node=node
+      delete draft.nativeNode
       return draft.id
     }
   }
@@ -85,7 +101,7 @@ export function beginTreeEdit(rows,applied,{action,node,split}) {
     if(split.missing_branch!=null||split.missing_separate){
       // 仅恢复与实际分裂吻合的手填标记。自动学到的分支不能变成下次的固定归属，
       // 尤其是最后一支，不能误写为代表独立缺失箱的末尾 null。
-      const last=applied.findLast(item=>item.node===node)
+      const last=applied.findLast((item,i)=>(editNodes?.[i]?editNodes[i].current:item.node)===node)
       if(split.missing_branch!=null&&last?.action==='split'&&last.missing==='learn'&&
         (last.feature===split.feature||last.splitMode==='auto'||last.splitMode==='thresholds'))row.missing='learn'
       if(last?.feature===split.feature&&last.action==='split'&&(last.splitMode||'manual')==='manual'){
@@ -110,11 +126,12 @@ export function appendTreeEdit(rows,action,node=null) {
 }
 
 // 同一节点可以连续重分裂。提示前一行的结果将被覆盖，仍允许按顺序回放历史。
-export function treeEditNotices(rows,errors){
+export function treeEditNotices(rows,errors,numbers=[]){
   return rows.map((row,index)=>{
     if(errors[index])return errors[index]
     const next=rows[index+1]
-    if(!next||errors[index+1]||row.node!==next.node||row.action!=='split'||next.action!=='split')return ''
+    const target=numbers[index]?.step??row.node
+    if(!next||errors[index+1]||target!==(numbers[index+1]?.step??next.node)||row.action!=='split'||next.action!=='split')return ''
     if(['thresholds','grow'].includes(next.splitMode))return ''
     return `第 ${index+2} 行将替换此分裂`
   })
@@ -149,6 +166,7 @@ export function treeEditRow(edit, index) {
   const splitMode = edit.split_mode || (edit.threshold == null && !edit.thresholds && !edit.category_groups ? 'feature' : 'manual')
   return {
     id:index+1, node:edit.node, action:edit.action || 'split', splitMode, missing, missingBranch, grow:!!edit.grow,
+    ...(edit.node_order==='native'?{nativeNode:true}:{}),
     ...(edit.missing_left?{missingLeftField:edit.feature}:{}),
     feature:edit.feature || '', values:edit.thresholds?JSON.stringify(multi):String(edit.threshold??''),
     categories:edit.category_groups ? JSON.stringify(edit.category_groups) : '',
@@ -158,6 +176,7 @@ export function treeEditRow(edit, index) {
 export function treeEditPayload(row, mode, fields) {
   if (!Number.isSafeInteger(row.node) || row.node < 0) throw Error('请输入非负整数节点编号')
   const edit = {action: row.action, node: row.node}
+  if(mode==='multiway'&&row.nativeNode)edit.node_order='native'
   if (row.action === 'prune') return edit
   const choice = row.splitMode || 'manual'
   const multi = mode === 'multiway'
@@ -182,7 +201,7 @@ export function treeEditPayload(row, mode, fields) {
   if (usesCategoryGroups(mode, field)) {
     const groups=splitArray(row.categories,true)
     if(groups.length===1&&groups[0]===null){
-      return {action:row.action,node:row.node,split_mode:'missing',...(row.grow?{grow:true}:{}),feature:field.name}
+      return {action:row.action,node:row.node,...(row.nativeNode?{node_order:'native'}:{}),split_mode:'missing',...(row.grow?{grow:true}:{}),feature:field.name}
     }
     if (!groups.length || groups.some(group => !Array.isArray(group) || !group.length)) {
       throw Error('请使用嵌套数组填写非空类别组')

@@ -118,6 +118,47 @@ def test_multiway_auto_growth_inherits_manual_branch_and_keeps_sparse_ids():
     assert [node["split"]["thresholds"] for node in nodes.values() if not node["is_leaf"]] == [[59], [29.5]]
 
 
+def test_level_numbering_keeps_empty_and_missing_branches_and_resolves_each_step():
+    # 先分右支，再分左支。原来排第 3 的节点变成第 8，剪掉左支后回到第 3。
+    frame = pd.DataFrame({"分数": list(range(60)) + [None] * 10, "标签": [0, 1] * 35})
+    root = {"node": 0, "feature": "分数", "thresholds": [29], "missing_branch": 1}
+    right = {"node": 2, "feature": "分数", "thresholds": [44]}
+    left = {"node": 1, "feature": "分数", "thresholds": [-3, -2, -1, None]}
+    sub = {"node": 3, "feature": "分数", "thresholds": [37]}
+    options = config("multiway", tree_node_order="level", max_n_bins=5)
+    options["tree_depth"] = 3
+    edits = [root, right, sub, left]
+    preview = strategy_preview(frame, {**options, "tree_edits": edits})
+    graph = preview["tree"]
+    assert [n["node_id"] for n in graph["nodes"]] == list(range(12))
+    assert [e["target"] for e in graph["edges"] if e["source"] == 1] == [3, 4, 5, 6, 7]
+    assert [n["n_samples"] for n in graph["nodes"][3:8]] == [0, 0, 0, 30, 0]
+    assert next(e["label"] for e in graph["edges"] if e["target"] == 7) == "缺失"
+    assert preview["edit_nodes"][2] == {"step": 3, "current": 8}
+    assert graph["nodes"][8]["split"]["thresholds"] == [37]
+    edits.extend([{"action": "prune", "node": 1}, {"action": "prune", "node": 3}])
+    result = strategy_preview(frame, {**options, "tree_edits": edits})
+    assert [n["node_id"] for n in result["tree"]["nodes"]] == list(range(5))
+    assert result["edit_nodes"][2] == {"step": 3, "current": 3}
+    assert result["tree"]["nodes"][3]["is_leaf"]
+    with pytest.raises(ValueError, match="第 7 行手工调整失败：节点 8 不存在"):
+        strategy_preview(frame, {**options, "tree_edits": [*edits, {"node": 8, "action": "prune"}]})
+
+
+def test_level_numbering_legacy_ids_are_never_guessed_from_reused_numbers():
+    frame = pd.DataFrame({"分数": range(120), "标签": [0] * 30 + [1] * 30 + [0] * 60})
+    root = {"node": 0, "feature": "分数", "thresholds": [59], "grow": True}
+    options = config("multiway", tree_node_order="level", max_n_bins=3)
+    preview = strategy_preview(frame, {**options, "tree_edits": [root]})
+    assert [n["node_id"] for n in preview["tree"]["nodes"]] == list(range(5))
+    assert [row["节点编号"] for row in preview["nodes"]] == list(range(5))
+    stale = {"action": "prune", "node": 1, "node_order": "native"}
+    with pytest.raises(ValueError, match="第 2 行手工调整失败：原调整的节点 1 不存在"):
+        strategy_preview(frame, {**options, "tree_edits": [root, stale]})
+    result = strategy_preview(frame, {**options, "tree_edits": [root, {"action": "prune", "node": 1}]})
+    assert [n["node_id"] for n in result["tree"]["nodes"]] == [0, 1, 2]
+
+
 def replay_split(frame, options):
     """用浏览器可接收的 JSON 重新分裂，逐分支对比标签及实际样本。"""
 

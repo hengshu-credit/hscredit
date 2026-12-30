@@ -1,6 +1,6 @@
 <script setup>
 import TreeEditList from './TreeEditList.vue'
-import {beginTreeEdit,nodeEditDraft,treeEditPayload,treeEditRow} from '../tree-edits'
+import {beginTreeEdit,nodeEditDraft,restoreTreeRows,treeEditPayload,treeEditRow,treeRowNumbers} from '../tree-edits'
 import CodeEditor from './CodeEditor.vue'
 import FieldSelect from "./FieldSelect.vue"
 import TargetConfig from './TargetConfig.vue'
@@ -50,6 +50,7 @@ const drafts = reactive(Object.fromEntries(['single','pair','binary','multiway',
   rows:[], appliedRows:[], jobId:'',
 }])))
 const copyRows=rows=>rows.map(row=>({...row}))
+const treeNodeOrder=props.catalog.tree_node_order||'native'
 function parseEdits(rows,key,fields){
   return rows.map(row=>{
     try { return {payload:treeEditPayload(row,key,fields)} }
@@ -57,18 +58,19 @@ function parseEdits(rows,key,fields){
   })
 }
 rememberForm(datasetDraftKey(props.dataset,'strategy'),
-  () => ({mode:savedMode.value, treeMode:treeMode.value, drafts, target:targetConfig.draft}),
+  () => ({mode:savedMode.value, treeMode:treeMode.value, treeNodeOrder, drafts, target:targetConfig.draft}),
   saved => {
     for (const key of Object.keys(drafts)) {
       const data = saved.drafts?.[key]
       if (!data) continue
       Object.assign(drafts[key].form, data.form)
-      drafts[key].rows = data.rows || []
-      if(data.appliedRows)drafts[key].appliedRows=data.appliedRows
+      const legacy=key==='multiway'&&treeNodeOrder==='level'&&saved.treeNodeOrder!=='level'
+      drafts[key].rows = restoreTreeRows(data.rows||[],legacy)
+      if(data.appliedRows)drafts[key].appliedRows=restoreTreeRows(data.appliedRows,legacy)
       else if(data.rows?.length){
         // 旧版完整操作会自动应用，只有未填完的草稿需要留在编辑区。
         const fields=props.dataset.columns.filter(field=>drafts[key].form.features.includes(field.name))
-        if(parseEdits(data.rows,key,fields).every(item=>!item.error))drafts[key].appliedRows=copyRows(data.rows)
+        if(parseEdits(drafts[key].rows,key,fields).every(item=>!item.error))drafts[key].appliedRows=copyRows(drafts[key].rows)
       }
       drafts[key].jobId = data.jobId || ''
     }
@@ -84,6 +86,7 @@ const draftEdits=computed(()=>parseEdits(treeRows.value,mode.value,splitFields.v
 const checkedEdits=computed(()=>parseEdits(drafts[mode.value].appliedRows,mode.value,splitFields.value))
 const pendingEdits=computed(()=>JSON.stringify(treeRows.value)!==JSON.stringify(drafts[mode.value].appliedRows))
 const previewPanel=ref(null)
+const rowNumbers=computed(()=>treeRowNumbers(treeRows.value,drafts[mode.value].appliedRows,previewPanel.value?.editNodes))
 const proposed=computed(()=>pendingEdits.value&&!draftEdits.value.some(item=>item.error)
   ?draftEdits.value.map(item=>item.payload):null)
 const rowErrors=computed(()=>{
@@ -103,7 +106,7 @@ function beginNodeEdit(edit){
   const draft=drafts[mode.value]
   const original=JSON.stringify(draft.rows)
   const rows=copyRows(draft.rows)
-  if(beginTreeEdit(rows,draft.appliedRows,edit)===null)throw Error('已有未应用的手工调整。请先应用或放弃这些调整，以免节点编号变化。')
+  if(beginTreeEdit(rows,draft.appliedRows,edit,previewPanel.value?.editNodes)===null)throw Error('已有未应用的手工调整。请先应用或放弃这些调整，以免节点编号变化。')
   rows[rows.length-1]=nodeEditDraft(rows.at(-1),mode.value)
   return {row:rows.at(-1),commit(){
     if(draft!==drafts[mode.value]||JSON.stringify(draft.rows)!==original)throw Error('调整列表已变化，请重新选择节点。')
@@ -157,6 +160,7 @@ function config(){
     features:ruleset?[]:form.value.features,sample_key:form.value.sample_key||null,
     include_target_features:ruleset||form.value.features.some(c=>targetConfig.sources.includes(c)),
     tree_edits:checkedEdits.value.map(row=>row.payload),
+    ...(mode.value==='multiway'&&treeNodeOrder==='level'?{tree_node_order:'level'}:{}),
     selected_rules:(ruleset?selectedRules.value:[]).map(({name,expression})=>({name,expression})),
   }
 }
@@ -212,7 +216,7 @@ onBeforeUnmount(()=>{request++})
     </div><OptionalParameters :context="mode" :key="mode" :specs="specs" :values="form" :extensions="scopeOptions(catalog,mode)" v-model:overrides="form.library_params" @change="(key,value)=>form[key]=value"/>
 </el-form>
     <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="rowErrors" :checking="previewPanel?.checking"
-      :pending="pendingEdits" @apply="applyEdits" @discard="discardEdits"/>
+      :pending="pendingEdits" :numbers="rowNumbers" @apply="applyEdits" @discard="discardEdits"/>
     <section v-if="mode==='ruleset'"><div class="form-grid"><label>规则集名称<el-input v-model="form.rule_name"/></label><label>组合逻辑<el-select v-model="form.rule_logic"><el-option label="任一命中（或）" value="or"/><el-option label="全部命中（且）" value="and"/></el-select></label></div><p class="muted">拖拽行调整顺序，也可使用上移／下移。调整后重新评估累积命中与增量效果。</p><div v-for="(rule,i) in selectedRules" :key="ruleKey(rule)" class="rule-row" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="move(dragIndex,i)"><span>{{i+1}}</span><el-input v-model="rule.name" aria-label="规则命名"/><CodeEditor v-model="rule.expression" :expression-context="{fields:features}" label="规则表达式" language="expression" :rows="1"/><el-button :disabled="i===0" @click="move(i,i-1)">上移</el-button><el-button :disabled="i===selectedRules.length-1" @click="move(i,i+1)">下移</el-button><el-button @click="selectedRules.splice(i,1)">移除</el-button></div><el-button @click="selectedRules.push({name:'手写规则 '+(selectedRules.length+1),expression:''})">添加手写规则</el-button></section>
   </section>
   <StrategyPreview v-if="preview" ref="previewPanel" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview" :tree-editor="treeEditor"/>

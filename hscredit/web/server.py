@@ -156,6 +156,7 @@ class JobRequest(TargetOptions):
     sample_rows: List[int] = Field(default_factory=list, max_items=10)
     tree_depth: int = Field(default=3, ge=1, le=10)
     tree_min_samples: int = Field(default=10, ge=1)
+    tree_node_order: Literal["native", "level"] = "native"
     tree_edits: List[Dict[str, Any]] = Field(default_factory=list)
     selected_rules: List[Dict[str, str]] = Field(default_factory=list, max_items=200)
     rule_logic: Literal["or", "and"] = "or"
@@ -504,7 +505,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/catalog")
     def catalog(connection: Request):
-        return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True}, "max_upload_mb": None, "processing": {"functions": FUNCTIONS, "operators": OPERATORS, "python": python_available(connection, local_only)}}
+        return {"models": MODEL_CATALOG, "parameters": {**parameter_catalog(), **form_catalog(JobRequest), "strategy_preview": True, "tree_node_order": "level"}, "max_upload_mb": None, "processing": {"functions": FUNCTIONS, "operators": OPERATORS, "python": python_available(connection, local_only)}}
 
     @app.post("/api/parameters/validate")
     def validate_parameters(request: ParameterCheckRequest):

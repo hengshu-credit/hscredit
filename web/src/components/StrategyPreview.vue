@@ -24,7 +24,8 @@ function applyList(edits,commit){
   if(props.legacy)return commit()
   return applyTreeEdits(edits,controller.signal,commit)
 }
-defineExpose({applyList,checking,editFailure})
+const editNodes=computed(()=>result.value?.edit_nodes)
+defineExpose({applyList,checking,editFailure,editNodes})
 const mode=computed(()=>treeFields.value?'single':props.config.strategy_mode)
 const leafOnly=computed(()=>props.config.library_params?.tree_report?.leaf_only===true)
 const title=computed(()=>({single:'单变量分箱',pair:'二维分箱',binary:'二叉树',multiway:'多叉树'})[mode.value]+

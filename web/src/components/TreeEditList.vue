@@ -5,11 +5,15 @@ import {appendTreeEdit,treeEditNotices,treeSplitChoice} from '../tree-edits'
 import TableFrame from './TableFrame.vue'
 import TreeSplitFields from './TreeSplitFields.vue'
 
-const props=defineProps({mode:String,fields:Array,errors:Array,pending:{type:Boolean,default:null},checking:Boolean})
+const props=defineProps({mode:String,fields:Array,errors:Array,pending:{type:Boolean,default:null},checking:Boolean,numbers:{type:Array,default:()=>[]}})
 const emit=defineEmits(['apply','discard'])
 const rows=defineModel({type:Array,required:true})
 const table=ref(null),dragged=ref(null),over=ref(null)
-const notices=computed(()=>treeEditNotices(rows.value,props.errors))
+const notices=computed(()=>treeEditNotices(rows.value,props.errors,props.numbers))
+function changeNode(row,value){
+  row.node=value
+  delete row.nativeNode
+}
 const invalidCount=computed(()=>props.errors.filter(Boolean).length)
 const status=computed(()=>props.pending===null?'已填写':!props.pending?'已应用':props.checking?'校验中':'待应用')
 const columns=computed(()=>[
@@ -90,8 +94,11 @@ function dragRow(event){
           <template #default="{row}">{{ row.action==='split'?'分裂':'剪枝' }}</template>
         </el-table-column>
         <el-table-column label="节点编号" width="94" align="center">
-          <template #default="{row}">
-            <el-input-number v-model="row.node" aria-label="节点编号" placeholder="必填" :min="0" :precision="0" :controls="false"/>
+          <template #default="{row,$index}">
+            <el-input-number :model-value="numbers[$index]?.current??numbers[$index]?.step??row.node" @update:model-value="changeNode(row,$event)"
+                             aria-label="节点编号" placeholder="必填" :min="0" :precision="0" :controls="false"/>
+            <span v-if="numbers[$index]?.current===null" class="muted">原节点已移除</span>
+            <span v-else-if="numbers[$index]?.step!==numbers[$index]?.current" class="muted">执行时为 {{numbers[$index].step}}</span>
           </template>
         </el-table-column>
         <el-table-column v-for="column in columns" :key="column.part" :label="column.label"

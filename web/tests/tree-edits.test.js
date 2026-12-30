@@ -1,9 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {appendTreeEdit,beginTreeEdit,nodeEditDraft,setTreeSeparation,setTreeSplitInput,splitModeGroup,treeEditPayload,treeEditRow,treeSeparation,treeSplitChoice,treeEditFailure,treeEditNotices} from '../src/tree-edits.js'
+import {appendTreeEdit,beginTreeEdit,nodeEditDraft,restoreTreeRows,setTreeSeparation,setTreeSplitInput,splitModeGroup,treeEditPayload,treeEditRow,treeRowNumbers,treeSeparation,treeSplitChoice,treeEditFailure,treeEditNotices} from '../src/tree-edits.js'
 
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
+
+test('旧草稿回放保留原生编号，新操作和空白行只按新的图上编号定位',()=>{
+  const rows=[{...split,id:1,node:26,values:'[1,2,12,null]'},{id:2,node:26,action:'prune'},{id:3,node:null,action:'split'}]
+  const restored=restoreTreeRows(rows,true)
+  assert.equal(rows[0].nativeNode,undefined)
+  assert.equal(restored[2].nativeNode,undefined)
+  assert.equal(restoreTreeRows(rows,false),rows)
+  for(const row of restored.slice(0,2)){
+    const edit=treeEditPayload(row,'multiway',fields)
+    assert.equal(edit.node,26)
+    assert.equal(edit.node_order,'native')
+    assert.deepEqual(treeEditPayload(treeEditRow(edit,0),'multiway',fields),edit)
+  }
+  const edits=restored.slice(0,2)
+  beginTreeEdit(edits,[...edits],{action:'prune',node:7})
+  assert.deepEqual(treeEditPayload(edits[2],'multiway',fields),{action:'prune',node:7})
+})
+
+test('层序号变化或复用时按行标识显示新编号，只回填仍在图中的同一个节点',()=>{
+  const previous={...split,id:1,node:10,values:'[1,2,12,null]',missing:'bins'}
+  const removed={...split,id:2,node:6,values:'[1,2,12]',missing:'learn'}
+  const rows=[previous,removed]
+  const nodes=[{step:10,current:6},{step:6,current:null}]
+  assert.deepEqual(treeRowNumbers([removed,previous],rows,nodes),[nodes[1],nodes[0]])
+  assert.deepEqual(treeRowNumbers([{...removed,node:1}],rows,nodes),[undefined])
+  assert.deepEqual(treeRowNumbers([{...previous,nativeNode:true}],rows,nodes),[undefined])
+  const edit={action:'split',node:6,split:{feature:'评分',thresholds:[1,2,12],missing_separate:true}}
+  const next=[...rows]
+  beginTreeEdit(next,rows,edit,nodes)
+  assert.equal(next.at(-1).values,previous.values)
+  assert.equal(next.at(-1).node,6)
+  const reused=[removed]
+  beginTreeEdit(reused,[removed],{...edit,split:{feature:'评分',thresholds:[1,2,12],missing_branch:0}},[nodes[1]])
+  assert.equal(nodeEditDraft(reused.at(-1),'multiway').missing,'bins')
+})
 
 test('调整表按当前行序提示覆盖，保留合法的重分裂、剪枝、继续生长和切点修改',()=>{
   const rows=['[1,2,12]','[1,2,12,null]','[null,1,2,12]'].map((values,id)=>({...split,id,values}))
