@@ -2,6 +2,7 @@
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {api} from '../api'
 import {hasQuantileValues, profileChart, profileValue} from '../column-profile'
+import {metricColor, metricFill} from '../report-format'
 import Chart from './Chart.vue'
 
 const props = defineProps({datasetId: String, revision: Number, column: String, visible: Boolean, themeKey: String, summaryOnly:Boolean})
@@ -10,6 +11,7 @@ const profile = ref(null), loading = ref(false), error = ref('')
 const option = computed(() => profile.value && profileChart(profile.value))
 const summary = computed(() => Object.entries(profile.value?.summary || {}).filter(([name]) => name !== '特征名'))
 const hasQuantiles = computed(() => hasQuantileValues(Object.keys(profile.value?.summary || {})))
+const summaryStyle = (name,value) => metricFill(metricColor(name,hasQuantiles.value),value)
 let controller
 
 async function load() {
@@ -48,14 +50,14 @@ onBeforeUnmount(() => controller?.abort())
   <template v-else-if="profile">
     <template v-if="!summaryOnly">
     <p class="profile-scope">全量 {{profile.rows.toLocaleString()}} 行 · 版本 {{revision}} · 不受预览分页和搜索影响</p>
-    <div class="profile-cards"><div v-for="name in ['缺失数','缺失率','唯一值数']" :key="name"><span>{{name}}</span><strong>{{profileValue(name,profile.summary[name])}}</strong></div></div>
+    <div class="profile-cards"><div v-for="name in ['缺失数','缺失率','唯一值数']" :key="name" :style="summaryStyle(name,profile.summary[name])"><span>{{name}}</span><strong>{{profileValue(name,profile.summary[name])}}</strong></div></div>
     <h3>{{{numeric:'数值分布',category:'类别频数',date:'时间分布',boolean:'布尔占比'}[profile.kind]}}</h3>
     <Chart v-if="visible&&profile.distribution.some(p=>p.count>0)" :option="option" :theme-key="themeKey" class="profile-chart" :style="{height:profile.kind==='category'?Math.max(210,profile.distribution.length*22+45)+'px':'230px'}"/>
     <el-empty v-else-if="!profile.distribution.some(p=>p.count>0)" description="暂无可绘制的有效值" :image-size="45"/>
     <p class="profile-note">{{profile.note}}<span v-if="profile.invalid"> 已排除 {{profile.invalid.toLocaleString()}} 个无效值。</span></p>
     <h3>字段概况 <small>summary · 无标签</small></h3>
     </template>
-    <dl class="profile-summary" aria-label="完整字段摘要"><div v-for="[name,value] in summary" :key="name"><dt>{{name}}</dt><dd :title="profileValue(name,value,hasQuantiles)">{{profileValue(name,value,hasQuantiles)}}</dd></div></dl>
+    <dl class="profile-summary" aria-label="完整字段摘要"><div v-for="[name,value] in summary" :key="name"><dt>{{name}}</dt><dd :style="summaryStyle(name,value)" :title="profileValue(name,value,hasQuantiles)">{{profileValue(name,value,hasQuantiles)}}</dd></div></dl>
   </template>
 </template>
 
@@ -65,5 +67,6 @@ onBeforeUnmount(() => controller?.abort())
 .profile-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.profile-cards>div{background:var(--page);padding:10px}.profile-cards span{display:block;font-size:12px;color:var(--muted)}.profile-cards strong{display:block;margin-top:4px;font-size:18px;font-variant-numeric:tabular-nums}
 .column-profile h3{font-size:13px;font-weight:600;margin:14px 0 8px}.column-profile h3 small{font-weight:400;color:var(--muted);margin-left:8px}.profile-chart.chart{min-height:0;width:100%}
 .profile-summary{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px;font-size:12px}.profile-summary>div{display:flex;gap:8px;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);min-width:0}.profile-summary dt{color:var(--muted);flex-shrink:0}.profile-summary dd{margin:0;min-width:0;overflow-wrap:anywhere;text-align:right;font-variant-numeric:tabular-nums}.profile-loading{padding:16px 0}
+.profile-summary dd[style]{padding:2px 6px;margin-block:-2px}
 @media(max-width:500px){.profile-summary{grid-template-columns:minmax(0,1fr)}}
 </style>

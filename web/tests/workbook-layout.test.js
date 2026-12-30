@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {reportBlocks} from '../src/workbook-layout.js'
+import {metricFill} from '../src/report-format.js'
 
 const cell = (row,col,text,options={}) => ({row,col,text,bold:false,numeric:false,rowspan:1,colspan:1,...options})
 test('报告保留完整长规则与链接，虚拟列数按合并范围和间隔计算',()=>{
@@ -19,7 +20,7 @@ test('报告保留完整长规则与链接，虚拟列数按合并范围和间�
   assert.deepEqual(cells[0].link,link)
 })
 
-test('旧报告的 KS 行、分档列和跨页父表头补数据条，保留原工作簿的色阶与空值',()=>{
+test('旧报告的 KS 行、分档列和跨页父表头补色，保留原工作簿的色阶与空值',()=>{
   const head=(r,c,text,colspan=1)=>cell(r,c,text,{bold:true,colspan})
   const [table]=reportBlocks({first_row:51,rows:[[]],header_context:{first_row:4,last_row:5,cells:[
     head(4,1,'模型'),head(4,2,'KS',2),head(4,4,'AUC'),head(4,5,'分档KS值'),
@@ -28,13 +29,28 @@ test('旧报告的 KS 行、分档列和跨页父表头补数据条，保留原�
     cell(51,1,'逻辑回归'),cell(51,2,'0.25',{numeric:true}),cell(51,3,'19.50%',{numeric:true}),
     cell(51,4,'0.7',{numeric:true}),cell(51,5,'0.33',{numeric:true,fill:'#ffccff'}),
   ]})
-  assert.deepEqual(table.rows.at(-1).cells.map(c=>c.bar?.to),[undefined,25,19.5,undefined,undefined])
+  const ks=value=>metricFill('#E52DD0',value)
+  assert.deepEqual(table.rows.at(-1).cells.map(c=>c.metricStyle),[undefined,ks(.25),ks(.195),undefined,undefined])
+  assert.equal(table.rows.at(-1).cells[4].fill,'#ffccff')
   const [metrics]=reportBlocks({first_row:1,rows:[[],[],[]],cells:[
     head(1,1,'统计项'),head(1,2,'训练'),head(1,3,'验证'),cell(2,1,'KS'),cell(2,2,'30%',{numeric:true}),
     cell(3,1,'AUC'),cell(3,2,'60%',{numeric:true}),
   ]})
-  assert.deepEqual(metrics.rows[1].cells.map(c=>c.bar?.to),[undefined,30,undefined])
+  assert.deepEqual(metrics.rows[1].cells.map(c=>c.metricStyle),[undefined,ks(.3),undefined])
+  assert.equal(metrics.rows[2].cells[1].metricStyle,undefined)
   assert.equal(metrics.rows[2].cells[1].bar,undefined)
+})
+
+test('工作簿区分新旧分位列，只给没有自带格式的比率补色',()=>{
+  const block=names=>reportBlocks({first_row:1,rows:[[],[]],cells:[
+    ...names.map((name,index)=>cell(1,index+1,name,{bold:true})),
+    cell(2,1,'0.50',{numeric:true}),cell(2,2,'15.00%',{numeric:true}),
+    cell(2,3,'0.25',{numeric:true}),cell(2,4,'0.50',{numeric:true,bar:{from:0,to:50,color:'#2639E9'}}),
+  ]})[0].rows[1].cells
+  const current=block(['Q25','25%','零值率','重复率'])
+  assert.deepEqual(current.map(c=>c.metricStyle),[undefined,metricFill('#BADC58',.15),metricFill('#FE7715',.25),undefined])
+  assert.equal(current[3].bar.to,50)
+  assert.equal(block(['25%','50%','零值率','重复率'])[1].metricStyle,undefined)
 })
 test('报告目录合并标题、跨行列的表头、图版按原顺序呈现', () => {
   const page = {first_row:1, rows:Array(12).fill([]), pictures:[{row:11,col:2,index:0}],

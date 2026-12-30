@@ -9,9 +9,9 @@ import {useFieldLabels} from '../use-field-labels'
 import {filterRows, summaryFields, useTableFilters,valueLabel} from '../table-filters'
 import {reportColumns,featureBinValue} from '../report-columns'
 import {hasQuantileValues,profileValue} from '../column-profile'
-import {isFeatureSummary,isKsMetric,ksColumns,ksStyle} from '../report-format'
+import {isFeatureSummary,isKsMetric,ksColumns,metricStyles} from '../report-format'
 import {headerOptions,sortHeaderRows} from '../header-filters'
-const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,headerFilters:Boolean,totalKey:String,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean,externalSort:Boolean,highlightRow:Object})
+const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,headerFilters:Boolean,totalKey:String,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean,fixedMetricScale:Boolean,externalSort:Boolean,highlightRow:Object})
 const emit=defineEmits(['sort-change','table-scroll','row-hover'])
 const table=ref(null)
 const tableHeight=defineModel('tableHeight',{type:Number,default:null})
@@ -42,8 +42,11 @@ const columns=computed(()=>{
 })
 const ksKeys=computed(()=>props.fieldHeaders?new Set():ksColumns(columns.value))
 const ksCell=(row,key)=>!props.fieldHeaders&&(ksKeys.value.has(key)||isKsMetric(row?.统计项))
+const metricStyle=computed(()=>props.fieldHeaders?null:metricStyles(columns.value,props.rows,{
+  hasQuantiles:hasQuantiles.value,totalKey:props.totalKey,fixed:props.live||props.externalSort||props.fixedMetricScale,
+}))
 function cellStyle({row,column}){
-  if(ksCell(row,column.property))return ksStyle(row[column.property])
+  return metricStyle.value?.(row,column.property)
 }
 const references=computed(()=>{
   const result=new Map()

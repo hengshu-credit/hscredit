@@ -4,6 +4,7 @@
   color-scheme:light;--radius:0px;
   --control-height:34px;--control-height-small:28px;--toolbar-control-height:30px;
   --table-header-height:34px;--table-row-height:36px;
+  --metric-tint:.48;
   --app-font:AlimamaFangYuanTiVF,"PingFang SC","Microsoft YaHei",sans-serif;
   --font-title:16px;--font-section:14px;--font-body:13px;--font-caption:12px;
   --code-font:Consolas,"Microsoft YaHei Mono",monospace;--code-line-height:21px;
@@ -24,6 +25,7 @@
   color:var(--text);background:var(--page);
 }
 :root.dark{
+  --metric-tint:.33;
   color-scheme:dark;--page:#0b1020;--surface:#151d31;--text:#edf2ff;--muted:#aab7cd;--border:#34415d;--line-soft:#28344d;--soft:#182238;--hover:#26324d;
   --accent-soft:color-mix(in srgb,var(--accent) 20%,var(--surface));
   --success:#86efac;--warning:#fed7aa;--danger:#fda29b;--success-bg:#173a2d;--warning-bg:#422e19;--danger-bg:#442329;

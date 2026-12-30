@@ -4,8 +4,8 @@ import {ElMessage} from 'element-plus'
 import {Download,Document,Grid} from '@element-plus/icons-vue'
 import {api,download} from '../api'
 import {fileKind} from '../flow-results'
-import {isFeatureSummary,isKsMetric,ksColumns,ksStyle} from '../report-format'
-import {profileValue} from '../column-profile'
+import {isFeatureSummary,isKsMetric,ksColumns,metricStyles} from '../report-format'
+import {hasQuantileValues,profileValue} from '../column-profile'
 import {useReportDataset,useTargetLabels} from '../use-field-labels'
 import WorkbookReport from './WorkbookReport.vue'
 import DataTable from './DataTable.vue'
@@ -44,12 +44,15 @@ watch(quickTable,async(name,_,cleanup)=>{
     const data=await fetchRows(name,0,5,controller.signal)
     if(!controller.signal.aborted&&data.rows.length){
       const columns=data.columns.slice(0,6)
-      const keys=ksColumns(columns.map(key=>({key})))
+      const fields=columns.map(key=>({key}))
+      const keys=ksColumns(fields)
+      const hasQuantiles=hasQuantileValues(data.columns)
+      const style=metricStyles(fields,data.rows,{hasQuantiles,fixed:true})
       const summary=isFeatureSummary(data.columns)
       const rows=data.rows.map(row=>columns.map(key=>{
         const value=row[key],ks=keys.has(key)||isKsMetric(row.统计项)
-        const text=ks||summary?profileValue(ks?'KS':key,value):display(key,value)
-        return {key,text,style:ks?ksStyle(value):undefined}
+        const text=ks||summary?profileValue(ks?'KS':key,value,hasQuantiles):display(key,value)
+        return {key,text,style:style(row,key)}
       }))
       sample.value={...data,columns,rows,truncated:data.columns.length>6}
     }
@@ -125,7 +128,7 @@ async function save(file){
     <el-dialog :model-value="!!table" :title="'结果表 · '+tableTitle(table)" width="min(1060px,94vw)" append-to-body destroy-on-close @close="readTable('')">
       <div v-if="error" role="alert">{{error}} <el-button link type="primary" @click="retry++">重试</el-button></div>
       <template v-else-if="result">
-        <DataTable :rows="result.rows" :column-groups="result.columns.map(key=>({key,label:reportLabel(key)}))" :format-value="display" :show-tools="false" continuous compact :height="420"/>
+        <DataTable :rows="result.rows" :column-groups="result.columns.map(key=>({key,label:reportLabel(key)}))" :format-value="display" :show-tools="false" fixed-metric-scale continuous compact :height="420"/>
         <div class="page-row">
           <span class="muted">可预览 {{result.total}} 行</span>
           <el-pagination v-if="result.total>limit" v-model:current-page="page" :total="result.total" :page-size="limit" :pager-count="5" layout="prev,pager,next"/>

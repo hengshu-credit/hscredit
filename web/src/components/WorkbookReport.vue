@@ -18,6 +18,7 @@ const {reportLabel}=useTargetLabels(()=>props.job.config,()=>source.value,()=>pr
 const reportTitle=name=>reportLabel(fieldLabel(name))
 const options=computed(()=>(source.value?.columns||[]).map(c=>({value:c.name,label:fieldLabel(c.name)})))
 function cellStyle(cell){
+  if(cell.metricStyle)return cell.metricStyle
   const style={textAlign:cell.align}
   if(cell.fill)style.backgroundColor=`color-mix(in srgb, ${cell.fill} 48%, var(--table-row))`
   if(cell.bar){

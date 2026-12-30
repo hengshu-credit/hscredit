@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {hasQuantileValues,profileValue} from '../src/column-profile.js'
-import {isFeatureSummary,isKsMetric,ksColumns,ksStyle} from '../src/report-format.js'
+import {isFeatureSummary,isKsMetric,ksColumns,metricColor,metricFill,metricStyles} from '../src/report-format.js'
 import {reportColumns} from '../src/report-columns.js'
 import {headerOptions,searchOptions} from '../src/header-filters.js'
 
@@ -38,13 +39,59 @@ test('KS 识别覆盖分档、行形统计、带权重的指标及两种方向�
   assert.deepEqual([...ksColumns(groups)],['标签A / KS','标签B / KS','KS / KS'])
 })
 
-test('KS 数据条不依赖本页极值，空值不画条，百分比检索保留精确原值',()=>{
+test('KS 固定标尺按数值着色，空值不着色，百分比检索保留精确原值',()=>{
+  const ksStyle=value=>metricFill(metricColor('KS'),value)
   for(const value of [null,undefined,'',NaN,Infinity,'0.25'])assert.equal(ksStyle(value),undefined)
-  for(const [value,width] of [[0,0],[0.123456,12.346],[0.7,70],[1,100]]){
-    assert.ok(ksStyle(value).backgroundImage.includes(width+'%'))
+  for(const [value,intensity] of [[0,0],[0.123456,12.346],[0.7,70],[1,100]]){
+    assert.ok(ksStyle(value).backgroundColor.includes(intensity+'%'))
+    assert.equal(ksStyle(value).backgroundImage,undefined)
   }
   const col={key:'标签A / KS',label:'KS'}
   const data=[0.123451,0.123452].map(value=>({[col.key]:value}))
   const options=headerOptions(data,[col],[],col,(v,c)=>profileValue(c.label,v))
   assert.deepEqual(searchOptions(options,'12.35%').map(item=>item.value),[0.123451,0.123452])
+})
+
+test('比率按指标使用品牌色卡，分位值、历史分位列与非比例列不着色',()=>{
+  const svg=readFileSync(new URL('../../docs/assets/brand/hscredit-color-card.svg',import.meta.url),'utf8')
+  const palette=new Set([...svg.matchAll(/data-swatch="(#[\dA-F]{6})"/g)].map(match=>match[1]))
+  const names=['KS','缺失率','零值率','负值率','重复率','众数占比','坏样本率','25%','覆盖率']
+  const colors=names.map(name=>metricColor(name,true))
+  assert.equal(new Set(colors).size,names.length)
+  for(const color of colors)assert.ok(palette.has(color))
+  assert.equal(metricColor('分档KS值'),'#E52DD0')
+  assert.equal(metricColor('坏样本率（%）'),'#F76E6C')
+  assert.equal(metricColor('缺失率'),'#EC2D59')
+  for(const label of ['0.5%','25%','100%']){
+    assert.equal(metricColor(label,true),'#BADC58')
+    assert.equal(metricColor(label,false),undefined)
+  }
+  for(const label of ['Q25','Q0.5','IV','PSI','AUC','样本数','tasks','字典 / 备注','通过率变化'])assert.equal(metricColor(label,true),undefined)
+})
+
+test('整列取界不受排序、筛选和合计影响，保留多级标签、百分数单位和横排统计项',()=>{
+  const columns=[{key:'分箱标签',label:'分箱标签'},{key:'KS',children:[{key:'train',label:'训练'}]},
+    {key:'分布详情',children:[{key:'q',label:'Q25'},{key:'p',label:'25%'}]},{key:'标签 / 缺失率'},{key:'坏样本率（%）'}]
+  const rows=[{train:.1,p:.2},{train:.2,p:.4,'标签 / 缺失率':.01,'坏样本率（%）':25,q:85},{train:.3,p:.6},{train:null,p:NaN},{分箱标签:'合计',train:1,p:1}]
+  const style=metricStyles(columns,rows,{hasQuantiles:true})
+  assert.deepEqual(style(rows[1],'train'),metricFill('#E52DD0',.5))
+  assert.deepEqual(style(rows[1],'p'),metricFill('#BADC58',.5))
+  assert.deepEqual(style(rows[1],'标签 / 缺失率'),metricFill('#EC2D59',.01))
+  assert.deepEqual(style(rows[1],'坏样本率（%）'),metricFill('#F76E6C',.25))
+  assert.equal(style(rows[1],'q'),undefined)
+  for(const row of rows.slice(-2))for(const key of ['train','p'])assert.equal(style(row,key),undefined)
+  assert.deepEqual(style({统计项:'KS',测试:.12},'测试'),metricFill('#E52DD0',.12))
+  assert.deepEqual(style({指标:'逾期率',测试:.15},'测试'),metricFill('#F76E6C',.15))
+  const fixed=metricStyles(columns,rows,{fixed:true,hasQuantiles:true})
+  assert.deepEqual(fixed(rows[1],'p'),metricFill('#BADC58',.4))
+})
+
+test('同一摘要的分位占比共用色阶，分位值和旧格式百分号列不着色',()=>{
+  const columns=['Q25','25%','50%','100%'].map(key=>({key}))
+  const rows=[{Q25:22,'25%':.5,'50%':0,'100%':.5},{Q25:31,'25%':.25,'50%':.5,'100%':.25}]
+  const style=metricStyles(columns,rows,{hasQuantiles:true})
+  assert.deepEqual(style(rows[0],'25%'),style(rows[1],'50%'))
+  assert.deepEqual(style(rows[1],'100%'),metricFill('#BADC58',.5))
+  assert.equal(style(rows[0],'Q25'),undefined)
+  assert.equal(metricStyles(columns.slice(1),rows)(rows[0],'25%'),undefined)
 })

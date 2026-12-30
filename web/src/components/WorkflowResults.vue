@@ -15,6 +15,7 @@ import {download} from '../api'
 import {ElMessage} from 'element-plus'
 import {useFieldLabels,useReportDataset,useTargetLabels} from '../use-field-labels'
 import {binValue} from '../pair-binning'
+import {metricStyles} from '../report-format'
 const {jobDatasetLabel}=useDatasetLabels()
 const props=defineProps({job:Object,selectable:Boolean,outputText:String,outputError:String,preview:Object})
 const emit=defineEmits(['select'])
@@ -47,6 +48,8 @@ const ruleFields=computed(()=>{
 })
 const ruleOptions=computed(()=>[...new Set([...ruleFields.value.values()].flat())])
 const visibleRules=computed(()=>ruleField.value?candidates.value.filter(row=>ruleFields.value.get(row.id).includes(ruleField.value)):candidates.value)
+const ruleStyles=computed(()=>metricStyles([{key:'样本占比'},{key:'坏样本率'}],candidates.value.map(row=>row.metrics?.[dataset.value]).filter(Boolean)))
+const ruleCellStyle=({row,column})=>ruleStyles.value(row.metrics?.[dataset.value],column.label)
 watch(()=>props.job?.id,()=>{chosen.value=[];ruleField.value=''})
 const datasets=computed(()=>result.value.datasets||Object.keys(candidates.value[0]?.metrics||{}))
 watch(datasets,names=>{dataset.value=names[0]||''},{immediate:true})
@@ -103,7 +106,7 @@ async function save(file){try{await download(props.job.id,file)}catch(e){ElMessa
           <span class="muted">显示 {{visibleRules.length}} / {{candidates.length}} 条规则，已选 {{chosen.length}} 条</span>
         </div>
         <TableFrame max-height="420" v-slot="{tableSize}">
-          <el-table v-bind="tableSize" :key="job.id" :data="visibleRules" row-key="id" @selection-change="chosen=$event">
+          <el-table v-bind="tableSize" :key="job.id" :data="visibleRules" :cell-style="ruleCellStyle" row-key="id" @selection-change="chosen=$event">
             <el-table-column type="selection" reserve-selection width="40"/>
             <el-table-column label="规则名称" min-width="176"><template #default="{row}"><el-input v-model="row.name" aria-label="规则名称"/></template></el-table-column>
             <el-table-column v-if="ruleOptions.length" label="涉及字段" min-width="168" show-overflow-tooltip><template #default="{row}">{{ruleFields.get(row.id).map(fieldLabel).join('、')}}</template></el-table-column>
