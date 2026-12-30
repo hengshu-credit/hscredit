@@ -48,3 +48,5 @@ python scripts/run.py request.json
 - Binner artifact 只有在输入显式声明 `trusted=true` 时才反序列化。
 - 失败不自动重试训练、分箱或绘图；先报告稳定错误码和中文原因。
 - 不重新实现 bin statistics；以 hscredit 当前 API 为唯一计算口径。
+
+Excel 写入、编辑、另存及跨表编排默认交给 `hsexcel`，使用 HSCredit 的 Excel 写入方法。本技能生成的 Excel 默认用主题蓝 `#2639E9`，可用 `parameters.theme_color` 选择衡枢色卡实色。

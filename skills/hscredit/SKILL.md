@@ -1,9 +1,11 @@
 ---
 name: hscredit
-description: 查询 HSCredit 的技能、可用操作、模型、筛选器和绘图类型。用户需要跨技能分析或尚未选择具体技能时，按目标和预期交付物选择入口。
+description: 查询 HSCredit 的技能、可用操作、模型、筛选器和绘图类型。跨技能任务按目标路由，所有 Excel 写入、编辑和保存默认交给 hsexcel。
 ---
 
 # hscredit Skills 总入口
+
+凡是创建、修改、追加、保存、另存或导出 Excel 工作簿的任务，默认直接调用 `hsexcel`。任何行业、任意表格内容均适用，无需先查询能力、选择数据集或提供标签。主题默认 `#2639E9`，指定主题时只使用衡枢色卡。已有专业报告由原技能生成并经共用 Excel 出口交付，保留报告格式和配图。
 
 独立版用 `capabilities` 查看实际登记的操作，指定 `parameters.skill` 可查看单项能力。工作台用 `hscredit_skills` 查询可直接调用的工具，也可查询画布 `hsflow` 和指南 `hsguide`。平台数据集清单由 `hscredit_datasets` 提供。
 

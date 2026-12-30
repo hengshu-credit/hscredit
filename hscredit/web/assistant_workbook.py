@@ -1,4 +1,4 @@
-"""本机工作台的 Excel 表块协议，只接收可见目录、版本引用和显式汇总值。"""
+"""本机工作台的 Excel 表块协议，支持用户提供的表格、可见目录和版本引用。"""
 
 import math
 from copy import deepcopy
@@ -7,8 +7,9 @@ from itertools import chain
 import pandas as pd
 from jsonschema import Draft202012Validator
 
+from ..skills_runtime.excel_policy import normalize_theme_color
 from .assistant_catalog import AssistantCatalog
-from .assistant_exports import BIN_FEATURES, bin_blocks, render_workbook, validate_bins
+from .assistant_exports import BIN_FEATURES, EXCEL_THEME, bin_blocks, render_workbook, validate_bins
 from .assistant_tools import _BINS, _FIELD, _LABEL, _tool, field_summary, table_snapshot
 from .dictionary_labels import feature_map
 
@@ -35,16 +36,19 @@ def _block(kind, description, properties, *required):
 
 
 _BLOCKS = [
+    _block("table", "直接写入用户指定的普通表格或已核实的结果。columns 为表头，rows 为逐行内容，无需平台数据集、引用或标签。可用 percent_cols 指定百分比列。", {"columns": _COLUMNS, "rows": _ROWS, "percent_cols": _COLUMNS}, "columns", "rows"),
     _block("catalog", "数据集目录总览，含表格和图，自动覆盖全部匹配项，无需引用", _CATALOG),
     _block("catalog_fields", "目录中各表格数据集的全部字段明细，无需引用", _CATALOG),
     _block("fields", "指定版本的字段明细，features 省略时列出全部字段，不需要标签", {"reference": _REFERENCE, "features": _COLUMNS}, "reference"),
     _block("binning", "指定版本的多特征分箱统计，默认按特征分表", {"reference": _REFERENCE, "features": BIN_FEATURES, **_LABEL, **_BINS}, "reference", "features", "target"),
-    _block("table", "将已有汇总结果按 columns 表头和 rows 二维数组写入，按需指定百分比列", {"columns": _COLUMNS, "rows": _ROWS, "percent_cols": _COLUMNS}, "columns", "rows"),
 ]
 _TOOL = _tool(
     "hscredit_export_workbook",
-    "hsexcel 一次生成一个 Excel。按 blocks 顺序组合目录、字段明细、分箱及自定义汇总表。仅本轮要求导出时使用，不写入客户样本。",
-    {"blocks": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"oneOf": _BLOCKS}}},
+    "本轮用户要求创建、保存或导出 Excel 时默认使用 hsexcel。普通表格使用 table，无需查数据集。可按 blocks 顺序组合多个工作表、目录、字段明细和分箱。不写入原始客户样本。",
+    {
+        "blocks": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"oneOf": _BLOCKS}},
+        "theme_color": EXCEL_THEME,
+    },
     "blocks",
 )
 _VALIDATOR = Draft202012Validator(_TOOL["inputSchema"])
@@ -91,11 +95,11 @@ def _catalog_table(workspace, datasets, block):
 def _inline_table(block):
     columns, rows = block["columns"], block["rows"]
     if any(not name.strip() for name in columns) or any(len(row) != len(columns) for row in rows):
-        raise ValueError("汇总表列名不能为空，每行的值数必须与列数相同")
+        raise ValueError("表格列名不能为空，每行的值数必须与列数相同")
     if any(isinstance(value, float) and not math.isfinite(value) for row in rows for value in row):
-        raise ValueError("汇总表只接受有限数值，缺失值请用 null")
+        raise ValueError("表格只接受有限数值，缺失值请用 null")
     if not set(block.get("percent_cols", [])).issubset(columns):
-        raise ValueError("百分比列必须出现在汇总表表头中")
+        raise ValueError("百分比列必须出现在表头中")
     return pd.DataFrame(rows, columns=columns, dtype=object)
 
 
@@ -145,9 +149,11 @@ def _prepare(workspace, blocks, resolve):
 
 def export_workbook(workspace, arguments, directory, resolve):
     """集中校验并只发布完整工作簿，引用令牌和样本值不进入工作簿。"""
+    color = arguments.get("theme_color") if isinstance(arguments, dict) else None
+    theme = normalize_theme_color(color) if color is not None else None
     if not _VALIDATOR.is_valid(arguments):
         raise ValueError("请核对 blocks 的类型和参数。fields 需要 reference，binning 还需 features 和 target，table 需要 columns 和 rows")
     blocks = arguments["blocks"]
     layout = _prepare(workspace, blocks, resolve)
     name = "数据集总览" if all(b["type"] in {"catalog", "catalog_fields"} for b in blocks) else "综合工作簿"
-    return render_workbook(directory, name, layout)
+    return render_workbook(directory, name, layout, theme_color=theme)

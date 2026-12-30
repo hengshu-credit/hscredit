@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 
 from ...core.binning import OptimalBinning, OptimalBinning2D
-from ...excel import ExcelWriter, dataframe2excel
 from ...utils.input_utils import normalize_dpd_values
 from ...report.feature_analyzer import (
     benchmark_binning_methods,
@@ -149,19 +148,10 @@ def _safe_sheet_name(name: str, used: set) -> str:
 
 
 def _write_workbook(context, tables: Iterable[Tuple[str, pd.DataFrame]]) -> None:
-    staged = context.artifacts.stage_path(f"{context.request.output.name}.xlsx")
-    with ExcelWriter().set_filename(str(staged)) as writer:
-        used = {title.casefold() for title in writer.workbook.sheetnames}
-        for raw_name, table in tables:
-            if not isinstance(table, pd.DataFrame):
-                continue
-            sheet_name = _safe_sheet_name(raw_name, used)
-            dataframe2excel(table, writer, sheet_name=sheet_name, index=True, auto_width=True)
-    context.artifacts.publish(
-        staged,
-        f"{context.request.output.name}.xlsx",
-        artifact_type="excel",
-    )
+    """领域计算与 hsexcel 共用同一工作簿渲染、保存和发布过程。"""
+    from .excel import write_tables
+
+    write_tables(context, tables)
 
 
 def _bin_stats(context, function, sheet):

@@ -34,21 +34,23 @@ _SKILLS = {
     "hsrule": _INTERACTIVE["hsrule"],
     "hsviz": ("plot", "绘制分箱图、直方图、相关性热力图或评分评估曲线，可批量交付 PNG 图片。"),
     "hsreport": ("auto_feature_analysis", "配置并生成三方特征分析报告，查询模型评估报告与制品。"),
-    "hsexcel": ("workbook", "导出数据集目录、字段明细、多特征分箱和自定义汇总表。一个 Excel 可分多个工作表，也可在同一工作表纵向排版。"),
+    "hsexcel": ("workbook", "创建、保存或导出各类 Excel 表格的默认技能。支持用户提供的内容、平台目录、字段明细和分箱，能分工作表或同表纵向排版。"),
 }
 _JOBS = {"hsmodel": "model", "hsreport": "third_party"}
 _WORKSPACE_SKILLS = {item["name"]: item for item in (FLOW_SKILL, GUIDE_SKILL)}
 _JOB_GUIDE = """先核对数据版本、标签口径和决策时可用的特征，调用 hscredit_plan_job 预检。
 仅当用户明确要求执行时，用同一引用和预检返回的提交参数调用 hscredit_submit_job。宽表回执提示保留原始参数时，原样提交全部字段。
 通过 hscredit_job 查询任务状态和制品，已提交不等于成功。"""
-_WORKBOOK_GUIDE = """用户要求导出 Excel 时，调用 hscredit_export_workbook，一次传入按交付顺序排列的 blocks。
+_WORKBOOK_GUIDE = """本轮用户明确要求创建、保存或导出 Excel 时，默认调用 hscredit_export_workbook，由 hscredit 的 ExcelWriter 和 dataframe2excel 写入。仅查询、讲解或预览时不写文件。
+普通表格无需平台数据集、引用或标签。按顺序提交 blocks，例如 {"blocks":[{"type":"table","sheet_name":"采购","title":"采购清单","columns":["物品","数量"],"rows":[["笔记本",3]]}]}。
+table 可直接写入用户指定的任意表格内容或已核实的结果。每行与表头列数一致，缺失值用 null，需要百分比格式时用 percent_cols 指定列名。不得编造数据或导出原始客户样本。
+工作簿主题色 theme_color 放在顶层。未指定时省略，指定时从工具列出的 HSCredit 色卡中选择。
 数据集总览可直接传 {"blocks":[{"type":"catalog"},{"type":"catalog_fields"}]}，自动覆盖可见目录全部匹配项。可用 query 按名称筛选，无需选择单个数据集或提供标签。
 指定表格用本轮 reference。fields 列出字段类型、缺失和唯一值等明细，features 可指定多个字段，省略即全部。binning 需 features 和 target，可选 positive_label 或 dpd、method 和 bins。
-已有汇总结果用 {"type":"table","columns":["指标","值"],"rows":[["样本数",100]]}。只使用已核实的数据，禁止编造或传入客户样本。
 各块可加 title 和 sheet_name。不同表名分表，同名按顺序纵向追加。只做数值特征分箱也可用 hscredit_export_skill，skill=hsexcel，单字段沿用 dataframe_to_excel，多字段自动分表。
 按回执交付工作区文件名和工作表清单，不自行指定路径。"""
 _GUIDES = {
-    "hscredit": "调用 hscredit_skills 查当前目录。识别用户要做的事后直接使用对应工具。查数据集用 hscredit_datasets，查任务用 hscredit_recent_jobs。不能把演示数据当作平台清单。",
+    "hscredit": "调用 hscredit_skills 查当前目录。创建、保存或导出 Excel 默认用 hsexcel。查数据集用 hscredit_datasets，查任务用 hscredit_recent_jobs。不能把演示数据当作平台清单。",
     "hsbin": "传 features 和 target，method 可选 quantile、uniform、tree、chi，bins 为 2 到 20。类别箱按编号展示。多字段按回执的“还有更多”递增 page。导出整表用 hsexcel。",
     "hsselect": "传 features 和 selector。IVSelector、KSSelector 需 target，允许数值和类别字段。NullSelector 不传 target 时按全样本计算缺失率，传入则只用有效标签样本。建模时将筛选放到训练折内。",
     "hsmodel": "用 models 选择或比较算法，多个模型共用留出集。sample_key 可按组隔离训练和测试，不能入模。selector=iv_batch 仅用于无交叉验证的单模型。核对 test_size 和 cv。比较测试 AUC、KS 与训练差距。",
@@ -79,7 +81,7 @@ def _web_skill(name, source):
     guide = f"""{title}
 
 本技能对应 HSCredit 的 {operation}。{route}{_GUIDES[name]}
-仅使用当前会话开放的工具。需要数据时，优先使用本轮引用，否则先查平台目录。
+仅使用当前会话开放的工具。需要平台数据时，优先使用本轮引用，否则先查平台目录。
 不要安装依赖、执行本机脚本或读取任意路径。
 独立版的技能正文与操作参考可调用 hscredit_skills，传入 skill={name} 和 section=manual 或 operations。"""
     return {"name": name, "description": description, "operation": operation, "tool": tool, "guide": guide}
@@ -276,7 +278,7 @@ class AssistantSkills:
 
         return {
             "name": "hscredit_export_skill",
-            "description": "hsviz 生成分箱、分布、相关性或评分评估图，一次最多 8 张 PNG。hsexcel 导出数值特征分箱表，类别分箱及组合排版用 hscredit_export_workbook。",
+            "description": "hsviz 生成分箱、分布、相关性或评分评估图，一次最多 8 张 PNG。此入口兼容 hsexcel 数值分箱表。创建或保存 Excel 默认用 hscredit_export_workbook。",
             "inputSchema": deepcopy(EXPORT_SCHEMA),
         }
 

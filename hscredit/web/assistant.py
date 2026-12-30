@@ -69,9 +69,10 @@ _WORKSPACE_INSTRUCTION = """
 """
 _SKILL_INSTRUCTION = """
 本机默认提供整套 HSCredit 技能。用户点名或任务匹配时，用 skill 加载对应技能，并按技能中标明的 Web 工具直接处理。
-hscredit 用于技能选择，hsbin 分箱、hsselect 筛选、hsrule 规则、hsmodel 建模、hsreport 报告、hsviz 出图、hsexcel 导出。
-可用 hscredit_skills 查操作和参数。仅在本轮要求绘图或导出时调用 hscredit_export_workbook 生成 Excel 或 hscredit_export_skill 绘制分析图、导出分箱表，返回工作区文件名。
-目录总览直接用 catalog 和 catalog_fields，无需逐页抄录或选择某一个数据集。字段明细、分箱及已有汇总可组合到一个工作簿中。
+hscredit 用于技能选择，hsbin 分箱、hsselect 筛选、hsrule 规则、hsmodel 建模、hsreport 报告、hsviz 出图。可用 hscredit_skills 查操作和参数。
+本轮用户明确要求创建、保存或导出 Excel 时，无论业务场景，默认使用 hsexcel 的 hscredit_export_workbook，由 hscredit 的 ExcelWriter 和 dataframe2excel 写入。
+普通表格用 table 块传 columns 和 rows，无需查平台目录、引用数据集或提供标签。可选顶层 theme_color，默认省略。目录总览可用 catalog 和 catalog_fields，字段明细与分箱可组合到同一工作簿。
+仅查询、讲解或预览时不写文件。用户要求绘图时用 hscredit_export_skill。按工具回执返回工作区文件名。
 """
 
 

@@ -53,6 +53,28 @@ from ..utils.colors import CONDITIONAL_BLUE, METRIC_ACCENT_COLORS, PRIMARY_COLOR
 # hscredit 可视化主题配色（与 core.viz 保持一致）：主题蓝 / 坏样本红 / 提升橙
 HSCREDIT_CHART_COLORS = [color.lstrip("#") for color in PRIMARY_COLORS]
 _literal_strings = ContextVar("hscredit_excel_literal_strings", default=False)
+_workbook_theme = ContextVar("hscredit_workbook_theme", default=None)
+
+
+@contextmanager
+def workbook_theme(color):
+    """为本次导出及其子报告设置工作簿主题，不改变其它请求或直接调用的默认值。"""
+    token = _workbook_theme.set(color)
+    try:
+        yield
+    finally:
+        _workbook_theme.reset(token)
+
+
+def _header_text_color():
+    """技能选用浅色表头时按相对亮度选择对比度更高的黑字或白字。"""
+    color = _workbook_theme.get()
+    if color is None:
+        return "FFFFFF"
+    rgb = [value / 255 for value in bytes.fromhex(color)]
+    linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+    luminance = sum(weight * value for weight, value in zip((0.2126, 0.7152, 0.0722), linear))
+    return "000000" if (luminance + 0.05) ** 2 > 0.0525 else "FFFFFF"
 
 
 @contextmanager
@@ -159,6 +181,7 @@ class ExcelWriter:
         self.font = font
         self.opacity = opacity
         self.fontsize = fontsize
+        theme_color = _workbook_theme.get() or theme_color
         self.theme_color = theme_color
         self.condition_color = condition_color
         if max_table_cells is not None and (isinstance(max_table_cells, bool) or not isinstance(max_table_cells, (int, np.integer)) or max_table_cells < 1):
@@ -188,13 +211,28 @@ class ExcelWriter:
         self.name_styles = []
         self.init_style(font, fontsize, theme_color)
 
-        # 注册命名样式
+        # 写入已有工作簿时，旧样式仍属于原单元格。新增内容使用当前主题的独立样式。
+        self._style_aliases = {}
+        registered = {style.name: style for style in self.workbook._named_styles}
         for style in self.name_styles:
-            if style.name not in self.workbook.style_names:
+            if _workbook_theme.get() and style.name in registered:
+                base = style.name
+                suffix = 0
+                while style.name in registered:
+                    old = registered[style.name]
+                    if all(getattr(old, prop) == getattr(style, prop) for prop in ("font", "fill", "border", "alignment", "number_format")):
+                        break
+                    suffix += 1
+                    style.name = f"HSCredit_{theme_color}_{base}_{suffix}"
+                self._style_aliases[base] = style.name
+            if style.name not in registered:
                 self.workbook.add_named_style(style)
+                registered[style.name] = style
 
         # 快速写入路径直接复用工作簿中已注册的样式数组，避免逐单元格按名称查找。
         self._style_cache = {style.name: copy.copy(style.as_tuple()) for style in self.workbook._named_styles}
+        for name, alias in self._style_aliases.items():
+            self._style_cache[name] = self._style_cache[alias]
 
         # 用于上下文管理器的文件路径
         self._filename: Optional[str] = None
@@ -1037,7 +1075,7 @@ class ExcelWriter:
         # 命名样式作为基础，所有细粒度参数仅覆盖明确指定的属性。
         cell = worksheet.cell(start_row, start_col_idx)
         if style is not None:
-            cell.style = style
+            cell.style = self._style_aliases.get(style, style) if isinstance(style, str) else style
         if isinstance(align, Alignment):
             alignment = copy.copy(align)
             align_options = {}
@@ -2478,7 +2516,7 @@ class ExcelWriter:
         first_right_style = NamedStyle(name="first_right")
 
         # 字体和填充
-        header_font = Font(size=fontsize, name=font, color="FFFFFF", bold=True)
+        header_font = Font(size=fontsize, name=font, color=_header_text_color(), bold=True)
         header_fill = PatternFill(fill_type="solid", start_color=theme_color)
         alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
         content_fill = PatternFill(fill_type="solid", start_color="FFFFFF")

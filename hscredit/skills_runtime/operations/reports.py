@@ -1,7 +1,6 @@
 """hsreport 完整 Excel 报告操作适配器。"""
 
 from collections import OrderedDict
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -16,6 +15,7 @@ from ..registry import OperationSpec
 from .binning import _data, _parameters, _label_combinations, _overdue_summary, _target_parameters
 from .common import resolve
 from .components import rule
+from .excel import publish_workbook as _validate_and_publish_workbook
 
 _FEATURE_SUMMARY_COLUMNS = (
     "特征名",
@@ -32,28 +32,6 @@ _FEATURE_SUMMARY_COLUMNS = (
 
 def _stage_workbook(context) -> Path:
     return context.artifacts.stage_path(f"{context.request.output.name}.xlsx")
-
-
-def _validate_and_publish_workbook(context, staged: Path) -> list:
-    if not staged.is_file():
-        raise SkillExecutionError(code="ARTIFACT_WRITE_FAILED", message=f"报告未生成 Excel 文件：{staged.name}")
-    try:
-        with closing(load_workbook(staged, read_only=True, data_only=False)) as workbook:
-            sheets = workbook.sheetnames
-            if not sheets:
-                raise ValueError("工作簿没有工作表")
-    except Exception as exc:
-        raise SkillExecutionError(
-            code="ARTIFACT_WRITE_FAILED",
-            message=f"报告 Excel 无法重新打开：{exc}",
-            cause=exc,
-        ) from exc
-    context.artifacts.publish(
-        staged,
-        f"{context.request.output.name}.xlsx",
-        artifact_type="excel",
-    )
-    return sheets
 
 
 def _report_payload(summary, result):

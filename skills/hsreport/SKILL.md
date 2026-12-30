@@ -38,3 +38,5 @@ python scripts/run.py request.json
 - 一个请求只调用一次对应顶层报告函数，失败不自动重试。
 - 发布前必须重新打开 Excel；失败时不留下被标记为成功的半成品。
 - 不自动上传报告，不提交代码，不发布远端 Skill。
+
+Excel 写入、编辑、另存及跨表编排默认交给 `hsexcel`，使用 HSCredit 的 Excel 写入方法。完整报告保留原报告引擎生成的内容、目录和图片，经共同的工作簿发布流程交付。本技能生成的 Excel 默认用主题蓝 `#2639E9`，可用 `parameters.theme_color` 选择衡枢色卡实色。

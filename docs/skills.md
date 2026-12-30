@@ -14,7 +14,7 @@ Skill 负责校验请求、调用真实 hscredit API，并交付 Excel、图片�
 | `$hsrule` | Rule、RuleFlow、规则报告和 Swap 分析 | 规则分析 Excel |
 | `$hsselect` | 无标签筛选、单一逾期口径、监督筛选及组合筛选 | 选中特征 Excel、JSON 报告 |
 | `$hsviz` | 模型、评分、策略、稳定性、图数据和树图 | 静态 PNG/SVG 或交互式 HTML |
-| `$hsexcel` | 将目录、字段明细和分析结果分表或同表排版 | 样式 Excel |
+| `$hsexcel` | 各类 Excel 的创建、写入、另存、模板追加、单元格修改、公式及多表排版 | 样式 Excel |
 
 其他尚未拆分为独立 Skill 的方向见 `skills/ROADMAP.md`。
 
@@ -147,6 +147,12 @@ $hsreport 分析规则“score < 560”和“age < 25”，
 - `swap_out_report`
 
 ### 组合 Excel 工作簿
+
+在能自动发现技能的宿主中，`hsexcel` 默认承接各行业的 Excel 写入和保存。无需指定技能名或提供风控数据。其他 AI 宿主可将 `skills/hsexcel/references/host-instructions.md` 中的规则放入自己的项目指令。安装器不改写全局指令。只允许一个写入通道时，宿主需要在工具权限中将 Excel 写入限定到该入口。仅安装技能无法阻止其他模型使用宿主开放的脚本或文件工具。
+
+独立版可直接传入 `kind="table"` 的列名和行数据，用 `parameters.template` 引用已有工作簿，用 `parameters.cells` 更新单元格或显式写公式。普通字符串按原文保存。工作台使用 `hscredit_export_workbook` 的 `table` 块生成新文件，保持原有数据访问边界。
+
+所有技能的 Excel 输出默认使用主题蓝 `#2639E9`。指定颜色时只接受[品牌色卡](assets/brand/hscredit-color-card.svg)中的 15 个实色，独立版用 `parameters.theme_color`，工作台工具用顶层 `theme_color`。指标色阶与主题分别处理。已有模板保留原有内容的样式，新增表格使用本次主题。完整分析报告沿用原引擎生成目录和图表，并与普通工作簿共用发布前回读流程。
 
 ```text
 $hsexcel 把目录.csv 和分析结果.xlsx 中的“统计”按上下顺序放在总览页，

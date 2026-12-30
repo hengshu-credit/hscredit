@@ -26,7 +26,7 @@
       ]
     },
     "inputs": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/inputSource"}},
-    "parameters": {"type": "object"},
+    "parameters": {"type": "object", "properties": {"theme_color": {"type": ["string", "null"], "description": "默认主题蓝 #2639E9，其他主题限衡枢色卡实色。", "pattern": "^(?:[Dd][Ee][Ff][Aa][Uu][Ll][Tt]|#?(?:2639[Ee]9|[Ff]76[Ee]6[Cc]|[Bb][Aa][Dd][Cc]58|[Ee]52[Dd][Dd]0|[Ee]52[Bb]88|[Ee][Ff]4638|[Dd]4145[Aa]|[Cc]00000|[Ee][Cc]2[Dd]59|[Ff][Ff]8[Bb][Cc][Ee]|[Cc]56[Cc][Ff]0|[Ff][Dd]79[Aa]8|[Ff][Ee]7715|[Ee]15[Ff]41|[Ee][Dd]4[Cc]67))$"}}},
     "output": {"$ref": "#/$defs/output"},
     "environment": {"$ref": "#/$defs/environment"}
   },

@@ -7,6 +7,7 @@ from .. import __version__
 from .artifacts import ArtifactTransaction, _json_value
 from .contracts import ExecutionContext, validate_request
 from .errors import SkillExecutionError
+from .excel_policy import excel_scope
 from .io import InputResolver
 from .objects import ObjectRegistry
 from .registry import DEFAULT_REGISTRY, OperationRegistry, ensure_default_operations
@@ -33,7 +34,7 @@ def execute_skill(
     try:
         object_registry = ObjectRegistry(objects)
         resolver = InputResolver(object_registry)
-        with ArtifactTransaction(normalized.output) as transaction:
+        with excel_scope(normalized) as (normalized, theme_color), ArtifactTransaction(normalized.output) as transaction:
             context = ExecutionContext(
                 request=normalized,
                 objects=objects or {},
@@ -41,6 +42,8 @@ def execute_skill(
                 artifacts=transaction,
             )
             payload = spec.handler(context)
+            if theme_color and any(item["type"] == "excel" for item in transaction.artifacts):
+                payload.setdefault("summary", {})["theme_color"] = "#" + theme_color
             result = {
                 "status": "success",
                 "operation": normalized.operation,

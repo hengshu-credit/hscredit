@@ -11,6 +11,8 @@
 | `hsrule` | 单规则和多规则报告、规则集、规则流与置换分析 | `$hsrule` |
 | `hsselect` | 无标签或监督筛选、单一逾期口径、组合筛选及中文报告 | `$hsselect` |
 | `hsviz` | 模型、评分、稳定性及图数据可视化，支持批量趋势图及交互图 | `$hsviz` |
-| `hsexcel` | 将目录、明细、分析表与图片分工作表或同表编排到 Excel | `$hsexcel` |
+| `hsexcel` | 默认承接各行业 Excel 写入与保存，支持内联表、模板追加、单元格、公式、图片和多工作表 | `$hsexcel` |
 
 整套安装包含以上八个独立技能。各目录下的 `references/operations.md` 提供可执行示例或调用说明。平台另有 `hsflow` 和 `hsguide`，工作台使用 `hscredit_skills` 查询对应工具及其支持范围。
+
+Excel 工作簿默认使用主题蓝 `#2639E9`，可选衡枢色卡中的其他主题色。需要在其他 AI 宿主里设置默认写入器时，参阅[通用宿主规则](hsexcel/references/host-instructions.md)。

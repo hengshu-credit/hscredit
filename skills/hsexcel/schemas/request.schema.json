@@ -2,19 +2,59 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "operation", "inputs"],
+  "required": ["version", "operation"],
+  "$defs": {
+    "theme": {"type":["string","null"],"description":"默认主题蓝 #2639E9，其他主题限衡枢色卡实色。","pattern":"^(?:[Dd][Ee][Ff][Aa][Uu][Ll][Tt]|#?(?:2639[Ee]9|[Ff]76[Ee]6[Cc]|[Bb][Aa][Dd][Cc]58|[Ee]52[Dd][Dd]0|[Ee]52[Bb]88|[Ee][Ff]4638|[Dd]4145[Aa]|[Cc]00000|[Ee][Cc]2[Dd]59|[Ff][Ff]8[Bb][Cc][Ee]|[Cc]56[Cc][Ff]0|[Ff][Dd]79[Aa]8|[Ff][Ee]7715|[Ee]15[Ff]41|[Ee][Dd]4[Cc]67))$"},
+    "cell": {"type": "string", "pattern": "^[a-zA-Z]{1,3}[1-9][0-9]{0,6}$"},
+    "value": {"type": ["string", "number", "boolean", "null"], "maxLength": 32767},
+    "name": {"type": "string", "pattern": "\\S"},
+    "freeze": {"anyOf": [{"$ref": "#/$defs/cell"}, {"type": "null"}]},
+    "table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "columns", "rows"],
+      "properties": {
+        "kind": {"const": "table"},
+        "columns": {"type": "array", "items": {"$ref": "#/$defs/name"}, "minItems": 1, "uniqueItems": true},
+        "rows": {"type": "array", "items": {"type": "array", "items": {"$ref": "#/$defs/value"}}}
+      }
+    },
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sheet_name", "cell"],
+      "oneOf": [{"required": ["value"]}, {"required": ["formula"]}],
+      "properties": {
+        "sheet_name": {"$ref": "#/$defs/name"},
+        "cell": {"$ref": "#/$defs/cell"},
+        "value": {"$ref": "#/$defs/value"},
+        "formula": {"type": "string", "pattern": "^=.*\\S", "maxLength": 32767}
+      }
+    }
+  },
   "properties": {
     "version": {"const": "1"},
     "operation": {"enum": ["dataframe_to_excel", "workbook"]},
-    "inputs": {"type": "object", "minProperties": 1},
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {"$ref": "#/$defs/table"},
+          {"type": "object", "required": ["kind", "path"], "properties": {"kind": {"const": "file"}, "path": {"$ref": "#/$defs/name"}}},
+          {"type": "object", "required": ["kind", "ref"], "properties": {"kind": {"const": "object_ref"}, "ref": {"$ref": "#/$defs/name"}}}
+        ]
+      }
+    },
     "parameters": {
       "type": "object",
       "properties": {
+        "template": {"$ref": "#/$defs/name"},
+        "theme_color": {"$ref": "#/$defs/theme"},
+        "cells": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/edit"}},
         "index": {"type": "boolean"},
-        "freeze_panes": {"type": ["string", "null"], "pattern": "^[a-zA-Z]{1,3}[1-9][0-9]{0,6}$"},
-        "save": false,
-        "excel_writer": false,
-        "writer_params": {"type": "object"},
+        "freeze_panes": {"$ref": "#/$defs/freeze"},
+        "save": false, "excel_writer": false,
+        "writer_params": {"type": "object", "properties": {"theme_color": {"$ref": "#/$defs/theme"}}},
         "blocks": {
           "type": "array",
           "minItems": 1,
@@ -23,14 +63,15 @@
             "additionalProperties": false,
             "required": ["input"],
             "properties": {
-              "input": {"type": "string", "pattern": "\\S"},
-              "sheet_name": {"type": "string", "pattern": "\\S"},
+              "input": {"$ref": "#/$defs/name"},
+              "sheet_name": {"$ref": "#/$defs/name"},
               "title": {"type": ["string", "null"]},
               "options": {
                 "type": "object",
                 "properties": {
                   "index": {"type": "boolean"},
-                  "freeze_panes": {"type": ["string", "null"], "pattern": "^[a-zA-Z]{1,3}[1-9][0-9]{0,6}$"},
+                  "theme_color": {"$ref": "#/$defs/theme"},
+                  "freeze_panes": {"$ref": "#/$defs/freeze"},
                   "title": false, "sheet_name": false, "start_row": false,
                   "data": false, "save": false, "excel_writer": false, "writer_params": false
                 }
@@ -45,9 +86,16 @@
   },
   "if": {"properties": {"operation": {"const": "dataframe_to_excel"}}},
   "then": {
+    "required": ["inputs"],
     "properties": {
       "inputs": {"required": ["data"]},
-      "parameters": {"properties": {"blocks": false}}
+      "parameters": {"properties": {"blocks": false, "cells": false}}
     }
+  },
+  "else": {
+    "anyOf": [
+      {"required": ["inputs"], "properties": {"inputs": {"minProperties": 1}}},
+      {"required": ["parameters"], "properties": {"parameters": {"required": ["cells"]}}}
+    ]
   }
 }

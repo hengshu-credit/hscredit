@@ -1,4 +1,6 @@
 interface:
-  display_name: "HSCredit Excel"
-  short_description: "将目录、字段明细和分析结果分表或同表排版到一个 Excel 工作簿"
-  default_prompt: "请用 $hsexcel 将目录和汇总表放到总览页，字段明细另放一页，导出一个 Excel。"
+  display_name: "HSCredit Excel 写入与保存"
+  short_description: "创建、编辑、追加和导出各类 Excel 表格，使用默认主题或衡枢色卡"
+  default_prompt: "请用 $hsexcel 把这些内容写入 Excel，按默认主题排版并核对保存结果。"
+policy:
+  allow_implicit_invocation: true

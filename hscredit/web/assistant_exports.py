@@ -7,11 +7,13 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from ..skills_runtime.excel_policy import THEME_COLORS, normalize_theme_color
 from .assistant_tools import _BINS, _FIELD, _LABEL, _STATS, _bin_table, _label_config, read_skill_frame, validate_features
 from .form_catalog import METHOD_NAMES
 from .targets import label_map
 
 BIN_FEATURES = {"type": "array", "items": _FIELD, "minItems": 1, "maxItems": 32, "uniqueItems": True, "description": "决策时可用的字段。分箱支持数值和类别，按箱号显示类别"}
+EXCEL_THEME = {"type": ["string", "null"], "maxLength": 7, "description": f"整份 Excel 共用一个主题色。省略或传 default 使用 {THEME_COLORS[0]}。可选色卡为 " + "、".join(THEME_COLORS)}
 PLOT_NAMES = {
     "bin_plot": "分箱坏率图",
     "hist_plot": "直方图",
@@ -24,8 +26,9 @@ PLOT_NAMES = {
     "calibration_plot": "概率校准图",
 }
 EXPORT_PROPERTIES = {
-    "skill": {"type": "string", "enum": ["hsviz", "hsexcel"], "description": "hsviz 批量绘制 PNG，hsexcel 导出一个或多个数值特征的分箱统计 XLSX"},
+    "skill": {"type": "string", "enum": ["hsviz", "hsexcel"], "description": "hsviz 批量绘制 PNG，此入口兼容 hsexcel 数值分箱表。通用 Excel 创建和保存用 hscredit_export_workbook。"},
     "features": BIN_FEATURES,
+    "theme_color": EXCEL_THEME,
     "plot": {"type": "string", "enum": list(PLOT_NAMES), "description": "仅 hsviz，默认 bin_plot。corr_plot 至少两个数值字段且不传标签，hist_plot 可不传标签，其余必须传 target"},
     "score_direction": {"type": "string", "enum": ["higher_risk", "higher_safe"], "description": "仅 ROC、KS、PR、提升和增益图。默认值越大风险越高，高分安全填 higher_safe"},
     **_LABEL,
@@ -36,6 +39,8 @@ EXPORT_SCHEMA = {
     "properties": EXPORT_PROPERTIES,
     "required": ["skill", "features"],
     "additionalProperties": False,
+    "if": {"required": ["theme_color"]},
+    "then": {"properties": {"skill": {"const": "hsexcel"}}},
     "dependentRequired": {"dpd": ["target"], "positive_label": ["target"]},
     "not": {"required": ["dpd", "positive_label"]},
     "oneOf": [
@@ -96,16 +101,22 @@ def _render(directory, name, operation, tables, parameters):
     return path, receipt["summary"]
 
 
-def render_workbook(directory, name, blocks):
+def render_workbook(directory, name, blocks, *, theme_color=None):
     """将服务端装配好的表块一次性交给 workbook，回执不含表格内容或临时路径。"""
     tables, layout = {}, []
     for sheet, title, frame, options in blocks:
         key = f"t{len(tables)}"
         tables[key] = frame
         layout.append({"input": key, "sheet_name": sheet, "title": title, "options": options})
+    parameters = {"blocks": layout, "index": False, "decimal": None, "auto_width": True}
+    if theme_color:
+        parameters["theme_color"] = theme_color
     try:
-        path, summary = _render(directory, name, "workbook", tables, {"blocks": layout, "index": False, "decimal": None, "auto_width": True})
-        return path, {"技能": "hsexcel", "操作": "workbook", "工作表": summary["sheets"], "内容块数": len(layout)}
+        path, summary = _render(directory, name, "workbook", tables, parameters)
+        receipt = {"技能": "hsexcel", "操作": "workbook", "工作表": summary["sheets"], "内容块数": len(layout)}
+        if theme_color:
+            receipt["主题色"] = summary["theme_color"]
+        return path, receipt
     except Exception:
         raise ValueError("工作簿导出失败，请核对表格内容、格式及工作簿依赖") from None
 
@@ -248,6 +259,7 @@ def export_skill(workspace, meta, args, output_dir):
     """兼容原单字段图表和回执，多字段分箱自动写入同一个工作簿。"""
     if not _VALIDATOR.is_valid(args):
         raise ValueError("请核对导出技能、字段、标签及分箱参数")
+    theme = normalize_theme_color(args["theme_color"]) if "theme_color" in args else None
     if args["skill"] == "hsexcel" and {"plot", "score_direction"}.intersection(args):
         raise ValueError("绘图参数仅供 hsviz 使用")
     if args.get("plot", "bin_plot") != "bin_plot":
@@ -259,7 +271,7 @@ def export_skill(workspace, meta, args, output_dir):
     if validate_bins(meta, args) > 5_000_000:
         raise ValueError("投影超过 500 万个单元格，请使用平台后台任务")
     if len(args["features"]) > 1:
-        path, result = render_workbook(output_dir, "分箱统计", bin_blocks(workspace, meta, args))
+        path, result = render_workbook(output_dir, "分箱统计", bin_blocks(workspace, meta, args), theme_color=theme)
         return path, {**result, "数据版本": meta.get("revision", 1), "字段": args["features"]}
 
     ((feature, label, title, table),) = bin_tables(workspace, meta, args)
@@ -271,12 +283,15 @@ def export_skill(workspace, meta, args, output_dir):
         else:
             operation = "dataframe_to_excel"
             parameters = {"sheet_name": "分箱统计", "title": title, "decimal": None, "auto_width": True, **_BIN_FORMAT}
+            if theme:
+                parameters["theme_color"] = theme
             path, _ = _render(output_dir, "分箱统计", operation, {"data": table.set_index("分箱")}, parameters)
     except Exception:
         raise ValueError("导出失败，请检查有效标签、特征分布及绘图和工作簿依赖") from None
     total, bad = int(table["样本总数"].sum()), int(table["坏样本数"].sum())
     return path, {
         "技能": args["skill"],
+        **({"主题色": "#" + theme} if theme else {}),
         "操作": operation,
         "数据版本": meta.get("revision", 1),
         "字段": feature,

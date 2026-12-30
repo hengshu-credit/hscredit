@@ -9,14 +9,14 @@ from typing import Mapping
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from ...excel import ExcelWriter, dataframe2excel
 from ..artifacts import summarize_dataframe
 from ..errors import SkillExecutionError
 from ..registry import OperationSpec
-from .binning import _data, _overdue_summary, _parameters, _safe_sheet_name, _target_parameters, _vector, _write_workbook
+from .binning import _data, _overdue_summary, _safe_sheet_name, _target_parameters, _vector, _write_workbook
 from .common import input_value as _input
 from .common import invalid, options, resolve, table, tables
 from .components import SELECTORS, create_component, rule, rules
+from .excel import register_excel_operations as register_excel_operations
 from .models import register_model_operations as register_model_operations
 
 
@@ -358,115 +358,8 @@ def register_viz_operations(registry) -> None:
     registry.register(OperationSpec("hsviz", "plot", _viz_plot))
 
 
-def _freeze_panes(options):
-    """使用 Excel 坐标指定首个可滚动单元格。"""
-    from openpyxl.utils.cell import coordinate_to_tuple
-
-    cell = options.pop("freeze_panes", None)
-    if cell is None:
-        return None
-    if isinstance(cell, str) and re.fullmatch(r"[a-zA-Z]{1,3}[1-9][0-9]{0,6}", cell):
-        row, column = coordinate_to_tuple(cell.upper())
-        if row <= 1048576 and column <= 16384:
-            return cell.upper()
-    raise invalid("freeze_panes 须为有效的 Excel 单元格坐标，例如 B5", "parameters.freeze_panes")
-
-
-def _excel_export(context) -> dict:
-    table = _data(context)
-    params = dict(context.request.parameters)
-    sheet_name = params.pop("sheet_name", "数据")
-    if {"save", "excel_writer", "blocks"} & params.keys():
-        raise invalid("单表导出只从 output 获取路径，多块内容请使用 workbook", "parameters")
-    freeze = _freeze_panes(params)
-    staged = context.artifacts.stage_path(f"{context.request.output.name}.xlsx")
-    params.setdefault("index", True)
-    with ExcelWriter(**resolve(context, params.pop("writer_params", {}))).set_filename(str(staged)) as writer:
-        used = {writer.style_sheet.title.casefold()} if writer.style_sheet is not None else set()
-        sheet_name = _safe_sheet_name(sheet_name, used)
-        dataframe2excel(table, writer, sheet_name=sheet_name, **resolve(context, params))
-        if freeze:
-            writer.set_freeze_panes(sheet_name, freeze)
-    context.artifacts.publish(staged, f"{context.request.output.name}.xlsx", artifact_type="excel")
-    return {"summary": {**summarize_dataframe(table), "sheets": writer.workbook.sheetnames}}
-
-
-def _excel_blocks(context, blocks, defaults):
-    """按声明顺序装配表块。先解析布局，再解析样式中的引用，避免把仅含 input 的块替换成表。"""
-    if not isinstance(blocks, list) or not blocks:
-        raise invalid("请提供至少一个输入表或指定非空的 blocks 列表", "parameters.blocks")
-    tables = {}
-    for i, block in enumerate(blocks):
-        field = f"parameters.blocks[{i}]"
-        if not isinstance(block, Mapping) or set(block) - {"input", "sheet_name", "title", "options"}:
-            raise invalid("表块只接受 input、sheet_name、title 和 options", field)
-        name = block.get("input")
-        if not isinstance(name, str) or not name.strip() or name not in context.request.inputs:
-            raise invalid("表块的 input 必须引用已声明的输入表", f"{field}.input")
-        sheet = block.get("sheet_name", name)
-        if not isinstance(sheet, str) or not sheet.strip():
-            raise invalid("工作表名称必须为非空字符串", f"{field}.sheet_name")
-        options = block.get("options", {})
-        if not isinstance(options, Mapping) or {"writer_params", "title", "start_row"}.intersection(options):
-            raise invalid("options 必须为对象，不能包含 writer_params、title 或 start_row", f"{field}.options")
-        params = {**defaults, **options}
-        if "title" in block:
-            params["title"] = block["title"]
-        if params.get("title") is not None and not isinstance(params["title"], str):
-            raise invalid("表块标题必须是字符串或空值", f"{field}.title")
-        if not isinstance(params["index"], bool):
-            raise invalid("index 必须为布尔值", f"{field}.options.index")
-        # 其余字段由 dataframe2excel 显式声明，以下选项通过 **kwargs 交给 insert_df2sheet。
-        forwarded = {"merge_column", "index", "merge", "merge_index", "merge_header", "freeze_panes"}
-        _parameters(
-            dataframe2excel,
-            {key: value for key, value in params.items() if key not in forwarded},
-            reserved=("data", "excel_writer", "sheet_name", "writer_params"),
-        )
-        if name not in tables:
-            table = _input(context, name)
-            if not isinstance(table, pd.DataFrame) or not len(table.columns):
-                raise invalid(f"inputs.{name} 必须是至少包含一列的 DataFrame", f"inputs.{name}")
-            tables[name] = table
-        yield sheet, tables[name], resolve(context, params)
-
-
-def _excel_workbook(context) -> dict:
-    defaults = {"index": True, **context.request.parameters}
-    blocks = defaults.pop("blocks", [{"input": name} for name in context.request.inputs])
-    writer_params = defaults.pop("writer_params", {})
-    if not isinstance(writer_params, Mapping):
-        raise invalid("writer_params 必须为对象", "parameters.writer_params")
-    layout = list(_excel_blocks(context, blocks, defaults))
-    staged = context.artifacts.stage_path(f"{context.request.output.name}.xlsx")
-    with ExcelWriter(**resolve(context, writer_params)).set_filename(str(staged)) as writer:
-        # 已有业务表允许按原名写入。模板页将在保存时移除，必须避开它和已有表的大小写冲突。
-        existing = {ws.title for ws in writer.workbook if ws is not writer.style_sheet}
-        used = {title.casefold() for title in writer.workbook.sheetnames}
-        names, next_rows, frozen = {}, {}, {}
-        for sheet, table, options in layout:
-            if sheet not in names:
-                names[sheet] = sheet if sheet in existing else _safe_sheet_name(sheet, used)
-            if sheet in next_rows:
-                options["start_row"] = next_rows[sheet]
-            freeze = _freeze_panes(options)
-            if freeze and frozen.setdefault(sheet, freeze) != freeze:
-                raise invalid("同一工作表只能设置一个冻结位置", "parameters.blocks")
-            # 写入器的返回坐标已计入标题、图片和多级表头，再留一行间隔。
-            end_row, _ = dataframe2excel(table, writer, sheet_name=names[sheet], **options)
-            next_rows[sheet] = end_row + 1
-        for sheet, cell in frozen.items():
-            writer.set_freeze_panes(names[sheet], cell)
-    context.artifacts.publish(staged, f"{context.request.output.name}.xlsx", artifact_type="excel")
-    return {"summary": {"sheets": writer.workbook.sheetnames}}
-
-
-def register_excel_operations(registry) -> None:
-    registry.register(OperationSpec("hsexcel", "dataframe_to_excel", _excel_export))
-    registry.register(OperationSpec("hsexcel", "workbook", _excel_workbook))
-
-
 def _capabilities(context) -> dict:
+    from ..excel_policy import THEME_COLORS
     from .components import MODELS
     from ..registry import ensure_default_operations
 
@@ -479,6 +372,8 @@ def _capabilities(context) -> dict:
             raise invalid("未知技能，请省略 skill 获取可用目录", "parameters.skill")
         skills = (requested,)
     summary = {"skills": {skill: list(registry.list_operations(skill)) for skill in skills}}
+    if requested in (None, "hsexcel"):
+        summary["excel"] = {"skill": "hsexcel", "operation": "workbook", "default_theme": THEME_COLORS[0], "theme_colors": list(THEME_COLORS)}
     if requested == "hsviz":
         summary["plot"] = sorted(_VIZ_NAMES)
     elif requested == "hsmodel":
