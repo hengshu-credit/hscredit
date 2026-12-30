@@ -195,6 +195,7 @@ def test_workspace_native_prompt_after_disabling_context(tmp_path, monkeypatch):
         with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
             _native_prompt(client, "请检查当前对话。", binding={"workspace": True}, prepare=disable)
             assert answered.wait(30)
+            assert "Time sampled while preparing turn " not in str(requests[0][2]["messages"])
             names = {item["function"]["name"] for item in requests[0][2]["tools"]}
             assert names and not any(name.startswith("mcp__hscredit__") for name in names)
 
@@ -362,7 +363,7 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
         assert [n["op"] for n in stored["graph"]["nodes"]] == ["pandas_frame", "label_definition", "field_set", "split_stratified", "LogisticRegression", "evaluate_report"]
 
 
-def _native_prompt(client, question, *followups, binding=None, preset=None, prepare=None):
+def _native_prompt(client, question, *followups, binding=None, preset=None, prepare=None, after=None):
     """使用原生 Web 与浏览器一致的会话接口，独立验证其预设、技能与 MCP 连接。"""
     response = client.post("/api/assistant/web", json=binding or {})
     assert response.status_code == 200
@@ -402,7 +403,34 @@ def _native_prompt(client, question, *followups, binding=None, preset=None, prep
                 },
             )
             assert receipt["accepted"]
+        if after:
+            after(rpc, session["sessionId"])
         return roster
+
+
+@pytest.mark.parametrize("preset", ["standard", "ptc", "cordis"])
+def test_time_context_stays_in_trajectory_only(tmp_path, monkeypatch, preset):
+    """保留轨迹里的时间快照，首轮和历史重放均不转发它，也不误删用户的同名文本。"""
+    question = "请保留原文：time-context，Time sampled while preparing turn 99，2026-12-30 09:00 Asia/Shanghai"
+    with _mock_model(monkeypatch, actions=[lambda _: None, lambda _: None]) as (requests, answered):
+
+        def check_history(rpc, sid):
+            assert answered.wait(30)
+            page = rpc("session/page", request={"address": {"kind": "session", "sessionId": sid}})
+            events = [row["event"] for row in page["records"] if row["type"] == "event"]
+            messages = [event["data"] for event in events if event["type"] == "user/message"]
+            snapshot = next(message for message in messages if message["source"]["kind"] == "time-context")
+            assert "Time sampled while preparing turn " in snapshot["content"][0]["text"]
+            assert any(message["source"]["kind"] == "user" for message in messages)
+
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            _native_prompt(client, question, "继续核对。", preset=preset, after=check_history)
+        assert len(requests) == 2
+        for _, _, body in requests:
+            messages = str(body["messages"])
+            assert question in messages
+            assert messages.count("Time sampled while preparing turn ") == 1
+            assert "Browser time zone for this request:" not in messages
 
 
 class _DemoConnector(BaseHTTPRequestHandler):
@@ -784,6 +812,8 @@ def test_guide_context_and_mcp_without_dataset(tmp_path, monkeypatch, profile):
                 assert "".join(e["text"] for e in events if e["type"] == "delta") == "已查到分箱步骤。"
             assert answered.wait(30), "模型没有收到 MCP 回执"
             assert len(requests) == 2
+            for _, _, body in requests:
+                assert "Time sampled while preparing turn " not in str(body["messages"])
             first = requests[0][2]
             names = {tool["function"]["name"] for tool in first["tools"]}
             assert "mcp__hscredit__hscredit_guide" in names

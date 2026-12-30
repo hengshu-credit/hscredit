@@ -25,8 +25,11 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
     ...(managedSkills ? [{id: 'skills-manager', disabled: true}] : []),
     // 公共工作台由平台管理进程和 MCP 会话，重启走左下角菜单。
     ...(configureMarket ? [{id: 'dsh-market', config: {allowRestart: false}}] : []),
-    {insert: [{id: 'profile-sessions', name: new URL('./profile-sessions.mjs', import.meta.url).href,
-      config: {registry: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-agent-preset-registry')).href}}]},
+    {insert: [
+      {id: 'profile-sessions', name: new URL('./profile-sessions.mjs', import.meta.url).href,
+        config: {registry: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-agent-preset-registry')).href}},
+      {id: 'hscredit-model-context', name: new URL('./model-context.mjs', import.meta.url).href},
+    ]},
     ...[...hide, 'session-log-deepseek', 'session-title-llm', 'open-in-app', 'ui-open-in-app',
       'cua-runtime', 'ui-cua'].map(id => ({id, disabled: true})),
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
