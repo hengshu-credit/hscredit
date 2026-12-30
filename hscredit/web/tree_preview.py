@@ -2,26 +2,69 @@
 
 import math
 
+import numpy as np
+
+
+def _node_split(tree, mode, key):
+    """从拟合节点还原可编辑配置，不能用业务别名或已舍入的图上标签反推条件。"""
+    if mode == "binary":
+        info = tree._tree_info
+        feature = info.feature_names[info.feature[key]]
+        threshold = float(info.threshold[key])
+        # 自动学习和手工指定的缺失分裂均按原条件回填，避免重新计算切点。
+        if threshold == math.inf:
+            return {"feature": feature, "split_mode": "missing"}
+        if not math.isfinite(threshold):
+            return {"feature": feature, "split_mode": "feature"}
+        split = {"feature": feature, "threshold": threshold}
+        if tree.missing is None and info.missing_go_to_left[key]:
+            split["missing_left"] = True
+        return split
+
+    node = tree.nodes_[key]
+    split = {"feature": node.feature}
+    if node.missing_separate:
+        split["missing_separate"] = True
+    else:
+        split["missing_branch"] = int(node.missing_branch)
+    if not node.category_groups:
+        split["thresholds"] = [float(cut) for cut in node.thresholds]
+        return split
+
+    groups = [[value.item() if isinstance(value, np.generic) else value for value in group] for group in node.category_groups]
+    for group in groups:
+        for value in group:
+            # 非有限类别值与超出浏览器安全整数范围的编码无法无损地经过 JSON 编辑。
+            if (isinstance(value, float) and not math.isfinite(value)) or (isinstance(value, int) and abs(value) > 2**53 - 1):
+                return {**split, "split_mode": "feature"}
+    if node.missing_separate:
+        # 模型内部用空组表示独立缺失。末尾由 missing_separate 自动添加，其余位置须显式保留。
+        if node.missing_branch == len(groups) - 1:
+            groups.pop()
+        else:
+            groups[node.missing_branch] = [None]
+    split["category_groups"] = groups
+    return split
+
 
 def _binary_labels(tree, nodes, edges):
     """保留实际切点和缺失路由，避免将绘图用的四位有效数字误认成手工阈值。"""
     info = tree._tree_info
+    # 同一字段的祖先条件可能已排除缺失，标注以整条路径的实际规则为准。
+    missing_fields = {row.node: {item[0] for item in row.rule_list if item[3]} for row in tree._df_rules.itertuples()}
     for edge in edges:
         parent = edge["source"]
         node = nodes[parent]
         left = edge["target"] == info.children_left[parent]
         threshold = float(info.threshold[parent])
-        if math.isinf(threshold):
-            # sklearn 用正无穷切点单独分出缺失值。
-            node["threshold_text"] = ""
-            node["condition"] = f"{node['split_feature']} 是否缺失"
-            edge["label"] = "非缺失" if left else "缺失"
+        if threshold == math.inf:
+            # 共用绘图层的「是否缺失」条件和分支标签。
             continue
         text = str(threshold).removesuffix(".0")
         node["threshold_text"] = text
         node["condition"] = f"{node['split_feature']} ≤ {text}"
-        missing_left = tree.missing <= threshold if tree.missing is not None else bool(info.missing_go_to_left[parent])
-        edge["label"] = ("≤ " if left else "> ") + text + ("（含缺失）" if left == missing_left else "")
+        includes_missing = info.feature_names[info.feature[parent]] in missing_fields[edge["target"]]
+        edge["label"] = ("≤ " if left else "> ") + text + ("（含缺失）" if includes_missing else "")
 
 
 def tree_preview(tree, mode):
@@ -73,5 +116,7 @@ def tree_preview(tree, mode):
                 risk=(rate - base) / span if span else 0.0,
             )
         )
+        if not node["is_leaf"]:
+            cards[-1]["split"] = _node_split(tree, mode, key)
     links = [dict(source=int(edge["source"]), target=int(edge["target"]), label=edge["label"], manual=manual[edge["source"]]) for edge in edges]
     return {"nodes": cards, "edges": links}

@@ -11,7 +11,7 @@ export function splitModeGroup(choice) {
 }
 
 // 图上的编号属于已应用的树。前面的操作一旦改动，后续节点可能重排或被移除。
-export function beginTreeEdit(rows,applied,{action,node}) {
+export function beginTreeEdit(rows,applied,{action,node,split}) {
   const index=applied.length
   if(rows.length===index+1&&JSON.stringify(rows.slice(0,index))===JSON.stringify(applied)){
     const draft=rows[index]
@@ -21,7 +21,12 @@ export function beginTreeEdit(rows,applied,{action,node}) {
     }
   }
   if(JSON.stringify(rows)!==JSON.stringify(applied))return null
-  return appendTreeEdit(rows,action,node)
+  const id=appendTreeEdit(rows,action,node)
+  if(action==='split'&&split){
+    // 从模型参数还原，图上的标题可能是字段别名，切点也可能已缩短。
+    Object.assign(rows.at(-1),treeEditRow({...split,action,node},id-1))
+  }
+  return id
 }
 
 export function appendTreeEdit(rows,action,node=null) {
@@ -39,7 +44,8 @@ export function treeEditRow(edit, index) {
   const splitMode = edit.split_mode || (edit.threshold == null && !edit.thresholds && !edit.category_groups ? 'feature' : 'manual')
   return {
     id:index+1, node:edit.node, action:edit.action || 'split', splitMode, missing, missingBranch, grow:!!edit.grow,
-    feature:edit.feature || '', values:(edit.thresholds || [edit.threshold]).filter(value=>value!=null).join(','),
+    ...(edit.missing_left?{missingLeftField:edit.feature}:{}),
+    feature:edit.feature || '', values:edit.thresholds?JSON.stringify(multi.filter(value=>value!=null)):String(edit.threshold??''),
     categories:edit.category_groups ? JSON.stringify(edit.category_groups) : '',
   }
 }
@@ -50,7 +56,8 @@ export function treeEditPayload(row, mode, fields) {
   if (row.action === 'prune') return edit
   const choice = row.splitMode || 'manual'
   const multi = mode === 'multiway'
-  if (!['manual','auto','feature'].includes(choice) && !(multi && ['thresholds','grow'].includes(choice))) throw Error('请选择有效的分裂方式')
+  const modes = multi ? ['manual','auto','feature','thresholds','grow'] : ['manual','auto','feature','missing']
+  if (!modes.includes(choice)) throw Error('请选择有效的分裂方式')
   if (choice !== 'manual') edit.split_mode = choice
   if (choice === 'grow') return edit
   if (multi) {
@@ -66,7 +73,7 @@ export function treeEditPayload(row, mode, fields) {
   const field = choice === 'thresholds' ? null : fields.find(field => field.name === row.feature)
   if (choice !== 'thresholds' && !field) throw Error('请从当前分析字段中选择分裂字段')
   if (field) edit.feature = field.name
-  if (choice === 'feature') return edit
+  if (choice === 'feature' || choice === 'missing') return edit
   if (usesCategoryGroups(mode, field)) {
     let groups
     try { groups = JSON.parse(row.categories) } catch { throw Error('请输入有效的类别组 JSON') }
@@ -75,14 +82,21 @@ export function treeEditPayload(row, mode, fields) {
     }
     return {...edit, category_groups: groups}
   }
-  if (multi && row.missing==='separate' && !row.values.trim()) return {...edit,thresholds:[]}
-  const parts = row.values.split(/[,，]/).map(value => value.trim())
-  const thresholds = parts.map(Number)
-  if (parts.includes('') || !thresholds.every(Number.isFinite)) throw Error('请输入有效的数值阈值')
+  const text=row.values.trim()
+  let thresholds
+  if(multi&&text.startsWith('[')){
+    try{thresholds=JSON.parse(text)}catch{throw Error('请填写有效的切点数组，如 [28, 36]')}
+  }else{
+    // 旧草稿和粘贴的逗号列表仍可直接应用。
+    const parts=text.split(/[,，]/).map(value=>value.trim())
+    thresholds=multi&&!text?[]:parts.map(value=>value===''?NaN:Number(value))
+  }
+  if(!thresholds.every(Number.isFinite))throw Error('请输入有效的数值阈值')
   if (mode === 'binary') {
     if (thresholds.length !== 1) throw Error('二叉树只需一个阈值')
-    return {...edit, threshold: thresholds[0]}
+    return {...edit,threshold:thresholds[0],...(row.missingLeftField===row.feature?{missing_left:true}:{})}
   }
+  if(!thresholds.length&&row.missing!=='separate')throw Error('请填写分裂阈值，如 [28, 36]')
   if (thresholds.some((value, i) => i > 0 && value <= thresholds[i - 1])) throw Error('请按递增顺序填写阈值')
   if (edit.missing_branch > thresholds.length) throw Error('缺失分支序号不能超过切点数')
   return {...edit, thresholds}

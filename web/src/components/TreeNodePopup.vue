@@ -1,15 +1,29 @@
 <script setup>
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
-import {Close} from '@element-plus/icons-vue'
+import {Close,Scissor} from '@element-plus/icons-vue'
 import {treeEditPayload} from '../tree-edits'
 import TreeSplitFields from './TreeSplitFields.vue'
 
-const props=defineProps({selection:Object,root:Object,overlays:Object,editor:Object,applyEdit:Function,layout:Object,scale:Number})
+const props=defineProps({selection:Object,root:Object,overlays:Object,editor:Object,applyEdit:Function,scale:Number})
 const emit=defineEmits(['dismiss'])
 const node=props.selection.node
-const popup=ref(null),action=ref(''),draft=ref(null),saving=ref(false),error=ref('')
+const popup=ref(null),draft=ref(null),confirmation=ref(null),saving=ref(false),error=ref('')
 const controller=new AbortController()
-const label=computed(()=>action.value==='split'?'分裂':'剪枝')
+try{draft.value=props.editor.begin({action:'split',node:node.node_id,split:node.split})}
+catch(e){error.value=e.message}
+const pruning=computed(()=>confirmation.value?.edit.action==='prune')
+const summary=computed(()=>{
+  const edit=confirmation.value?.edit
+  if(!edit||pruning.value)return ''
+  if(edit.split_mode==='grow')return '沿现有分支继续自动生长'
+  if(edit.split_mode==='auto')return '全字段自动择优'
+  const field=edit.feature||node.split_feature
+  if(edit.split_mode==='missing')return field+' · 仅按缺失与非缺失分裂（左支非缺失，右支缺失）'
+  if(edit.split_mode==='feature')return field+' · 自动选择分裂条件'
+  if(edit.category_groups)return field+' · 类别组 '+JSON.stringify(edit.category_groups)
+  const cuts=edit.thresholds??[edit.threshold]
+  return field+(cuts.length?' · 切点 '+cuts.join('，'):' · 区分缺失与非缺失')
+})
 const parsed=computed(()=>{
   if(!draft.value)return {}
   try{return {edit:treeEditPayload(draft.value.row,props.editor.mode,props.editor.fields)}}
@@ -23,13 +37,10 @@ function position(){
   if(!el)return
   const box=props.selection.target.getBoundingClientRect(),area=props.root.getBoundingClientRect()
   const {offsetWidth:w,offsetHeight:h}=el
-  // 菜单避开同层节点，表单优先贴在卡片侧边，窄屏时再改为上下排列。
   const gapFromCard=6+4*props.scale
   const side=[1,-1].find(direction=>{
     const gap=direction===1?innerWidth-8-box.right:box.left-Math.max(8,area.left)
-    if(gap<w+gapFromCard)return false
-    return action.value||!props.layout.nodes.some(other=>other.depth===node.depth&&
-      direction*(other.x-node.x)>0&&Math.abs(other.x-node.x)*props.scale<box.width+w+12)
+    return gap>=w+gapFromCard
   })
   const left=side===1?box.right+gapFromCard:side===-1?box.left-w-gapFromCard:box.left+(box.width-w)/2
   const top=side?box.top+(box.height-h)/2:box.bottom+h+gapFromCard+8<=innerHeight?box.bottom+gapFromCard:box.top-h-gapFromCard
@@ -40,22 +51,37 @@ function focusFirst(){
   position()
   popup.value?.querySelector('button:not([disabled])')?.focus({preventScroll:true})
 }
-function configure(value){
-  action.value=value
-  try{draft.value=props.editor.begin({action:value,node:node.node_id})}
-  catch(e){error.value=e.message}
-  nextTick(focusFirst)
+function review(action){
+  if(saving.value||confirmation.value)return
+  error.value=''
+  try{
+    if(action==='prune'){
+      const edit={action,node:node.node_id}
+      confirmation.value={edit,commit:props.editor.begin(edit).commit}
+    }else if(parsed.value.edit){
+      confirmation.value={edit:parsed.value.edit,commit:draft.value.commit}
+    }
+    nextTick(()=>popup.value?.querySelector('.review-back')?.focus({preventScroll:true}))
+  }catch(e){error.value=e.message}
+}
+function cancel(){
+  if(confirmation.value&&!saving.value)confirmation.value=null
+  else emit('dismiss')
 }
 async function apply(){
-  if(saving.value||!parsed.value.edit)return
+  if(saving.value||!confirmation.value)return
+  const {edit,commit}=confirmation.value
   saving.value=true
-  error.value=''
-  try{await props.applyEdit(parsed.value.edit,controller.signal,draft.value.commit)}
-  catch(e){if(!controller.signal.aborted)error.value=e.message}
-  finally{saving.value=false}
+  try{await props.applyEdit(edit,controller.signal,commit)}
+  catch(e){
+    if(!controller.signal.aborted){
+      error.value=e.message
+      confirmation.value=null
+    }
+  }finally{saving.value=false}
 }
 function closeOutside(event){
-  if(popup.value.contains(event.target)||props.selection.target.contains(event.target)||event.target.closest('.tree-split-options'))return
+  if(popup.value.contains(event.target)||props.selection.target.contains(event.target)||props.overlays.contains(event.target))return
   emit('dismiss')
 }
 onMounted(()=>{
@@ -77,51 +103,60 @@ onBeforeUnmount(()=>{
 </script>
 
 <template>
-  <div ref="popup" class="node-popup" :class="{'node-actions':!action,'split-popup':action==='split',multiway:editor.mode==='multiway'}" :role="action?'dialog':'group'"
-       :aria-label="'节点 '+node.node_id+' '+(action?label:'操作')" @keydown.esc.stop="emit('dismiss')">
-    <template v-if="!action">
-      <strong>节点 {{node.node_id}}</strong>
-      <el-button size="small" type="primary" @click="configure('split')">分裂</el-button>
-      <el-button size="small" :disabled="node.is_leaf" :title="node.is_leaf?'叶节点没有可剪除的分支':'移除该节点的所有下级分支'" @click="configure('prune')">剪枝</el-button>
-    </template>
-    <template v-else>
-      <header>
-        <strong>{{label}}节点 {{node.node_id}}</strong>
-        <span class="muted">{{node.n_samples.toLocaleString()}} 个样本</span>
-        <el-button link :icon="Close" aria-label="关闭节点配置" @click="emit('dismiss')"/>
-      </header>
-      <div class="node-body">
-        <TreeSplitFields v-if="draft&&action==='split'" :row="draft.row" :mode="editor.mode" :fields="editor.fields" :node="node"
-                         inline :append-to="overlays" :disabled="saving"/>
-        <span v-else-if="draft">应用后将移除节点 {{node.node_id}} 的所有下级分支，保留该节点作为叶节点。</span>
-        <p v-if="error&&!draft" role="alert">{{error}}</p>
-      </div>
-      <footer>
-        <span v-if="error&&draft" role="alert" :title="error">{{error}}</span>
-        <span v-else-if="parsed.warning" class="muted">{{parsed.warning}}</span>
-        <el-button @click="emit('dismiss')">取消</el-button>
-        <el-button type="primary" :disabled="!parsed.edit" :loading="saving" @click="apply">应用调整</el-button>
-      </footer>
-    </template>
+  <div ref="popup" class="node-popup" :class="{multiway:editor.mode==='multiway'}" role="dialog"
+       :aria-label="'节点 '+node.node_id+' 分裂与剪枝'" @keydown.esc.stop="cancel">
+    <header>
+      <strong>{{node.is_leaf?'叶子':'分裂'}}节点 {{node.node_id}}</strong>
+      <span class="muted">{{node.n_samples.toLocaleString()}} 个样本</span>
+      <span v-if="node.n_samples" class="muted rate">坏样本率 {{(node.bad_rate*100).toFixed(2)}}%</span>
+      <el-button link :icon="Close" aria-label="关闭节点配置" @click="emit('dismiss')"/>
+    </header>
+    <div v-if="confirmation" class="node-body review" role="alertdialog" :aria-label="pruning?'确认剪枝':'确认分裂'">
+      <strong>{{pruning?'确认剪除下级分支？':'确认应用分裂条件？'}}</strong>
+      <p v-if="!pruning">{{summary}}</p>
+      <span class="muted" v-if="pruning">将移除该节点的所有下级分支，节点 {{node.node_id}} 会成为叶节点。</span>
+      <span class="muted" v-else-if="!node.is_leaf&&confirmation.edit.split_mode!=='grow'">这次分裂会替换该节点现有的下级分支。</span>
+    </div>
+    <div v-else class="node-body">
+      <TreeSplitFields v-if="draft" :row="draft.row" :mode="editor.mode" :fields="editor.fields" :node="node"
+                       inline :append-to="overlays" :disabled="saving"/>
+      <p v-if="error&&!draft" role="alert">{{error}}</p>
+    </div>
+    <footer v-if="confirmation">
+      <el-button class="review-back" :disabled="saving" @click="cancel">返回修改</el-button>
+      <el-button :type="pruning?'danger':'primary'" :loading="saving" @click="apply">{{pruning?'确认剪枝':'确认分裂'}}</el-button>
+    </footer>
+    <footer v-else>
+      <el-button v-if="!node.is_leaf" type="danger" link :icon="Scissor" @click="review('prune')">剪枝</el-button>
+      <span v-if="error&&draft" role="alert" :title="error">{{error}}</span>
+      <span v-else class="muted">{{parsed.warning}}</span>
+      <el-button @click="cancel">取消</el-button>
+      <el-button type="primary" :disabled="!parsed.edit" @click="review('split')">应用调整</el-button>
+    </footer>
   </div>
 </template>
 
 <style scoped>
-.node-popup{position:fixed;z-index:1000;background:var(--surface);border:1px solid var(--border);box-shadow:0 4px 16px var(--shadow);font-size:var(--font-body);color:var(--text)}
-.node-actions,header,footer{display:flex;align-items:center;gap:8px}
-.node-actions{padding:6px;font-size:var(--font-caption);white-space:nowrap}
-.node-actions strong{margin-inline:5px}
+.node-popup{position:fixed;z-index:1000;display:flex;flex-direction:column;width:min(440px,100vw - 16px);height:260px;max-height:calc(100dvh - 16px);
+  background:var(--surface);border:1px solid var(--border);box-shadow:var(--el-box-shadow-light);font-size:var(--font-body);color:var(--text);
+  --el-font-size-base:var(--font-body);--el-font-size-small:var(--font-body);--font-caption:var(--font-body)}
+.node-popup :deep(.el-button),.node-popup :deep(.el-checkbox__label),.node-popup :deep(.el-select__wrapper),
+.node-popup :deep(.el-input__inner),.node-popup :deep(.el-textarea__inner){font-size:var(--font-body)}
+header,footer{display:flex;align-items:center;gap:8px}
 .node-popup .el-button{margin:0}
-.node-popup[role=dialog]{display:flex;flex-direction:column;width:min(380px,100vw - 16px);max-height:calc(100dvh - 16px)}
-/* 固定三种模式共用的外框。字段、类别组或校验信息变化时只在内部滚动。 */
-.node-popup.split-popup{width:min(440px,100vw - 16px);height:260px}
-.node-popup.split-popup.multiway{height:372px}
-.split-popup .node-body{flex:1;scrollbar-gutter:stable}
+.node-popup.multiway{height:434px}
+.node-popup .node-body{flex:1;scrollbar-gutter:stable}
+.review{overflow-wrap:anywhere}
+.review strong{display:block;margin:0 0 8px}
+.review p{margin:0 0 8px;padding:8px 10px;background:var(--soft);border-left:2px solid var(--accent)}
 header{flex:none;padding:9px 14px;border-bottom:1px solid var(--line-soft)}
-header strong{font-size:var(--font-section)}
+header strong{font-weight:600}
+header .rate{border-left:1px solid var(--border);padding-left:8px;line-height:1.2}
+.node-popup footer .el-button.is-link{margin-right:auto}
+@media(max-width:400px){header .rate{display:none}}
 .node-popup header .el-button{margin-left:auto}
 .node-body{padding:14px;overflow:auto;overscroll-behavior:contain;min-height:0}
 [role=alert]{margin:0;color:var(--danger);overflow-wrap:anywhere}
 footer{flex:none;height:60px;padding:8px 14px;justify-content:flex-end;border-top:1px solid var(--line-soft)}
-footer span{flex:1;line-height:1.4;font-size:var(--font-caption);max-height:100%;overflow:auto;overscroll-behavior:contain}
+footer span{flex:1;line-height:1.4;max-height:100%;overflow:auto;overscroll-behavior:contain}
 </style>

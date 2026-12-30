@@ -190,22 +190,15 @@ def _lift_table_local(y_true, y_score, n_bins=10):
 # ============================================================================
 
 
-def _impute_features(data: pd.DataFrame, feature_list: List[str], missing: Optional[float]) -> pd.DataFrame:
-    """按 missing 填充特征缺失值；missing 为 None 时原样返回。
-
-    用于训练/预测前将缺失等价为指定数值，使其与规则的缺失处理口径一致，
-    同时让不支持原生缺失的旧版 sklearn 也能正常训练。
-
-    :param data: 输入数据
-    :param feature_list: 需要填充的特征列
-    :param missing: 缺失填充数值，None 表示不填充
-    :return: 仅特征列被填充后的 DataFrame（其余列保持不变）
-    """
-    if missing is None:
-        return data
-    filled = data.copy()
-    filled[feature_list] = filled[feature_list].fillna(missing)
-    return filled
+def _tree_feature_values(feat: pd.DataFrame, missing: Optional[float]) -> np.ndarray:
+    """训练和预测统一将可空列中的 pd.NA 转为 sklearn 可以识别的 NaN。"""
+    if missing is not None:
+        return feat.fillna(missing).to_numpy()
+    values = feat.to_numpy()
+    # 可空数值列和普通数值列混用时，pandas 会返回含 pd.NA 的 object 矩阵。
+    if values.dtype == object:
+        return np.where(pd.isna(values), np.nan, values)
+    return values
 
 
 def _prepare_training_features(data: pd.DataFrame, feature_list: List[str], missing: Optional[float], owner: str) -> np.ndarray:
@@ -225,11 +218,9 @@ def _prepare_training_features(data: pd.DataFrame, feature_list: List[str], miss
     :raises InputValidationError: 旧版 sklearn 且含缺失但未指定 missing 时
     """
     feat = data[feature_list]
-    if missing is not None:
-        return feat.fillna(missing).values
-    if bool(feat.isna().any().any()) and not _SKLEARN_NATIVE_MISSING:
+    if missing is None and not _SKLEARN_NATIVE_MISSING and feat.isna().any().any():
         raise InputValidationError(f"{owner}：训练数据包含缺失值，当前 sklearn 版本（{sklearn.__version__} < 1.3）" "不支持决策树原生缺失值；请在初始化时传入 missing 指定缺失值的等价填充数值" "（例如 missing=-999）")
-    return feat.values
+    return _tree_feature_values(feat, missing)
 
 
 def _resolve_fit_data(
@@ -299,8 +290,9 @@ def _binary_rule_expression(rule_list: List) -> str:
         name = field_expression(feature)
         include_missing = len(item) > 3 and item[3]
         # sklearn 用正无穷阈值将非缺失值和缺失值分开。
-        if threshold == np.inf and operator == ">" and include_missing:
-            condition = f"({name}.isna())"
+        if threshold == np.inf and operator == ">":
+            # 祖先节点可能已排除该字段的缺失值，此时缺失分支为空。
+            condition = f"({name}.isna())" if include_missing else f"({name}.isna() & {name}.notna())"
         elif threshold == np.inf and operator == "<=" and not include_missing:
             condition = f"({name}.notna())"
         else:
@@ -309,6 +301,22 @@ def _binary_rule_expression(rule_list: List) -> str:
                 condition = f"({condition} | ({name}.isna()))"
         parts.append(condition)
     return optimize_expr(" & ".join(parts) or "True")
+
+
+def _binary_rule_text(rule_list: List) -> str:
+    """将二叉树路径写成业务条件，缺失判断不显示内部切点。"""
+    parts = []
+    for item in rule_list:
+        feature, operator, threshold = item[:3]
+        include_missing = len(item) > 3 and item[3]
+        if threshold == np.inf and operator == ">":
+            parts.append(f"{feature} 缺失" if include_missing else f"{feature} 无可命中值")
+        elif threshold == np.inf and operator == "<=" and not include_missing:
+            parts.append(f"{feature} 非缺失")
+        else:
+            cut = f"{threshold:.4f}" if isinstance(threshold, float) else str(threshold)
+            parts.append(f"{feature} {operator} {cut}" + ("(含缺失)" if include_missing else ""))
+    return " 且 ".join(parts) or "空规则"
 
 
 def _rule_generator(clf, feature_name_list: List[str], missing: Optional[float] = None) -> pd.DataFrame:
@@ -320,9 +328,8 @@ def _rule_generator(clf, feature_name_list: List[str], missing: Optional[float] 
     :param feature_name_list: 特征名列表
     :param missing: 缺失值的等价填充数值（可选），按 sklearn 版本自动适配：
 
-        - ``None`` （默认）：新版 sklearn（>=1.3）读取 ``tree_.missing_go_to_left``
-          按决策树学到的方向路由缺失；旧版 sklearn 无原生缺失支持，按"缺失走右"
-          （与 pandas eval 中 ``NaN`` 比较恒为 False、人工分裂缺失归右一致）。
+        - ``None`` （默认）：从 ``tree_.missing_go_to_left`` 读取自动学习或人工指定的
+          缺失方向，旧模型未记录方向时默认走右侧。
 
         - 数值：将缺失等价为该数值参与比较（如训练前已将缺失填充为 -999，则传入
           ``missing=-999`` ），按该数值是否满足各分裂条件决定缺失样本流向，
@@ -342,9 +349,8 @@ def _rule_generator(clf, feature_name_list: List[str], missing: Optional[float] 
     node_values = list(clf.tree_.value)
     node_impurity = list(clf.tree_.impurity)
     # 缺失值路由方向：1=缺失走左子节点(<=)，0=缺失走右子节点(>)。
-    # 仅当未指定 missing 且 sklearn 支持原生缺失（>=1.3）时读取决策树学到的方向，
-    # 否则按 0 处理（缺失走右，与 pandas eval、人工分裂缺失归右一致）。
-    if missing is None and _SKLEARN_NATIVE_MISSING:
+    # 人工分裂记录的路由与本地 sklearn 版本无关。
+    if missing is None:
         missing_go_to_left = list(getattr(clf.tree_, "missing_go_to_left", []))
     else:
         missing_go_to_left = []
@@ -1254,8 +1260,7 @@ class DecisionTreeAnalyzer(ParallelizableMixin):
         """
         self._check_fitted()
         data = df if df is not None else self._data
-        data = _impute_features(data, self.features_, self.missing)
-        return self.clf.predict(data[self.features_].values)
+        return self.clf.predict(_tree_feature_values(data[self.features_], self.missing))
 
     def predict_proba(self, df: Optional[pd.DataFrame] = None) -> np.ndarray:
         """预测类别概率。
@@ -1266,8 +1271,7 @@ class DecisionTreeAnalyzer(ParallelizableMixin):
         """
         self._check_fitted()
         data = df if df is not None else self._data
-        data = _impute_features(data, self.features_, self.missing)
-        return self.clf.predict_proba(data[self.features_].values)
+        return self.clf.predict_proba(_tree_feature_values(data[self.features_], self.missing))
 
     def apply(self, df: Optional[pd.DataFrame] = None) -> np.ndarray:
         """返回每个样本所属叶子节点的编号。
@@ -1283,8 +1287,7 @@ class DecisionTreeAnalyzer(ParallelizableMixin):
         """
         self._check_fitted()
         data = df if df is not None else self._data
-        data = _impute_features(data, self.features_, self.missing)
-        return self.clf.apply(data[self.features_].values)
+        return self.clf.apply(_tree_feature_values(data[self.features_], self.missing))
 
     # -------------------------------------------------------------------------
     # 评估
@@ -1705,22 +1708,7 @@ class DecisionTreeAnalyzer(ParallelizableMixin):
             handle_missing_target=handle_missing_target,
         )
 
-    @staticmethod
-    def _rule_list_to_text(rule_list: List) -> str:
-        """将规则列表格式化为可读的中文规则串（如 "age <= 35.0000 且 income > 5000"）。"""
-        if not rule_list:
-            return "空规则"
-        parts = []
-        for item in rule_list:
-            feat = item[0]
-            op = item[1]
-            thres = f"{item[2]:.4f}" if isinstance(item[2], float) else str(item[2])
-            # 第 4 个元素为是否纳入缺失样本，True 时追加"(含缺失)"标记
-            include_nan = bool(item[3]) if len(item) > 3 else False
-            text = f"{feat} {op} {thres}"
-            parts.append(f"{text}(含缺失)" if include_nan else text)
-        return " 且 ".join(parts)
-
+    _rule_list_to_text = staticmethod(_binary_rule_text)
     _rule_to_expr = staticmethod(_binary_rule_expression)
 
     def _format_rule(self, rule_list: List) -> Optional[Rule]:
@@ -2272,11 +2260,15 @@ class ManualTreeExtractor(ParallelizableMixin):
         feature: Optional[str] = None,
         threshold: Optional[float] = None,
         node: int = 0,
+        *,
+        missing_left: Optional[bool] = None,
+        missing_separate: bool = False,
     ) -> "ManualTreeExtractor":
         """在指定节点人工分裂。
 
         在 node 位置按 feature 和 threshold 进行分裂。
-        若 threshold 为 None，则用决策树自动计算最优分裂点；同时省略 feature 时从全部拟合字段中择优。
+        仅区分缺失与非缺失时，指定 feature 和 missing_separate=True，省略 threshold。
+        其他情况下，若 threshold 为 None，则用决策树自动计算最优分裂点；同时省略 feature 时从全部拟合字段中择优。
         支持链式调用。
 
         **参数**
@@ -2287,17 +2279,26 @@ class ManualTreeExtractor(ParallelizableMixin):
         :type data: pd.DataFrame
         :param feature: 分裂特征名，默认 None 时与阈值一起自动选择
         :type feature: str or None
-        :param threshold: 默认值为 ``None`` 。分裂阈值（None=自动计算最优阈值）
+        :param threshold: 分裂阈值。默认 ``None`` 时自动选点，仅按缺失与非缺失分裂时不使用阈值。
         :type threshold: Optional[float]
         :param node: 分裂的节点 ID，默认 0（根节点）
         :type node: int
+        :param missing_left: 手填阈值且未配置 ``missing`` 填充值时，可传 ``True`` 将缺失样本
+            分到左侧，传 ``False`` 分到右侧。默认 ``None``，手填阈值时缺失走右侧，
+            自动选点时沿用决策树学到的方向。已配置填充值时按填充值与阈值比较。
+        :type missing_left: bool or None
+        :param missing_separate: 设为 ``True`` 时仅按指定字段是否缺失分裂，左支为非缺失，右支为缺失。
+            不传 ``threshold`` 或 ``missing_left``，初始化时保留 ``missing=None``。
+            任一有样本的子节点均可按当前节点编号继续手工分裂。默认 ``False``。
+        :type missing_separate: bool
         :return: self
 
         **参考样例**
 
-        >>> # 人工指定阈值
+        >>> # 先按是否缺失分裂根节点，再对非缺失子节点手填阈值
+        >>> ext.manual_split(df, feature='age', missing_separate=True)
         >>> ext.manual_split(df, feature='age', threshold=35, node=1)
-        >>> # 自动找最优阈值
+        >>> # 缺失子节点有样本时，可以按其他字段自动找最优阈值
         >>> ext.manual_split(df, feature='income', threshold=None, node=2)
         >>> # 在根节点重新选择字段和阈值
         >>> ext.manual_split(df, node=0)
@@ -2309,6 +2310,22 @@ class ManualTreeExtractor(ParallelizableMixin):
             raise ValueError("指定分裂阈值时必须同时指定分裂特征")
         if feature is not None and feature not in self._feature_list:
             raise ValueError(f"特征 '{feature}' 不在特征列表中")
+        if not isinstance(missing_separate, (bool, np.bool_)):
+            raise ValueError("missing_separate 必须是布尔值")
+        if missing_separate:
+            if feature is None:
+                raise ValueError("仅按缺失与非缺失分裂时必须指定分裂特征")
+            if threshold is not None or missing_left is not None:
+                raise ValueError("仅按缺失与非缺失分裂时不能指定阈值或缺失方向 missing_left")
+            if self.missing is not None:
+                raise ValueError("仅按缺失与非缺失分裂时不能设置缺失填充值，请使用 missing=None 初始化")
+            # 与 sklearn 原生缺失分裂共用树结构和规则，外部接口无需构造特殊阈值。
+            threshold = np.inf
+        if missing_left is not None:
+            if not isinstance(missing_left, (bool, np.bool_)):
+                raise ValueError("missing_left 必须是布尔值")
+            if threshold is None or self.missing is not None:
+                raise ValueError("仅手填阈值且未设置 missing 填充值时可指定 missing_left")
 
         # manual_split 的调用方可以始终传入原始训练数据；这里先按当前 node 的
         # 路径规则定位该节点样本，再用节点样本寻找阈值和统计左右子节点。
@@ -2317,8 +2334,8 @@ class ManualTreeExtractor(ParallelizableMixin):
             raise ValueError(f"节点 {node} 在传入数据中无命中样本，无法进行人工分裂")
 
         # 未指定阈值时只在该节点的样本上搜索。无合法分裂时不能把 sklearn 的叶节点标记当作切点。
-        missing_left = False
-        if threshold is None:
+        manual_threshold = threshold is not None
+        if not manual_threshold:
             candidates = self._feature_list if feature is None else [feature]
             tmp_params = {
                 **self._sklearn_kwargs,
@@ -2338,14 +2355,17 @@ class ManualTreeExtractor(ParallelizableMixin):
             threshold = float(clf_tmp.tree_.threshold[0])
             missing_left = bool(getattr(clf_tmp.tree_, "missing_go_to_left", [0])[0])
             node_values = [list(v) for v in clf_tmp.tree_.value]
-        else:
-            # 手动阈值：按指定阈值计算实际样本统计
-            values = data_work[feature] if self.missing is None else data_work[feature].fillna(self.missing)
-            left_mask = values.le(threshold).fillna(False)
+
+        # 统计与规则使用相同的缺失路由，兼容浮点 NaN 和可空列中的 pd.NA。
+        if self.missing is not None:
+            missing_left = self.missing <= threshold
+        values = data_work[feature]
+        left_mask = values.notna() if missing_separate else values.le(threshold).where(values.notna(), bool(missing_left))
+        parent_total = len(data_work)
+        left_n = int(left_mask.sum())
+        right_n = parent_total - left_n
+        if manual_threshold:
             right_mask = ~left_mask
-            parent_total = len(data_work)
-            left_n = int(left_mask.sum())
-            right_n = parent_total - left_n
             parent_good = float((data_work[self.target] == 0).sum())
             parent_bad = float((data_work[self.target] == 1).sum())
             left_good = float(((data_work[self.target] == 0) & left_mask).sum())
@@ -2359,10 +2379,6 @@ class ManualTreeExtractor(ParallelizableMixin):
             ]
 
         feat_idx = self._feature_list.index(feature)
-        if self.missing is not None:
-            missing_left = self.missing <= threshold
-        left_n = int(data_work[feature].le(threshold).where(data_work[feature].notna(), missing_left).sum())
-        right_n = len(data_work) - left_n
 
         # 新子树结构：[parent, left_leaf, right_leaf]
         children_left_new = [1, -1, -1]
@@ -2372,7 +2388,7 @@ class ManualTreeExtractor(ParallelizableMixin):
         n_node_samples_new = [len(data_work), left_n, right_n]
         node_impurity_new = [1.0, 1.0, 1.0]
         # 显式阈值默认缺失走右，自动切点沿用学习到的缺失方向。
-        missing_go_to_left_new = [int(missing_left), 0, 0]
+        missing_go_to_left_new = [int(bool(missing_left)), 0, 0]
 
         # 新分裂准备好后替换旧子树，一次手工分裂只记一条调整记录。
         self._remove_descendants(node)
@@ -2411,10 +2427,10 @@ class ManualTreeExtractor(ParallelizableMixin):
         self.edit_history_ = list(getattr(self, "edit_history_", [])) + [
             {
                 "序号": len(getattr(self, "edit_history_", [])) + 1,
-                "操作": "人工分裂",
+                "操作": "仅按缺失与非缺失分裂" if threshold == np.inf else "人工分裂",
                 "节点编号": node,
                 "分裂特征": feature,
-                "切分点": [float(threshold)],
+                "切分点": [] if threshold == np.inf else [float(threshold)],
                 "类别分组": [],
             }
         ]
@@ -2567,22 +2583,7 @@ class ManualTreeExtractor(ParallelizableMixin):
         self._df_rules["node_samples"] = self._df_rules["node"].map(df_samples).astype(int)
         self._df_rules["node_value"] = self._df_rules["node"].map(df_values)
 
-    @staticmethod
-    def _rule_list_to_text(rule_list: List) -> str:
-        """将规则列表格式化为可读的中文规则串（如 "age <= 35.0000 且 income > 5000"）。"""
-        if not rule_list:
-            return "空规则"
-        parts = []
-        for item in rule_list:
-            feat = item[0]
-            op = item[1]
-            thres = f"{item[2]:.4f}" if isinstance(item[2], float) else str(item[2])
-            # 第 4 个元素为是否纳入缺失样本，True 时追加"(含缺失)"标记
-            include_nan = bool(item[3]) if len(item) > 3 else False
-            text = f"{feat} {op} {thres}"
-            parts.append(f"{text}(含缺失)" if include_nan else text)
-        return " 且 ".join(parts)
-
+    _rule_list_to_text = staticmethod(_binary_rule_text)
     _rule_to_expr = staticmethod(_binary_rule_expression)
 
     def _format_rule(self, rule_list: List) -> Optional[Rule]:

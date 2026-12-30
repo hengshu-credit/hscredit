@@ -47,15 +47,10 @@ export function useStrategyPreview(config,api,legacy=()=>false){
   // 节点旁提交先验证候选树。只有同一份配置仍在展示时才提交草稿，
   // 并让配置监听器直接采用这次响应，避免清空画布和重复拟合。
   let prepared=null
-  async function applyTreeEdit(edit,signal,commit){
-    const original=key.value
-    const candidate=JSON.parse(original)
-    candidate.tree_edits.push(edit)
-    const body=JSON.stringify(candidate)
-    const response=await api('/strategy-preview',{method:'POST',body,signal})
-    if(signal.aborted||key.value!==original)return
-    if(!response.tree?.nodes?.length)throw Error('未获取到调整后的决策树')
-    prepared={body,response}
+  const undo=shallowRef([]),redo=shallowRef([]),updating=ref(false)
+  const current=()=>({body:key.value,response:result.value})
+  async function publish(frame,commit){
+    prepared=frame
     try{
       commit()
       await nextTick()
@@ -63,11 +58,46 @@ export function useStrategyPreview(config,api,legacy=()=>false){
       prepared=null
     }
   }
+  // 同时保存配置与统计结果。撤销和重做只还原快照，不再次请求模型。
+  async function restore(direction,commit){
+    const [from,to]=direction==='undo'?[undo,redo]:[redo,undo]
+    if(updating.value||!from.value.length)return
+    const previous=current(),target=from.value.at(-1)
+    updating.value=true
+    try{
+      await publish(target,()=>commit(JSON.parse(target.body).tree_edits))
+      from.value=from.value.slice(0,-1)
+      to.value=[...to.value,previous]
+    }finally{updating.value=false}
+  }
+  async function applyTreeEdits(edits,signal,commit){
+    if(updating.value)return
+    const original=key.value
+    const candidate=JSON.parse(original)
+    candidate.tree_edits=edits
+    const body=JSON.stringify(candidate)
+    if(original===body){commit();return}
+    updating.value=true
+    try{
+      const response=await api('/strategy-preview',{method:'POST',body,signal})
+      if(signal.aborted||key.value!==original)return
+      if(!response.tree?.nodes?.length)throw Error('未获取到调整后的决策树')
+      const previous=current()
+      await publish({body,response},commit)
+      if(previous.response?.tree)undo.value=[...undo.value.slice(-49),previous]
+      redo.value=[]
+    }finally{updating.value=false}
+  }
+  const applyTreeEdit=(edit,signal,commit)=>applyTreeEdits([...config.value.tree_edits,edit],signal,commit)
+  const history=computed(()=>({canUndo:undo.value.length>0,canRedo:redo.value.length>0,busy:updating.value,restore}))
   watch([key,retry,legacy],([body,_,compatible],previous,cleanup)=>{
     if(prepared&&prepared.body===body&&!compatible){
       result.value=prepared.response
       return
     }
+    // 样本、标签、树类型或训练参数改变，旧树的节点编号不再适用。
+    undo.value=[]
+    redo.value=[]
     result.value=null
     error.value=''
     loading.value=!!body
@@ -86,7 +116,7 @@ export function useStrategyPreview(config,api,legacy=()=>false){
     },250)
     cleanup(()=>{clearTimeout(timer);controller.abort()})
   },{immediate:true})
-  return {result,loading,error,retry,applyTreeEdit}
+  return {result,loading,error,retry,applyTreeEdit,applyTreeEdits,history}
 }
 
 export {matchesJob as matchesStrategyJob} from './job-config.js'

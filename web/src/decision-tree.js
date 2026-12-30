@@ -1,8 +1,7 @@
 // Matplotlib 已按子树宽度排好列。这里按网页字号换行，逐层留出卡片和分支标签的空间。
 const lineHeight=17, margin=16
 
-// 以选中卡片的中心为锚点。剪枝后内容可能比视口还窄，给画布补足留白；
-// 分裂时往左或往上扩出的部分则通过滚动保留下来，仍能浏览整棵树。
+// 先求出让指定卡片中心不动所需的偏移，整树视图再将其限制在可用留白内。
 export function anchoredTreeView(layout,anchor){
   const node=layout.nodes.find(n=>n.node_id===anchor.id)
   if(!node)return null
@@ -13,10 +12,21 @@ export function anchoredTreeView(layout,anchor){
   }
   const x=axis(anchor.x,node.x,anchor.left,anchor.width)
   const y=axis(anchor.y,node.y+node.height/2,anchor.top,anchor.height)
-  return {left:x.scroll,top:y.scroll,style:{
+  return {x:x.padding-x.scroll,y:y.padding-y.scroll,left:x.scroll,top:y.scroll,style:{
     width:'max-content',minWidth:x.min+'px',minHeight:y.min+'px',
     paddingLeft:x.padding+'px',paddingTop:y.padding+'px',
   }}
+}
+
+export function fitTreeView(layout,width,height,zoom,anchor){
+  const max=Math.min(width/layout.width,height/layout.height)
+  const scale=Math.min(zoom==='fit'?max:zoom,max)
+  const w=layout.width*scale,h=layout.height*scale
+  const desired=anchor&&anchoredTreeView(layout,{...anchor,scale,width,height,left:0,top:0})
+  const frameHeight=Math.min(height,Math.ceil(h+Math.max(0,desired?.y??0)))
+  const clamp=(value,space)=>Math.max(0,Math.min(value??space/2,space))
+  return {scale,max,width:w,height:h,frameHeight,
+    x:clamp(desired?.x,width-w),y:clamp(desired?.y,frameHeight-h)}
 }
 function wrap(value,width,measure,limit){
   let text=String(value).replace(/\s+/g,' ').trim()
@@ -102,8 +112,9 @@ export function decisionTreeLayout(tree,measure,options={}){
   for(const node of nodes){
     const level=levels[node.depth]
     node.y=level.y
-    node.header=level.header
-    node.height=level.header+body
+    // 同层只共享顶边和下一层的起点，叶子不继承长分裂条件撑高的标题。
+    node.header=node.is_leaf?32:level.header
+    node.height=node.header+body
   }
   for(const edge of edges){
     // 标签与子卡片对齐，避免多叉树的长类别组在父节点附近重叠。

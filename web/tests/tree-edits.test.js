@@ -5,6 +5,19 @@ import {appendTreeEdit,beginTreeEdit,splitModeGroup,treeEditPayload,treeEditRow}
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
 
+test('二叉树仅按缺失分裂时清除旧切点和方向，节点回填后仍能继续手工分裂',()=>{
+  const row={...split,splitMode:'missing',missingLeftField:'评分'}
+  const payload={action:'split',node:2,feature:'评分',split_mode:'missing'}
+  assert.deepEqual(treeEditPayload(row,'binary',fields),payload)
+  assert.deepEqual(treeEditPayload(treeEditRow(payload,0),'binary',fields),payload)
+  assert.throws(()=>treeEditPayload({...row,feature:''},'binary',fields),/分裂字段/)
+  assert.throws(()=>treeEditPayload(row,'multiway',fields),/分裂方式/)
+  const rows=[treeEditRow(payload,0)]
+  beginTreeEdit(rows,[...rows],{action:'split',node:3})
+  Object.assign(rows[1],{feature:'评分',values:'0.18'})
+  assert.deepEqual(treeEditPayload(rows[1],'binary',fields),{action:'split',node:3,feature:'评分',threshold:0.18})
+})
+
 test('节点弹窗的三个互斥选项保留多叉树的调整切点和继续生长操作',()=>{
   const groups={manual:'manual',feature:'feature',auto:'auto',thresholds:'manual',grow:'auto'}
   for(const [choice,group] of Object.entries(groups)){

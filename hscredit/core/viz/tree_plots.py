@@ -369,6 +369,7 @@ def _build_tree_data(
             class_label = ""
 
         # 分裂条件文本
+        missing_split = not is_leaf and node_id < len(threshold) and threshold[node_id] == np.inf
         if is_leaf:
             cond_text = "叶子节点"
             split_feat = ""
@@ -376,9 +377,9 @@ def _build_tree_data(
         else:
             feat_name = feat_names[feat_idx] if feat_idx < len(feat_names) else f"x[{feat_idx}]"
             th = threshold[node_id] if node_id < len(threshold) else 0.0
-            cond_text = f"{feat_name} <= {th:.4g}"
+            cond_text = f"{feat_name} 是否缺失" if missing_split else f"{feat_name} <= {th:.4g}"
             split_feat = feat_name
-            th_text = f"{th:.4g}"
+            th_text = "" if missing_split else f"{th:.4g}"
 
         imp_val = impurity[node_id] if node_id < len(impurity) else 0.0
 
@@ -414,7 +415,7 @@ def _build_tree_data(
                 {
                     "source": node_id,
                     "target": left_child,
-                    "label": "<=",
+                    "label": "非缺失" if missing_split else "<=",
                     "label_pos": 0.5,
                 }
             )
@@ -423,7 +424,7 @@ def _build_tree_data(
                 {
                     "source": node_id,
                     "target": right_child,
-                    "label": ">",
+                    "label": "缺失" if missing_split else ">",
                     "label_pos": 0.5,
                 }
             )

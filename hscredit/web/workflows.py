@@ -145,6 +145,13 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
 def _split_tree_node(tree, training, mode, node, edit):
     """显式选择自动方式后才省略字段或切点，旧配置继续按手填方式解释。"""
     choice = edit.get("split_mode", "manual")
+    if choice == "missing" and mode == "binary":
+        if not edit.get("feature"):
+            raise ValueError("请选择分裂字段")
+        if any(key in edit for key in ("threshold", "thresholds", "category_groups", "missing_left", "missing_branch", "missing_separate", "grow")):
+            raise ValueError("仅按缺失与非缺失分裂时只需指定字段，请移除阈值和其他分裂配置")
+        tree.manual_split(training, feature=edit["feature"], node=node, missing_separate=True)
+        return
     if choice not in ("manual", "feature", "auto", "thresholds", "grow"):
         raise ValueError("请选择有效的分裂方式")
     if choice in ("auto", "feature", "grow") and any(edit.get(key) is not None for key in ("threshold", "thresholds", "category_groups")):
@@ -154,11 +161,11 @@ def _split_tree_node(tree, training, mode, node, edit):
     feature = edit.get("feature") if choice in ("manual", "feature") else None
     if mode == "binary":
         if choice not in ("manual", "feature", "auto") or any(key in edit for key in ("grow", "missing_branch", "missing_separate", "category_groups", "thresholds")):
-            raise ValueError("二叉树支持手填阈值、指定字段自动选点和全字段自动择优")
+            raise ValueError("二叉树支持手填阈值、仅按缺失与非缺失分裂、指定字段自动选点和全字段自动择优")
         threshold = edit["threshold"] if choice == "manual" else None
         if threshold is not None and (type(threshold) not in (float, int) or not np.isfinite(threshold)):
             raise ValueError("分裂阈值必须为有限数值")
-        tree.manual_split(training, feature=feature, threshold=threshold, node=node)
+        tree.manual_split(training, feature=feature, threshold=threshold, node=node, missing_left=edit.get("missing_left"))
         return
     if choice == "grow":
         tree.grow(node)
@@ -180,6 +187,8 @@ def apply_tree_edits(tree, training, mode, edits):
             if type(node) is not int or node < 0:
                 raise ValueError("节点编号必须为非负整数")
             action = edit.get("action", "split")
+            if "missing_left" in edit and (mode != "binary" or action != "split" or type(edit["missing_left"]) is not bool):
+                raise ValueError("missing_left 仅支持二叉树手工分裂的布尔值")
             if action == "prune":
                 tree.delete_node(node)
             elif action != "split":

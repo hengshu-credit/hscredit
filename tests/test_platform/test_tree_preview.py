@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from hscredit.report.mining import manual_tree_extractor
 from hscredit.web import create_app
 from hscredit.web.server import JobRequest
 from hscredit.web.workflows import strategy_preview
@@ -27,6 +28,7 @@ def test_tree_structure_survives_filter_and_pruning(mode):
     assert nodes.keys() == {row["节点编号"] for row in original["nodes"]}
     assert nodes[0]["depth"] == nodes[0]["risk"] == 0
     assert nodes[0]["split_feature"] == "分数"
+    assert all(("split" in node) != node["is_leaf"] for node in nodes.values())
     assert {edge["target"] for edge in tree["edges"]} == nodes.keys() - {0}
     for edge in tree["edges"]:
         assert not edge["manual"]
@@ -45,6 +47,7 @@ def test_tree_structure_survives_filter_and_pruning(mode):
     (root,) = pruned["nodes"]
     assert root["is_leaf"] and root["is_manual"] and root["column"] == 0
     assert root["n_samples"] == len(frame)
+    assert "split" not in root
 
 
 @pytest.mark.parametrize("missing,side", [(-1, 0), (99, 1)])
@@ -61,6 +64,7 @@ def test_binary_preview_uses_exact_threshold_and_missing_route(tmp_path, missing
         assert client.get("/api/jobs").json() == []
     nodes = {node["node_id"]: node for node in tree["nodes"]}
     assert nodes[0]["threshold_text"] == str(threshold)
+    assert nodes[0]["split"] == {"feature": "分数", "threshold": threshold}
     assert nodes[0]["column"] == pytest.approx(0.5)
     assert nodes[0]["n_samples"] == 60
     assert nodes[0]["gini"] == pytest.approx(0.5)
@@ -111,3 +115,137 @@ def test_multiway_auto_growth_inherits_manual_branch_and_keeps_sparse_ids():
     assert all(edge["manual"] for edge in tree["edges"])
     assert any(not nodes[edge["source"]]["is_manual"] for edge in tree["edges"])
     assert sorted(n["column"] for n in nodes.values() if n["is_leaf"]) == pytest.approx([0, 1, 2])
+    assert [node["split"]["thresholds"] for node in nodes.values() if not node["is_leaf"]] == [[59], [29.5]]
+
+
+def replay_split(frame, options):
+    """用浏览器可接收的 JSON 重新分裂，逐分支对比标签及实际样本。"""
+
+    def preview(edits):
+        tree = strategy_preview(frame, {**options, "tree_edits": edits})["tree"]
+        return json.loads(json.dumps(tree, allow_nan=False))
+
+    def counts(tree):
+        nodes = {node["node_id"]: node for node in tree["nodes"]}
+        return [(edge["label"], nodes[edge["target"]]["n_samples"], nodes[edge["target"]]["bad_count"]) for edge in tree["edges"] if edge["source"] == 0]
+
+    original = preview(options["tree_edits"])
+    split = original["nodes"][0]["split"]
+    replayed = preview([*options["tree_edits"], {"node": 0, **split}])
+    assert replayed["nodes"][0]["split"] == split
+    assert counts(original) == counts(replayed)
+    return original["nodes"][0]
+
+
+@pytest.mark.parametrize("mode", ["binary", "multiway"])
+def test_automatic_split_uses_raw_field_despite_display_alias(mode):
+    frame = pd.DataFrame({"分数": range(100), "标签": [0] * 45 + [1] * 55})
+    options = config(mode, library_params={mode + "_tree": {"feature_map": {"分数": "业务名称"}}})
+    root = replay_split(frame, options)
+    assert root["split_feature"] == "业务名称"
+    assert root["split"]["feature"] == "分数"
+
+
+@pytest.mark.skipif(not manual_tree_extractor._SKLEARN_NATIVE_MISSING, reason="需要 sklearn 原生缺失路由")
+def test_missing_only_binary_split_has_no_unrepresentable_threshold():
+    frame = pd.DataFrame({"分数": [1.0, 2.0, 3.0, None] * 20, "标签": [0, 0, 0, 1] * 20})
+    root = replay_split(frame, config("binary"))
+    assert root["threshold_text"] == ""
+    assert root["split"] == {"feature": "分数", "split_mode": "missing"}
+
+
+@pytest.mark.skipif(not manual_tree_extractor._SKLEARN_NATIVE_MISSING, reason="需要 sklearn 原生缺失路由")
+def test_binary_missing_split_then_manual_threshold():
+    frame = pd.DataFrame({"分数": [1, 2, 3, 4, None] * 10, "标签": [0, 1, 1, 0, 1] * 10})
+    edit = {"node": 0, "feature": "分数", "split_mode": "missing"}
+    root = replay_split(frame, config("binary", tree_edits=[edit]))
+    assert root["condition"] == "分数 是否缺失"
+    assert root["threshold_text"] == ""
+    assert root["split"] == {"feature": "分数", "split_mode": "missing"}
+    result = strategy_preview(frame, config("binary", tree_edits=[edit, {"node": 1, "feature": "分数", "threshold": 2}]))
+    tree = result["tree"]
+    assert [edge["label"] for edge in tree["edges"]] == ["非缺失", "缺失", "≤ 2", "> 2"]
+    assert [n["n_samples"] for n in tree["nodes"]] == [50, 40, 10, 20, 20]
+    assert sorted((row["样本总数"], row["坏样本数"]) for row in result["rows"]) == [(10, 10), (20, 10), (20, 10)]
+    assert "inf" not in json.dumps(result, ensure_ascii=False, allow_nan=False)
+
+
+@pytest.mark.parametrize("conflict", [{"feature": ""}, {"threshold": 0}, {"missing_left": True}, {"grow": True}])
+def test_missing_split_requires_only_a_field(conflict):
+    frame = pd.DataFrame({"分数": range(40), "标签": [0, 1] * 20})
+    edit = {"node": 0, "feature": "分数", "split_mode": "missing", **conflict}
+    with pytest.raises(ValueError, match="分裂字段|只需指定字段"):
+        strategy_preview(frame, config("binary", tree_edits=[edit]))
+
+
+def test_missing_split_mode_is_binary_only():
+    frame = pd.DataFrame({"分数": range(40), "标签": [0, 1] * 20})
+    edit = {"node": 0, "feature": "分数", "split_mode": "missing"}
+    with pytest.raises(ValueError, match="分裂方式"):
+        strategy_preview(frame, config("multiway", tree_edits=[edit]))
+
+
+@pytest.mark.skipif(not manual_tree_extractor._SKLEARN_NATIVE_MISSING, reason="需要 sklearn 原生缺失路由")
+def test_binary_threshold_change_keeps_learned_missing_side():
+    frame = pd.DataFrame({"分数": [1.0, 2.0, 3.0, 4.0, None] * 20, "标签": [0, 0, 1, 1, 0] * 20})
+    split = replay_split(frame, config("binary"))["split"]
+    assert split == {"feature": "分数", "threshold": 2.5, "missing_left": True}
+    # 只改阈值时，缺失值仍与 1.0 一起进入左侧；不指定方向的旧请求仍进入右侧。
+    edit = {"node": 0, **split, "threshold": 1.5}
+    result = strategy_preview(frame, config("binary", tree_edits=[edit]))
+    assert [(row["样本总数"], row["坏样本数"]) for row in result["rows"]] == [(40, 0), (60, 40)]
+    assert "含缺失" in result["tree"]["edges"][0]["label"]
+    tree = manual_tree_extractor.ManualTreeExtractor(features=["分数"], target="标签", n_jobs=1).fit(frame)
+    tree.manual_split(frame, **edit)
+    left, right = tree.get_rules()
+    expected = frame["分数"].le(1.5) | frame["分数"].isna()
+    assert left.predict(frame).tolist() == expected.tolist()
+    assert right.predict(frame).tolist() == (~expected).tolist()
+    del edit["missing_left"]
+    old = strategy_preview(frame, config("binary", tree_edits=[edit]))
+    assert [(row["样本总数"], row["坏样本数"]) for row in old["rows"]] == [(20, 0), (80, 40)]
+    assert "missing_left" not in old["tree"]["nodes"][0]["split"]
+
+
+def test_invalid_binary_missing_direction_is_rejected():
+    frame = pd.DataFrame({"分数": range(100), "标签": [0] * 45 + [1] * 55})
+    edit = {"node": 0, "feature": "分数", "threshold": 20, "missing_left": True}
+    for invalid in ({**edit, "missing_left": 1}, {"node": 0, "split_mode": "auto", "missing_left": True}, {"node": 0, "action": "prune", "missing_left": True}):
+        with pytest.raises(ValueError, match="missing_left"):
+            strategy_preview(frame, config("binary", tree_edits=[invalid]))
+    with pytest.raises(ValueError, match="missing_left"):
+        strategy_preview(frame, config("multiway", tree_edits=[{"node": 0, "feature": "分数", "thresholds": [20], "missing_left": True}]))
+    with pytest.raises(ValueError, match="missing_left"):
+        strategy_preview(frame, config("binary", tree_edits=[edit], library_params={"binary_tree": {"missing": -1}}))
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"thresholds": [1.12345678912345, 1.12345678912346], "missing_branch": 1},
+        {"thresholds": [], "missing_separate": True},
+        {"category_groups": [["甲"], ["乙", "丙"]], "missing_separate": True},
+        {"category_groups": [["甲"], [None], ["乙", "丙"]], "missing_separate": True},
+        {"category_groups": [["甲"], ["乙", "丙"]], "missing_branch": 0},
+    ],
+)
+def test_manual_multiway_split_replays_exact_cuts_groups_and_missing_route(settings):
+    values = [1, 1.123456789123455, 2, None] if "thresholds" in settings else ["甲", "乙", "丙", None]
+    frame = pd.DataFrame({"分数": values * 20, "标签": [0, 1, 0, 1] * 20})
+    edit = {"feature": "分数", **settings}
+    root = replay_split(frame, config("multiway", tree_edits=[{"node": 0, **edit}]))
+    assert root["split"] == edit
+
+
+def test_automatic_multiway_split_round_trips_boolean_categories():
+    frame = pd.DataFrame({"分数": pd.Series([True, False, None] * 20, dtype="boolean"), "标签": [0, 1, 1] * 20})
+    split = replay_split(frame, config("multiway"))["split"]
+    assert all(type(value) is bool for group in split["category_groups"] for value in group)
+    assert split["category_groups"][split["missing_branch"]] == [False]
+
+
+@pytest.mark.parametrize("value", [2**53 + 1, float("inf")])
+def test_unsafe_browser_category_preserves_feature_without_rounding(value):
+    frame = pd.DataFrame({"分数": pd.Categorical([value, 2] * 30), "标签": [0, 1] * 30})
+    split = replay_split(frame, config("multiway"))["split"]
+    assert split == {"feature": "分数", "split_mode": "feature", "missing_branch": 0}

@@ -1,0 +1,96 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {effectScope,ref,nextTick} from 'vue'
+import {beginTreeEdit,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
+import {decisionTreeLayout,fitTreeView} from '../src/decision-tree.js'
+import {useStrategyPreview} from '../src/strategy-preview.js'
+
+const fields=[{name:'评分',kind:'numeric'},{name:'次数',kind:'numeric'},{name:'渠道',kind:'category'}]
+function draft(split){
+  const rows=[]
+  beginTreeEdit(rows,[],{action:'split',node:5,split})
+  return rows[0]
+}
+test('二叉编辑使用真实精度，保留原特征的缺失方向，换字段或改用自动选点清除旧方向',()=>{
+  const split={feature:'评分',threshold:0.15583351254463196,missing_left:true}
+  const row=draft(split)
+  assert.equal(row.values,String(split.threshold))
+  assert.deepEqual(treeEditPayload(row,'binary',fields),{action:'split',node:5,...split})
+  row.values='0'
+  assert.deepEqual(treeEditPayload(row,'binary',fields),{action:'split',node:5,...split,threshold:0})
+  assert.equal(treeEditPayload({...row,feature:'次数'},'binary',fields).missing_left,undefined)
+  assert.equal(treeEditPayload({...row,splitMode:'feature'},'binary',fields).missing_left,undefined)
+})
+
+test('多叉节点按原始数值数组和类别组回填，代码编辑器支持多行格式与旧草稿',()=>{
+  const numeric={feature:'次数',thresholds:[-2.5,0,3.1298574],missing_branch:1}
+  const row=draft(numeric)
+  assert.deepEqual(JSON.parse(row.values),numeric.thresholds)
+  const parse=values=>treeEditPayload({...row,values},'multiway',fields)
+  assert.deepEqual(parse(JSON.stringify(numeric.thresholds,null,2)),{action:'split',node:5,...numeric})
+  assert.deepEqual(parse(' -2.5，0, 3.1298574 ').thresholds,numeric.thresholds)
+  for(const invalid of ['[2,2]','[]','[0,]','[null]','[true]','["1"]','[1e500]','[[1]]','[3,1]'])assert.throws(()=>parse(invalid))
+  const category={feature:'渠道',category_groups:[['甲'],[null],['乙','丙']],missing_separate:true}
+  const categories=draft(category)
+  assert.deepEqual(JSON.parse(categories.categories),category.category_groups)
+  assert.deepEqual(treeEditPayload(categories,'multiway',fields),{action:'split',node:5,...category})
+})
+
+test('同一层的短叶标题只占一行，整树在不同窗口和缩放比例下全部可见',()=>{
+  const base={n_samples:10,sample_pct:.5,bad_rate:.1,lift:1,gini:.18}
+  const node=(node_id,depth,column,is_leaf)=>({...base,node_id,depth,column,is_leaf,condition:is_leaf?'叶子节点':'较长的特征名'.repeat(10)+' ≤ 1.5'})
+  const tree={nodes:[node(0,0,1),node(1,1,0,true),node(2,1,1.5),node(3,2,1,true),node(4,2,2,true)],
+    edges:[[0,1],[0,2],[2,3],[2,4]].map(([source,target])=>({source,target,label:'分支'}))}
+  const layout=decisionTreeLayout(tree,text=>text.length*12)
+  const leaf=layout.nodes[1],branch=layout.nodes[2]
+  assert.equal(leaf.lines.length,1)
+  assert.equal(leaf.header,32)
+  assert.ok(leaf.header<branch.header&&leaf.height<branch.height)
+  for(const [w,h] of [[360,440],[860,620],[2100,900]])for(const zoom of [1,.5,3,'fit']){
+    const v=fitTreeView(layout,w,h,zoom,{id:2,x:w-10,y:10})
+    assert.ok(v.x>=0&&v.y>=0&&v.x+v.width<=w+1e-6&&v.y+v.height<=v.frameHeight+1e-6&&v.frameHeight<=h)
+  }
+})
+
+test('撤销和重做同步恢复表单和统计快照，失败不入栈，新分裂清空重做，切换样本清空历史',async t=>{
+  const scope=effectScope()
+  t.after(()=>scope.stop())
+  const config=ref({strategy_mode:'binary',dataset_id:'A',tree_edits:[]})
+  const calls=[]
+  const api=async(path,{body})=>{
+    const edits=JSON.parse(body).tree_edits
+    calls.push(edits)
+    if(edits.at(-1)?.node===99)throw Error('无效节点')
+    return {tree:{nodes:[{node_id:0}]},rows:[{次数:edits.length}]}
+  }
+  const state=scope.run(()=>useStrategyPreview(config,api))
+  const restore=items=>{config.value.tree_edits=items.map(treeEditRow).map(row=>treeEditPayload(row,'binary',fields))}
+  const edit=item=>state.applyTreeEdit(item,new AbortController().signal,()=>restore([...config.value.tree_edits,item]))
+  const move=direction=>state.history.value.restore(direction,restore)
+  await new Promise(resolve=>setTimeout(resolve,300))
+  const original=state.result.value
+  const split={action:'split',node:0,feature:'评分',threshold:0,missing_left:true}
+  await edit(split)
+  const first=state.result.value
+  await edit({action:'prune',node:0})
+  const second=state.result.value
+  assert.equal(second.rows[0].次数,2)
+  await move('undo')
+  assert.equal(state.result.value,first)
+  assert.deepEqual(config.value.tree_edits,[split])
+  await move('undo')
+  assert.equal(state.result.value,original)
+  assert.equal(state.history.value.canUndo,false)
+  await move('redo')
+  await move('redo')
+  assert.equal(state.result.value,second)
+  await move('undo')
+  assert.equal(calls.length,3)
+  await assert.rejects(edit({action:'prune',node:99}),/无效节点/)
+  assert.ok(state.history.value.canRedo)
+  await edit({...split,threshold:2})
+  assert.equal(state.history.value.canRedo,false)
+  config.value.dataset_id='B'
+  await nextTick()
+  assert.equal(state.history.value.canUndo,false)
+})

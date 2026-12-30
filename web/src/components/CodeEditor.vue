@@ -18,6 +18,7 @@ const props = defineProps({
   readOnly: Boolean,
   fill: Boolean,
   fixedSuggestions: Boolean,
+  popupTarget: Object,
   binningInput: Boolean,
   pythonContext: Object,
   resize: {type:String, default:'vertical', validator:value=>['vertical','horizontal','both','none'].includes(value)},
@@ -177,7 +178,7 @@ onBeforeUnmount(() => {
     <div v-if="showToolbar" class="code-editor-toolbar">
       <span>{{languageTitle}}</span>
       <div class="code-editor-tools">
-        <el-select class="compact-choice" size="small" :model-value="codeStyle" aria-label="代码样式"
+        <el-select class="compact-choice" size="small" :append-to="popupTarget" :model-value="codeStyle" aria-label="代码样式"
                    title="选择代码配色，应用于此浏览器的代码编辑器" @update:model-value="setCodeStyle">
           <template #prefix><el-icon aria-hidden="true"><Brush/></el-icon></template>
           <el-option v-for="(style,key) in codeStyles" :key="key" :value="key" :label="style.label"/>

@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref} from 'vue'
+import {computed,onBeforeUnmount,ref} from 'vue'
 import {api} from '../api'
 import {useFieldLabels} from '../use-field-labels'
 import {strategyChart,useStrategyPreview} from '../strategy-preview'
@@ -15,7 +15,14 @@ const treeFields=computed(()=>props.legacy&&['binary','multiway'].includes(props
 const selected=ref('')
 const activeField=computed(()=>props.config.features.includes(selected.value)?selected.value:props.config.features[0])
 const request=computed(()=>treeFields.value?{...props.config,features:[activeField.value]}:props.config)
-const {result,loading,error,retry,applyTreeEdit}=useStrategyPreview(request,api,()=>props.legacy)
+const {result,loading,error,retry,applyTreeEdit,applyTreeEdits,history}=useStrategyPreview(request,api,()=>props.legacy)
+const controller=new AbortController()
+onBeforeUnmount(()=>controller.abort())
+function applyList(edits,commit){
+  if(props.legacy||!result.value?.tree)return commit()
+  return applyTreeEdits(edits,controller.signal,commit)
+}
+defineExpose({applyList})
 const mode=computed(()=>treeFields.value?'single':props.config.strategy_mode)
 const leafOnly=computed(()=>props.config.library_params?.tree_report?.leaf_only===true)
 const title=computed(()=>({single:'单变量分箱',pair:'二维分箱',binary:'二叉树',multiway:'多叉树'})[mode.value]+
@@ -63,7 +70,7 @@ function format(key,value){
         <span v-if="result.nodes">统计{{leafOnly?'叶节点':'节点'}} <strong>{{rows.length}}</strong> 个<template v-if="!leafOnly">，含 {{result.rows.length}} 个叶节点。父子样本有重叠。</template></span>
       </div>
       <DecisionTree v-if="result.tree?.nodes.length" :tree="result.tree" :options="config.library_params?.tree_plot"
-                    :editor="treeEditor" :apply-edit="applyTreeEdit"/>
+                    :editor="treeEditor" :apply-edit="applyTreeEdit" :history="history"/>
       <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"/>
       <el-empty v-else-if="!rows.length" description="当前筛选条件下没有可统计的节点" :image-size="52"/>
       <template v-else>

@@ -1,13 +1,13 @@
 <script setup>
 import TreeEditList from './TreeEditList.vue'
-import {beginTreeEdit,treeEditPayload} from '../tree-edits'
+import {beginTreeEdit,treeEditPayload,treeEditRow} from '../tree-edits'
 import CodeEditor from './CodeEditor.vue'
 import FieldSelect from "./FieldSelect.vue"
 import TargetConfig from './TargetConfig.vue'
 import {copyTargetDraft,useTargetConfig} from '../target-config'
 import {datasetDraftKey,rememberForm,readDraft,writeDraft} from '../form-drafts'
 import {computed,inject,ref,reactive,watch,onBeforeUnmount} from 'vue'
-import {ElMessage} from 'element-plus'
+import {ElMessage,ElMessageBox} from 'element-plus'
 import {api} from '../api'
 import OptionalParameters from './OptionalParameters.vue'
 import {workflowDefaults,workflowSpecs,running,useWorkflowOutput} from '../workflow-parameters'
@@ -83,7 +83,13 @@ const splitFields = computed(() => features.value.filter(field => form.value.fea
 const draftEdits=computed(()=>parseEdits(treeRows.value,mode.value,splitFields.value))
 const checkedEdits=computed(()=>parseEdits(drafts[mode.value].appliedRows,mode.value,splitFields.value))
 const pendingEdits=computed(()=>JSON.stringify(treeRows.value)!==JSON.stringify(drafts[mode.value].appliedRows))
-const treeEditor=computed(()=>({mode:mode.value,fields:splitFields.value,begin:beginNodeEdit}))
+const previewPanel=ref(null)
+const treeEditor=computed(()=>({mode:mode.value,fields:splitFields.value,begin:beginNodeEdit,pending:pendingEdits.value,restore:restoreEdits}))
+function restoreEdits(edits){
+  const draft=drafts[mode.value]
+  draft.rows=edits.map(treeEditRow)
+  draft.appliedRows=copyRows(draft.rows)
+}
 function beginNodeEdit(edit){
   const draft=drafts[mode.value]
   const original=JSON.stringify(draft.rows)
@@ -95,9 +101,22 @@ function beginNodeEdit(edit){
     draft.appliedRows=copyRows(rows)
   }}
 }
-function applyEdits(){
+async function applyEdits(){
   if(draftEdits.value.some(row=>row.error))return
-  drafts[mode.value].appliedRows=copyRows(treeRows.value)
+  const draft=drafts[mode.value],rows=copyRows(draft.rows)
+  try{
+    await ElMessageBox.confirm(rows.length?'确认按列表顺序应用分裂和剪枝操作？':'确认清空手工调整并恢复自动拟合的树？',
+      '确认手工调整',{confirmButtonText:'确认应用',cancelButtonText:'返回修改'})
+    if(draft!==drafts[mode.value])return
+    const commit=()=>{
+      if(draft!==drafts[mode.value]||JSON.stringify(draft.rows)!==JSON.stringify(rows))throw Error('调整列表已变化，请重新确认。')
+      draft.appliedRows=rows
+    }
+    if(previewPanel.value)await previewPanel.value.applyList(draftEdits.value.map(item=>item.payload),commit)
+    else commit()
+  }catch(e){
+    if(e!=='cancel'&&e!=='close'&&e.name!=='AbortError')ElMessage.error(e.message)
+  }
 }
 function discardEdits(){
   drafts[mode.value].rows=copyRows(drafts[mode.value].appliedRows)
@@ -186,7 +205,7 @@ onBeforeUnmount(()=>{request++})
       :pending="pendingEdits" @apply="applyEdits" @discard="discardEdits"/>
     <section v-if="mode==='ruleset'"><div class="form-grid"><label>规则集名称<el-input v-model="form.rule_name"/></label><label>组合逻辑<el-select v-model="form.rule_logic"><el-option label="任一命中（或）" value="or"/><el-option label="全部命中（且）" value="and"/></el-select></label></div><p class="muted">拖拽行调整顺序，也可使用上移／下移。调整后重新评估累积命中与增量效果。</p><div v-for="(rule,i) in selectedRules" :key="ruleKey(rule)" class="rule-row" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="move(dragIndex,i)"><span>{{i+1}}</span><el-input v-model="rule.name" aria-label="规则命名"/><CodeEditor v-model="rule.expression" :expression-context="{fields:features}" label="规则表达式" language="expression" :rows="1"/><el-button :disabled="i===0" @click="move(i,i-1)">上移</el-button><el-button :disabled="i===selectedRules.length-1" @click="move(i,i+1)">下移</el-button><el-button @click="selectedRules.splice(i,1)">移除</el-button></div><el-button @click="selectedRules.push({name:'手写规则 '+(selectedRules.length+1),expression:''})">添加手写规则</el-button></section>
   </section>
-  <StrategyPreview v-if="preview" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview" :tree-editor="treeEditor"/>
+  <StrategyPreview v-if="preview" ref="previewPanel" :config="preview" :primary="targetConfig.primary" :legacy="!catalog?.strategy_preview" :tree-editor="treeEditor"/>
   <TaskRunBar>
     <template #summary>
       <span v-if="mode==='ruleset'">已选 {{selectedRules.length}} 条规则</span>

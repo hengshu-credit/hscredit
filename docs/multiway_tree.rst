@@ -334,10 +334,29 @@ Notebook 不再自行组装工作簿；金额口径可通过同一接口的 ``am
 Series 按索引对齐，数组按位置对应。完整 Excel 报告的 date、group、amount 使用字段名，
 应在 fit/report 前将这些业务字段保留在 DataFrame 中，features 只选择建树字段。
 
-二叉树 ``manual_split`` 使用单字段 ``feature`` 和单个切点 ``threshold``；
+二叉树 ``manual_split`` 使用单字段 ``feature`` 和单个切点 ``threshold``，
+也可以用 ``missing_separate=True`` 仅判断该字段是否缺失；
 多叉树使用 ``feature`` 与切点序列 ``thresholds``，或类别分组 ``category_groups``。
 这些单数/复数名称对应不同的数据形状，不互作别名。分裂准则为 ``criterion``，
 分箱方法为 ``methods``，规则筛选指标为 ``rule_filter["metric"]``，三者分别配置。
+
+手工二叉树可先把缺失值分到右支，再对左支的非缺失样本设置切点。
+初始化时保留 ``missing=None``，仅按缺失分裂时省略 ``threshold`` 和 ``missing_left``。
+
+.. code-block:: python
+
+   from hscredit.report.mining import ManualTreeExtractor
+
+   score = "衡枢鉴真分老客版"
+   binary = ManualTreeExtractor(target="FPD", features=[score, "近六个月非银多头机构数"]).fit(df_train)
+   binary.manual_split(df_train, feature=score, node=0, missing_separate=True)
+   print(binary.get_rule_table(leaf_only=True)[["节点编号", "指标含义", "样本总数"]])
+   binary.manual_split(df_train, feature=score, node=1, threshold=0.18)
+
+示例中根节点重新分裂后，节点 1 为非缺失，节点 2 为缺失。
+有样本的缺失节点也可以按其他字段继续手工分裂，实际编号以当前规则表为准。
+如果希望把缺失样本并入普通阈值的某一侧，可在手填阈值时传 ``missing_left=True`` （左侧）
+或 ``missing_left=False`` （右侧）。
 
 ``rule_filter`` 只接受 ``leaf_only``、``metric``、``threshold``、``operator``、
 ``min_samples`` 和 ``max_samples``。metric 使用 ``lift`` 或 ``badrate``；
