@@ -91,8 +91,8 @@ test('三方、单变量和二维分箱优先展示各自的切点与分箱设�
 
 test('树、规则、探索与画布优先列出当前用途的业务选项，完整目录保留全部条目',()=>{
   const cases={
-    binary:['tree_depth','tree_min_samples','binary_tree.criterion','tree_report.leaf_only'],
-    multiway:['tree_depth','tree_min_samples','multiway_tree.criterion','multiway_tree.min_samples_split'],
+    binary:['tree_depth','tree_min_samples','binary_tree.criterion','amount','tree_report.leaf_only'],
+    multiway:['tree_depth','tree_min_samples','multiway_tree.criterion','multiway_tree.min_samples_split','amount'],
     ruleset:['ruleset_analysis.filter_cols','ruleset_analysis.long_format','rule_report.margins','swap_report.current_pass_rate'],
     explore:['bins','freq','summary.method','summary.max_n_bins','summary.psi_method','summary.percentiles'],
     'feature-selector':['filter.threshold','filter.estimator','filter.include','filter.exclude'],

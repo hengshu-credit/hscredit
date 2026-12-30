@@ -356,7 +356,7 @@ def strategy_preview(data, config):
         if mode == "multiway" and config.get("tree_node_order") == "level":
             extra["edit_nodes"] = []
         tree = _fit_tree(training, features, target, config, edit_nodes=extra.get("edit_nodes"))
-        extra["tree"] = tree_preview(tree, mode)
+        extra["tree"] = tree_preview(tree, mode, amount=config.get("amount") or None)
         report = library_options(config, "tree_report")
         table = tree.get_rule_table(training, target=target, leaf_only=report.get("leaf_only", False), apply_rule_filter=report.get("apply_rule_filter", True), round_digits=False)
     if mode in {"single", "pair"}:

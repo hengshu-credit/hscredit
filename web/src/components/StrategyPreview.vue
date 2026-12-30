@@ -72,7 +72,7 @@ function format(key,value){
         <span v-if="result.excluded">剔除样本 <strong>{{result.excluded.toLocaleString()}}</strong></span>
         <span v-if="result.nodes">统计{{leafOnly?'叶节点':'节点'}} <strong>{{rows.length}}</strong> 个<template v-if="!leafOnly">，含 {{result.rows.length}} 个叶节点。父子样本有重叠。</template></span>
       </div>
-      <DecisionTree v-if="result.tree?.nodes.length" :tree="result.tree" :options="config.library_params?.tree_plot"
+      <DecisionTree v-if="result.tree?.nodes.length" :tree="result.tree" :options="config.library_params?.tree_plot" :amount-label="config.amount?fieldLabel(config.amount):''"
                     :editor="treeEditor" :apply-edit="applyTreeEdit" :history="history"/>
       <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"/>
       <el-empty v-else-if="!rows.length" description="当前筛选条件下没有可统计的节点" :image-size="52"/>

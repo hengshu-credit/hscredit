@@ -5,6 +5,9 @@ from dataclasses import replace
 
 import numpy as np
 
+from hscredit.core.metrics._semantics import rejection_statistics
+from hscredit.utils.arguments import validate_amount_column
+
 
 def _node_split(tree, mode, key):
     """从拟合节点还原可编辑配置，不能用业务别名或已舍入的图上标签反推条件。"""
@@ -48,17 +51,33 @@ def _node_split(tree, mode, key):
     return split
 
 
-def _label_branches(tree, mode, cards, edges):
-    """只标注当前节点实际接收的缺失样本，保留模型对未来缺失值的路由配置。"""
-    splits = {card["node_id"]: card for card in cards if not card["is_leaf"]}
-    if not splits:
+def _visit_nodes(tree, mode, cards, edges, amount):
+    """沿实际分裂路径传递行位置，同时统计当前节点的缺失样本与金额。"""
+    active = {card["node_id"]: card for card in cards if amount is not None or not card["is_leaf"]}
+    if not active:
         return
+    if amount is not None:
+        # 与正式报告共用校验（含 validate_amounts），只使用拟合时有效主标签对应的行。
+        validate_amount_column(tree._data, amount)
+        weights = tree._data[amount].to_numpy(dtype=float)
+        bad = tree._data[tree.target].to_numpy() == 1
     incoming = {edge["target"]: edge for edge in edges}
-    # 逐层传递命中行的位置，只读取当前分裂列。叶子不再筛选，宽表无需按节点复制。
+    # 只读取当前分裂列，宽表无需按节点复制。未选金额时仍可跳过所有叶子。
     pending = [(0, np.arange(len(tree._data)))]
     while pending:
         key, positions = pending.pop()
-        card = splits[key]
+        card = active[key]
+        if amount is not None:
+            selected = weights[positions]
+            hits = bad[positions]
+            with np.errstate(over="ignore"):
+                good_sum = float(selected[~hits].sum())
+                bad_sum = float(selected[hits].sum())
+            if not math.isfinite(good_sum + bad_sum):
+                raise ValueError("金额合计超出有效数值范围")
+            card["amount"] = dict(n_samples=good_sum + bad_sum, good_count=good_sum, bad_count=bad_sum)
+            if card["is_leaf"]:
+                continue
         values = tree._data[card["split"]["feature"]]
         if key != 0:
             values = values.iloc[positions]
@@ -70,7 +89,7 @@ def _label_branches(tree, mode, cards, edges):
                 if spec.include_missing and not card["missing_count"]:
                     # 从分支定义生成显示文本，不能误删类别名称中的「或缺失」。
                     incoming[child]["label"] = tree._branch_label(node, replace(spec, include_missing=False), precision=5)
-                if child in splits:
+                if child in active:
                     pending.append((child, positions[spec.mask(values).to_numpy(dtype=bool)]))
             continue
 
@@ -87,22 +106,44 @@ def _label_branches(tree, mode, cards, edges):
             incoming[right]["label"] = f"> {text}"
             if card["missing_count"]:
                 incoming[left if missing_left else right]["label"] += "（含缺失）"
-        if left in splits or right in splits:
+        if left in active or right in active:
             left_mask = ~missing if threshold == math.inf else values.le(threshold).where(~missing, missing_left)
             mask = left_mask.to_numpy(dtype=bool)
-            if left in splits:
+            if left in active:
                 pending.append((left, positions[mask]))
-            if right in splits:
+            if right in active:
                 pending.append((right, positions[~mask]))
 
 
-def tree_preview(tree, mode):
+def _set_risk_metrics(items):
+    """每个口径独立使用根节点总量，父子节点命中样本不能累加。"""
+    from hscredit.core.viz.tree_plots import _build_gradient_stops, _compute_fill_color
+
+    totals = [item["n_samples"] for item in items]
+    bad = [item["bad_count"] for item in items]
+    rates = [b / n if n else 0.0 for b, n in zip(bad, totals)]
+    total, base = totals[0], rates[0]
+    _, _, ratios = rejection_statistics(total, bad[0], totals, bad)
+    low, high = min(rates), max(rates)
+    stops = _build_gradient_stops(low, high, center_br=base)
+    for item, rate, ratio in zip(items, rates, ratios):
+        span = high - base if rate >= base else base - low
+        item.update(
+            sample_pct=item["n_samples"] / total if total else 0.0,
+            bad_rate=rate,
+            gini=2 * rate * (1 - rate),
+            lift=rate / base if base else 0.0,
+            risk_reject_ratio=float(ratio) if item is not items[0] and math.isfinite(ratio) else None,
+            fill_color=_compute_fill_color(rate, stops),
+            risk=(rate - base) / span if span else 0.0,
+        )
+
+
+def tree_preview(tree, mode, *, amount=None):
     """在同一棵拟合树上布局全部节点，规则表的筛选条件不裁剪分支。"""
     from hscredit.core.viz.tree_plots import (
         _NODE_GAP_X,
         _NODE_W_INCH,
-        _build_gradient_stops,
-        _compute_fill_color,
         _compute_manual_branch_flags,
         _extract_tree_data,
         _reingold_tilford_layout,
@@ -113,15 +154,9 @@ def tree_preview(tree, mode):
     coords = _reingold_tilford_layout(nodes, edges)
     first = min(x for x, _ in coords.values())
     manual = _compute_manual_branch_flags(nodes, edges)
-    base = float(data["overall_bad_rate"])
-    rates = [float(node["bad_rate"]) for node in nodes]
-    low, high = min(rates), max(rates)
-    stops = _build_gradient_stops(low, high, center_br=base)
     cards = []
-    for node, rate in zip(nodes, rates):
+    for node in nodes:
         key = int(node["node_id"])
-        span = high - base if rate >= base else base - low
-        # 二叉手工分裂的内部不纯度可能为占位值，按实际好坏样本展示二分类 Gini。
         cards.append(
             dict(
                 node_id=key,
@@ -133,20 +168,17 @@ def tree_preview(tree, mode):
                 threshold_text=node["threshold_text"],
                 condition=node["condition"],
                 n_samples=int(node["n_samples"]),
-                sample_pct=float(node["sample_pct"]),
                 good_count=int(node["good_count"]),
                 bad_count=int(node["bad_count"]),
-                bad_rate=rate,
-                gini=2 * rate * (1 - rate),
-                lift=float(node["lift"]),
-                fill_color=_compute_fill_color(rate, stops),
-                risk=(rate - base) / span if span else 0.0,
             )
         )
         if not node["is_leaf"]:
             cards[-1]["split"] = _node_split(tree, mode, key)
             if node.get("missing_only"):
                 cards[-1]["missing_only"] = True
-    _label_branches(tree, mode, cards, edges)
+    _visit_nodes(tree, mode, cards, edges, amount)
+    _set_risk_metrics(cards)
+    if amount is not None:
+        _set_risk_metrics([card["amount"] for card in cards])
     links = [dict(source=int(edge["source"]), target=int(edge["target"]), label=edge["label"], manual=manual[edge["source"]]) for edge in edges]
     return {"nodes": cards, "edges": links}

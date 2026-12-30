@@ -61,17 +61,43 @@ function threshold(node){
     ?String(Number(Number(text).toPrecision(6))):text
 }
 
-function metrics(node,options){
+const quantities=new Intl.NumberFormat('zh-CN')
+const amounts=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+export function treeQuantity(value,amount=false){
+  return Number.isFinite(value)?(amount?amounts:quantities).format(value):'—'
+}
+
+function metrics(node,options,amount=false){
   if(options.show_stats===false)return []
-  const pct=n=>(100*n).toFixed(2)+'%'
+  const pct=n=>Number.isFinite(n)?(100*n).toFixed(2)+'%':'—'
+  const ratio=(n,digits)=>Number.isFinite(n)?n.toFixed(digits):'—'
   const rows=[
-    ['样本总数',node.n_samples.toLocaleString('zh-CN')],
-    ['样本占比',pct(node.sample_pct)],
-    ['坏样本率',node.n_samples?pct(node.bad_rate):'—'],
-    ['LIFT指标',node.n_samples?node.lift.toFixed(2):'—'],
+    ['样本总数',treeQuantity(node.n_samples,amount)+' ('+pct(node.sample_pct)+')'],
+    ['坏样本数',treeQuantity(node.bad_count,amount)+' ('+(node.n_samples?pct(node.bad_rate):'—')+')'],
+    ['LIFT指标',node.n_samples?ratio(node.lift,2):'—'],
+    ['风险拒绝比',ratio(node.risk_reject_ratio,2)],
   ]
-  if(options.show_gini!==false)rows.unshift(['GINI指数',node.n_samples?node.gini.toFixed(4):'—'])
+  if(options.show_gini!==false)rows.unshift(['GINI系数',node.n_samples?ratio(node.gini,4):'—'])
   return rows
+}
+
+// 双图共用节点坐标。分别计算两种口径的数值列宽，保持各图的冒号对齐且整块居中。
+function metricBounds(nodes,measure){
+  let labels=0,values=0
+  for(const node of nodes)for(const [key,value] of node.metrics){
+    labels=Math.max(labels,measure(key+':'))
+    values=Math.max(values,measure(value),measure(value.replace(/\d/g,'8')))
+  }
+  return {width:Math.ceil(labels+values)+36,offset:(labels-values)/2}
+}
+
+export function treePanelSize(layout,width,height,compare,fullscreen=false){
+  // 小树在中等宽度也可并排。宽树在窄容器内改为上下对照，单图始终占满横向空间。
+  const sideBySide=compare&&width>=Math.min(1480,Math.max(1100,layout.width*1.4+12))
+  const stacked=compare&&!sideBySide
+  const innerWidth=Math.floor(sideBySide?(width-12)/2:width)-2
+  const innerHeight=fullscreen?(stacked?(height-12)/2:height)-(compare?34:0)-2:height
+  return {sideBySide,width:Math.max(1,innerWidth),height:Math.max(1,Math.floor(innerHeight))}
 }
 
 export function decisionTreeLayout(tree,measure,options={}){
@@ -85,11 +111,14 @@ export function decisionTreeLayout(tree,measure,options={}){
     columns=Math.max(columns,node.column)
   }
   const nodes=[...byId.values()]
+  for(const node of nodes)node.metrics=metrics(node,options)
+  const amountNodes=nodes[0].amount?nodes.map(node=>({...node.amount,metrics:metrics(node.amount,options,true)})):[]
+  const orderBounds=metricBounds(nodes,measure),amountBounds=metricBounds(amountNodes,measure)
+  width=Math.max(width,orderBounds.width,amountBounds.width)
   for(const node of nodes){
     const level=levels[node.depth]??={header:32,gap:0}
     node.lines=wrap(node.title,width-52,measure,4)
     level.header=Math.max(level.header,node.lines.length*lineHeight+10)
-    node.metrics=metrics(node,options)
     node.x=margin+width/2+node.column*(width+18)
   }
   const edges=tree.edges.map(edge=>{
@@ -122,5 +151,7 @@ export function decisionTreeLayout(tree,measure,options={}){
     edge.y=target.y-9-edge.labelHeight/2
     edge.path='M'+source.x+' '+(source.y+source.height)+' L'+target.x+' '+(edge.y-edge.labelHeight/2)+' V'+target.y
   }
-  return {nodes,edges,levels:levels.length,cardWidth:width,width:Math.ceil(2*margin+width+columns*(width+18)),height:y+margin}
+  return {nodes,edges,levels:levels.length,cardWidth:width,width:Math.ceil(2*margin+width+columns*(width+18)),height:y+margin,
+    orderOffset:orderBounds.offset,amountOffset:amountBounds.offset,
+    amountNodes:amountNodes.map((stats,i)=>({...nodes[i],...stats}))}
 }

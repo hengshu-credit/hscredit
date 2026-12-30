@@ -2,6 +2,7 @@
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {Close,Scissor} from '@element-plus/icons-vue'
 import {treeEditPayload} from '../tree-edits'
+import {treeQuantity} from '../decision-tree'
 import TreeSplitFields from './TreeSplitFields.vue'
 
 const props=defineProps({selection:Object,root:Object,overlays:Object,editor:Object,applyEdit:Function,scale:Number})
@@ -123,7 +124,8 @@ onBeforeUnmount(()=>{
        :aria-label="'节点 '+node.node_id+' 分裂与剪枝'" @keydown.esc.stop="cancel">
     <header>
       <strong>{{node.is_leaf?'叶子':'分裂'}}节点 {{node.node_id}}</strong>
-      <span class="muted">{{node.n_samples.toLocaleString()}} 个样本</span>
+      <span v-if="selection.basis==='amount'" class="muted amount">金额 {{treeQuantity(node.n_samples,true)}}</span>
+      <span v-else class="muted">{{node.n_samples.toLocaleString()}} 个样本</span>
       <span v-if="node.n_samples" class="muted rate">坏样本率 {{(node.bad_rate*100).toFixed(2)}}%</span>
       <el-button link :icon="Close" aria-label="关闭节点配置" @click="emit('dismiss')"/>
     </header>
@@ -169,6 +171,8 @@ header,footer{display:flex;align-items:center;gap:8px}
 .review p{margin:0 0 8px;padding:8px 10px;background:var(--soft);border-left:2px solid var(--accent)}
 header{flex:none;padding:9px 14px;border-bottom:1px solid var(--line-soft)}
 header strong{font-weight:600}
+header strong,header .rate{flex:none}
+header .amount{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 header .rate{border-left:1px solid var(--border);padding-left:8px;line-height:1.2}
 .node-popup footer .el-button.is-link{margin-right:auto}
 @media(max-width:400px){header .rate{display:none}}

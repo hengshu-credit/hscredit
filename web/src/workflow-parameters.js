@@ -76,7 +76,8 @@ export function workflowSpecs(catalog, context, columns=[], searchSchema=null){
     sample_key:{fields:columns,group:'训练与验证'},
     features:{fields:columns,multi:true,limit:Object.hasOwn(catalog?.fields?.features||{},'workflow_limit')?catalog.fields.features.workflow_limit:catalog?.fields?.features?.limit,hint:'留空使用推荐特征或全部非标签来源字段'},
     date:{fields:columns.filter(c=>c.kind==='date'),...report},
-    group:{fields:columns,...report}, amount:{fields:columns.filter(c=>c.kind==='numeric'),...report},
+    group:{fields:columns,...report}, amount:{fields:columns.filter(c=>c.kind==='numeric'),...report,
+      ...(['binary','multiway'].includes(context)?{description:'选择金额字段后，按订单和金额两种口径对照展示同一棵决策树。'}:{})},
     freq:{custom:true,choices:frequencies,...(exploration
       ?{description:'日期字段的默认汇总周期。支持 pandas 频率，输入 2W、15D 或 W-MON 后按回车。单独设置的字段优先使用字段配置。'}
       :{when:d=>!!d.date,requires:'请先选择时间字段',...report})},
@@ -150,7 +151,7 @@ export function parameterGroup(spec){
 const binningKeys=['method','max_n_bins','min_bin_size','binning.target_bad_rates','binning.user_splits','binning.monotonic',
   'binning.missing_separate','binning.special_codes','min_n_bins','binning.user_splits_fixed','binning.strict_mode','binning.merge_empty_bins']
 const modelControls=['fit.sample_weight','model.class_weight','model.early_stopping_rounds','model.eval_metric']
-const treeReport=['tree_report.leaf_only','tree_report.apply_rule_filter','tree_report.long_format','method','max_n_bins','min_bin_size','sample_key']
+const treeReport=['amount','tree_report.leaf_only','tree_report.apply_rule_filter','tree_report.long_format','method','max_n_bins','min_bin_size','sample_key']
 const commonByContext={
   model:['features','model:*','selector','selector_threshold','cv','threshold',...modelControls,
     'search','n_iter','search_spaces','use_holdout','test_size','sample_key','scorecard','base_score','pdo','explain',
