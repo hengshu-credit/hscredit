@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from hscredit.core.binning import OptimalBinning2D
+from hscredit.core.rules import Rule
 
 
 @pytest.fixture
@@ -1285,6 +1286,55 @@ def test_max_n_bins_2d_counts_observed_missing_regions():
     assert binner.get_bin_table().query("分箱 >= 0")["分箱"].nunique() <= 4
 
 
+def _assert_grid_rule_coverage(binner, frame, expected):
+    """每个交叉格必须只命中一条可执行规则，且规则编号和转换结果与预期一致。"""
+    np.testing.assert_array_equal(binner.transform(frame, metric="indices").iloc[:, 0], expected)
+    expressions = binner.region_expressions()
+    assert set(expected) <= set(expressions) == set(binner.get_bin_table()["分箱"])
+    for region, expression in expressions.items():
+        np.testing.assert_array_equal(Rule(expression).predict(frame), expected == region)
+
+
+def test_empty_missing_row_cells_share_observed_region_without_changing_counts():
+    """甲缺失时仅观测到乙也缺失，另外两个空格仍应归入同一缺失行的已有区域。"""
+    # 每个坐标取一个代表值，包含恰好落在切点上的样本以及全部缺失组合。
+    cells = pd.DataFrame(
+        [(x, y) for x in (6.0, 6.5, 7.5, np.nan) for y in (1800.0, 1826.3395, np.nan)],
+        columns=["甲", "乙"],
+    )
+    counts = np.array([3, 12, 5858, 0, 0, 98, 0, 1, 25, 0, 0, 4515])
+    bads = np.array([1, 1, 1530, 0, 0, 16, 0, 0, 3, 0, 0, 1485])
+    frame = cells.loc[cells.index.repeat(counts)].reset_index(drop=True)
+    target = pd.Series(np.concatenate([np.arange(n) < bad for n, bad in zip(counts, bads)]).astype(int))
+    binner = OptimalBinning2D(
+        user_splits_x=[6.5, 7.5],
+        user_splits_y=[1826.3395],
+        user_splits_fixed_x=True,
+        user_splits_fixed_y=True,
+        max_n_bins_2d=5,
+        min_bin_size=1,
+        n_jobs=1,
+    ).fit(frame, target)
+
+    expected = np.array([[0, 0, 2], [0, 0, 3], [0, 1, 3], [4, 4, 4]])
+    np.testing.assert_array_equal(binner.solution_, expected)
+    order = pd.MultiIndex.from_product([[0, 1, 2, -1], [0, 1, -1]])
+    grid = binner.get_cross_table().set_index(["特征1分箱", "特征2分箱"]).loc[order]
+    np.testing.assert_array_equal(grid["二维分箱"], expected.ravel())
+    np.testing.assert_array_equal(grid["样本总数"], counts)
+    np.testing.assert_array_equal(grid["坏样本数"], bads)
+    table = binner.get_bin_table().set_index("分箱")
+    assert table["样本总数"].to_dict() == {0: 15, 1: 1, 2: 5858, 3: 123, 4: 4515}
+    assert table["坏样本数"].to_dict() == {0: 2, 1: 0, 2: 1530, 3: 19, 4: 1485}
+    assert table.loc[4, "分箱标签"] == "缺失值 × ([-inf, +inf) ∪ 缺失值)"
+    _assert_grid_rule_coverage(binner, cells, expected.ravel())
+    for metric, col in [("bins", "分箱标签"), ("woe", "分档WOE值"), ("event_rate", "坏样本率")]:
+        np.testing.assert_array_equal(binner.transform(cells, metric=metric).iloc[:, 0], table.loc[expected.ravel(), col])
+
+    evaluated = binner.evaluate_grid(cells, pd.Series([0, 1] * 6))
+    assert evaluated.get_bin_table().set_index("分箱")["样本总数"].to_dict() == {0: 5, 1: 1, 2: 1, 3: 2, 4: 3}
+
+
 def test_unobserved_missing_combination_does_not_consume_bin_budget():
     rng = np.random.RandomState(2030)
     size = 360
@@ -1302,7 +1352,11 @@ def test_unobserved_missing_combination_does_not_consume_bin_budget():
 
     assert binner.n_bins_2d_ <= 3
     unseen_combination = pd.DataFrame({"x": [np.nan], "y": [np.nan]})
-    assert binner.transform(unseen_combination, metric="indices").iloc[0, 0] == -3
+    # 两个轴都已有独立缺失箱，双缺失格属于已拟合网格，必须由相邻已有区域覆盖。
+    region = binner.solution_[-1, -1]
+    assert region >= 0 and region in (binner.solution_[-1, -2], binner.solution_[-2, -1])
+    assert binner.get_bin_table()["样本总数"].gt(0).all()
+    _assert_grid_rule_coverage(binner, unseen_combination, np.array([region]))
 
 
 def test_impossible_2d_constraints_raise_clear_errors():
@@ -1361,6 +1415,10 @@ def test_all_special_values_fit_without_empty_grid_crash():
     assert transformed.iloc[:, 0].eq(-2).all()
     assert binner.get_bin_table()["样本总数"].sum() == size
     assert binner.get_cross_table()["样本总数"].sum() == size
+    assert binner.get_bin_table().set_index("分箱")["样本总数"].to_dict() == {0: 0, -2: size}
+    assert binner.get_bin_table().set_index("分箱").loc[0, "分箱标签"] == "[-inf, +inf) × [-inf, +inf)"
+    future = pd.DataFrame({"x": [1, -999, 1, -999], "y": [2, 2, -888, -888]})
+    _assert_grid_rule_coverage(binner, future, np.array([0, -2, -2, -2]))
 
 
 def test_unknown_category_has_complete_neutral_metric_fallbacks():

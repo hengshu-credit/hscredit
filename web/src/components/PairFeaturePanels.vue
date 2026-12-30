@@ -6,9 +6,10 @@ import {distributionRows,fieldChart} from '../explore-formats'
 import {strategyChart} from '../strategy-preview'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
-import DataTable from './DataTable.vue'
+import PairDataTable from './PairDataTable.vue'
 
 const props=defineProps({marginals:{type:Array,required:true},grid:{type:Array,required:true}})
+const sizes=defineModel('sizes',{type:Object,default:()=>({})})
 const {fieldLabel}=useFieldLabels()
 const mode=ref('bins')
 const column=(key,minWidth=100,label=key)=>({key,label,minWidth})
@@ -48,16 +49,16 @@ function rawValue(key,value){
     </header>
     <template v-if="mode==='joint'">
       <p class="muted">横轴为特征 2 的分箱，按特征 1 的分箱堆叠。<template v-if="outside">另有 {{outside.toLocaleString()}} 条特殊值或未分配样本，仅计入下表。</template></p>
-      <ChartFrame label="联合分布"><Chart :option="joint" aria-label="两个特征的分箱联合分布"/></ChartFrame>
-      <DataTable data-assistant-stats compact :rows="observed" :column-groups="jointColumns" :format-value="binValue" aria-label="联合分布统计"/>
+      <ChartFrame v-model="sizes.joint" label="联合分布"><Chart :option="joint" aria-label="两个特征的分箱联合分布"/></ChartFrame>
+      <PairDataTable v-model="sizes.jointTable" label="联合分布统计" :rows="observed" :column-groups="jointColumns" :format-value="binValue"/>
     </template>
     <div v-else class="pair-columns">
       <article v-for="({dist,title,option,rows,height},i) in panels" :key="dist.feature" :aria-label="title+'的特征分布'">
         <h4 :title="title">特征 {{i+1}} · {{title}}</h4>
         <p class="muted">有效 {{dist.valid.toLocaleString()}} · 缺失 {{dist.missing.toLocaleString()}}<template v-if="dist.invalid"> · 无效 {{dist.invalid.toLocaleString()}}</template> · 唯一值 {{dist.unique.toLocaleString()}}</p>
-        <ChartFrame :label="title" :style="{'--chart-height':height+'px'}"><Chart :option="option" :aria-label="title+(mode==='bins'?'的单特征分箱':'的原始分布')"/></ChartFrame>
-        <DataTable data-assistant-stats :key="mode" compact continuous :rows="rows" :column-groups="mode==='bins'?binColumns:rawColumns" :format-value="mode==='bins'?binValue:rawValue"
-          :show-tools="rows.length>10" :height="310" :aria-label="title+(mode==='bins'?'的单特征分箱表':'的原始分布表')"/>
+        <ChartFrame v-model="sizes[mode+i]" :label="title" :style="{'--chart-height':height+'px'}"><Chart :option="option" :aria-label="title+(mode==='bins'?'的单特征分箱':'的原始分布')"/></ChartFrame>
+        <PairDataTable v-model="sizes[mode+i+'Table']" :key="mode" continuous :rows="rows" :column-groups="mode==='bins'?binColumns:rawColumns" :format-value="mode==='bins'?binValue:rawValue"
+          :show-tools="rows.length>10" :height="310" :label="title+(mode==='bins'?'的单特征分箱表':'的原始分布表')"/>
       </article>
     </div>
   </section>

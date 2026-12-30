@@ -84,6 +84,17 @@ export function pairMatrix(rows,metric){
   return {x,y,matrix,min,max}
 }
 
+// 总览和单图使用相同的网格口径，每个指标独立着色，避免样本总数压缩比率的色阶。
+export function pairViews(rows,selected='全部'){
+  const metrics=pairMetrics.filter(key=>rows.some(row=>row[key]!=null))
+  const active=metrics.includes(selected)?selected:'全部'
+  const charts=(active==='全部'?metrics:[active]).map(metric=>{
+    const chart=pairMatrix(rows,metric)
+    return {...chart,key:metric,bound:Math.max(Math.abs(chart.min),chart.max)}
+  })
+  return {metrics,active,charts}
+}
+
 // 沿用网格的行列次序。二维特殊箱只有合并计数，不能强制分配至某一行或列。
 export function jointDistribution(rows){
   const {x,y,matrix}=pairMatrix(rows,'样本总数')

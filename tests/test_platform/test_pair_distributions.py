@@ -25,6 +25,15 @@ def test_preview_uses_axis_cuts_including_missing_and_special_codes(tmp_path):
     assert [panel["feature"] for panel in data["marginals"]] == ["甲", "乙"]
     # 任一轴为特殊值的 20 行同属二维特殊箱，每个轴自身只有 10 行特殊值。
     assert sum(r["样本总数"] for r in data["grid"] if r["分箱"] == -2) == 20
+    # 两轴各自出现过缺失，双缺失格没有训练样本，也必须归入一个真实的二维箱。
+    regions = {r["分箱"]: r["样本总数"] for r in data["rows"] if r["分箱"] >= 0}
+    grid = [r for r in data["grid"] if r["分箱"] >= 0]
+    assert len(grid) == 16
+    assert all(r["二维分箱"] in regions for r in grid)
+    both_missing = next(r for r in grid if r["特征1分箱"] == r["特征2分箱"] == -1)
+    assert both_missing["样本总数"] == 0 and both_missing["坏样本率"] is None
+    for region, count in regions.items():
+        assert sum(r["样本总数"] for r in grid if r["二维分箱"] == region) == count
     sample = frame.dropna(subset=["标签"])
     for panel in data["marginals"]:
         x = sample[panel["feature"]]

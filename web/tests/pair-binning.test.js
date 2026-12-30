@@ -1,6 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {binValue,gridRows,jointDistribution,mergedBins,pairMatrix} from '../src/pair-binning.js'
+import {binValue,gridRows,jointDistribution,mergedBins,pairMatrix,pairViews} from '../src/pair-binning.js'
+
+test('二维分箱默认展示六图，切换单图保留对应网格、合并轮廓和独立色阶',()=>{
+  const rows=gridRows([
+    {分箱:0,二维分箱:0,特征1分箱:0,特征2分箱:0,样本总数:100,坏样本率:.25,样本占比:1,LIFT值:1,坏账改善:0,风险拒绝比:-1.2},
+    {分箱:1,二维分箱:0,特征1分箱:0,特征2分箱:-1,样本总数:0,坏样本率:0,样本占比:0,LIFT值:0},
+    {分箱:-2,二维分箱:-2,特征1分箱:-2,特征2分箱:-2,样本总数:200},
+  ])
+  const all=pairViews(rows)
+  assert.equal(all.active,'全部')
+  assert.deepEqual(all.charts.map(c=>c.key),['坏样本率','样本占比','样本总数','LIFT值','坏账改善','风险拒绝比'])
+  assert.deepEqual(all.charts.map(c=>c.bound),[.25,1,100,1,0,1.2])
+  for(const chart of all.charts){
+    assert.deepEqual(pairViews(rows,chart.key).charts,[chart])
+    assert.equal(chart.matrix[0][0].edges.right,false)
+    assert.equal(chart.matrix[0][1].value,null)
+  }
+  assert.deepEqual(pairViews(rows,'全部'),all)
+})
+
+test('旧版二维结果只展示可用指标，失效的单图选择回到全部',()=>{
+  const rows=[{分箱:0,二维分箱:0,特征1分箱:0,特征2分箱:0,样本总数:10,坏样本率:0,风险拒绝比:null}]
+  const view=pairViews(rows,'风险拒绝比')
+  assert.equal(view.active,'全部')
+  assert.deepEqual(view.metrics,['坏样本率','样本总数'])
+  assert.equal(view.charts.length,2)
+})
 
 test('二维矩阵按箱号排轴，缺失放在最后，L 型区域只描外轮廓',()=>{
   const cells=[]

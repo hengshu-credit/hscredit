@@ -198,7 +198,8 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
 
     - n_bins_y_: 特征2的分箱数
 
-    - solution_: 预分箱网格到最终二维分箱索引的映射矩阵；存在缺失值时追加缺失行/列
+    - solution_: 预分箱网格到最终二维分箱索引的映射矩阵；存在缺失值时追加缺失行/列。
+      网格内无样本的缺失组合也分配箱号，优先沿共同缺失轴延伸相邻区域。
 
     - n_bins_2d_: 合并后的最终二维分箱数
 
@@ -1501,7 +1502,9 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
                     next_id += 1
 
         if not observed_groups:
-            return solution
+            # 全部样本都落在特殊值箱时，普通网格没有可延伸的区域。
+            # 用一个零计数箱覆盖网格，特殊值仍由独立的 -2 规则处理。
+            return np.zeros(event.shape, dtype=int)
 
         def adjacent_pairs(matrix: np.ndarray, normal_only: bool = False) -> List[Tuple[int, int]]:
             pairs = set()
@@ -1647,7 +1650,32 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
 
         ordered_ids = sorted(active_ids(solution), key=order_key)
         remap = {int(old): new for new, old in enumerate(ordered_ids)}
-        return np.vectorize(lambda value: remap.get(int(value), UNKNOWN_BIN), otypes=[int])(solution)
+        if len(observed_groups) < 4 and np.any(solution == UNKNOWN_BIN):
+            self._assign_empty_grid_groups(solution, observed_groups, final_counts)
+        return np.vectorize(remap.__getitem__, otypes=[int])(solution)
+
+    def _assign_empty_grid_groups(self, solution, observed_groups, counts):
+        """只在分箱完成后延伸已有区域，整组空格不参与拟合，也不占用额外箱数。"""
+        nx, ny = self.n_bins_x_, self.n_bins_y_
+        # 与 cell_group 编号相同，依次为普通、仅特征2缺失、仅特征1缺失、双缺失。
+        blocks = (solution[:nx, :ny], solution[:nx, ny:], solution[nx:, :ny], solution[nx:, ny:])
+        for group, block in enumerate(blocks):
+            if not block.size or group in observed_groups:
+                continue
+            candidates = {}
+            for source in observed_groups:
+                # 取朝向空组的边界，保留公共普通轴上的分箱次序；单行/列可直接广播。
+                edge = blocks[source]
+                if group & 2:
+                    edge = edge[-1:, :]
+                if group & 1:
+                    edge = edge[:, -1:]
+                ids = np.unique(edge)
+                support = sum(sum(counts[k]) for k in ids)
+                # 先相邻、再共同缺失轴；双缺失格两侧均可延伸时选样本更多的箱。
+                rank = (group ^ source == 3, not (group & source), -support, ids[0])
+                candidates[rank] = edge
+            block[:] = candidates[min(candidates)]
 
     def _resolve_axis_monotonic_trend(self, is_x: bool) -> Optional[str]:
         """复用内部一维分箱器的单调方向，转换为二维单向硬约束."""
@@ -1931,8 +1959,9 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
         idxs = sorted({int(i) for i in prebin_indices})
         if not idxs:
             return ""
-        if idxs == [normal_count]:
-            return "缺失值"
+        if normal_count in idxs:
+            ordinary = self._axis_projection_label([i for i in idxs if i != normal_count], is_x)
+            return f"{ordinary} ∪ 缺失值" if ordinary else "缺失值"
         label_of = [self._get_bin_label(feat, i, binner) for i in idxs]
         feature_type = getattr(binner, "feature_types_", {}).get(feat)
         interval_like = feature_type == "numerical" and all(re.match(r"^[\[(].*,.*[\])]$", str(label)) for label in label_of)
@@ -2066,12 +2095,16 @@ class OptimalBinning2D(ParallelizableMixin, ArtifactSerializableMixin, BaseEstim
                     matched = bin_table.loc[bin_ids == bin_idx, "分箱标签"]
                     if not matched.empty and pd.notna(matched.iloc[0]):
                         return str(matched.iloc[0])
-                if 0 <= bin_idx < len(bin_table):
+                    # 全缺失或全特殊时，普通区间不在统计表里，不能按行号取到保留箱标签。
+                    from .spec import BinSpec
+
+                    spec = BinSpec.from_binner(binner, feature).get(bin_idx)
+                    if spec is not None:
+                        return spec.label()
+                elif 0 <= bin_idx < len(bin_table):
                     label = bin_table["分箱标签"].iloc[bin_idx]
-                else:
-                    label = None
-                if pd.notna(label):
-                    return str(label)
+                    if pd.notna(label):
+                        return str(label)
         return f"Bin_{bin_idx}"
 
     def _get_metric_label(self, metric: str) -> str:
