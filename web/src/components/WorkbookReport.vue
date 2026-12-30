@@ -52,7 +52,7 @@ async function fetchWindow(name,page,col,signal){
   const pictures=data.pictures??(page===1&&col===1?Array.from({length:data.image_count},(_,index)=>({row:1,col:1,index})):[])
   return {...data,first_col:col,windowSpan:30,cells,pictures}
 }
-const {meta:preview,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll,releaseAnchor}=useWorkbookViewport(
+const {meta:preview,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll,edgeBar,scrollEdge,releaseAnchor}=useWorkbookViewport(
   pane,(page,col,signal)=>fetchWindow(activeSheet.value,page,col,signal)
 )
 const sheets=computed(()=>preview.value?.sheets||[])
@@ -173,6 +173,16 @@ const vMeasure={
   },
   unmounted(el){el._sizeObserver?.disconnect()},
 }
+// 同一张工作表可能有宽窄不同的表格。短表到达右边界后留在视口内。
+const vTableWidth={
+  mounted(el){
+    if(wide.value)return
+    const observer=new ResizeObserver(([entry])=>el.style.setProperty('--block-width',entry.contentRect.width+'px'))
+    el._widthObserver=observer
+    observer.observe(el)
+  },
+  unmounted(el){el._widthObserver?.disconnect()},
+}
 function blockStyle(block){
   if(!wide.value)return {}
   if(block.type==='pictures'){
@@ -243,7 +253,7 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
           </div>
           <div v-if="opening" class="sheet-progress" role="status"><el-icon class="is-loading"><Loading/></el-icon>正在读取「{{reportTitle(sheet)}}」…</div>
           <TableFrame v-model="readerHeight" class="sheet-frame" v-slot="{viewportStyle}">
-          <article ref="pane" class="sheet-viewport" :style="[viewportStyle,{'--content-height':offsets.at(-1)+'px'}]" tabindex="0" :aria-label="reportTitle(preview.sheet)+'工作表内容'" @scroll.passive="scroll"
+          <article ref="pane" class="sheet-viewport" :style="[viewportStyle,{'--content-height':offsets.at(-1)+'px','--sheet-width':vw+'px'}]" tabindex="0" :aria-label="reportTitle(preview.sheet)+'工作表内容'" @scroll.passive="scroll"
             @wheel.passive="releaseAnchor" @pointerdown="releaseAnchor" @keydown="releaseAnchor">
             <div class="sheet-canvas" :style="{height:offsets.at(-1)+'px',width:wide?columnLeft(preview.width+1)+'px':'100%'}">
             <section v-for="paper in papers" :key="preview.sheet+':'+paper.first" class="sheet-band" :style="{top:offsets[paper.first-1]+'px'}">
@@ -262,20 +272,23 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
               <div v-else-if="block.type==='pictures'" class="report-figures" :style="blockStyle(block)" :data-row="block.row" :data-row-match="selectedRow===block.row||undefined">
                 <ReportImage v-for="p in block.pictures" :key="p.index+'-'+p.col+'-'+p.row" lazy :tree="file==='tree_report.xlsx'" :images="sheetImages" :index="p.index"/>
               </div>
-              <div v-else class="report-tables" :class="{parallel:block.tables}">
+              <div v-else v-table-width class="report-tables" :class="{parallel:block.tables}">
               <div v-for="part in (block.tables || [block])" :key="part.left" class="report-table-scroll" :style="tableStyle(part,block)" tabindex="0" role="region" :aria-label="reportTitle(preview.sheet)+'表格'">
                 <table :class="{'grouped-table':part.grouped}">
                   <!-- 常规表由浏览器按最终显示的字段名和表达式排版。虚拟列窗口与滚动定位共用列宽。 -->
                   <colgroup v-if="wide">
                     <col v-for="i in part.columnCount" :key="i" :style="{width:columnLeft(part.left+i)-columnLeft(part.left+i-1)+'px'}"/>
                   </colgroup>
-                  <tbody><tr v-for="r in part.rows" :key="r.row" :data-row="r.row" :data-row-match="selectedRow===r.row||undefined" :class="{'report-table-header':r.header,'grouped-header':r.groupedHeader}">
-                  <component :is="r.header?'th':'td'" v-for="c in r.cells" :key="c.col" :scope="r.header?(c.colspan>1?'colgroup':'col'):undefined"
-                    :rowspan="c.rowspan" :colspan="c.colspan" :data-col="c.col" :style="cellStyle(c)" :class="{'number-cell':c.numeric,emphasis:c.bold,'group-label':c.groupLabel}" :title="cellLabel(c,r)" :data-field-match="located?.row===r.row&&located.column===c.col||undefined">
-                    <button v-if="c.link" type="button" class="sheet-link" @click="follow(c.link)">{{cellLabel(c,r)}}</button>
-                    <template v-else>{{cellLabel(c,r)}}</template>
+                  <component v-for="section in part.sections" :key="section.tag" :is="section.tag">
+                    <tr v-for="r in section.rows" :key="r.row" :data-row="r.row" :data-row-match="selectedRow===r.row||undefined" :class="{'report-table-header':r.header,'grouped-header':r.groupedHeader}">
+                      <component :is="r.header?'th':'td'" v-for="c in r.cells" :key="c.col" :scope="r.header?(c.colspan>1?'colgroup':'col'):undefined"
+                        :rowspan="c.rowspan" :colspan="c.colspan" :data-col="c.col" :style="cellStyle(c)" :class="{'number-cell':c.numeric,emphasis:c.bold,'group-label':c.groupLabel}" :title="cellLabel(c,r)" :data-field-match="located?.row===r.row&&located.column===c.col||undefined">
+                        <button v-if="c.link" type="button" class="sheet-link" @click="follow(c.link)">{{cellLabel(c,r)}}</button>
+                        <template v-else>{{cellLabel(c,r)}}</template>
+                      </component>
+                    </tr>
                   </component>
-                </tr></tbody></table>
+                </table>
               </div>
               </div>
               </template>
@@ -283,6 +296,7 @@ onBeforeUnmount(()=>document.removeEventListener('fullscreenchange',onFullscreen
             </section>
             </div>
           </article>
+          <div ref="edgeBar" class="sheet-edge-scroll" hidden tabindex="0" role="region" aria-label="横向滚动工作表" @scroll.passive="scrollEdge"><div/></div>
           </TableFrame>
           <footer class="reader-paging">
             <div class="page-info">

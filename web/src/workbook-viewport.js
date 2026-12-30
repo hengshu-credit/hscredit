@@ -43,6 +43,8 @@ export function joinWindows(parts) {
 
 export function useWorkbookViewport(pane, fetchWindow) {
   const meta=shallowRef(null), error=ref(''), pending=ref(0), x=ref(0), y=ref(0), vw=ref(800), vh=ref(480)
+  const edgeBar=ref(null)
+  let clippedTop=0
   const bands=shallowReactive(new Map()), heights=shallowReactive(new Map())
   const cache=new Map(), requests=new Map()
   let controller=new AbortController(), desired='', navigation=0, frame=0, observer
@@ -117,23 +119,56 @@ export function useWorkbookViewport(pane, fetchWindow) {
     const el=pane.value
     if(!el)return
     x.value=el.scrollLeft;y.value=el.scrollTop;vw.value=el.clientWidth;vh.value=el.clientHeight
+    if(edgeBar.value)syncVisibleEdges(el,edgeBar.value)
+  }
+  // 阅读区拖高、页面或弹窗只露出一部分工作表时，将表头和横向操作留在可见区域。
+  function syncVisibleEdges(el,bar){
+    const rect=el.getBoundingClientRect()
+    const fullscreen=el.closest(':fullscreen')
+    const dialog=!fullscreen&&el.closest('.el-dialog__body')?.getBoundingClientRect()
+    const nav=!fullscreen&&!dialog&&el.closest('.top-layout')?.querySelector('.sidebar')
+    const top=Math.max(0,dialog?.top??(nav?nav.getBoundingClientRect().bottom:0))
+    const height=el.ownerDocument.defaultView.innerHeight
+    const bottom=Math.min(height,dialog?.bottom??height)
+    const offset=rect.bottom>top?Math.max(0,top-rect.top):0
+    if(clippedTop!==offset){
+      clippedTop=offset
+      el.style.setProperty('--clipped-top',offset+'px')
+    }
+    // 通常直接使用工作表原生滚动条，仅在它低于视口底边时显示同步轨道。
+    const hidden=rect.bottom<=bottom+1||rect.top>=bottom-16||el.scrollWidth<=el.clientWidth
+    if(bar.hidden!==hidden)bar.hidden=hidden
+    if(!bar.hidden){
+      bar.style.width=el.clientWidth+'px'
+      bar.style.setProperty('--scroll-width',el.scrollWidth+'px')
+      if(bar.scrollLeft!==el.scrollLeft)bar.scrollLeft=el.scrollLeft
+    }
+  }
+  function scrollEdge(){
+    const bar=edgeBar.value,el=pane.value
+    if(!bar||bar.hidden||!el||bar.scrollLeft===el.scrollLeft)return
+    releaseAnchor()
+    el.scrollLeft=bar.scrollLeft
   }
   function scroll(){
     if(!frame)frame=requestAnimationFrame(()=>{frame=0;sync()})
   }
-  function headerHeight(element){
-    if(!wide.value || !element.closest('td,tr:not(.report-table-header)'))return 0
-    return element.closest('table')?.querySelector('tr.report-table-header:not(.grouped-header)')?.offsetHeight||0
+  function rowTop(element){
+    const table=element.closest?.('table')
+    // 已吸顶的表头坐标会随滚动改变，定位它时以原表起点为准。
+    if(table?.tHead?.contains(element))return table.getBoundingClientRect().top
+    return element.getBoundingClientRect().top-(table?.tHead?.offsetHeight||0)
   }
   async function measure(paper,el){
     if(!meta.value||!el.offsetHeight||!el.isConnected)return
+    if(edgeBar.value)scroll()
     const top=el.getBoundingClientRect().top
     const starts=[0]
     const elements=[...el.querySelectorAll('[data-row]')]
     for(let page=paper.first+1;page<=paper.last;page++){
       const firstRow=(page-1)*ROWS+1
       const next=elements.find(node=>Number(node.dataset.row)>=firstRow)
-      const boundary=next?Math.round(next.getBoundingClientRect().top-top-headerHeight(next)):el.offsetHeight
+      const boundary=next?Math.round(rowTop(next)-top):el.offsetHeight
       starts.push(Math.max(starts.at(-1),Math.min(boundary,el.offsetHeight)))
     }
     starts.push(el.offsetHeight)
@@ -193,10 +228,10 @@ export function useWorkbookViewport(pane, fetchWindow) {
     const target=cell || band.querySelector(rowSelector)
     if(!target)return false
     if(cell && !wide.value){
-      const table=cell.closest('.report-table-scroll')
-      table.scrollLeft+=cell.getBoundingClientRect().left-table.getBoundingClientRect().left
+      const tables=cell.closest('.report-tables')
+      band.scrollLeft=cell.getBoundingClientRect().left-tables.getBoundingClientRect().left
     }
-    band.scrollTop+=target.getBoundingClientRect().top-band.getBoundingClientRect().top-headerHeight(target)
+    band.scrollTop+=rowTop(target)-band.getBoundingClientRect().top-clippedTop
     sync()
     return true
   }
@@ -210,7 +245,8 @@ export function useWorkbookViewport(pane, fetchWindow) {
       error.value=''
       await loadBand(page,cols,()=>token===navigation&&!signal.aborted)
       if(token!==navigation||signal.aborted||!pane.value)return
-      pane.value.scrollTo(wide.value?left:0,offsets.value[page-1]);sync()
+      const nextLeft=wide.value?left:(col===null?pane.value.scrollLeft:0)
+      pane.value.scrollTo(nextLeft,offsets.value[page-1]);sync()
       await nextTick()
       if(row && token===navigation && pane.value){
         if(!alignRow({row,col}))return false
@@ -219,10 +255,24 @@ export function useWorkbookViewport(pane, fetchWindow) {
       }
     }catch(e){if(token===navigation&&!signal.aborted)error.value=e.message}
   }
-  watch(pane,el=>{
+  watch(pane,(el,_,cleanup)=>{
     observer?.disconnect()
-    if(el){observer=new ResizeObserver(scroll);observer.observe(el);sync()}
+    clippedTop=0
+    if(!el)return
+    observer=new ResizeObserver(scroll)
+    observer.observe(el)
+    const dialog=el.closest('.el-dialog__body')
+    if(dialog)observer.observe(dialog)
+    dialog?.addEventListener('scroll',scroll,{passive:true})
+    window.addEventListener('scroll',scroll,{passive:true})
+    window.addEventListener('resize',scroll)
+    cleanup(()=>{
+      dialog?.removeEventListener('scroll',scroll)
+      window.removeEventListener('scroll',scroll)
+      window.removeEventListener('resize',scroll)
+    })
+    sync()
   },{flush:'post'})
   onBeforeUnmount(()=>{controller.abort();observer?.disconnect();cancelAnimationFrame(frame)})
-  return {meta,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll,releaseAnchor}
+  return {meta,papers,offsets,wide,columnLeft,vw,currentPage,pending,error,showSheet,clear,refresh,goTo,measure,scroll,edgeBar,scrollEdge,releaseAnchor}
 }

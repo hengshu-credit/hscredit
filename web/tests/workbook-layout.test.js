@@ -95,6 +95,19 @@ test('跨页分箱保留前页的口径和多层表头', () => {
   const [table]=reportBlocks(page)
   assert.deepEqual(table.rows.map(r=>r.row),[45,46,51])
   assert.deepEqual(table.rows.map(r=>r.header),[true,true,false])
+  assert.deepEqual(table.sections.map(s=>[s.tag,s.rows.map(r=>r.row)]),[['thead',[45,46]],['tbody',[51]]])
+})
+
+test('固定表头只含开头的连续标题，加粗合计行和跨界合并单元格保持原位',()=>{
+  const header=(row,col,text)=>cell(row,col,text,{bold:true})
+  const [regular,merged]=reportBlocks({first_row:1,rows:Array(6).fill([]),cells:[
+    header(1,1,'规则'),header(1,2,'命中数'),cell(2,1,'规则一'),cell(2,2,'30'),
+    header(3,1,'合计'),header(3,2,'30'),
+    cell(5,1,'合并字段',{bold:true,rowspan:2}),header(5,2,'计数'),cell(6,2,'12'),
+  ]})
+  assert.deepEqual(regular.sections.map(s=>[s.tag,s.rows.map(r=>r.row)]),[['thead',[1]],['tbody',[2,3]]])
+  assert.deepEqual(merged.sections.map(s=>s.tag),['tbody'])
+  assert.equal(merged.rows[0].cells[0].rowspan,2)
 })
 
 test('三级表头仅为有下一级的标题添加分组标记，跨行叶标题独立显示', () => {
@@ -106,6 +119,7 @@ test('三级表头仅为有下一级的标题添加分组标记，跨行叶标�
   ]},cells:[cell(51,2,'训练集'),...Array.from({length:6},(_,i)=>cell(51,3+i,'10',{numeric:true}))]}
   const [table]=reportBlocks(page)
   assert.deepEqual(table.rows.map(row=>row.groupedHeader),[true,true,true,false])
+  assert.deepEqual(table.sections.map(s=>[s.tag,s.rows.length]),[['thead',3],['tbody',1]])
   assert.deepEqual(table.rows.map(row=>row.cells.filter(c=>c.groupLabel).map(c=>c.text)),[['样本数','样本率'],['好样本','坏样本','坏样本率'],[],[]])
 })
 

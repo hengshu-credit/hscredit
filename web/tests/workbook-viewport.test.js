@@ -78,6 +78,83 @@ test('按行定位会在图表加载后校正目标位置，用户主动滚动�
   }})
   await renderToString(app)
 })
+
+test('普通表的翻页与行跳转保留横向位置，按整组表头的实际高度让出空间',async()=>{
+  const app=createSSRApp({async setup(){
+    const data={width:8,height:120,first_row:1,first_col:1,rows:Array(50).fill([]),columns:['A'],cells:[],pictures:[]}
+    const pane={scrollTop:0,scrollLeft:0,clientWidth:800,clientHeight:480,scrollTo(x,y){this.scrollTop=y;this.scrollLeft=x},getBoundingClientRect:()=>({top:20})}
+    const viewport=useWorkbookViewport(ref(pane),async page=>({...data,first_row:(page-1)*50+1}))
+    const table={tHead:{offsetHeight:72,contains:el=>el===header},getBoundingClientRect:()=>({top:120-pane.scrollTop})}
+    const header={closest:()=>table,getBoundingClientRect:()=>({top:20})}
+    const row={dataset:{row:'51'},closest:()=>table,getBoundingClientRect:()=>({top:1920-pane.scrollTop})}
+    pane.querySelector=selector=>selector.includes('"51"')?row:header
+    await viewport.showSheet(data)
+    await viewport.measure({first:1,last:2},{offsetHeight:3600,isConnected:true,getBoundingClientRect:()=>({top:20}),querySelectorAll:()=>[row]})
+    pane.scrollLeft=560
+    await viewport.goTo(2)
+    assert.equal(pane.scrollLeft,560)
+    assert.equal(pane.scrollTop,1828)
+    await viewport.goTo(2,null,51)
+    assert.equal(pane.scrollLeft,560)
+    assert.equal(row.getBoundingClientRect().top,20+72)
+    await viewport.goTo(1,null,1)
+    assert.equal(pane.scrollTop,100)
+    return ()=>h('div')
+  }})
+  await renderToString(app)
+})
+
+test('点击表内链接时，用工作表的横向轨道定位到并排右表，后续重排不重复累加',async()=>{
+  const app=createSSRApp({async setup(){
+    const data={width:10,height:50,first_row:1,first_col:1,rows:Array(50).fill([]),columns:['A'],cells:[],pictures:[]}
+    const pane={scrollTop:0,scrollLeft:0,clientWidth:800,clientHeight:480,scrollTo(x,y){this.scrollTop=y;this.scrollLeft=x},getBoundingClientRect:()=>({top:20})}
+    const viewport=useWorkbookViewport(ref(pane),async()=>data)
+    const tables={getBoundingClientRect:()=>({left:240-pane.scrollLeft})}
+    const table={tHead:{offsetHeight:34,contains:()=>false}}
+    const cell={dataset:{col:7},colSpan:1,closest:name=>name==='table'?table:tables,getBoundingClientRect:()=>({left:1240-pane.scrollLeft,top:350-pane.scrollTop})}
+    pane.querySelectorAll=()=>[cell]
+    await viewport.showSheet(data)
+    await viewport.goTo(1,7,9)
+    assert.equal(pane.scrollLeft,1000)
+    assert.equal(pane.scrollTop,296)
+    await viewport.measure({first:1,last:1},{offsetHeight:1820,isConnected:true,getBoundingClientRect:()=>({top:20}),querySelectorAll:()=>[]})
+    assert.equal(pane.scrollLeft,1000)
+    return ()=>h('div')
+  }})
+  await renderToString(app)
+})
+
+test('阅读区超出窗口时表头避开顶部导航，底部滚动条双向同步，恢复高度后不重复显示',async()=>{
+  const app=createSSRApp({async setup(){
+    const data={width:10,height:50,first_row:1,first_col:1,rows:Array(50).fill([]),columns:['A'],cells:[],pictures:[]}
+    const rect={top:-100,bottom:1000}
+    const style=()=>({setProperty(name,value){this[name]=value}})
+    const nav={getBoundingClientRect:()=>({bottom:60})}
+    const pane={scrollTop:0,scrollLeft:0,clientWidth:800,scrollWidth:1800,clientHeight:1100,
+      ownerDocument:{defaultView:{innerHeight:800}},style:style(),getBoundingClientRect:()=>rect,
+      closest:name=>name==='.top-layout'?{querySelector:()=>nav}:null,
+      scrollTo(x,y){this.scrollLeft=x;this.scrollTop=y}}
+    const viewport=useWorkbookViewport(ref(pane),async()=>data)
+    const bar=viewport.edgeBar.value={hidden:true,style:style(),scrollLeft:0}
+    await viewport.showSheet(data)
+    assert.equal(pane.style['--clipped-top'],'160px')
+    assert.equal(bar.hidden,false)
+    assert.equal(bar.style.width,'800px')
+    assert.equal(bar.style['--scroll-width'],'1800px')
+    bar.scrollLeft=570
+    viewport.scrollEdge()
+    assert.equal(pane.scrollLeft,570)
+    pane.scrollLeft=100
+    await viewport.goTo(1)
+    assert.equal(bar.scrollLeft,100)
+    rect.top=120;rect.bottom=650
+    await viewport.goTo(1)
+    assert.equal(bar.hidden,true)
+    assert.equal(pane.style['--clipped-top'],'0px')
+    return ()=>h('div')
+  }})
+  await renderToString(app)
+})
 test('切换工作表后，上一张表迟到的分页不能写入新表',async()=>{
   const first={sheet:'策略迭代',width:1,height:51,first_row:1,first_col:1,rows:Array(50).fill([]),columns:['A'],cells:[],pictures:[]}
   const second={...first,sheet:'变量分箱'}

@@ -89,7 +89,14 @@ export function reportBlocks(page) {
         return cell.align===align ? cell : {...cell,align}
       })
     }
-    return {type:'table', row:rows[0].row, left, rows, columnCount:right-left+1, grouped:rows.some(row=>row.groupedHeader)}
+    // 只固定开头连续的表头。正文内加粗的合计行随数据滚动，不把跨界的合并单元格拆成两段。
+    const firstData=rows.findIndex(row=>!row.header)
+    const sections=[]
+    if(firstData>0&&rows.slice(0,firstData).every((row,i)=>row.cells.every(cell=>i+cell.rowspan<=firstData))){
+      sections.push({tag:'thead',rows:rows.slice(0,firstData)})
+    }
+    sections.push({tag:'tbody',rows:sections.length?rows.slice(firstData):rows})
+    return {type:'table', row:rows[0].row, left, rows, sections, columnCount:right-left+1, grouped:rows.some(row=>row.groupedHeader)}
   }
 
   function flush() {
