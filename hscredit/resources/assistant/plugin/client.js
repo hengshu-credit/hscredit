@@ -504,7 +504,7 @@ window.__ModuleLoader__.load({
           &:disabled:not([data-hs-offline] *) {opacity:.88}
           & > svg {display:none}
           &::before {
-            content:'';width:24px;height:24px;background:currentColor;
+            content:'';width:20px;height:20px;background:currentColor;
             /* 将四块机翼的面积重心移到圆心。 */
             transform:translate(-10%,1.56%);
             mask:url("data:image/svg+xml,${sendPlane}") center / contain no-repeat;
