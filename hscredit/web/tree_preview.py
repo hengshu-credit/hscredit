@@ -1,6 +1,7 @@
 """复用 Matplotlib 树图的结构、布局和配色，为网页预览生成矢量图数据。"""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -47,24 +48,53 @@ def _node_split(tree, mode, key):
     return split
 
 
-def _binary_labels(tree, nodes, edges):
-    """保留实际切点和缺失路由，避免将绘图用的四位有效数字误认成手工阈值。"""
-    info = tree._tree_info
-    # 同一字段的祖先条件可能已排除缺失，标注以整条路径的实际规则为准。
-    missing_fields = {row.node: {item[0] for item in row.rule_list if item[3]} for row in tree._df_rules.itertuples()}
-    for edge in edges:
-        parent = edge["source"]
-        node = nodes[parent]
-        left = edge["target"] == info.children_left[parent]
-        threshold = float(info.threshold[parent])
-        if threshold == math.inf:
-            # 共用绘图层的「是否缺失」条件和分支标签。
+def _label_branches(tree, mode, cards, edges):
+    """只标注当前节点实际接收的缺失样本，保留模型对未来缺失值的路由配置。"""
+    splits = {card["node_id"]: card for card in cards if not card["is_leaf"]}
+    if not splits:
+        return
+    incoming = {edge["target"]: edge for edge in edges}
+    # 逐层传递命中行的位置，只读取当前分裂列。叶子不再筛选，宽表无需按节点复制。
+    pending = [(0, np.arange(len(tree._data)))]
+    while pending:
+        key, positions = pending.pop()
+        card = splits[key]
+        values = tree._data[card["split"]["feature"]]
+        if key != 0:
+            values = values.iloc[positions]
+        missing = values.isna()
+        card["missing_count"] = int(missing.sum())
+        if mode == "multiway":
+            node = tree.nodes_[key]
+            for child, spec in zip(node.children, node.branches):
+                if spec.include_missing and not card["missing_count"]:
+                    # 从分支定义生成显示文本，不能误删类别名称中的「或缺失」。
+                    label = replace(spec, include_missing=False).label(precision=5)
+                    incoming[child]["label"] = label + (" 或未知类别" if spec.unknown else "")
+                if child in splits:
+                    pending.append((child, positions[spec.mask(values).to_numpy(dtype=bool)]))
             continue
-        text = str(threshold).removesuffix(".0")
-        node["threshold_text"] = text
-        node["condition"] = f"{node['split_feature']} ≤ {text}"
-        includes_missing = info.feature_names[info.feature[parent]] in missing_fields[edge["target"]]
-        edge["label"] = ("≤ " if left else "> ") + text + ("（含缺失）" if includes_missing else "")
+
+        info = tree._tree_info
+        left, right = info.children_left[key], info.children_right[key]
+        threshold = float(info.threshold[key])
+        missing_left = tree.missing <= threshold if tree.missing is not None else bool(info.missing_go_to_left[key])
+        if threshold != math.inf:
+            # 显式缺失分裂沿用原图的「非缺失」「缺失」，普通分裂保留完整阈值。
+            text = str(threshold).removesuffix(".0")
+            card["threshold_text"] = text
+            card["condition"] = f"{card['split_feature']} ≤ {text}"
+            incoming[left]["label"] = f"≤ {text}"
+            incoming[right]["label"] = f"> {text}"
+            if card["missing_count"]:
+                incoming[left if missing_left else right]["label"] += "（含缺失）"
+        if left in splits or right in splits:
+            left_mask = ~missing if threshold == math.inf else values.le(threshold).where(~missing, missing_left)
+            mask = left_mask.to_numpy(dtype=bool)
+            if left in splits:
+                pending.append((left, positions[mask]))
+            if right in splits:
+                pending.append((right, positions[~mask]))
 
 
 def tree_preview(tree, mode):
@@ -81,8 +111,6 @@ def tree_preview(tree, mode):
 
     data = _extract_tree_data(tree)
     nodes, edges = data["nodes"], data["edges"]
-    if mode == "binary":
-        _binary_labels(tree, nodes, edges)
     coords = _reingold_tilford_layout(nodes, edges)
     first = min(x for x, _ in coords.values())
     manual = _compute_manual_branch_flags(nodes, edges)
@@ -118,5 +146,6 @@ def tree_preview(tree, mode):
         )
         if not node["is_leaf"]:
             cards[-1]["split"] = _node_split(tree, mode, key)
+    _label_branches(tree, mode, cards, edges)
     links = [dict(source=int(edge["source"]), target=int(edge["target"]), label=edge["label"], manual=manual[edge["source"]]) for edge in edges]
     return {"nodes": cards, "edges": links}

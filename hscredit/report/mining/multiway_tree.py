@@ -434,7 +434,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
                 best = candidate
         return best
 
-    def _search(self, node, missing_separate=None, missing_branch=None):
+    def _search(self, node, missing_separate=None, missing_branch=None, *, selected_feature=None):
         separate = getattr(self, "missing_separate", False) if missing_separate is None else missing_separate
         separate = bool(separate and missing_branch is None)
         positions = self._positions(node)
@@ -442,8 +442,9 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
             return []
         labels = self._y[positions]
         candidates = []
-        for feature in self.features_:
-            series = self._data.iloc[positions][feature]
+        features = self.features_ if selected_feature is None else (selected_feature,)
+        for feature in features:
+            series = self._data[feature].iloc[positions]
             values = series.to_numpy(dtype=float, na_value=np.nan) if self._numeric[feature] else series.to_numpy()
             feature_candidates = []
             trials = 0
@@ -591,6 +592,8 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
         current.manual = manual
         specs = []
         known = tuple(v for group in current.category_groups for v in group)
+        positions = self._positions(node)
+        values = self._data[current.feature].iloc[positions]
         for i in range(candidate["branches"]):
             kwargs = dict(include_missing=i == current.missing_branch)
             if current.missing_separate and i == current.missing_branch:
@@ -617,9 +620,8 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
                 )
             specs.append(spec)
             path = current.path + (spec,)
-            positions = self._positions(node)
-            positions = positions[spec.mask(self._data.iloc[positions]).to_numpy(dtype=bool)]
-            current.children.append(self._new_node(node, current.depth + 1, path, positions))
+            child_positions = positions[spec.mask(values).to_numpy(dtype=bool)]
+            current.children.append(self._new_node(node, current.depth + 1, path, child_positions))
         current.branches = tuple(specs)
 
     def _prune(self, node):
@@ -736,7 +738,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
         if thresholds is None and category_groups is None:
             if missing_branch is not None and missing_branch >= self._branch_limit():
                 raise InputValidationError("missing_branch 超出 max_n_bins 允许的分支范围")
-            candidates = [c for c in self._search(node, separate, missing_branch) if feature is None or c["feature"] == feature]
+            candidates = self._search(node, separate, missing_branch, selected_feature=feature)
             if not candidates:
                 raise InputValidationError("该节点没有满足样本约束的可用分裂")
             return self._edit(
@@ -749,7 +751,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
         positions = self._positions(node)
         if len(positions) == 0:
             raise InputValidationError("空节点无法继续分裂")
-        series = self._data.iloc[positions][feature]
+        series = self._data[feature].iloc[positions]
         if self._numeric[feature]:
             if category_groups is not None or thresholds is None:
                 raise InputValidationError("数值特征请提供 thresholds，不能提供 category_groups")

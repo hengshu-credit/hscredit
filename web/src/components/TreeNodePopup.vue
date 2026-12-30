@@ -9,6 +9,7 @@ const emit=defineEmits(['dismiss'])
 const node=props.selection.node
 const popup=ref(null),draft=ref(null),confirmation=ref(null),saving=ref(false),error=ref('')
 const controller=new AbortController()
+const editorHeight=ref(null)
 try{draft.value=props.editor.begin({action:'split',node:node.node_id,split:node.split})}
 catch(e){error.value=e.message}
 const pruning=computed(()=>confirmation.value?.edit.action==='prune')
@@ -30,20 +31,22 @@ const parsed=computed(()=>{
   catch(e){return {warning:e.message}}
 })
 watch(parsed,()=>{if(draft.value)error.value=''})
-let observer
+let observer,initialHeight
 
 function position(){
   const el=popup.value
   if(!el)return
   const box=props.selection.target.getBoundingClientRect(),area=props.root.getBoundingClientRect()
   const {offsetWidth:w,offsetHeight:h}=el
+  // 以首次打开时的高度定位，拖动编辑器时上沿不跟着重新居中。
+  initialHeight??=h
   const gapFromCard=6+4*props.scale
   const side=[1,-1].find(direction=>{
     const gap=direction===1?innerWidth-8-box.right:box.left-Math.max(8,area.left)
     return gap>=w+gapFromCard
   })
   const left=side===1?box.right+gapFromCard:side===-1?box.left-w-gapFromCard:box.left+(box.width-w)/2
-  const top=side?box.top+(box.height-h)/2:box.bottom+h+gapFromCard+8<=innerHeight?box.bottom+gapFromCard:box.top-h-gapFromCard
+  const top=side?box.top+(box.height-initialHeight)/2:box.bottom+initialHeight+gapFromCard+8<=innerHeight?box.bottom+gapFromCard:box.top-initialHeight-gapFromCard
   el.style.left=Math.max(8,Math.min(innerWidth-w-8,left))+'px'
   el.style.top=Math.max(8,Math.min(innerHeight-h-8,top))+'px'
 }
@@ -104,6 +107,7 @@ onBeforeUnmount(()=>{
 
 <template>
   <div ref="popup" class="node-popup" :class="{multiway:editor.mode==='multiway'}" role="dialog"
+       :style="{'--editor-height':editorHeight?editorHeight+'px':undefined}"
        :aria-label="'节点 '+node.node_id+' 分裂与剪枝'" @keydown.esc.stop="cancel">
     <header>
       <strong>{{node.is_leaf?'叶子':'分裂'}}节点 {{node.node_id}}</strong>
@@ -118,7 +122,7 @@ onBeforeUnmount(()=>{
       <span class="muted" v-else-if="!node.is_leaf&&confirmation.edit.split_mode!=='grow'">这次分裂会替换该节点现有的下级分支。</span>
     </div>
     <div v-else class="node-body">
-      <TreeSplitFields v-if="draft" :row="draft.row" :mode="editor.mode" :fields="editor.fields"
+      <TreeSplitFields v-if="draft" v-model:editor-height="editorHeight" :row="draft.row" :mode="editor.mode" :fields="editor.fields"
                        inline :append-to="overlays" :disabled="saving"/>
       <p v-if="error&&!draft" role="alert">{{error}}</p>
     </div>
@@ -144,7 +148,7 @@ onBeforeUnmount(()=>{
 .node-popup :deep(.el-input__inner),.node-popup :deep(.el-textarea__inner){font-size:var(--font-body)}
 header,footer{display:flex;align-items:center;gap:8px}
 .node-popup .el-button{margin:0}
-.node-popup.multiway{height:404px}
+.node-popup.multiway{height:calc(226px + var(--editor-height,4 * var(--code-line-height) + 14px))}
 .node-popup .node-body{flex:1;scrollbar-gutter:stable}
 .review{overflow-wrap:anywhere}
 .review strong{display:block;margin:0 0 8px}

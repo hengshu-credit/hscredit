@@ -18,7 +18,7 @@ const props = defineProps({
   readOnly: Boolean,
   fill: Boolean,
   fixedSuggestions: Boolean,
-  popupTarget: Object,
+  compact: Boolean,
   binningInput: Boolean,
   pythonContext: Object,
   resize: {type:String, default:'vertical', validator:value=>['vertical','horizontal','both','none'].includes(value)},
@@ -42,15 +42,19 @@ async function copyCode(){
   catch{ElMessage.error('复制失败，请选中源码后复制')}
 }
 const languageTitle=computed(()=>({python:'Python',json:'JSON',sql:'SQL',plaintext:props.readOnly?'纯文本':null})[props.language])
-const showToolbar=computed(()=>languageTitle.value&&(props.language!=='json'||ready.value))
+const showToolbar=computed(()=>!props.compact&&languageTitle.value&&(props.language!=='json'||ready.value))
 let formatController
 const contentHeight = ref(0)
-const box=ref(null), surface=ref(null), chosenHeight=ref(null), chosenWidth=ref(null)
+const box=ref(null), surface=ref(null), chosenWidth=ref(null)
+const chosenHeight=defineModel('resizeHeight',{type:Number,default:null})
 const vertical=computed(()=>props.resize==='vertical'||props.resize==='both')
 const horizontal=computed(()=>props.resize==='horizontal'||props.resize==='both')
 const dimension=computed(()=>horizontal.value ? (vertical.value?'宽高':'宽度') : '高度')
-const height=computed(()=>vertical.value&&chosenHeight.value!==null ? chosenHeight.value+'px'
-  : `max(calc(${props.rows} * var(--code-line-height) + 14px), min(${contentHeight.value}px, calc(8 * var(--code-line-height) + 14px)))`)
+const height=computed(()=>{
+  if(vertical.value&&chosenHeight.value!==null)return chosenHeight.value+'px'
+  const initial=`calc(${props.rows} * var(--code-line-height) + 14px)`
+  return props.compact?initial:`max(${initial}, min(${contentHeight.value}px, calc(8 * var(--code-line-height) + 14px)))`
+})
 let drag=null
 function geometry(){
   return {width:box.value.offsetWidth,height:surface.value.offsetHeight}
@@ -129,6 +133,7 @@ onMounted(async () => {
     editor = runtime.createCodeEditor(host.value, {
       value: props.modelValue, language: props.language, ariaLabel: props.label,
       placeholder: props.placeholder, readOnly: locked.value,tabFocusMode:!props.fill,
+      ...(props.compact?{lineNumbers:'off',lineNumbersMinChars:0}:{}),
       // 画布中的 Python 编辑器使用局部坐标，独立弹窗可让候选列表越过编辑区边缘。
       fixedOverflowWidgets: props.language!=='python'||props.fixedSuggestions,
     })
@@ -178,7 +183,7 @@ onBeforeUnmount(() => {
     <div v-if="showToolbar" class="code-editor-toolbar">
       <span>{{languageTitle}}</span>
       <div class="code-editor-tools">
-        <el-select class="compact-choice" size="small" :append-to="popupTarget" :model-value="codeStyle" aria-label="代码样式"
+        <el-select class="compact-choice" size="small" :model-value="codeStyle" aria-label="代码样式"
                    title="选择代码配色，应用于此浏览器的代码编辑器" @update:model-value="setCodeStyle">
           <template #prefix><el-icon aria-hidden="true"><Brush/></el-icon></template>
           <el-option v-for="(style,key) in codeStyles" :key="key" :value="key" :label="style.label"/>

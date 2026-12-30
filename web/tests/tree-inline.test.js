@@ -1,11 +1,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {effectScope,ref,nextTick} from 'vue'
-import {beginTreeEdit,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
+import {beginTreeEdit,nodeEditDraft,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
 import {decisionTreeLayout,fitTreeView} from '../src/decision-tree.js'
 import {useStrategyPreview} from '../src/strategy-preview.js'
 
 const fields=[{name:'评分',kind:'numeric'},{name:'次数',kind:'numeric'},{name:'渠道',kind:'category'}]
+test('图上重分裂只使用当前字段和条件，不继承旧的缺失分支序号和继续生长设置',()=>{
+  const original=draft({feature:'次数',thresholds:[1,2,3],missing_branch:3,grow:true})
+  const row=nodeEditDraft(original,'multiway')
+  const parse=changes=>treeEditPayload({...row,...changes},'multiway',fields)
+  assert.deepEqual(parse({values:'[10]'}),{action:'split',node:5,feature:'次数',thresholds:[10]})
+  assert.deepEqual(parse({feature:'渠道',categories:'[["甲"],["乙"]]'}),{action:'split',node:5,feature:'渠道',category_groups:[['甲'],['乙']]})
+  assert.deepEqual(parse({splitMode:'feature'}),{action:'split',node:5,feature:'次数',split_mode:'feature'})
+  assert.deepEqual(parse({splitMode:'auto'}),{action:'split',node:5,split_mode:'auto'})
+  assert.throws(()=>parse({values:''}),/阈值/)
+  assert.deepEqual(parse({values:'[]'}),{action:'split',node:5,feature:'次数',thresholds:[],missing_separate:true})
+  assert.equal(original.missingBranch,3)
+  assert.equal(original.grow,true)
+  const groups=nodeEditDraft(draft({feature:'渠道',category_groups:[['甲'],['乙']],missing_separate:true}),'multiway')
+  assert.deepEqual(JSON.parse(groups.categories),[['甲'],['乙'],[null]])
+  const binary=draft({feature:'评分',threshold:1,missing_left:true})
+  assert.equal(nodeEditDraft(binary,'binary'),binary)
+})
 function draft(split){
   const rows=[]
   beginTreeEdit(rows,[],{action:'split',node:5,split})

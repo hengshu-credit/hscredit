@@ -35,6 +35,21 @@ export function appendTreeEdit(rows,action,node=null) {
   return id
 }
 
+// 图上重分裂时只回填切点或类别。旧分支编号是上一次拟合的结果，
+// 切换字段或修改切点后应让当前节点重新选择缺失方向。
+export function nodeEditDraft(row,mode) {
+  if(mode!=='multiway'||row.action!=='split')return row
+  const draft={...row,missing:'default',missingBranch:null,grow:false}
+  if(row.missing==='separate'&&row.categories){
+    // 独立缺失类别组在模型中可能被保存为省略的末组，在编辑区显式呈现。
+    try{
+      const groups=JSON.parse(row.categories)
+      if(Array.isArray(groups)&&!groups.flat().includes(null))draft.categories=JSON.stringify([...groups,[null]])
+    }catch{ /* 保留未完成的类别草稿，由提交校验提示。 */ }
+  }
+  return draft
+}
+
 export function treeEditRow(edit, index) {
   if (edit.draft) return {...edit.draft}
   const multi = edit.thresholds || []
@@ -72,6 +87,9 @@ export function treeEditPayload(row, mode, fields) {
   if (choice === 'auto') return edit
   const field = choice === 'thresholds' ? null : fields.find(field => field.name === row.feature)
   if (choice !== 'thresholds' && !field) throw Error('请从当前分析字段中选择分裂字段')
+  // 显式的 [] 保留缺失与非缺失两支；清空输入框只是未完成的草稿。
+  if(multi&&row.missing==='default'&&['manual','thresholds'].includes(choice)&&
+     !usesCategoryGroups(mode,field)&&/^\s*\[\s*\]\s*$/.test(row.values))edit.missing_separate=true
   if (field) edit.feature = field.name
   if (choice === 'feature' || choice === 'missing') return edit
   if (usesCategoryGroups(mode, field)) {
@@ -96,7 +114,7 @@ export function treeEditPayload(row, mode, fields) {
     if (thresholds.length !== 1) throw Error('二叉树只需一个阈值')
     return {...edit,threshold:thresholds[0],...(row.missingLeftField===row.feature?{missing_left:true}:{})}
   }
-  if(!thresholds.length&&row.missing!=='separate')throw Error('请填写分裂阈值，如 [28, 36]')
+  if(!thresholds.length&&!edit.missing_separate)throw Error('请填写分裂阈值，如 [28, 36]')
   if (thresholds.some((value, i) => i > 0 && value <= thresholds[i - 1])) throw Error('请按递增顺序填写阈值')
   if (edit.missing_branch > thresholds.length) throw Error('缺失分支序号不能超过切点数')
   return {...edit, thresholds}
