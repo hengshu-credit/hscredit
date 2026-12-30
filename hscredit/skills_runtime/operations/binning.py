@@ -119,15 +119,16 @@ def _summarize_binning_table(table: pd.DataFrame, parameters: Mapping[str, Any])
 
 
 def _safe_sheet_name(name: str, used: set) -> str:
-    cleaned = re.sub(r"[\\/*?:\[\]]", "-", str(name)).strip(" '") or "数据"
-    base = cleaned[:31]
+    """清洗工作表名称，按 Excel 不区分大小写的规则在 used 中登记唯一键。"""
+    cleaned = re.sub(r"[\x00-\x1f\\/*?:\[\]]", "-", str(name)).strip(" '") or "数据"
+    base = cleaned[:31].rstrip(" '")
     candidate = base
     counter = 2
-    while candidate in used:
+    while candidate.casefold() in used:
         suffix = f"-{counter}"
         candidate = f"{base[:31 - len(suffix)]}{suffix}"
         counter += 1
-    used.add(candidate)
+    used.add(candidate.casefold())
     return candidate
 
 

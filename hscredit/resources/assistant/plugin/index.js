@@ -109,6 +109,7 @@ const submitJob = 'mcp__hscredit__hscredit_submit_job'
 const submissions = new Set([submitJob, 'mcp__hscredit__hscredit_flow_run'])
 const saveFlow = 'mcp__hscredit__hscredit_flow_save'
 const exportSkill = 'mcp__hscredit__hscredit_export_skill'
+const exportWorkbook = 'mcp__hscredit__hscredit_export_workbook'
 
 // 宽表分页常连续返回数百个字段。仅压缩给模型的文本，保留原始工具值及每行的用途、空值和顺序。
 function compactFields(content) {
@@ -179,10 +180,17 @@ export async function apply(ctx, config) {
     })
     ctx.on('tools/pre-execute', async (exec, next) => {
       const state = turns.get(exec.agent)
-      if ((exec.name === saveFlow && state?.noSave !== false) || (exec.name === exportSkill && state?.noExport !== false) || (submissions.has(exec.name) && state?.noSubmit !== false)) {
+      if ((exec.name === saveFlow && state?.noSave !== false) || ((exec.name === exportSkill || exec.name === exportWorkbook) && state?.noExport !== false) || (submissions.has(exec.name) && state?.noSubmit !== false)) {
         return {kind: 'deny', reason: '本轮未授权此操作。只返回查询、分析或预检结果。'}
       }
-      if (scoped.has(exec.name) && !state?.references.has(exec.arguments?.reference)) {
+      // 工作簿可以混合多个快照，逐块验证，目录和显式汇总表无需数据引用。
+      const blocks = exec.name === exportWorkbook ? exec.arguments?.blocks : null
+      // Python 侧每条管道消息最多读取 256 KiB，给事件信封留出空间。
+      if (exec.name === exportWorkbook && Buffer.byteLength(JSON.stringify(exec.arguments ?? {})) > 255 * 1024) {
+        return {kind: 'deny', reason: '工作簿请求过大，请减少自定义表格内容，目录和字段请用对应的表块直接导出。'}
+      }
+      if ((scoped.has(exec.name) && !state?.references.has(exec.arguments?.reference)) ||
+          (Array.isArray(blocks) && blocks.some(block => (block?.type === 'fields' || block?.type === 'binning') && !state?.references.has(block.reference)))) {
         return {kind: 'deny', reason: '请用本轮目录工具返回的 reference 或本轮手动引用的数据。'}
       }
       // 同一个模型回复可能并行发起多次调用。入队前先占位，校验失败后才能重试。

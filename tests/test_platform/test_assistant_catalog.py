@@ -96,7 +96,7 @@ def test_workspace_preset_permissions_and_schema():
         assert not tool["inputSchema"]["additionalProperties"]
     by_name = {item["name"]: item["inputSchema"] for item in tools}
     assert len(by_name) == len(tools)
-    common = {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_skills", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"}
+    common = {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_skills", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator", "hscredit_export_workbook"}
     assert {name for name, schema in by_name.items() if "reference" not in schema.get("required", [])} == common
     assert {"hscredit_submit_job", "hscredit_flow_run", "hscredit_flow_save", "hscredit_export_skill"} <= by_name.keys() - common
     instruction = assistant._instruction({}, workspace=True)

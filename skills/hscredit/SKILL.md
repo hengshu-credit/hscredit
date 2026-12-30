@@ -13,7 +13,7 @@ description: Inspect the currently implemented hscredit Agent Skills and route a
 - 表达式规则、RuleFlow、规则报告和 Swap：`hsrule`
 - 特征筛选：`hsselect`
 - 模型、评分、策略和稳定性图表：`hsviz`
-- Excel 表格和多 Sheet 工作簿：`hsexcel`
+- 将目录、字段明细和分析结果分表或同表写入 Excel 时用 `hsexcel`
 
 每个领域 Skill 使用同一版本化请求信封、文件/object_ref 输入和原子制品 manifest。需要具体参数时读取目标 Skill 的 `references/operations.md`。
 

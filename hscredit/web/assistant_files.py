@@ -70,7 +70,7 @@ def _entry(path, root):
     }
 
 
-def _preview(path, entry):
+def _preview(path, entry, sheet_name=""):
     if path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif") and entry["size"] <= 16 * 1024**2:
         return {"kind": "image"}
     if path.suffix.lower() == ".xlsx" and entry["size"] <= 16 * 1024**2:
@@ -83,14 +83,19 @@ def _preview(path, entry):
                     return {"kind": "binary"}
             book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
             try:
-                sheet = book.worksheets[0]
+                sheets = [item.title for item in book.worksheets if item.sheet_state == "visible"]
+                if sheet_name and sheet_name not in sheets:
+                    raise HTTPException(400, "指定的工作表不可用，请重新打开工作簿")
+                sheet = book[sheet_name or sheets[0]]
                 rows = [[str(v)[:500] if v is not None else "" for v in row] for row in sheet.iter_rows(max_row=100, max_col=30, values_only=True)]
                 while rows and not any(rows[-1]):
                     rows.pop()
                 width = max((i + 1 for row in rows for i, value in enumerate(row) if value), default=0)
-                return {"kind": "sheet", "sheet": sheet.title, "rows": [row[:width] for row in rows]}
+                return {"kind": "sheet", "sheets": sheets, "sheet": sheet.title, "rows": [row[:width] for row in rows]}
             finally:
                 book.close()
+        except HTTPException:
+            raise
         except Exception:
             return {"kind": "binary"}
     with path.open("rb") as stream:
@@ -116,7 +121,8 @@ def install_file_browser(app):
         titles = {".png": "分箱图", ".xlsx": "分箱统计"}
         if source.suffix not in titles or not source.is_file() or not _check(source).st_size:
             raise ValueError("技能没有生成有效的交付文件")
-        name = f"{titles[source.suffix]}-{uuid4().hex[:12]}{source.suffix}"
+        title = source.stem if source.suffix == ".xlsx" and source.stem in {"数据集总览", "综合工作簿"} else titles[source.suffix]
+        name = f"{title}-{uuid4().hex[:12]}{source.suffix}"
         with lock:
             root = ensure_assistant_workspace(app.state.assistant_workspace)
             target = _child(root, name, new=True)
@@ -147,12 +153,12 @@ def install_file_browser(app):
             raise HTTPException(400, "文件操作失败，请检查路径、权限或文件占用情况") from None
 
     @app.get("/api/assistant/files")
-    def browse(request: Request, path: str = ""):
+    def browse(request: Request, path: str = "", sheet: str = ""):
         with workspace(request) as root:
             location = _child(root, path) if path else root
             if location.is_file():
                 entry = _entry(location, root)
-                return {**entry, **_preview(location, entry)}
+                return {**entry, **_preview(location, entry, sheet)}
             items = []
             for item in location.iterdir():
                 with suppress(ValueError, OSError):

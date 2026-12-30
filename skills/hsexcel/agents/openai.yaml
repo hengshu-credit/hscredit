@@ -1,4 +1,4 @@
 interface:
   display_name: "HSCredit Excel"
-  short_description: "导出带样式的单表和多 Sheet Excel"
-  default_prompt: "Use $hsexcel to export these hscredit tables into a styled Excel workbook."
+  short_description: "将目录、字段明细和分析结果分表或同表排版到一个 Excel 工作簿"
+  default_prompt: "请用 $hsexcel 将目录和汇总表放到总览页，字段明细另放一页，导出一个 Excel。"

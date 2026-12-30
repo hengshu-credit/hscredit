@@ -14,11 +14,11 @@ Skill 负责校验请求、调用真实 hscredit API，并交付 Excel、图片�
 | `$hsrule` | Rule、RuleFlow、规则报告和 Swap 分析 | 规则分析 Excel |
 | `$hsselect` | 公开 Selector 拟合和筛选报告 | 选中特征 Excel、JSON 报告 |
 | `$hsviz` | 模型、评分、策略、稳定性和树图 | PNG/SVG |
-| `$hsexcel` | DataFrame 与多表工作簿导出 | 样式 Excel |
+| `$hsexcel` | 将目录、字段明细和分析结果分表或同表排版 | 样式 Excel |
 
 其他尚未拆分为独立 Skill 的方向见 `skills/ROADMAP.md`。
 
-从当前源码安装 hscredit 即可校验 Skill 请求和读写 Parquet，模型调参另需 `hscredit[tune]`。独立安装的 8 个 Skill 使用官方仓库的 `v0.1.6` 标签构建隔离环境，启动器会安装该标签所需的扩展。默认按 Python 版本、hscredit 来源和所需扩展复用缓存。
+从当前源码安装 hscredit 即可校验 Skill 请求和读写 Parquet，模型调参另需 `hscredit[tune]`。独立安装的 Skill 使用各自 `runtime.json` 中的发布标签构建隔离环境，启动器会安装该标签所需的扩展。默认按 Python 版本、hscredit 来源和所需扩展复用缓存。
 
 Skill 文件与 Python 包需要分别更新。`environment.mode="current"` 使用当前解释器中的 hscredit，请先升级到匹配版本；安装器仍保留不覆盖已有 Skill 目录的行为。新主题看板通过 `hscredit dashboard` 启动，原生透视表通过 `ExcelWriter` Python API 创建，两者不属于当前 Skill JSON 操作。
 
@@ -139,6 +139,15 @@ $hsreport 分析规则“score < 560”和“age < 25”，
 - `auto_feature_analysis`
 - `auto_model_report`
 - `swap_out_report`
+
+### 组合 Excel 工作簿
+
+```text
+$hsexcel 把目录.csv 和分析结果.xlsx 中的“统计”按上下顺序放在总览页，
+再把“字段”写入字段明细页。保留百分比格式，导出一份 Excel。
+```
+
+使用 `workbook` 一次交付全部表格。默认按输入名分表。需要混排时，在更新后的源码环境使用 `environment.mode="current"`，按顺序填写 `parameters.blocks`。每块用 `input` 选择输入，用 `sheet_name` 指定工作表，用 `title` 和 `options` 设置标题和样式。同名工作表自动纵向追加并留空一行。平台数据集总览可直接在[本机工作台](platform.md)中使用 `/hsexcel`。
 
 ## 数据输入
 

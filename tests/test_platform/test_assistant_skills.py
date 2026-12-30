@@ -49,10 +49,12 @@ def test_discovery_is_an_allowlist(skills):
         "hsmodel": ("model_fit", "hscredit_plan_job"),
         "hsreport": ("auto_feature_analysis", "hscredit_plan_job"),
         "hsviz": ("plot", "hscredit_export_skill"),
-        "hsexcel": ("dataframe_to_excel", "hscredit_export_skill"),
+        "hsexcel": ("workbook", "hscredit_export_workbook"),
     }
     assert {item["name"] for item in skills.catalog()} == set(SKILL_NAMES) == set(expected)
     assert {item["技能名"]: (item["操作"], item["Web工具"]) for item in skills.call("hscredit_skills", {})["技能"]} == expected
+    guide = skills.call("hscredit_skills", {"skill": "hsexcel"})["技能"][0]["调用说明"]
+    assert all(key in guide for key in ("catalog_fields", "sheet_name", "dataframe_to_excel", "hscredit_export_skill"))
     assert set(definitions[1]["inputSchema"]["properties"]["skill"]["enum"]) == {"hsbin", "hsrule", "hsselect"}
     definitions[1]["inputSchema"]["properties"]["operator"]["enum"].append("or")
     with pytest.raises(ValueError):

@@ -4,9 +4,10 @@ import json
 import os
 import socket
 from base64 import b64encode
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -17,6 +18,7 @@ import httpx
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from hscredit.web import create_app
 from hscredit.web.assistant_skill_sources import SKILL_NAMES
@@ -351,7 +353,7 @@ def test_harness_discovers_tools_and_returns_skill_summary(tmp_path, monkeypatch
             assert body["model"] == "test-risk-model"
             assert "明细不能发送" not in str(body) and "local-test-token" not in str(body)
             names = {tool["function"]["name"] for tool in body["tools"]}
-            workspace_only = {"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs", "mcp__hscredit__hscredit_export_skill"}
+            workspace_only = {"mcp__hscredit__hscredit_datasets", "mcp__hscredit__hscredit_recent_jobs", "mcp__hscredit__hscredit_export_skill", "mcp__hscredit__hscredit_export_workbook"}
             assert names.isdisjoint(workspace_only)
             assert names | workspace_only == {"mcp__hscredit__" + item["name"] for item in status["tools"]}
         receipt = requests[-1][2]["messages"][-1]
@@ -794,6 +796,74 @@ def test_workspace_loads_builtin_skill_and_delivers_workbook(tmp_path, monkeypat
             assert client.get("/api/assistant/files", params={"path": name}).json()["kind"] == "sheet"
             assert client.get("/api/assistant/files/download", params={"path": name}).content.startswith(b"PK")
             assert not client.app.state.workspace.list("jobs")
+
+
+def _download_workbook_rows(client, result):
+    name = result["工作区文件"]
+    assert name.endswith(".xlsx") and Path(name).name == name
+    response = client.get("/api/assistant/files/download", params={"path": name})
+    assert response.status_code == 200
+    with closing(load_workbook(BytesIO(response.content), read_only=True)) as workbook:
+        assert workbook.sheetnames == result["工作表"] == ["目录", "字段"]
+        return {sheet.title: [[cell for cell in row if cell is not None] for row in sheet.values] for sheet in workbook}
+
+
+def test_workspace_hsexcel_exports_catalog_without_binding(tmp_path, monkeypatch):
+    """无引用时直接导出全平台目录和字段清单，模拟模型无需逐表取样。"""
+    blocks = [{"type": "catalog", "sheet_name": "目录"}, {"type": "catalog_fields", "sheet_name": "字段"}]
+    actions = [lambda _: ("export_workbook", {"blocks": blocks}), lambda _: None] * 2
+    with _mock_model(monkeypatch, actions=actions) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            workspace = client.app.state.workspace
+            train = workspace.add_dataset(pd.DataFrame({"客户": ["保密客户"], "评分": [647]}), "训练集")
+            test = workspace.add_dataset(pd.DataFrame({"地区": ["保密地区"]}), "验证集")
+            _native_prompt(client, "/hsexcel 把所有数据集的目录和字段清单分两个工作表导出。", "只查目录，不要导出。", binding={"workspace": True})
+            assert answered.wait(40) and len(requests) == len(actions)
+            for _, _, body in requests:
+                tools = {item["function"]["name"] for item in body["tools"]}
+                assert "mcp__hscredit__hscredit_export_workbook" in tools
+                assert "mcp__hscredit__hscredit_export_skill" not in tools
+                assert all(value not in str(body) for value in ("保密客户", "保密地区", train["id"], test["id"]))
+            assert "hscredit_export_workbook" in str(requests[0][2]["messages"])
+            result = json.loads(requests[1][2]["messages"][-1]["content"])
+            assert result["内容块数"] == 2
+            rows = _download_workbook_rows(client, result)
+            for name, fields in [("训练集", ["客户", "评分"]), ("验证集", ["地区"])]:
+                assert any(name in row for row in rows["目录"])
+                for field in fields:
+                    assert any(name in row and field in row for row in rows["字段"])
+            assert "保密客户" not in str(rows) and "保密地区" not in str(rows)
+            assert "本轮未授权" in requests[-1][2]["messages"][-1]["content"]
+            assert [file.name for file in client.app.state.assistant_workspace.glob("*.xlsx")] == [result["工作区文件"]]
+
+
+def test_workspace_workbook_blocks_require_current_turn_references(tmp_path, monkeypatch):
+    """本轮目录引用可以组合字段和汇总表，跨轮复用时整份工作簿都不得发布。"""
+    blocks = [{"type": "catalog", "sheet_name": "目录"}, {"type": "table", "columns": ["项", "值"], "rows": [["总数", 1]], "sheet_name": "目录"}]
+
+    def export(body):
+        row = json.loads(body["messages"][-1]["content"])["数据集"][0]
+        blocks.append({"type": "fields", "reference": row["reference"], "features": ["客户", "评分"], "sheet_name": "字段"})
+        return "export_workbook", {"blocks": blocks}
+
+    actions = [lambda _: ("datasets", {}), export, lambda _: None, lambda _: ("export_workbook", {"blocks": blocks}), lambda _: None]
+    with _mock_model(monkeypatch, actions=actions) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            frame = pd.DataFrame({"客户": ["禁止发送样本"], "评分": [685], "未选字段": [1]})
+            dataset = client.app.state.workspace.add_dataset(frame, "贷款样本")
+            _native_prompt(client, "导出数据集目录和总数，另表列出贷款样本的客户和评分字段说明。", "再导出一次。", binding={"workspace": True})
+            assert answered.wait(40) and len(requests) == len(actions)
+            for _, _, body in requests:
+                assert "禁止发送样本" not in str(body) and dataset["id"] not in str(body)
+            result = json.loads(requests[2][2]["messages"][-1]["content"])
+            assert result["内容块数"] == 3
+            rows = _download_workbook_rows(client, result)
+            assert any("贷款样本" in row for row in rows["目录"])
+            assert ["项", "值"] in rows["目录"] and ["总数", 1] in rows["目录"]
+            assert all(any(field in row for row in rows["字段"]) for field in ("客户", "评分"))
+            assert "未选字段" not in str(rows) and "禁止发送样本" not in str(rows)
+            assert "本轮" in requests[-1][2]["messages"][-1]["content"]
+            assert [file.name for file in client.app.state.assistant_workspace.glob("*.xlsx")] == [result["工作区文件"]]
 
 
 def test_workspace_discovers_then_analyzes_and_submits_once(tmp_path, monkeypatch):

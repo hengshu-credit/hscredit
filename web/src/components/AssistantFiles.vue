@@ -11,8 +11,8 @@ import ImageThumbnail from './ImageThumbnail.vue'
 const visible=ref(false),busy=ref(false),current=shallowRef(null)
 const editing=ref(false),draft=ref(''),pick=shallowRef(null)
 const base='/assistant/files'
-const url=path=>'?'+new URLSearchParams({path})
-const read=path=>api(base+url(path))
+const url=(path,sheet)=>'?'+new URLSearchParams(sheet?{path,sheet}:{path})
+const read=(path,sheet)=>api(base+url(path,sheet))
 const {folder,filter,view,items,showFolder,setView,toggle,updateEntry}=useWorkspaceFiles(read)
 const modes=[
   ['list','列表','M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11'],
@@ -42,8 +42,8 @@ async function discard(){
     await windowMessageBox.confirm('离开后将丢弃尚未保存的修改。','放弃修改？',{confirmButtonText:'放弃修改',cancelButtonText:'继续编辑'})
   }
 }
-async function load(path=''){
-  const row=await read(path)
+async function load(path='',sheet=''){
+  const row=await read(path,sheet)
   reset()
   if(row.kind==='folder'){
     showFolder(row)
@@ -206,8 +206,15 @@ function download(){
             <textarea v-if="current.kind==='text'" v-model="draft" :readonly="!editing" aria-label="文件内容" spellcheck="false"/>
             <ImageThumbnail v-else-if="current.kind==='image'" :images="[{title:current.name,file:current.name,path:base+'/download'+url(current.path)}]"/>
             <template v-else-if="current.kind==='sheet'">
-              <small>{{current.sheet}} · 最多预览前 100 行、30 列</small>
-              <div class="sheet"><table><tbody><tr v-for="(row,i) in current.rows" :key="i"><td v-for="(cell,j) in row" :key="j">{{cell}}</td></tr></tbody></table></div>
+              <div class="sheet-toolbar">
+                <el-select v-if="current.sheets?.length>1" :model-value="current.sheet" aria-label="预览工作表"
+                  size="small" :filterable="current.sheets.length>8" :disabled="busy" @change="name=>execute(()=>load(current.path,name))">
+                  <el-option v-for="name in current.sheets" :key="name" :value="name" :label="name"/>
+                </el-select>
+                <small v-else>{{current.sheet}}</small>
+                <small>最多预览前 100 行、30 列</small>
+              </div>
+              <div class="sheet" :key="current.path+':'+current.sheet"><table><tbody><tr v-for="(row,i) in current.rows" :key="i"><td v-for="(cell,j) in row" :key="j">{{cell}}</td></tr></tbody></table></div>
             </template>
             <div v-else class="placeholder">此文件暂不支持预览，请下载后查看。</div>
           </template>
@@ -246,6 +253,8 @@ aside{flex:none;width:34%;padding:10px;border-right:1px solid var(--border);back
 .file-views button:focus-visible,.file-branch button:focus-visible{outline:2px solid var(--accent-text);outline-offset:-2px}
 .file-views button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text)}
 .file-list,.sheet{min-height:0;overflow:auto;flex:1}
+.sheet-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sheet-toolbar .el-select{width:min(100%,240px)}
 .file-row{padding:0 6px;height:36px}
 .file-row:hover,.file-row:focus-within{background:var(--hover)}
 .file-row.selected{color:var(--accent-text);background:var(--accent-soft)}

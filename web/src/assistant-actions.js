@@ -43,6 +43,16 @@ const sections=[
   }],
 ]
 
+function workbookAction(entry,withData){
+  const content=withData
+    ?'导出本轮引用表格的全部字段明细（fields）。若我还指定了特征和标签，请将各特征的分箱统计（binning）放入同一工作簿，可分表或按相同 sheet_name 在同表纵向排列。'
+    :'将平台全部可见数据集的目录（catalog）和字段明细（catalog_fields）分别写入两个工作表。'
+  return {
+    name:'hsexcel',label:withData?'导出字段明细':'导出数据集总览',description:entry.description,withData,
+    prompt:'请使用 hsexcel 技能，调用 hscredit_export_workbook，'+content+'将 Excel 保存到工作区，返回文件名和工作表清单，不导出样本明细。',
+  }
+}
+
 export function workspaceActions(config,dataset){
   const tools=new Map((config?.tools||[]).map(item=>[item.name,item]))
   const skills=new Map((config?.skills||[]).map(item=>[item.name,item]))
@@ -55,6 +65,10 @@ export function workspaceActions(config,dataset){
       const scoped=name!=='hsguide'&&name!=='hscredit'&&!assistantToolAvailable(name)
       const flow=name==='hsflow'||Object.hasOwn(flowTools,name)
       if(scoped&&dataset?.kind==='graph'&&!flow)continue
+      if(name==='hsexcel'&&tools.has('hscredit_export_workbook')){
+        actions.push(workbookAction(entry,!!dataset?.id))
+        continue
+      }
       if(scoped&&!dataset?.id&&!tools.has('hscredit_datasets'))continue
       // 仅原生工作台可先查目录再调用版本工具。选定版本时随草稿附引用，不把名称或编号拼进指令。
       const withData=scoped&&!!dataset?.id

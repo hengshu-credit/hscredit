@@ -57,6 +57,43 @@ def test_workspace_preview_and_large_text(files):
     assert files.post(_URL, json={"action": "save", "path": entry["path"], "version": entry["version"], "text": "截断"}).status_code == 400
 
 
+def test_workspace_preview_uses_one_visible_sheet_at_a_time(files):
+    book = Workbook()
+    book.active.title = "目录"
+    book.active.append(["数据集", "字段数"])
+    book.create_sheet("底稿").sheet_state = "hidden"
+    detail = book.create_sheet("字段 & 说明+")
+    detail.append(["字段", "说明", "=1+1"])
+    detail.append(["评分", "甲" * 501])
+    detail.cell(row=100, column=30, value="边界")
+    detail.cell(row=101, column=31, value="不可预览")
+    stream = io.BytesIO()
+    book.save(stream)
+    path = "总览.xlsx"
+    assert files.post(_URL + "/upload", files={"file": (path, stream.getvalue())}).status_code == 200
+    first = files.get(_URL, params={"path": path}).json()
+    assert first["sheets"] == ["目录", detail.title] and first["sheet"] == "目录"
+    assert first["rows"] == [["数据集", "字段数"]]
+    second = files.get(_URL, params={"path": path, "sheet": detail.title}).json()
+    assert second["sheet"] == detail.title and second["sheets"] == first["sheets"]
+    assert len(second["rows"]) == 100 and len(second["rows"][-1]) == 30
+    assert second["rows"][-1][-1] == "边界"
+    assert second["rows"][0][:3] == ["字段", "说明", ""]
+    assert second["rows"][1][:2] == ["评分", "甲" * 500]
+    for name in ("底稿", "不存在"):
+        assert files.get(_URL, params={"path": path, "sheet": name}).status_code == 400
+    assert files.get(_URL + "/download", params={"path": path}).content == stream.getvalue()
+
+
+def test_workspace_published_names_use_only_server_titles(files, tmp_path):
+    for basename, title in (("数据集总览.xlsx", "数据集总览"), ("综合工作簿.xlsx", "综合工作簿"), ("用户输入.xlsx", "分箱统计"), ("数据集总览.png", "分箱图")):
+        source = tmp_path / basename
+        source.write_bytes(b"test")
+        published = files.app.state.publish_assistant_file(source)
+        assert published.startswith(title + "-") and published.endswith(source.suffix)
+        assert files.get(_URL + "/download", params={"path": published}).content == b"test"
+
+
 def test_workspace_boundaries(files):
     assert files.get(_URL, headers={"Authorization": ""}).status_code == 401
     assert files.get(_URL, headers={"Host": "example.org"}).status_code == 403

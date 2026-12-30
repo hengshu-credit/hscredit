@@ -52,6 +52,23 @@ test('技能草稿核对表格版本，建模和报告先预检，图表和 Exce
   assert.deepEqual(skills({...table,kind:'graph'}).map(item=>item.name),['hscredit'])
 })
 
+test('工作簿入口按是否选表导出全量目录或当前表的字段和分箱，无需为目录选一个数据集',()=>{
+  const config={...full,tools:[...full.tools,{name:'hscredit_export_workbook'}]}
+  const action=data=>workspaceActions(config,data).flatMap(([,items])=>items).find(item=>item.name==='hsexcel')
+  const catalog=action(null)
+  assert.equal(catalog.withData,false)
+  assert.match(catalog.prompt,/hscredit_export_workbook.*catalog.*catalog_fields.*工作表/)
+  assert.doesNotMatch(catalog.prompt,/先查平台目录|让我选择|标签|reference/)
+  const target=action(table)
+  assert.equal(target.withData,true)
+  assert.match(target.prompt,/hscredit_export_workbook.*fields.*binning/)
+  assert.doesNotMatch(target.prompt,/catalog|私有数据|用户编号|一个数值特征/)
+  for(const item of [catalog,target]){
+    assert.match(item.prompt,/Excel.*工作区.*不导出样本明细/)
+    assert.equal(item.prompt.includes(table.id),false)
+  }
+})
+
 test('未选数据时优先展示平台查询和分析操作，按需查目录，不拼接历史引用或自动绑定首项',()=>{
   assert.deepEqual(workspaceActions(null,null),[])
   const actions=list(null)

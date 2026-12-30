@@ -90,9 +90,10 @@ class AssistantCatalog:
             if len(rows) != 1:
                 raise ValueError("请先按名称查到唯一数据集，再指定历史版本")
             rows = [self.workspace.dataset_version(rows[0]["id"], int(args["revision"]), include_examples=False)]
-        return _page(rows, args, "数据集", self._dataset)
+        return _page(rows, args, "数据集", self.dataset_summary)
 
-    def _dataset(self, meta):
+    def dataset_summary(self, meta):
+        """目录查询和工作簿共用公开字段，只有会话查询才签发引用。"""
         graph = meta.get("kind") == "graph"
         result = {
             "名称": meta["name"][:150],

@@ -139,6 +139,12 @@ def test_public_workspace_resolves_each_reference_independently(tmp_path, monkey
         assert client.post("/api/assistant/web", json={"workspace": True}).status_code == 200
         _, _, _, config, execute = start.call_args.args
         schemas = {tool["name"]: tool["inputSchema"] for tool in config["tools"]}
+        workbook = schemas.pop("hscredit_export_workbook")
+        assert workbook["required"] == ["blocks"] and "reference" not in workbook["properties"]
+        blocks = workbook["properties"]["blocks"]["items"]["oneOf"]
+        scoped = {block["properties"]["type"]["enum"][0] for block in blocks if "reference" in block["required"]}
+        assert scoped == {"fields", "binning"}
+        assert execute("hscredit_export_workbook", {"blocks": [{"type": "fields", "reference": "a" * 32}]})["error"]
         for name, schema in schemas.items():
             assert ("reference" in schema.get("required", [])) == (name not in {"hscredit_datasets", "hscredit_recent_jobs", "hscredit_skills", "hscredit_guide", "hscredit_flow_catalog", "hscredit_flow_operator"})
         assert execute("hscredit_datasets", {})["result"] == {"匹配数": 0, "页码": 1, "还有更多": False, "数据集": []}

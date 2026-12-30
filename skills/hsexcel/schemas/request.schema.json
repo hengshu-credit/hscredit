@@ -1,1 +1,49 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["version","operation"],"properties":{"version":{"const":"1"},"operation":{"enum":["dataframe_to_excel","workbook"]},"inputs":{"type":"object"},"parameters":{"type":"object"},"output":{"type":"object"},"environment":{"type":"object"}}}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operation", "inputs"],
+  "properties": {
+    "version": {"const": "1"},
+    "operation": {"enum": ["dataframe_to_excel", "workbook"]},
+    "inputs": {"type": "object", "minProperties": 1},
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "index": {"type": "boolean"},
+        "writer_params": {"type": "object"},
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["input"],
+            "properties": {
+              "input": {"type": "string", "pattern": "\\S"},
+              "sheet_name": {"type": "string", "pattern": "\\S"},
+              "title": {"type": ["string", "null"]},
+              "options": {
+                "type": "object",
+                "properties": {
+                  "index": {"type": "boolean"},
+                  "title": false, "sheet_name": false, "start_row": false,
+                  "data": false, "save": false, "excel_writer": false, "writer_params": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "output": {"type": "object"},
+    "environment": {"type": "object"}
+  },
+  "if": {"properties": {"operation": {"const": "dataframe_to_excel"}}},
+  "then": {
+    "properties": {
+      "inputs": {"required": ["data"]},
+      "parameters": {"properties": {"blocks": false}}
+    }
+  }
+}

@@ -168,11 +168,24 @@ def validate_features(metadata, features, target):
         raise ValueError(f"请从特征中移除目标和“仅作标签”的字段 {names}。可用 hscredit_fields 核对用途。")
 
 
+def field_summary(metadata, column, alias):
+    """只选取可交付的字段信息，不携带样例取值。"""
+    name = column["name"]
+    types = {"numeric": "数值", "category": "类别", "date": "日期"}
+    return {
+        "字段": name,
+        "中文名": alias,
+        "类型": types[column["kind"]],
+        "缺失数": column["missing"],
+        "唯一值数": column["unique"],
+        "用途": "仅作标签" if _outcome(metadata, name) else "",
+    }
+
+
 def _fields(metadata, query="", page=1, page_size=20):
     aliases = feature_map(metadata)
     query = query.casefold()
     start = (int(page) - 1) * int(page_size)
-    types = {"numeric": "数值", "category": "类别", "date": "日期"}
     matches, fields = 0, []
     for column in metadata["columns"]:
         name = column["name"]
@@ -180,14 +193,9 @@ def _fields(metadata, query="", page=1, page_size=20):
         if query not in name.casefold() and query not in alias.casefold():
             continue
         if start <= matches < start + page_size:
-            item = {
-                "字段": name if len(name) <= 128 else name[:127] + "…",
-                "中文名": alias[:120],
-                "类型": types[column["kind"]],
-                "缺失数": column["missing"],
-                "唯一值数": column["unique"],
-                "用途": "仅作标签" if _outcome(metadata, name) else "",
-            }
+            item = field_summary(metadata, column, alias[:120])
+            if len(name) > 128:
+                item["字段"] = name[:127] + "…"
             fields.append(item)
         matches += 1
     return {"数据版本": metadata.get("revision", 1), "样本数": metadata["rows"], "字段数": len(metadata["columns"]), "匹配数": matches, "页码": page, "字段列表": fields}

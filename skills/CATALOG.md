@@ -11,6 +11,6 @@
 | `hsrule` | Rule、RuleFlow、规则报告和 Swap 分析 | `$hsrule` |
 | `hsselect` | 特征筛选与中文筛选报告 | `$hsselect` |
 | `hsviz` | 模型、评分、策略、稳定性和树图可视化 | `$hsviz` |
-| `hsexcel` | DataFrame/多表工作簿 Excel 交付 | `$hsexcel` |
+| `hsexcel` | 将目录、明细、分析表与图片分工作表或同表编排到 Excel | `$hsexcel` |
 
 安装整套时会安装以上八个 Skill。每个 Skill 都映射到 hscredit 当前公开 API 的白名单操作。

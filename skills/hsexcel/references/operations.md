@@ -3,9 +3,41 @@
 | operation | 输入 | 产物 |
 |---|---|---|
 | `dataframe_to_excel` | `inputs.data` | 单 Sheet `.xlsx` |
-| `workbook` | 多个 DataFrame named inputs | 多 Sheet `.xlsx` |
+| `workbook` | 一个或多个命名 DataFrame | 一个 `.xlsx`，可分表或同表混排 |
 
 输出配置中的 `overwrite`、`name` 和 `directory` 由运行时管理；不要把绝对文件路径作为 `parameters.save` 传给适配器。
+
+## 编排同一个工作簿
+
+省略 `blocks` 时按 `inputs` 的顺序为每张表建一个工作表。指定后只写入列出的内容，可以重复使用同一个输入。示例把目录和统计写在总览页，字段明细单独放在第二页。
+
+```json
+{
+  "version": "1",
+  "operation": "workbook",
+  "inputs": {
+    "目录": {"kind": "file", "path": "目录.csv"},
+    "指标": {"kind": "file", "path": "分析结果.xlsx", "sheet_name": "统计"},
+    "字段": {"kind": "file", "path": "分析结果.xlsx", "sheet_name": "字段"}
+  },
+  "parameters": {
+    "index": false, "decimal": null, "auto_width": true,
+    "blocks": [
+      {"input": "目录", "sheet_name": "总览", "title": "数据集目录"},
+      {"input": "指标", "sheet_name": "总览", "title": "质量统计", "options": {"percent_cols": ["缺失率"]}},
+      {"input": "字段", "sheet_name": "字段明细", "title": "字段类型与用途"}
+    ]
+  },
+  "output": {"directory": "outputs", "name": "数据集总览", "overwrite": false},
+  "environment": {"mode": "current", "install_missing": false}
+}
+```
+
+在含本次更新的源码环境用 `python skills/hsexcel/scripts/run.py 请求.json` 执行。已单独安装的技能默认隔离环境使用固定发布标签，旧版运行时不识别 `blocks`。同进程调用可把文件输入换成 `{"kind":"object_ref","ref":"目录"}`，向 `execute_skill` 传入相应 DataFrame。
+
+- `input` 必须是已声明的命名输入。省略 `sheet_name` 时使用输入名。完全相同的表名在同页顺序追加，自动保留一行空白。非法字符会被替换，长名称会截短，重名会自动编号，以 `summary.sheets` 为准。
+- 各块继承顶层参数。用 `title` 指定标题，`options` 可覆盖 `index`、`percent_cols`、`figures` 等。只在顶层指定 `writer_params` 和第一块的 `start_row`。用 `decimal: null` 保持数值精度。
+- 平台的 `hscredit_export_workbook` 直接接收 `blocks`。目录总览可用 `{"blocks":[{"type":"catalog"},{"type":"catalog_fields"}]}`。指定表格的 `fields` 和 `binning` 需要本轮引用。Web 工具不接受文件路径或独立版的 `options`。
 
 ## 条件格式
 

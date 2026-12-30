@@ -31,14 +31,18 @@ _SKILLS = {
     "hsrule": _INTERACTIVE["hsrule"],
     "hsviz": ("plot", "在工作区生成数值特征的分箱统计图，交付 PNG 图片。"),
     "hsreport": ("auto_feature_analysis", "配置并生成三方特征分析报告，查询模型评估报告与制品。"),
-    "hsexcel": ("dataframe_to_excel", "将单个数值特征的分箱统计导出为 Excel 工作簿。"),
+    "hsexcel": ("workbook", "导出数据集目录、字段明细、多特征分箱和自定义汇总表。一个 Excel 可分多个工作表，也可在同一工作表纵向排版。"),
 }
 _JOBS = {"hsmodel": "model", "hsreport": "third_party"}
 _JOB_GUIDE = """先核对数据版本、标签口径和决策时可用的特征，调用 hscredit_plan_job 预检。
 仅当用户明确要求执行时，用同一引用和预检返回的提交参数调用 hscredit_submit_job。
 通过 hscredit_job 查询任务状态和制品，已提交不等于成功。"""
-_EXPORT_GUIDE = """用户明确要求绘图或导出时调用 hscredit_export_skill，features 仅填一个数值字段，target 填标签。
-可选 positive_label 或 dpd，method 和 bins 默认等频 5 箱。交付回执中的工作区文件名，不能自行指定路径。"""
+_WORKBOOK_GUIDE = """用户要求导出 Excel 时，调用 hscredit_export_workbook，一次传入按交付顺序排列的 blocks。
+数据集总览可直接传 {"blocks":[{"type":"catalog"},{"type":"catalog_fields"}]}，自动覆盖可见目录全部匹配项。可用 query 按名称筛选，无需选择单个数据集或提供标签。
+指定表格用本轮 reference。fields 列出字段类型、缺失和唯一值等明细，features 可指定多个字段，省略即全部。binning 需 features 和 target，可选 positive_label 或 dpd、method 和 bins。
+已有汇总结果用 {"type":"table","columns":["指标","值"],"rows":[["样本数",100]]}。只使用已核实的数据，禁止编造或传入客户样本。
+各块可加 title 和 sheet_name。不同表名分表，同名按顺序纵向追加。只做数值特征分箱也可用 hscredit_export_skill，skill=hsexcel，单字段沿用 dataframe_to_excel，多字段自动分表。
+按回执交付工作区文件名和工作表清单，不自行指定路径。"""
 _GUIDES = {
     "hscredit": "调用 hscredit_skills 查当前目录。识别用户要做的事后直接使用对应工具。查数据集用 hscredit_datasets，查任务用 hscredit_recent_jobs。不能把演示数据当作平台清单。",
     "hsbin": "用 method 与 bins 指定分箱方法和箱数。需要类别分箱或指定二分类正类时用 hscredit_binning。",
@@ -47,7 +51,7 @@ _GUIDES = {
     "hsrule": "提供一个数值字段和 operator、threshold。多条门槛用 hscredit_rule_compare 比较独立命中和增量命中，金额与件数分别解读。",
     "hsviz": "输出分箱图 PNG。需要对照数值时用相同口径的 hscredit_binning。",
     "hsreport": "按需指定 date、amount、freq 和 corr。已有模型先查询其评估报告，无需重新训练。不得把某一张统计表当作完整报告。",
-    "hsexcel": "导出分箱统计 XLSX。如需要完整特征分析报告，改用 hsreport。",
+    "hsexcel": "需要完整特征分析报告时用 hsreport。",
 }
 
 
@@ -57,8 +61,10 @@ def _route(name):
         return "hscredit_run_skill", f"调用 hscredit_run_skill，skill={name}，operation={_SKILLS[name][0]}，同时传入 features 与 target。"
     if name in _JOBS:
         return "hscredit_plan_job", f"任务类型 kind={_JOBS[name]}。{_JOB_GUIDE}"
-    if name in {"hsviz", "hsexcel"}:
-        return "hscredit_export_skill", f"skill={name}。{_EXPORT_GUIDE}"
+    if name == "hsexcel":
+        return "hscredit_export_workbook", _WORKBOOK_GUIDE
+    if name == "hsviz":
+        return "hscredit_export_skill", "用户要求绘图时调用 hscredit_export_skill，skill=hsviz，features 填一个数值字段，target 填标签。可选 positive_label 或 dpd，默认等频 5 箱。"
     return "hscredit_skills", ""
 
 
@@ -216,11 +222,12 @@ class AssistantSkills:
     >>> skills.call("hscredit_skills", {})  # doctest: +SKIP
     """
 
-    def __init__(self, workspace, dataset_id, revision, publish=None):
+    def __init__(self, workspace, dataset_id, revision, publish=None, resolve=None):
         self.workspace = workspace
         self.dataset_id = dataset_id
         self.revision = revision
         self.publish = publish
+        self.resolve = resolve
 
     @staticmethod
     def catalog():
@@ -249,19 +256,25 @@ class AssistantSkills:
 
         return _tool(
             "hscredit_export_skill",
-            "用户要求出图或导出时，用 hsviz 生成 PNG 分箱图，或用 hsexcel 导出 XLSX 分箱统计表。仅一个数值特征，文件存入工作区，不含客户明细。",
+            "hsviz 生成单字段 PNG 分箱图，hsexcel 将一个或多个数值字段分箱统计导出为 Excel。目录、字段明细和组合排版用 hscredit_export_workbook。",
             deepcopy(EXPORT_PROPERTIES),
             *EXPORT_REQUIRED,
         )
 
-    def _export(self, arguments):
+    def _export(self, name, arguments):
         from .assistant_exports import export_skill
+        from .assistant_workbook import export_workbook
 
-        if not self.publish or not Draft202012Validator(self.export_definition()["inputSchema"]).is_valid(arguments):
-            raise ValueError("仅可在本机工作台按技能参数导出分箱图或统计表")
-        meta = table_snapshot(self.workspace, self.dataset_id, self.revision)
+        if not self.publish:
+            raise ValueError("仅可在本机工作台导出图表或工作簿")
         with tempfile.TemporaryDirectory(prefix="hscredit-skill-") as folder:
-            source, summary = export_skill(self.workspace, meta, arguments, Path(folder))
+            if name == "hscredit_export_workbook":
+                if not self.resolve:
+                    raise ValueError("仅可在本机公共工作台编排工作簿")
+                source, summary = export_workbook(self.workspace, arguments, Path(folder), self.resolve)
+            else:
+                meta = table_snapshot(self.workspace, self.dataset_id, self.revision)
+                source, summary = export_skill(self.workspace, meta, arguments, Path(folder))
             filename = self.publish(source)
         return {**summary, "工作区文件": filename, "获取方式": "衡枢工具 → 工作区文件，可预览或下载"}
 
@@ -298,8 +311,8 @@ class AssistantSkills:
         """运行已登记的摘要操作，禁止外部制品、路径和运行环境参数。"""
         if name == "hscredit_skills":
             return _directory(arguments)
-        if name == "hscredit_export_skill":
-            return self._export(arguments)
+        if name in {"hscredit_export_skill", "hscredit_export_workbook"}:
+            return self._export(name, arguments)
         if name != "hscredit_run_skill":
             raise ValueError("技能工具不存在或参数不正确")
         parameters = _parameters(arguments)

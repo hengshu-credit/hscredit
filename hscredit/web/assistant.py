@@ -25,6 +25,7 @@ from .assistant_flow_catalog import FlowCatalog
 from .assistant_guide import GUIDE_SKILL, PAGES, AssistantGuide, guide_items, prompt_index
 from .assistant_skills import AssistantSkills
 from .assistant_tools import AssistantTools
+from .assistant_workbook import workbook_definition
 from .flow_graph_learning import graph_learners_for
 from .jobs import terminate_process_tree
 
@@ -69,7 +70,8 @@ _WORKSPACE_INSTRUCTION = """
 _SKILL_INSTRUCTION = """
 本机默认提供整套 HSCredit 技能。用户点名或任务匹配时，用 skill 加载对应技能，并按技能中标明的 Web 工具直接处理。
 hscredit 用于技能选择，hsbin 分箱、hsselect 筛选、hsrule 规则、hsmodel 建模、hsreport 报告、hsviz 出图、hsexcel 导出。
-可用 hscredit_skills 查操作和参数。仅在本轮要求图表或工作簿时调用 hscredit_export_skill，返回实际工作区文件名。
+可用 hscredit_skills 查操作和参数。仅在本轮要求导出时调用 hscredit_export_workbook 生成 Excel 或 hscredit_export_skill 导出分箱图表，返回工作区文件名。
+目录总览直接用 catalog 和 catalog_fields，无需逐页抄录或选择某一个数据集。字段明细、分箱及已有汇总可组合到一个工作簿中。
 """
 
 
@@ -169,7 +171,8 @@ def _workspace_definitions():
                 "description": "本轮数据集或任务目录返回的 reference 或本轮【数据引用：…】中的编号",
             }
             schema.setdefault("required", []).append("reference")
-    return tools
+    # 目录及自定义汇总不需要表格引用。按版本生成的内容逐块核对本轮引用。
+    return [*tools, workbook_definition()]
 
 
 def _skills(graph=False, bound=True):
@@ -205,7 +208,7 @@ def _instruction(snapshot, *, workspace=False):
 class _TurnTools:
     """本地和 MCP 共用相同的参数校验与任务额度。"""
 
-    def __init__(self, workspace, turn, submit, save=None, run=None, graph=False, plan_job=None, issue=None, publish=None):
+    def __init__(self, workspace, turn, submit, save=None, run=None, graph=False, plan_job=None, issue=None, publish=None, resolve=None):
         self.handlers = {}
         self.graph = graph
         self.bound = bool(turn.dataset_id)
@@ -215,7 +218,9 @@ class _TurnTools:
         else:
             handlers.append(AssistantCatalog(workspace, issue))
         table = self.bound and not graph
-        skills = AssistantSkills(workspace, turn.dataset_id, turn.revision, publish)
+        skills = AssistantSkills(workspace, turn.dataset_id, turn.revision, publish, resolve)
+        if publish and resolve and not self.bound:
+            self.handlers["hscredit_export_workbook"] = skills
         for spec in skills.definitions(table=table):
             self.handlers[spec["name"]] = skills
         if table:
@@ -382,6 +387,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
             plan_job,
             issue if getattr(binding, "workspace", False) else None,
             publish,
+            app.state.assistant_web.resolve if getattr(binding, "workspace", False) else None,
         )
 
     def snapshot_for(binding):
@@ -428,7 +434,8 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
                     return {"result": {"提示": "数据引用无效或已过期，请用 hscredit_datasets 重新查询对应版本"}, "error": True}
                 selected, is_graph = target
                 return bind(selected, None, is_graph, publish=app.state.publish_assistant_file).execute(name, arguments)
-            return bind(binding, None, graph).execute(name, arguments)
+            publish = app.state.publish_assistant_file if binding.workspace else None
+            return bind(binding, None, graph, publish=publish).execute(name, arguments)
 
         config = {
             "model": settings["model"],
@@ -446,7 +453,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
     @app.get("/api/assistant")
     def assistant():
         settings = _settings()
-        return {"ready": not settings["message"], "message": settings["message"], "model": settings["model"], "skills": _skills(), "tools": AssistantCatalog.definitions() + _definitions() + [AssistantSkills.export_definition()]}
+        return {"ready": not settings["message"], "message": settings["message"], "model": settings["model"], "skills": _skills(), "tools": AssistantCatalog.definitions() + _definitions() + [AssistantSkills.export_definition(), workbook_definition()]}
 
     @app.post("/api/assistant/chat")
     async def chat(turn: _Turn, request: Request):

@@ -125,7 +125,7 @@ test('未绑定会话可以查询平台目录、指南和算子，禁止直接�
   }
   for(const name of ['hscredit_fields','hscredit_binning','hscredit_profile','hscredit_trend','hscredit_rule_compare',
     'hscredit_plan_job','hscredit_submit_job','hscredit_jobs','hscredit_job','hscredit_flow_save','hscredit_flow_run',
-    'hscredit_run_skill','hscredit_export_skill']){
+    'hscredit_run_skill','hscredit_export_skill','hscredit_export_workbook']){
     await state.send('不应执行',{name,arguments:{}})
   }
   assert.equal(sent.length,7)
@@ -138,6 +138,7 @@ test('未绑定会话可以查询平台目录、指南和算子，禁止直接�
   data.value={id,revision:3}
   await state.send('不可跨版本查任务',{name:'hscredit_recent_jobs',arguments:{}})
   await state.send('旧版会话不能直接写入工作区',{name:'hscredit_export_skill',arguments:{}})
+  await state.send('旧版会话不能直接导出目录',{name:'hscredit_export_workbook',arguments:{blocks:[{type:'catalog'}]}})
   await state.send('表格数据')
   assert.deepEqual(sent[8].messages,[{role:'user',content:'表格数据'}])
   data.value=null
