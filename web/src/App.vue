@@ -570,7 +570,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
       </main>
       <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
-        @space="assistantSpace=$event" @manage="navigate('datasets')"/>
+        @space="assistantSpace=$event"/>
       <PlatformFooter v-if="page==='ai'"/>
     </div>
   </div>

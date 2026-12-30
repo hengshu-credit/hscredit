@@ -39,7 +39,7 @@ export function useAssistantFrame(frame,{theme,ready,disconnect,message}){
     clearTimeout(retry)
     link??={}
     function init(){
-      send({type:'init',hasPages:true,hasTools:true,hasFiles:true,fileView:fileView(),hasMentions:true,theme:theme()})
+      send({type:'init',hasPages:true,hasFiles:true,fileView:fileView(),hasMentions:true,theme:theme()})
       if(--attempts>0)retry=setTimeout(init,500)
     }
     init()

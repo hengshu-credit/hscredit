@@ -10,7 +10,7 @@ import {readVisuals} from '../assistant-visuals'
 import AssistantShare from './AssistantShare.vue'
 
 const props=defineProps({visible:Boolean,full:Boolean,mentions:Object})
-const emit=defineEmits(['pick','pick-page','page','ready','toggle','tools','guide','files','restart','mention'])
+const emit=defineEmits(['pick','pick-page','page','ready','toggle','guide','files','restart','mention'])
 const frame=ref(null),url=ref(''),error=ref('')
 const share=shallowRef(null)
 let controller,deadline,pending,resume
@@ -135,7 +135,7 @@ function message(data,reply){
   }else if(data.type==='help')emit('guide')
   else if(data.type==='files')emit('files')
   else if(data.type==='restart')emit('restart',session.value,data.draft)
-  else if(['pick','pick-page','page','toggle','tools'].includes(data.type))emit(data.type,session.value)
+  else if(['pick','pick-page','page','toggle'].includes(data.type))emit(data.type,session.value)
 }
 function deliver(type,text,summary,expectedSession,mentionId){
   if(!session.value||!frame.value||!text||pending||(expectedSession&&expectedSession!==session.value)){

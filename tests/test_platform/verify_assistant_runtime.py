@@ -1115,3 +1115,53 @@ def test_workspace_skill_manager_upgrade_and_preferences(tmp_path, monkeypatch):
         assert bundles[: len(previous)] == previous
         assert bundles.count("@michengai/dsh-skills-manager") == 1
         assert "@deepseek-ai/dsh-experimental-plugin-market-bundle" not in bundles
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_workspace_directory_boundary_survives_permission_changes(tmp_path, monkeypatch, public):
+    """用户终端、旧版快照与原生文件读取共用唯一文件根，完全权限也不能变更它。"""
+    for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    app = create_app(tmp_path)
+    root = app.state.assistant_workspace
+    root.mkdir()
+    (root / "记录.txt").write_text("中文工作区", encoding="utf8")
+    outside = root.parent / "其他记录.txt"
+    outside.write_text("独立测试标记", encoding="utf8")
+    os.link(outside, root / "硬链接记录.txt")
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+        response = client.post("/api/assistant/web", json={"workspace": public})
+        assert response.status_code == 200
+        url = response.json()["url"]
+        with httpx.Client(base_url=url.split("?")[0], follow_redirects=True, trust_env=False, timeout=30) as browser:
+            assert browser.get(url).status_code == 200
+
+            def rpc(method, **args):
+                message = {"type": "client-request", "rpcId": str(uuid4()), "method": method, "payload": {"args": args}}
+                return browser.post("/api/" + method, json=message).json()["result"]
+
+            assert Path(rpc("workspace/initializeDefault")["value"]["workspace"]["path"]) == root
+            sid = rpc("session/create", request={})["value"]["sessionId"]
+            assert rpc("permissionPresets/set", request={"sessionId": sid, "preset": "danger-full-access"})["ok"]
+            assert rpc("directoryPicker/pick") == {"ok": True, "value": None}
+            assert not rpc("workspace/create", request={"path": str(root.parent)})["ok"]
+            assert Path(rpc("terminal/environment", agentId=sid)["value"]["cwd"]) == root
+            shells = rpc("terminal/shells", agentId=sid)["value"]
+            assert shells == [{"path": "hscredit-workspace", "name": "工作区终端", "args": []}]
+            command = {"id": uuid4().hex, "rows": 24, "cols": 80}
+            assert not rpc("terminal/create", agentId=sid, request=dict(command, shellPath="/bin/sh"))["ok"]
+            command["id"] = uuid4().hex
+            opened = rpc("terminal/create", agentId=sid, request=command)["value"]
+            assert opened["state"] == "running" and Path(opened["cwd"]) == root
+            assert rpc("terminal/close", agentId=sid, id=opened["id"])["ok"]
+            assert not rpc("terminal/list", sessionId=sid)["value"]
+            assert rpc("workspaceFiles/read", workspaceFileScopeId=sid, path="记录.txt", range={})["value"]["text"] == "中文工作区"
+            for path in ["../其他记录.txt", str(outside), "硬链接记录.txt", str(tmp_path / "assistant")]:
+                assert not rpc("workspaceFiles/read", workspaceFileScopeId=sid, path=path, range={})["ok"]
+                assert not rpc("workspaceFiles/stat", workspaceFileScopeId=sid, path=path)["ok"]
+            listing = rpc("workspaceFiles/list", workspaceFileScopeId=sid, path=".")["value"]
+            assert [row["name"] for row in listing["entries"]] == ["记录.txt"]
+            query = {"query": "记录", "excludedPaths": [], "includeHidden": True, "respectGitignore": False}
+            results = rpc("workspaceFiles/search", workspaceFileScopeId=sid, request=query)["value"]["matches"]
+            assert [row["path"] for row in results] == ["记录.txt"]
+    assert outside.read_text(encoding="utf8") == "独立测试标记"

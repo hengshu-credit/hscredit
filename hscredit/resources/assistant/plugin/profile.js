@@ -13,9 +13,25 @@ async function skillPatch(runtime, id, input) {
   if (doc.errors.length || row?.getIn(['config', 'id']) !== id) throw Error('无法读取 DSH 预设：' + id)
   const plugins = row.getIn(['config', 'plugins'])
   const plugin = key => plugins.items.find(item => item.get('id') === key)
+  // 启动时不扫描父目录的指令文件，不向模型提供宿主脚本或插件管理入口。
+  const blocked = new Set(['agent-instructions', 'tool-cordis', 'tool-document', 'tool-plugin-manager', 'tool-plugin-market'])
+  plugins.items = plugins.items.filter(item => !blocked.has(item.get('id')))
+  const delegation = plugin('delegation')?.get('config')
+  if (delegation) delegation.items = delegation.items.filter(item => !['workflow-ptc', 'tool-workflow'].includes(item.get('id')))
+  if (id === 'ptc') {
+    // 仅保留逐项受权的直接工具调用，不向工作台提供任意 Node 脚本。
+    const registry = plugin('tool-registry-ptc')
+    registry.set('name', '@deepseek-ai/dsh-tool-registry-native')
+  }
   if (id === 'standard') {
     const persona = plugin('persona').get('config')
     persona.set('prefix', persona.get('prefix') + '\n' + input.instruction)
+  }
+  if (id === 'minimal') {
+    // 原生持久命令依赖宿主 Shell 的启动脚本。精简模式也改用工作区命令执行器。
+    const dialect = process.platform === 'win32' ? 'pwsh' : 'bash'
+    plugins.items = plugins.items.filter(item => item.get('id') !== 'persistent-shell')
+    plugins.add(doc.createNode({id: 'tool-' + dialect, name: '@deepseek-ai/dsh-tool-' + dialect}))
   }
   // 显式选择 /技能 后，原生 tool-skill 会把技能正文传给本轮模型。
   if (!plugin('tool-skill')) plugins.add({id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill'})
@@ -66,7 +82,7 @@ export async function installContext(home, input, runtime, stringify, {managedSk
       config: {guide: input.guide, referenced: input.referenced, bound, llm: pathToFileURL(runtime.resolve('@deepseek-ai/dsh-llm')).href}},
     {insert: providers},
   ]
-  const patches = await Promise.all(['standard', 'chat', 'minimal'].map(id => skillPatch(runtime, id, input)))
+  const patches = await Promise.all(['standard', 'chat', 'minimal', 'ptc', 'cordis'].map(id => skillPatch(runtime, id, input)))
   const template = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'utf8')
   await writeFile(join(plugin, 'cordis.patch.yml'), template + stringify(rows) + patches.join('\n'), {mode: 0o600})
   return plugin

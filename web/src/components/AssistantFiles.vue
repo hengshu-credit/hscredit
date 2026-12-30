@@ -4,7 +4,7 @@ import {ElMessage} from 'element-plus'
 import {ArrowLeft,ArrowRight,Close,Delete,Document,DocumentAdd,Edit,Folder,FolderAdd,FolderOpened,
   Refresh,Search,Upload,Download} from '@element-plus/icons-vue'
 import {api,apiBlob,downloadBlob} from '../api'
-import {fileDetails,useWorkspaceFiles} from '../assistant-workspace-files'
+import {fileDetails,useWorkspaceFiles,workspacePath} from '../assistant-workspace-files'
 import {windowMessageBox} from '../window-message-box'
 import ImageThumbnail from './ImageThumbnail.vue'
 
@@ -24,6 +24,7 @@ const previewDetails=computed(()=>current.value&&fileDetails(current.value))
 const listing=ref(null)
 const listDetails=computed(()=>view.value==='list'?items.value.map(fileDetails):[])
 const parts=computed(()=>folder.value?.path.split('/').filter(Boolean)||[])
+const directoryLabel=computed(()=>workspacePath(folder.value?.path))
 const join=name=>[folder.value?.path,name].filter(Boolean).join('/')
 const uploader=ref(null)
 watch([view,()=>folder.value?.path],()=>{
@@ -163,7 +164,7 @@ function download(){
     <div class="file-browser" v-loading="busy">
       <header class="file-toolbar">
         <el-button :icon="ArrowLeft" text :disabled="!parts.length" aria-label="上级目录" @click="visit(parts.slice(0,-1).join('/'))"/>
-        <nav aria-label="工作区路径" :title="folder?.directory">
+        <nav aria-label="工作区路径" :title="directoryLabel">
           <button @click="visit('')">hscredit-ai-workspace</button>
           <template v-for="(part,i) in parts" :key="i"><span>/</span><button @click="visit(parts.slice(0,i+1).join('/'))">{{part}}</button></template>
         </nav>
@@ -188,15 +189,15 @@ function download(){
             </div>
           </div>
           <div ref="listing" class="file-list" :data-view="view">
-            <div v-for="col in columns" :key="col.path" class="file-panel" tabindex="-1" role="group" :aria-label="col.directory">
+            <div v-for="col in columns" :key="col.path" class="file-panel" tabindex="-1" role="group" :aria-label="col.displayPath">
               <div v-if="view==='list'" class="file-head">
                 <span>名称</span><span>创建时间</span><span>修改时间</span><span>大小</span><span>类型</span>
               </div>
-              <strong v-if="view==='columns'" class="file-column-title" :title="col.directory">{{col.path.split('/').at(-1)||'hscredit-ai-workspace'}}</strong>
+              <strong v-if="view==='columns'" class="file-column-title" :title="col.displayPath">{{col.path.split('/').at(-1)||'hscredit-ai-workspace'}}</strong>
               <p v-if="!busy&&!col.items.length" class="muted">{{filter&&!col.opened?'没有匹配项':'此目录为空'}}</p>
               <div v-for="(row,i) in col.items" :key="row.path" class="file-row"
                 :class="{selected:selected?.path===row.path,opened:col.opened===row.path}">
-                <button class="file-name" :aria-label="row.name" :aria-pressed="selected?.path===row.path" :title="row.path"
+                <button class="file-name" :aria-label="row.name" :aria-pressed="selected?.path===row.path" :title="workspacePath(row.path)"
                   @click="select(row)" @dblclick="activate(row)" @keydown.enter.prevent="activate(row,true)"
                   @keydown.down.prevent="step($event,'nextElementSibling')" @keydown.up.prevent="step($event,'previousElementSibling')">
                   <span class="file-label">
@@ -255,7 +256,7 @@ function download(){
         </template>
         <span v-else>单击查看信息，双击或按 Enter 打开文件或目录</span>
       </div>
-      <footer><small :title="folder?.directory">{{folder?.directory}}</small>
+      <footer><small :title="directoryLabel">{{directoryLabel}}</small>
         <el-button @click="finish()">{{pick?'取消':'关闭'}}</el-button>
         <el-button v-if="pick" type="primary" :disabled="!folder" @click="finish(folder.directory)">选择此目录</el-button>
       </footer>

@@ -6,14 +6,16 @@ import {dirname, join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
 import {enableWebExtensions} from './extensions.mjs'
-import {prepareMacPty, terminalConfig, terminalEnvironment} from './terminal.mjs'
+import {prepareMacPty, terminalEnvironment} from './terminal.mjs'
 import {installContext} from './plugin/profile.js'
 
 export async function startWeb({input, bridge, provider, send, lines, pending, runtime, stringify}) {
   const {root, model} = input
   const home = join(root, 'home')
   const userHome = join(root, 'work')
-  const workspace = input.workspace ? input.workspaceDirectory : userHome
+  // 新旧工作台共享平台指定的文件根，配置、凭据和会话仍在独立目录。
+  const workspace = input.workspaceDirectory
+  if (!workspace) throw Error('未配置平台 AI 工作区')
   const patch = join(home, 'hscredit.patch.yml')
   await mkdir(userHome, {recursive: true})
   const extensions = await enableWebExtensions(home, runtime, input.workspace)
@@ -21,7 +23,8 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   const plugin = await installContext(home, input, runtime, stringify, extensions)
 
   // 启动层仅提供两种模式共用的本机隔离、文件边界和模型连接。
-  const hide = input.workspace ? ['workspace', 'fs-sandbox', 'directory-picker'] : []
+  const hide = ['workspace', 'fs-sandbox', 'directory-picker', 'working-directory',
+    'subprocess', 'pwsh-sandbox', 'bash-sandbox']
   const rows = [
     // 旧版 profile 已登记随包的技能管理器，只由上下文插件挂载一次。用户自行安装的版本不受影响。
     ...(managedSkills ? [{id: 'skills-manager', disabled: true}] : []),
@@ -36,28 +39,23 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
       'cua-runtime', 'ui-cua'].map(id => ({id, disabled: true})),
     {id: 'sandbox-policy', config: {mode: 'read-only', workspaceRoot: workspace}},
   ]
-  const terminals = terminalConfig(process.platform, process.env)
-  if (terminals) rows.push({id: 'terminal-controller', config: terminals})
+  rows.push(
+    {id: 'workspace-files', config: {nativeOpen: false}},
+    {id: 'terminal-controller', config: {shell: {name: '工作区终端', path: 'hscredit-workspace', args: []}, shellCandidates: []}},
+    {insert: [
+      {id: 'hscredit-subprocess', name: new URL('./workspace-subprocess.mjs', import.meta.url).href},
+      {id: 'hscredit-shell', name: new URL('./workspace-shell.mjs', import.meta.url).href},
+      {id: 'hscredit-workspace', name: new URL('./workspace.mjs', import.meta.url).href},
+      {id: 'hscredit-fs', name: new URL('./workspace-fs.mjs', import.meta.url).href},
+      {id: 'hscredit-directory', name: new URL('./workspace-directory.mjs', import.meta.url).href},
+      {id: 'hscredit-directory-picker', name: new URL('./workspace-picker.mjs', import.meta.url).href},
+      {id: 'hscredit-workspace-guard', name: new URL('./workspace-guard.mjs', import.meta.url).href},
+    ]},
+  )
   if (process.platform === 'darwin') {
     const subprocess = createRequire(runtime.resolve('@deepseek-ai/dsh-subprocess-local'))
     prepareMacPty(dirname(subprocess.resolve('node-pty/package.json')), process.arch)
   }
-  if (process.platform === 'win32') rows.push(
-    {id: 'subprocess', disabled: true},
-    {id: 'pwsh-sandbox', disabled: true},
-    {insert: [
-      {id: 'hscredit-subprocess', name: new URL('./subprocess-windows.mjs', import.meta.url).href},
-      {id: 'hscredit-pwsh', name: new URL('./pwsh.mjs', import.meta.url).href},
-    ]},
-  )
-  if (input.workspace) rows.push(
-    {insert: [
-      {id: 'hscredit-workspace', name: new URL('./workspace.mjs', import.meta.url).href},
-      {id: 'hscredit-fs', name: new URL('./workspace-fs.mjs', import.meta.url).href},
-      {id: 'hscredit-directory-picker', name: '@deepseek-ai/dsh-host-directory-picker-native'},
-    ]},
-    {id: 'working-directory', config: {defaultDirectory: workspace}},
-  )
   if (process.env.HSCREDIT_AI_API_KEY) rows.push(
     {id: 'llm-pi-ai', config: provider},
     {id: 'agent-default-model', config: {provider: 'hscredit', model}}
@@ -70,13 +68,13 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
     env.APPDATA = join(userHome, 'AppData', 'Roaming')
     env.LOCALAPPDATA = join(userHome, 'AppData', 'Local')
     await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(dir => mkdir(dir, {recursive: true})))
-  } else if (terminals) env.SHELL = terminals.shell.path
+  }
   // 外部策略优先于工作台策略时，也不要后台请求赞助名单。
   if (input.workspace) env.DSH_MARKET_SPONSORS = '0'
   // 临时凭据仅通过本进程的预载模块传入，不写入可查看的插件配置。
   const {transport, url, headers, toolCallTimeoutMs, startupTimeoutMs, reconnect} = bridge.config
   env.HSCREDIT_MCP_SESSION = JSON.stringify({transport, url, headers, toolCallTimeoutMs, startupTimeoutMs, reconnect})
-  const preload = ['--import', pathToFileURL(join(plugin, 'session.js')).href]
+  const preload = ['--import', new URL('./workspace-mcp.mjs', import.meta.url).href, '--import', pathToFileURL(join(plugin, 'session.js')).href]
   const child = spawn(process.execPath, [...preload, cli, '--profile', 'web', '--patch', patch, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
     cwd: workspace, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env

@@ -15,6 +15,92 @@ export function fileDetails(row){
   }
 }
 
+const workspaceRoot = 'hscredit-ai-workspace'
+
+// 仅显示平台工作区段。原生导航器使用 / 拼接子路径，Windows 工作区本身仍包含反斜杠。
+export function workspacePath(path = '') {
+  const parts = path.split(/[/\\]/).filter(Boolean)
+  const absolute = /^(?:[a-z]:|[/\\]|~[/\\]|dsh-resource:)/i.test(path)
+  const index = parts.indexOf(workspaceRoot)
+  if (index < 0 && absolute) return workspaceRoot
+  const children = index < 0 ? parts : parts.slice(index + 1)
+  return children.includes('..') ? workspaceRoot : [workspaceRoot, ...children].join('/')
+}
+
+// 真实根目录来自原生文件页插槽，不放进按钮或提示属性。
+export function nativeFilePath(root, path) {
+  const prefix = workspacePath(root) + '/'
+  return path.startsWith(prefix) ? root.replace(/[/\\]+$/, '') + '/' + path.slice(prefix.length) : path
+}
+
+function workspaceHint(value) {
+  return value.split('\n').map(line => {
+    if (line.startsWith(workspaceRoot + '/')) return line
+    const index = line.search(/[/\\]hscredit-ai-workspace(?:[/\\]|$)/)
+    return index < 0 ? line : workspacePath(line.slice(index + 1))
+  }).join('\n')
+}
+
+const workspaceAttributes = ['data-files-path', 'data-files-root', 'data-textpreview-url', 'title', 'aria-label']
+const workspaceElements = [
+  '[data-path-label]', '[data-session-panel-project]', '[role="tooltip"]', '[class*="_hoverPath"]',
+  ...workspaceAttributes.map(key => '[' + key + '*="hscredit-ai-workspace"]'),
+].join(',')
+
+// 原生 PathLabel 和环境栏把上级目录与名称放在不同的 span 内，保留结构及其右键菜单。
+export function maskWorkspacePaths(node) {
+  function text(target, value) {
+    if (target && target.textContent !== value) target.textContent = value
+  }
+  for (const key of workspaceAttributes) {
+    const raw = node.getAttribute(key)
+    if (!raw?.includes(workspaceRoot)) continue
+    const shown = workspaceHint(raw)
+    if (shown !== raw) node.setAttribute(key, shown)
+  }
+  if (node.hasAttribute('data-path-label')) {
+    const inner = node.firstElementChild
+    const path = node.getAttribute('title')
+    if (path?.startsWith(workspaceRoot) && inner?.children.length > 1) {
+      text(inner.firstElementChild, path.slice(0, path.lastIndexOf('/') + 1))
+    }
+  } else if (node.hasAttribute('data-session-panel-project')) {
+    const folder = node.querySelector('[data-row-part="content"] [tabindex]')
+    if (folder?.children.length > 1) {
+      const parent = folder.lastElementChild
+      text(parent, parent.textContent.includes(workspaceRoot) ? workspacePath(parent.textContent) : '')
+    }
+  } else if (node.matches('[role="tooltip"]')) {
+    const label = node.firstElementChild
+    if (label && !label.children.length) text(label, workspaceHint(label.textContent))
+  } else if (node.matches('[class*="_hoverPath"]')) {
+    text(node, workspaceHint(node.textContent))
+  }
+}
+
+function watchWorkspacePaths() {
+  function scan(node) {
+    if (node.nodeType !== 1) return
+    if (node.matches(workspaceElements)) maskWorkspacePaths(node)
+    node.querySelectorAll(workspaceElements).forEach(maskWorkspacePaths)
+  }
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        if (record.target.matches(workspaceElements)) maskWorkspacePaths(record.target)
+      } else {
+        record.addedNodes.forEach(scan)
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
+        const owner = target?.closest('[data-path-label],[data-session-panel-project],[role="tooltip"],[class*="_hoverPath"]')
+        if (owner) maskWorkspacePaths(owner)
+      }
+    }
+  })
+  scan(document.body)
+  observer.observe(document.body, {childList:true, subtree:true, characterData:true, attributeFilter:workspaceAttributes})
+  return () => observer.disconnect()
+}
+
 // 每一栏对应一个已打开的目录。选中仅改变焦点，只有打开操作才能改变路径。
 export function createNavigation(root) {
   const base = root.replace(/[/\\]+$/, '')
@@ -75,8 +161,8 @@ export async function readFileInfo(paths, signal, request = fetch, base = docume
 }
 
 // 文件页仍由原生导航器管理。只映射当前页的可见目录，原生按钮负责真正的预览和右键菜单。
-function nativeEntry(item) {
-  const path = item.dataset.filesPath
+function nativeEntry(item, root) {
+  const path = nativeFilePath(root, item.dataset.filesPath)
   const button = item.querySelector(':scope > div > button')
   return {
     path, name: path.slice(path.lastIndexOf('/') + 1),
@@ -92,13 +178,13 @@ function nativeEntry(item) {
   }
 }
 
-function nativeLevel(directory) {
+function nativeLevel(directory, root) {
   const level = directory.level || directory.item.querySelector(':scope > ul')
   if (!level) return null
   const rows = [], notes = []
   let loading = false
   for (const item of level.children) {
-    if (item.dataset.filesEntry) rows.push(nativeEntry(item))
+    if (item.dataset.filesEntry) rows.push(nativeEntry(item, root))
     else if (item.dataset.filesRow) {
       notes.push(item.textContent)
       loading ||= item.dataset.filesRow === 'loading'
@@ -108,6 +194,7 @@ function nativeLevel(directory) {
 }
 
 export function installFileViews(ctx, initial, require, track, persist) {
+  if (typeof document !== 'undefined' && document.body) track(watchWorkspacePaths())
   const {createElement: h, useState, useLayoutEffect, useEffect, useRef} = require('react')
   const {createPortal} = require('react-dom')
   const {FileTypeIcon, classifyFileType, IconFolderCloseRegular, IconFolderOpenRegular} =
@@ -158,13 +245,13 @@ export function installFileViews(ctx, initial, require, track, persist) {
         if (search) {
           // 搜索结果平铺并保留相对位置，不把补出的父目录误列为搜索命中。
           const query = content.querySelector('[data-files-search]')?.value.trim().toLowerCase() || ''
-          const rows = [...level.querySelectorAll('[data-files-entry]')].map(nativeEntry).filter(row =>
+          const rows = [...level.querySelectorAll('[data-files-entry]')].map(item => nativeEntry(item, absolutePath)).filter(row =>
             !row.folder || row.name.toLowerCase().includes(query) || !row.item.querySelector('[data-files-entry]') ||
             (query.includes('/') && row.path.slice(absolutePath.length).toLowerCase().includes(query)))
           const notes = [...body.querySelectorAll('[data-files-row]')].map(item => item.textContent)
           levels = [{depth: 0, rows, notes, path: absolutePath}]
         } else {
-          levels = nav.list({path: absolutePath, level}, nativeLevel)
+          levels = nav.list({path: absolutePath, level}, directory => nativeLevel(directory, absolutePath))
         }
         setSelected(nav.selected)
         setSnapshot({host: body.parentElement, levels, search})
@@ -181,7 +268,7 @@ export function installFileViews(ctx, initial, require, track, persist) {
       function collapseOld(depth, path) {
         const old = nav.trail[depth]
         if (!old || old === path) return
-        const item = body.querySelector('[data-files-entry][data-files-path="' + CSS.escape(old) + '"]')
+        const item = body.querySelector('[data-files-entry][data-files-path="' + CSS.escape(workspacePath(old)) + '"]')
         item?.querySelector(':scope > div > button[aria-expanded=true]')?.click()
       }
       actions.current = {
@@ -281,15 +368,14 @@ export function installFileViews(ctx, initial, require, track, persist) {
       if (next) { next.focus(); next.click() }
       else if (key === 'ArrowUp') snapshot.host.querySelector('[data-files-search]')?.focus()
     }
-    const localPath = path => absolutePath.includes('\\') ? path.replaceAll('/', '\\') : path
     function entry(row, depth) {
       const opened = levels[depth + 1]?.path === row.path
       const chosen = selected === row.path
       const info = display === 'list' && details(row)
       const open = () => actions.current.open(row, depth)
       return h('button', {
-        type: 'button', key: row.path, title: localPath(row.path), 'aria-label': row.name, 'aria-pressed': chosen,
-        'data-hs-entry': row.path, className: 'hs-file-entry' + (row.folder ? ' is-folder' : '') + (opened ? ' is-open' : '') + (chosen ? ' is-selected' : ''),
+        type: 'button', key: row.path, title: workspacePath(row.path), 'aria-label': row.name, 'aria-pressed': chosen,
+        'data-hs-entry': workspacePath(row.path), className: 'hs-file-entry' + (row.folder ? ' is-folder' : '') + (opened ? ' is-open' : '') + (chosen ? ' is-selected' : ''),
         onContextMenu: row.menu, onClick: () => actions.current.select(row), onDoubleClick: open,
         onKeyDown(event) {
           if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); if (!event.repeat) open() }
@@ -303,7 +389,7 @@ export function installFileViews(ctx, initial, require, track, persist) {
     function directory(col) {
       const title = col.depth ? col.path.slice(col.path.lastIndexOf('/') + 1) : absolutePath.split(/[/\\]/).filter(Boolean).at(-1)
       return h('div', {className:'hs-file-panel', key:col.path, role:'group', 'aria-label':title},
-        display === 'columns' && h('div', {className:'hs-file-heading', title:localPath(col.path)}, title),
+        display === 'columns' && h('div', {className:'hs-file-heading', title:workspacePath(col.path)}, title),
         display === 'list' && h('div', {className:'hs-file-heading'}, h('span', null, '名称'),
           fields.map(([key, label]) => h('span', {key}, label))),
         col.rows.map(row => entry(row, col.depth)),
@@ -315,7 +401,7 @@ export function installFileViews(ctx, initial, require, track, persist) {
       return h('div', {className:'hs-file-inspector', 'aria-label':'所选项信息', role:'group'},
         h('div', {className:'hs-file-summary'}, glyph(selection, false, 24),
           h('div', null, h('strong', {title:selection.name}, selection.name),
-            h('span', {title:localPath(selection.path)}, localPath(selection.path)))),
+            h('span', {title:workspacePath(selection.path)}, workspacePath(selection.path)))),
         ...fields.map(([key,label]) => h('div', {key}, h('span', null, label), h('strong', null, values[key]))))
     }
     return h('div', {className:'hs-file-views', role:'group', 'aria-label':'文件显示方式', ref:anchor},
@@ -324,7 +410,7 @@ export function installFileViews(ctx, initial, require, track, persist) {
       current && createPortal(h('div', {className:'hs-file-browser', ref:browser, 'data-view':display, onKeyDown:keyboard},
         levels.length > 1 && h('button', {type:'button', className:'hs-file-up', 'aria-label':'返回上一级',
           onClick:() => actions.current.back()}, icon('M5 11l7-7 7 7M12 4v16'), '上一级',
-          h('span', {title:localPath(current.path)}, levels.slice(1).map(col => col.path.slice(col.path.lastIndexOf('/') + 1)).join(' / '))),
+          h('span', {title:workspacePath(current.path)}, levels.slice(1).map(col => col.path.slice(col.path.lastIndexOf('/') + 1)).join(' / '))),
         h('div', {className:'hs-file-panes'}, columns.map(directory)),
         h('div', {className:'hs-file-status','aria-live':'polite'},status(),
           failed && h('button', {type:'button', onClick:actions.current.sync}, '重试读取属性'))),

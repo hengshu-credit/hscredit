@@ -9,6 +9,10 @@ function fixture(t){
   const source={postMessage(data,target){
     assert.equal(target,origin)
     assert.equal(data.channel,channel)
+    if(data.type==='init'){
+      assert.equal('hasTools' in data,false)
+      assert.equal(data.hasPages&&data.hasFiles&&data.hasMentions,true)
+    }
     sent.push(data.type)
   }}
   const bridge=useAssistantFrame({value:{contentWindow:source}},{
@@ -29,7 +33,7 @@ test('原生页面无需插件即可显示，加载后补发握手，未确认�
   onLoad()
   assert.equal(loaded.value,true)
   assert.deepEqual(sent,['init'])
-  receive('tools','原生会话')
+  receive('files','原生会话')
   post({type:'quote'})
   t.mock.timers.tick(500)
   assert.deepEqual(sent,['init','init'])
@@ -70,7 +74,7 @@ test('热切换无需重载页面，卸载后拒收迟到的确认和业务消�
   const reply=events.at(-1)[1]
   receive('disconnected')
   receive('ready','同一会话')
-  receive('tools','同一会话')
+  receive('files','同一会话')
   post({type:'theme'})
   t.mock.timers.tick(45000)
   assert.equal(loaded.value,true)
@@ -78,14 +82,14 @@ test('热切换无需重载页面，卸载后拒收迟到的确认和业务消�
   assert.equal(events.at(-1),'离线')
   assert.deepEqual(sent,['init','init'])
   receive('available')
-  receive('tools','同一会话')
+  receive('files','同一会话')
   assert.equal(events.at(-1),'离线')
   receive('ready','同一会话')
   reply({type:'directory-result'})
-  receive('tools','其他会话')
+  receive('files','其他会话')
   assert.deepEqual(events.at(-1),['同一会话',true])
-  receive('tools','同一会话')
-  assert.equal(events.at(-1)[0],'tools')
+  receive('files','同一会话')
+  assert.equal(events.at(-1)[0],'files')
   assert.deepEqual(sent,['init','init','init'])
 })
 

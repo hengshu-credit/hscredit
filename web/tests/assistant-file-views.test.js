@@ -1,6 +1,52 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createNavigation,readFileInfo,fileDetails,installFileViews} from '../../hscredit/resources/assistant/plugin/file-views.js'
+import {createNavigation,readFileInfo,fileDetails,installFileViews,workspacePath,nativeFilePath,maskWorkspacePaths} from '../../hscredit/resources/assistant/plugin/file-views.js'
+
+test('文件页只显示平台工作区及相对目录，属性查询仍交给原生目录',()=>{
+  const path='D:\\workspace\\hscredit\\hscredit-ai-workspace\\甲'
+  for(const [absolute,expected] of [
+    [path,'hscredit-ai-workspace/甲'],
+    [path+'/报告.xlsx','hscredit-ai-workspace/甲/报告.xlsx'],
+    ['/home/me/hscredit-ai-workspace/甲/乙','hscredit-ai-workspace/甲/乙'],
+    ['dsh-resource://file/session/一/C:/work/hscredit-ai-workspace/甲','hscredit-ai-workspace/甲'],
+    ['\\\\server\\share\\hscredit-ai-workspace\\甲','hscredit-ai-workspace/甲'],
+    ['/unrelated/outside','hscredit-ai-workspace'],
+    ['hscredit-ai-workspace/甲','hscredit-ai-workspace/甲'],
+    ['','hscredit-ai-workspace'],
+  ])assert.equal(workspacePath(absolute),expected)
+  assert.equal(nativeFilePath(path,'hscredit-ai-workspace/甲/文件.txt'),path+'/文件.txt')
+  assert.equal(nativeFilePath(path,path+'/文件.txt'),path+'/文件.txt')
+})
+
+test('原生路径标题、隐藏列表标记、环境项目和悬停气泡均不含宿主前缀',()=>{
+  const base='D:\\workspace\\hscredit\\hscredit-ai-workspace'
+  const render=(value,attrs={},children=[])=>({
+    textContent:value,children,firstElementChild:children[0],lastElementChild:children.at(-1),
+    getAttribute:key=>attrs[key]??null,setAttribute:(key,v)=>{attrs[key]=v},
+    hasAttribute:key=>key in attrs,matches:key=>key==='[role="tooltip"]'&&attrs.role==='tooltip',
+  })
+  const parent=render('D:\\workspace\\hscredit\\'),name=render('hscredit-ai-workspace')
+  const header=render(base,{'data-path-label':'',title:base},[render(base,{},[parent,name])])
+  maskWorkspacePaths(header)
+  assert.equal(header.getAttribute('title'),'hscredit-ai-workspace')
+  assert.equal(parent.textContent,'')
+  assert.equal(name.textContent,'hscredit-ai-workspace')
+  const source=render('',{'data-files-path':base+'/数据/分析.xlsx','data-files-root':base})
+  maskWorkspacePaths(source)
+  assert.equal(source.getAttribute('data-files-root'),'hscredit-ai-workspace')
+  assert.equal(source.getAttribute('data-files-path'),'hscredit-ai-workspace/数据/分析.xlsx')
+  const project=render('',{'data-session-panel-project':''})
+  const location=render('D:\\workspace\\hscredit')
+  project.querySelector=()=>render('',{},[name,location])
+  maskWorkspacePaths(project)
+  assert.equal(location.textContent,'')
+  const label=render('工作目录\n'+base+'\\数据')
+  maskWorkspacePaths(render('',{role:'tooltip'},[label]))
+  assert.equal(label.textContent,'工作目录\nhscredit-ai-workspace/数据')
+  const unrelated=render('',{title:'hscredit-ai-workspace-说明.txt'})
+  maskWorkspacePaths(unrelated)
+  assert.equal(unrelated.getAttribute('title'),'hscredit-ai-workspace-说明.txt')
+})
 
 const root='D:\\工作区'
 function folder(name,children=[],parent=root) {

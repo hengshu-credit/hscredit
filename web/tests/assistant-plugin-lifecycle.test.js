@@ -69,7 +69,7 @@ function harness(referrer=''){
   }
   function dispatch(name,data){for(const callback of [...listeners.get(name)||[]])callback(data)}
   function init(from=origin,source=parent){
-    dispatch('message',{source,origin:from,data:{channel,type:'init',hasFiles:true,hasMentions:true,hasTools:true,
+    dispatch('message',{source,origin:from,data:{channel,type:'init',hasFiles:true,hasMentions:true,hasPages:true,
       theme:{dark:true,vars:{page:'black',text:'white'}}}})
   }
   function mount(){
@@ -77,7 +77,9 @@ function harness(referrer=''){
       assert.equal(slots.has(name),false,'保留 DeepSeek Harness 原生标识：'+name)
     }
     const view=slots.get('conversation.input.left')({sessionId:'当前',inputActions:{persistDraft(){}}})
-    assert.ok(view.children.some(node=>node.props?.['aria-label']==='衡枢工具'))
+    assert.deepEqual(view.children.filter(node=>node.tag==='button').map(node=>node.props['aria-label']),
+      ['点选内容','点选内容页面列表','引用页面'])
+    assert.ok(slots.has('conversation.hero.options'))
     const cleanup=effects.splice(0).map(effect=>effect())
     return ()=>cleanup.forEach(dispose=>dispose?.())
   }

@@ -74,6 +74,7 @@ html[data-hs-theme] body ::selection {background:var(--hs-accent-soft);color:var
   outline:2px solid var(--hs-accent-text);outline-offset:-2px;
 }
 [data-files-page] [data-files-navigator]:has(> .hs-file-browser) > [data-files-body] {display:none}
+[data-session-panel-project] [data-row-part="content"] [tabindex] > span:empty {display:none}
 .hs-file-browser {
   container-type:inline-size;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;
   color:var(--hs-text);background:var(--hs-page);font:inherit;font-variant-numeric:tabular-nums;

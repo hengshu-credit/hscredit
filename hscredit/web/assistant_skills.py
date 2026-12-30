@@ -299,12 +299,12 @@ class AssistantSkills:
                     charts = export_charts(self.workspace, meta, arguments, Path(folder))
                     if len(charts) > 1:
                         files = [{"字段": summary["字段"], "工作区文件": self.publish(source)} for source, summary in charts]
-                        return {"技能": "hsviz", "操作": "plot", "图表": arguments.get("plot", "bin_plot"), "数据版本": self.revision, "图片清单": files, "获取方式": "衡枢工具 → 工作区文件，可预览或下载"}
+                        return {"技能": "hsviz", "操作": "plot", "图表": arguments.get("plot", "bin_plot"), "数据版本": self.revision, "图片清单": files, "获取方式": "点击工作区旁的文件夹图标，预览或下载文件"}
                     ((source, summary),) = charts
                 else:
                     source, summary = export_skill(self.workspace, meta, arguments, Path(folder))
             filename = self.publish(source)
-        return {**summary, "工作区文件": filename, "获取方式": "衡枢工具 → 工作区文件，可预览或下载"}
+        return {**summary, "工作区文件": filename, "获取方式": "点击工作区旁的文件夹图标，预览或下载文件"}
 
     def _frame(self, args, features):
         metadata = table_snapshot(self.workspace, self.dataset_id, self.revision)

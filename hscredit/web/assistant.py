@@ -63,6 +63,8 @@ _CATALOG_INSTRUCTION = """
 问最近任务、任务编号、进度或失败时先调用 hscredit_recent_jobs，已有 job_id 时按编号查询。当次查询结果才是平台现状。
 """
 _WORKSPACE_INSTRUCTION = """
+文件与终端只能在 hscredit-ai-workspace 中使用相对路径。终端仅支持工作区内的基础命令，输入 help 查看，不可启动外部程序或脚本。
+查数据、分析、生成报表和导出文件请用当前工作台已提供的业务工具。
 本轮已手动引用数据时优先用【数据引用：…】。没有引用也能办事，按名称或任务查目录后使用返回的 reference 继续调用本轮新开放的工具，
 无需用户点击页面。只查清单时返回名称、规模与版本即可。多个候选无法区分时先列出差异询问。图数据只用图模板和画布工具。
 跨轮沿用选择时按名称和原版本或 job_id 重新查，不能复用历史 reference 或擅换最新版本。不要在回答中展示临时 reference。
@@ -442,7 +444,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
             "model": settings["model"],
             "baseUrl": settings["baseUrl"],
             "workspace": binding.workspace,
-            "workspaceDirectory": str(ensure_assistant_workspace(app.state.assistant_workspace)) if binding.workspace else None,
+            "workspaceDirectory": str(ensure_assistant_workspace(app.state.assistant_workspace)),
             "instruction": _instruction(snapshot, workspace=binding.workspace),
             "tools": tools,
             "referenced": referenced,

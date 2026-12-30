@@ -1,26 +1,25 @@
 // 在 DSH 自己的 Node 进程内加载，与其余原生服务使用同一份运行时。
-import {realpathSync} from 'node:fs'
+import {lstatSync, realpathSync} from 'node:fs'
 import {createRequire} from 'node:module'
-import {isAbsolute, relative, sep} from 'node:path'
+import {isAbsolute} from 'node:path'
 import {pathToFileURL} from 'node:url'
+import {resolveWorkspacePath} from './workspace-path.mjs'
 
 const runtime = createRequire(process.argv[1])
 const {Service} = await import(pathToFileURL(runtime.resolve('@deepseek-ai/cordis')))
 const {WorkspaceRegistry} = await import(pathToFileURL(runtime.resolve('@deepseek-ai/dsh-workspace')))
 const root = realpathSync.native(process.cwd())
 
-export function inWorkspace(path) {
-  if (!path || !isAbsolute(path)) return false
-  const suffix = relative(root, path)
-  return suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix)
-}
-
 function directory(path) {
-  if (isAbsolute(path)) {
-    const canonical = realpathSync.native(path)
-    if (inWorkspace(canonical)) return canonical
+  if (typeof path === 'string' && isAbsolute(path)) {
+    const canonical = resolveWorkspacePath(root, path)
+    if (lstatSync(canonical, {throwIfNoEntry: false})?.isDirectory()) return canonical
   }
   throw Error('工作区必须位于衡枢专用文件夹内')
+}
+
+function visible(item) {
+  try { return !!directory(item?.path) } catch { return false }
 }
 
 // 沿用 DSH 工作区的持久化和会话关联。旧目录保留在原处，不将配置目录注册为文件工作区。
@@ -39,12 +38,12 @@ export default class CreditWorkspaces extends WorkspaceRegistry {
   }
 
   list() {
-    return super.list().filter(item => inWorkspace(item.path))
+    return super.list().filter(visible)
   }
 
   get(id) {
     const item = super.get(id)
-    return inWorkspace(item?.path) ? item : undefined
+    return visible(item) ? item : undefined
   }
 
   async resolveByPath(path) {

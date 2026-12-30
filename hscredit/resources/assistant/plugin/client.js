@@ -51,7 +51,6 @@ window.__ModuleLoader__.load({
       initialized = true
       mentionsEnabled = message.hasMentions === true
       hasPages = message.hasPages === true
-      hasTools = message.hasTools === true
     }
 
     // 下拉菜单和快捷键都先查终端列表。只补发这一个只读请求，绝不重放创建或输入。
@@ -1247,7 +1246,6 @@ window.__ModuleLoader__.load({
     }
 
     let hasPages = false
-    let hasTools = false
     const previewStyle = `
       .hs-history-editing > :not(.hs-history-editor) {display:none!important}
       .hs-history-editor {
@@ -1897,7 +1895,6 @@ window.__ModuleLoader__.load({
       const anchor = useRef(null)
       const selection = useQuoteSelection(anchor, sessionId)
       const [pages, setPages] = useState(hasPages)
-      const [tools, setTools] = useState(hasTools)
       function send(type, requestId) {
         if (disposed) return
         if (type === 'ready' && sessionId && origin && initialized) {
@@ -1944,7 +1941,6 @@ window.__ModuleLoader__.load({
           if (message.type === 'init') {
             initialize(message)
             setPages(hasPages)
-            setTools(hasTools)
             send('ready')
             return status()
           }
@@ -2014,7 +2010,6 @@ window.__ModuleLoader__.load({
         const unsubscribe = connection?.subscribe(status)
         if (initialized && sessionId) {
           setPages(hasPages)
-          setTools(hasTools)
           send('ready')
           status()
         }
@@ -2056,7 +2051,6 @@ window.__ModuleLoader__.load({
           button('pick', '点选内容', 'M3 8V4h5m8 0h5v4m-18 8v4h5m3-10 1 11 3-4 4 4 2-2-4-4 4-2z'),
           ...(pages ? [button('pick-page', '点选内容页面列表')] : []),
           button('page', '引用页面', 'M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h4'),
-          ...(tools ? [button('tools', '衡枢工具', 'M3 6a9 3 0 1 0 18 0a9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0')] : []),
         ]))
     }
     function mount(ctx) {

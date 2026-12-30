@@ -6,6 +6,9 @@ const parent=path=>path.split('/').slice(0,-1).join('/')
 
 export {fileDetails} from '../../hscredit/resources/assistant/plugin/file-views.js'
 
+// 平台接口仅返回相对路径，保留同名子目录，真实目录仅交给工作区选择回调。
+export const workspacePath=(path='')=>path?'hscredit-ai-workspace/'+path:'hscredit-ai-workspace'
+
 // 每次只保留已打开路径上的目录。切换视图不会重新读取文件或替换编辑器。
 export function useWorkspaceFiles(read){
   const trail=shallowRef([]),filter=ref(''),view=ref('list'),selected=shallowRef(null)
@@ -22,11 +25,7 @@ export function useWorkspaceFiles(read){
     try{window.localStorage.setItem(key,value)}catch{/* 当前窗口仍能切换。 */}
   }
   function select({path,name,folder,size,created,modified}){
-    const directory=trail.value.find(col=>col.path===parent(path))?.directory
-    if(!directory)return
-    const separator=directory.startsWith('/')?'/':'\\'
-    const fullPath=directory+(directory.endsWith(separator)?'':separator)+name
-    selected.value={path,name,folder,size,created,modified,fullPath}
+    selected.value={path,name,folder,size,created,modified,fullPath:workspacePath(path)}
   }
   function ancestors(path){
     const index=trail.value.findIndex(col=>col.path===parent(path))
@@ -65,7 +64,7 @@ export function useWorkspaceFiles(read){
   const columns=computed(()=>{
     const shown=view.value==='columns'?trail.value:trail.value.slice(-1)
     return shown.map((col,index)=>({
-      ...col,opened:shown[index+1]?.path,items:index===shown.length-1?items.value:col.items,
+      path:col.path,displayPath:workspacePath(col.path),opened:shown[index+1]?.path,items:index===shown.length-1?items.value:col.items,
     }))
   })
   return {folder,filter,view,items,columns,selected,select,showFolder,setView,openPath,updateEntry}
