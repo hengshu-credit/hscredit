@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref,shallowRef,onMounted,onBeforeUnmount,nextTick} from 'vue'
+import {computed,ref,shallowRef,onMounted,onBeforeUnmount,nextTick,watch} from 'vue'
 import {FullScreen,Minus,Plus,ScaleToOriginal,RefreshLeft,RefreshRight} from '@element-plus/icons-vue'
 import {ElMessage} from 'element-plus'
 import {chartMeasure} from '../chart-layout'
@@ -13,7 +13,10 @@ const layout=computed(()=>decisionTreeLayout(props.tree,chartMeasure(),props.opt
 const manual=computed(()=>props.tree.nodes.some(node=>node.is_manual))
 const zoom=ref(1),width=ref(1),height=ref(1)
 const canExpand=document.fullscreenEnabled
-const basis=ref('compare'),highlight=shallowRef(null)
+const basis=defineModel('basis',{type:String,default:'compare'})
+const activeNode=defineModel('activeNode')
+const highlight=shallowRef(null)
+watch(()=>selected.value?.node.node_id??highlight.value?.node.node_id,id=>activeNode.value=id??null)
 const hasAmount=computed(()=>layout.value.amountNodes.length>0)
 const panels=computed(()=>{
   const {nodes,amountNodes,orderOffset,amountOffset}=layout.value
@@ -24,6 +27,7 @@ const panels=computed(()=>{
 })
 const compare=computed(()=>panels.value.length===2)
 const size=computed(()=>treePanelSize(layout.value,width.value,height.value,compare.value,fullscreen.value))
+defineExpose({sideBySide:computed(()=>size.value.sideBySide)})
 const view=computed(()=>fitTreeView(layout.value,size.value.width,size.value.height,zoom.value,anchor.value))
 const scale=computed(()=>view.value.scale)
 const compact=computed(()=>scale.value<.9&&props.options?.show_stats!==false)
@@ -186,7 +190,7 @@ onBeforeUnmount(()=>{
               <text v-for="(line,i) in edge.lines" :key="i" :x="edge.target.x" :y="edge.y+(i-(edge.lines.length-1)/2)*17">{{line}}</text>
             </g>
             <g v-for="(node,index) in pane.nodes" :key="node.node_id" class="tree-node"
-               :class="{leaf:node.is_leaf,manual:node.is_manual,paired:compare&&(selected?.node.node_id??highlight?.node.node_id)===node.node_id}"
+               :class="{leaf:node.is_leaf,manual:node.is_manual,paired:activeNode===node.node_id}"
                role="button" tabindex="0" :aria-label="'节点 '+node.node_id+'，'+node.condition" :aria-expanded="selected?.node===node" aria-haspopup="dialog"
                @mouseenter="inspect($event,node,index)" @mouseleave="highlight=null" @focus="inspect($event,node,index)" @blur="highlight=null"
                @click="selectNode($event,node,pane.basis)" @contextmenu.stop.prevent="selectNode($event,node,pane.basis)"

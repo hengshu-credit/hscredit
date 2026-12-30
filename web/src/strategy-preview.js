@@ -3,6 +3,7 @@ import {computed,nextTick,ref,shallowRef,watch} from 'vue'
 import {distributionAxes} from './chart-labels.js'
 import {binMetrics,mergedBins} from './pair-binning.js'
 import {treeEditFailure} from './tree-edits.js'
+import {treeQuantity} from './decision-tree.js'
 
 // 已打开的旧服务可能仍只提供探索接口。读取同一拟合样本的整体分箱，不提交报告任务。
 async function exploreBins(config,api,signal){
@@ -158,18 +159,21 @@ export function useStrategyPreview(config,api,legacy=()=>false,snapshotRows=()=>
 
 export {matchesJob as matchesStrategyJob} from './job-config.js'
 
-export function strategyChart(rows,mode){
+const compactAmount=new Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:2})
+export function strategyChart(rows,mode,basis='order',rateMax){
+  const amount=basis==='amount'
   const labels=rows.map(row=>mode==='single'?row.分箱标签:'节点 '+row.节点编号)
   const axes=distributionAxes(labels,{top:48,right:68})
   if(labels.length<=10){
     delete axes.dataZoom
     axes.grid.bottom=36
   }
-  const volume=(name,key)=>({name,type:'bar',stack:'样本数',barMaxWidth:64,data:rows.map(r=>r[key])})
+  const volume=(name,key)=>({name,type:'bar',stack:'样本数',barMaxWidth:64,data:rows.map(r=>r[key]),
+    tooltip:{valueFormatter:value=>treeQuantity(value,amount)}})
   return {
     ...axes,legend:{top:0},tooltip:{trigger:'axis',axisPointer:{type:'shadow'}},
-    yAxis:[{type:'value',name:'样本数',minInterval:1},
-      {type:'value',name:'坏样本率',min:0,axisLabel:{formatter:'{value}%'},splitLine:{show:false}}],
+    yAxis:[amount?{type:'value',name:'金额',axisLabel:{formatter:v=>compactAmount.format(v)}}:{type:'value',name:'样本数',minInterval:1},
+      {type:'value',name:'坏样本率',min:0,max:rateMax,axisLabel:{formatter:'{value}%'},splitLine:{show:false}}],
     series:[volume('好样本','好样本数'),volume('坏样本','坏样本数'),{
       name:'坏样本率',type:'line',semanticRole:'badRate',yAxisIndex:1,symbolSize:7,
       data:rows.map(row=>row.样本总数?100*row.坏样本数/row.样本总数:null),

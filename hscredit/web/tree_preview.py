@@ -123,16 +123,17 @@ def _set_risk_metrics(items):
     bad = [item["bad_count"] for item in items]
     rates = [b / n if n else 0.0 for b, n in zip(bad, totals)]
     total, base = totals[0], rates[0]
-    _, _, ratios = rejection_statistics(total, bad[0], totals, bad)
+    _, improvements, ratios = rejection_statistics(total, bad[0], totals, bad)
     low, high = min(rates), max(rates)
     stops = _build_gradient_stops(low, high, center_br=base)
-    for item, rate, ratio in zip(items, rates, ratios):
+    for item, rate, improvement, ratio in zip(items, rates, improvements, ratios):
         span = high - base if rate >= base else base - low
         item.update(
             sample_pct=item["n_samples"] / total if total else 0.0,
             bad_rate=rate,
             gini=2 * rate * (1 - rate),
             lift=rate / base if base else 0.0,
+            bad_improve=float(improvement) if math.isfinite(improvement) else None,
             risk_reject_ratio=float(ratio) if item is not items[0] and math.isfinite(ratio) else None,
             fill_color=_compute_fill_color(rate, stops),
             risk=(rate - base) / span if span else 0.0,

@@ -309,6 +309,16 @@ def _pair_candidates(pair, frame):
 
 _PAIR_GRID_KEYS = ["分箱", "分箱标签", "二维分箱", "二维分箱标签", "特征1分箱", "特征1标签", "特征2分箱", "特征2标签"]
 _PREVIEW_METRICS = BIN_METRICS
+_TREE_METRICS = {
+    "样本总数": "n_samples",
+    "样本占比": "sample_pct",
+    "好样本数": "good_count",
+    "坏样本数": "bad_count",
+    "坏样本率": "bad_rate",
+    "LIFT值": "lift",
+    "坏账改善": "bad_improve",
+    "风险拒绝比": "risk_reject_ratio",
+}
 
 
 def _pair_grid(pair):
@@ -337,11 +347,30 @@ def _fit_tree(training, features, target, config, *, edit_nodes=None):
     return fit_tree(training, features, target, mode=mode, depth=config["tree_depth"], minimum=config["tree_min_samples"], seed=config["random_state"], edits=config.get("tree_edits", []), options=options, node_order=config.get("tree_node_order", "native"), edit_nodes=edit_nodes)
 
 
+def _additional_tree_statistics(tree, data, labels, node_ids, leaf_only, amount):
+    """固定主标签训练筛选所得的节点，用各附加标签的有效样本分别统计。"""
+    views = [{"label": name, "nodes": [], **({"amount_nodes": []} if amount else {})} for name in labels]
+    if not views or not node_ids:
+        return views
+    for key, weight in (("nodes", None), ("amount_nodes", amount)):
+        if key == "amount_nodes" and not weight:
+            continue
+        # 多标签按口径批量计算；只有一个标签时原生规则表不带“目标标签”列。
+        table = tree.get_rule_table(data, target=labels, amount=weight, leaf_only=leaf_only, apply_rule_filter=False, long_format=True, round_digits=False)
+        for view in views:
+            part = table.loc[table["目标标签"].eq(view["label"])] if len(views) > 1 else table
+            aligned = part.set_index("节点编号", drop=False).loc[node_ids, ["节点编号", *_TREE_METRICS]]
+            aligned.loc[aligned.index == 0, "风险拒绝比"] = np.nan
+            view[key] = records(aligned)
+    return views
+
+
 def strategy_preview(data, config):
     """仅计算拟合样本主标签的分箱或树节点统计，不写任务、模型和报告文件。"""
     from hscredit.core.binning import OptimalBinning
 
-    training, features, target, excluded = labeled_data(data, config)
+    labels = label_map(data, config, evaluation=True)
+    training, features, target, excluded = labeled_data(data, config, labels)
     mode = config["strategy_mode"]
     extra = {}
     if mode == "single":
@@ -356,18 +385,29 @@ def strategy_preview(data, config):
         if mode == "multiway" and config.get("tree_node_order") == "level":
             extra["edit_nodes"] = []
         tree = _fit_tree(training, features, target, config, edit_nodes=extra.get("edit_nodes"))
-        extra["tree"] = tree_preview(tree, mode, amount=config.get("amount") or None)
+        amount = config.get("amount") or None
+        extra["tree"] = tree_preview(tree, mode, amount=amount)
         report = library_options(config, "tree_report")
-        table = tree.get_rule_table(training, target=target, leaf_only=report.get("leaf_only", False), apply_rule_filter=report.get("apply_rule_filter", True), round_digits=False)
+        leaf_only = report.get("leaf_only", False)
+        table = tree.get_rule_table(training, target=target, leaf_only=leaf_only, apply_rule_filter=report.get("apply_rule_filter", True), round_digits=False)
+        node_ids = table["节点编号"].tolist()
+        if amount:
+            # 金额已按树图的真实命中行计算，按节点编号匹配过滤后的订单表，避免再次遍历整棵树。
+            weights = {node["node_id"]: node["amount"] for node in extra["tree"]["nodes"]}
+            extra["amount_nodes"] = records(pd.DataFrame([{"节点编号": key, **{name: weights[key][metric] for name, metric in _TREE_METRICS.items()}} for key in node_ids]))
+        extra["node_primary_label"] = next(iter(labels))
+        if len(labels) > 1:
+            other = {name: values for name, values in labels.items() if name != extra["node_primary_label"]}
+            extra["node_labels"] = _additional_tree_statistics(tree, data, other, node_ids, leaf_only, amount)
     if mode in {"single", "pair"}:
         columns = ["分箱", "分箱标签"]
         desc = bin_options(library_options(config, "bin_table"), data, features).get("desc")
         if desc:
             table = table.assign(指标含义=desc)
             columns.append("指标含义")
+        columns += _PREVIEW_METRICS
     else:
-        columns = ["节点编号", "是否叶子", "是否调整", "指标含义", "入参字段", "字段含义"]
-    columns += _PREVIEW_METRICS
+        columns = ["节点编号", "是否叶子", "是否调整", "指标含义", "入参字段", "字段含义", *_TREE_METRICS, *(key for key in _PREVIEW_METRICS if key not in _TREE_METRICS)]
     rows = records(table[[key for key in columns if key in table]])
     if mode in ("binary", "multiway"):
         # 父子路径相互重叠。保留 rows 的互斥叶节点统计，展示和编辑以 nodes 为准。

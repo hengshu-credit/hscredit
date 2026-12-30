@@ -1,6 +1,6 @@
 <script setup>
 import TableFrame from './TableFrame.vue'
-import {computed,inject,ref,shallowRef,watch} from 'vue'
+import {computed,inject,ref,shallowRef,toRaw,watch} from 'vue'
 import TableFilters from './TableFilters.vue'
 import TableHeaderFilter from './TableHeaderFilter.vue'
 import {pageSizes, useTablePagination} from '../table-pagination'
@@ -11,7 +11,15 @@ import {reportColumns,featureBinValue} from '../report-columns'
 import {profileValue} from '../column-profile'
 import {isFeatureSummary,isKsMetric,ksColumns,ksStyle} from '../report-format'
 import {headerOptions,sortHeaderRows} from '../header-filters'
-const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,headerFilters:Boolean,totalKey:String,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean})
+const props=defineProps({rows:{type:Array,default:()=>[]},columnGroups:{type:Array,default:()=>[]},reportHeaders:Object,height:{default:440},fieldHeaders:Boolean,fieldFilters:Boolean,headerFilters:Boolean,totalKey:String,compact:Boolean,continuous:Boolean,fill:Boolean,showTools:{type:Boolean,default:true},formatValue:Function,live:Boolean,externalSort:Boolean,highlightRow:Object})
+const emit=defineEmits(['sort-change','table-scroll','row-hover'])
+const table=ref(null)
+const tableHeight=defineModel('tableHeight',{type:Number,default:null})
+const sortable=computed(()=>props.headerFilters||props.externalSort?'custom':true)
+defineExpose({
+  clearSort:()=>table.value?.clearSort(),
+  scrollTo:({scrollLeft,scrollTop})=>table.value?.scrollTo(scrollLeft,scrollTop),
+})
 const theme=inject('platformTheme',{table:'auto'})
 const {page, pageSize, pageRows} = useTablePagination()
 const search=ref(''),columnSearch=ref('')
@@ -78,6 +86,7 @@ function applyHeader(key,values){
   headerConditions.value=next
 }
 function sortChanged({prop,order}){
+  if(props.externalSort)emit('sort-change',{prop,order})
   if(props.headerFilters)sort.value={prop,order}
 }
 const filtered=computed(()=>props.headerFilters
@@ -116,7 +125,7 @@ function columnWidth(c){
   // 同时预留筛选按钮、排序箭头和内边距，避免「字段类型」等短标题被截断。
   return props.headerFilters?Math.max(width,Math.min(248,72+13*String(c.label).length)):width
 }
-const rowClass=({row})=>props.totalKey&&row[props.totalKey]==='合计'?'total-row':''
+const rowClass=({row})=>props.highlightRow&&toRaw(row)===toRaw(props.highlightRow)?'current-row':props.totalKey&&row[props.totalKey]==='合计'?'total-row':''
 </script>
 <template><div class="data-table" :class="{'data-table-fill':fill,'data-table-compact':compactTable,'with-header-filters':headerFilters}">
   <TableFilters v-if="fieldFilters" v-model="drafts" :fields="fields" :rows="rows" :has-search="!!search" @reset="search=''">
@@ -129,17 +138,18 @@ const rowClass=({row})=>props.totalKey&&row[props.totalKey]==='合计'?'total-ro
     <el-input v-if="!fieldFilters" v-model="search" :placeholder="references.size?'搜索字段名、中文名称或内容':'搜索表格内容'" clearable aria-label="搜索表格内容" style="width:240px"/>
   </div>
   <p v-if="searchColumns&&!columns.length" role="status" class="muted">没有匹配的字段</p>
-  <TableFrame v-else :fill="fill" :max-height="continuous||theme.table==='fixed'?height:''" v-slot="{tableSize}">
-    <el-table v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compactTable" :cell-style="cellStyle" :row-class-name="totalKey?rowClass:undefined" :scrollbar-always-on="compactTable||continuous" @sort-change="sortChanged"
+  <TableFrame v-else v-model="tableHeight" :fill="fill" :max-height="continuous||theme.table==='fixed'?height:''" v-slot="{tableSize}">
+    <el-table ref="table" v-bind="tableSize" :data="continuous?filtered:pageRows(filtered)" stripe :border="compactTable" :cell-style="cellStyle" :row-class-name="totalKey||highlightRow?rowClass:undefined" :scrollbar-always-on="compactTable||continuous" @sort-change="sortChanged"
+      @scroll="emit('table-scroll',$event)" @cell-mouse-enter="emit('row-hover',$event)" @cell-mouse-leave="emit('row-hover',null)"
       :scrollbar-tabindex="compactTable?0:undefined" :empty-text="fieldFilters?'没有符合条件的字段':'暂无结果'" style="width:100%">
       <template v-for="c in columns" :key="c.children?'group:'+(c.key||c.label):'column:'+c.key">
         <el-table-column v-if="c.children" :label="c.label" align="center">
-          <el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="columnWidth(child)" :align="alignColumn(child.key)" :sortable="headerFilters?'custom':true" show-overflow-tooltip>
+          <el-table-column v-for="child in c.children" :key="child.key" :prop="child.key" :label="child.label" :min-width="columnWidth(child)" :align="alignColumn(child.key)" :sortable="sortable" show-overflow-tooltip>
             <template v-if="headerFilters" #header><TableHeaderFilter :column="child" :group="c.label" :values="headerValues(child.key)" :options="choices" @apply="applyHeader"/></template>
             <template #default="{row}">{{format(row[child.key],child,row)}}</template>
           </el-table-column>
         </el-table-column>
-        <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="columnWidth(c)" :sortable="headerFilters?'custom':true" show-overflow-tooltip>
+        <el-table-column v-else :prop="c.key" :label="c.label" :fixed="c.fixed" :align="alignColumn(c.key)" :min-width="columnWidth(c)" :sortable="sortable" show-overflow-tooltip>
           <template v-if="headerFilters" #header><TableHeaderFilter :column="c" :values="headerValues(c.key)" :options="choices" @apply="applyHeader"/></template>
           <template #default="{row}">{{format(row[c.key],c,row)}}</template>
         </el-table-column>
@@ -171,7 +181,7 @@ const rowClass=({row})=>props.totalKey&&row[props.totalKey]==='合计'?'total-ro
 .data-table :deep(thead.is-group th:not(.is-leaf)>.cell){white-space:normal;overflow-wrap:anywhere}
 .data-table :deep(.el-table--scrollable-x thead.is-group th:not(.is-leaf)){overflow:visible}
 .data-table :deep(.el-table--scrollable-x thead.is-group th:not(.is-leaf)>.cell){
-  position:sticky;left:0;right:0;width:max-content;max-width:min(100%,100cqi)
+  position:sticky;left:var(--fixed-column-width,0px);right:0;width:max-content;max-width:min(100%,100cqi - var(--fixed-column-width,0px))
 }
 /* 高度手柄读取内容区的最小高度。缩到最小时也能看到表头、一行数据和横向滚动条。 */
 .data-table-compact :deep(.table-frame-content){

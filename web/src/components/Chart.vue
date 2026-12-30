@@ -10,7 +10,8 @@ import {correlationCells,correlationScale,keepCorrelationFocus} from '../correla
 import {plainNumber,tooltipText} from '../chart-labels'
 import {chartLayout,chartMeasure} from '../chart-layout'
 echarts.use([BarChart,LineChart,ScatterChart,HeatmapChart,PieChart,BoxplotChart,GridComponent,TooltipComponent,LegendComponent,DataZoomComponent,VisualMapComponent,ToolboxComponent,CanvasRenderer])
-const props=defineProps({option:Object,themeKey:String,groups:{type:Array,default:()=>[]}})
+const props=defineProps({option:Object,themeKey:String,groups:{type:Array,default:()=>[]},syncGroup:String,activeIndex:Number})
+const emit=defineEmits(['hover-index'])
 const root=ref();let chart,resize,releaseFocus
 const measure=chartMeasure()
 function layout(){
@@ -85,8 +86,21 @@ function draw(){
   if(option.series?.[0]?.semanticRole==='correlation')releaseFocus=keepCorrelationFocus(chart)
 }
 watch(()=>[props.option,props.themeKey,props.groups],draw,{deep:true,flush:'post'})
+watch(()=>props.activeIndex,(index,previous)=>{
+  if(!chart)return
+  if(previous>=0)chart.dispatchAction({type:'downplay',dataIndex:previous,escapeConnect:true})
+  if(index>=0)chart.dispatchAction({type:'highlight',dataIndex:index,escapeConnect:true})
+})
 onMounted(()=>{
   chart=echarts.init(root.value)
+  if(props.syncGroup){
+    chart.group=props.syncGroup
+    chart.on('updateAxisPointer',event=>{
+      const index=event.axesInfo?.find(axis=>axis.axisDim==='x')?.value
+      if(Number.isInteger(index))emit('hover-index',index)
+    })
+    chart.on('globalout',()=>emit('hover-index',-1))
+  }
   resize=new ResizeObserver(()=>{
     if(chart.getWidth()===root.value.clientWidth && chart.getHeight()===root.value.clientHeight)return
     const fit=layout()

@@ -1,5 +1,5 @@
 <script setup>
-import {computed,onBeforeUnmount,ref} from 'vue'
+import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import {api} from '../api'
 import {useFieldLabels} from '../use-field-labels'
 import {strategyChart,useStrategyPreview} from '../strategy-preview'
@@ -7,6 +7,7 @@ import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
 import DataTable from './DataTable.vue'
 import DecisionTree from './DecisionTree.vue'
+import TreeNodeStatistics from './TreeNodeStatistics.vue'
 import PairBinning from './PairBinning.vue'
 
 const props=defineProps({config:Object,primary:String,legacy:Boolean,treeEditor:Object})
@@ -33,6 +34,10 @@ const title=computed(()=>({single:'单变量分箱',pair:'二维分箱',binary:'
 const fields=computed(()=>request.value.features.map(fieldLabel).join(' × '))
 const target=computed(()=>typeof props.config.target==='object'&&props.config.target!==null?props.primary:conditionLabel(props.primary))
 const rows=computed(()=>result.value?.nodes??result.value?.rows??[])
+const basis=ref('compare'),activeNode=ref(null),treeView=ref(null)
+const amountLabel=computed(()=>props.config.amount?fieldLabel(props.config.amount):'')
+watch(()=>props.config.amount,()=>{basis.value='compare'})
+watch(result,()=>{activeNode.value=null})
 const chart=computed(()=>strategyChart(rows.value,mode.value))
 const columns=computed(()=>Object.keys(rows.value[0]||{}).map(key=>{
   const description=key==='分箱标签'||key==='指标含义'
@@ -72,10 +77,13 @@ function format(key,value){
         <span v-if="result.excluded">剔除样本 <strong>{{result.excluded.toLocaleString()}}</strong></span>
         <span v-if="result.nodes">统计{{leafOnly?'叶节点':'节点'}} <strong>{{rows.length}}</strong> 个<template v-if="!leafOnly">，含 {{result.rows.length}} 个叶节点。父子样本有重叠。</template></span>
       </div>
-      <DecisionTree v-if="result.tree?.nodes.length" :tree="result.tree" :options="config.library_params?.tree_plot" :amount-label="config.amount?fieldLabel(config.amount):''"
+      <DecisionTree v-if="result.tree?.nodes.length" ref="treeView" v-model:basis="basis" v-model:active-node="activeNode"
+                    :tree="result.tree" :options="config.library_params?.tree_plot" :amount-label="amountLabel"
                     :editor="treeEditor" :apply-edit="applyTreeEdit" :history="history"/>
       <PairBinning v-if="mode==='pair'" :features="config.features" :grid="result.grid" :merged="result.rows" :marginals="result.marginals"/>
       <el-empty v-else-if="!rows.length" description="当前筛选条件下没有可统计的节点" :image-size="52"/>
+      <TreeNodeStatistics v-else-if="result.nodes" :result="result" :config="config" :primary="primary" :basis="basis"
+                          :side-by-side="treeView?.sideBySide" :amount-label="amountLabel" v-model:active-node="activeNode"/>
       <template v-else>
         <ChartFrame :label="title"><Chart :option="chart" :aria-label="title+'样本分布与坏样本率'"/></ChartFrame>
         <DataTable data-assistant-stats compact continuous :rows="rows" :column-groups="columns" :height="390" :format-value="format" :show-tools="rows.length>10" :aria-label="title+'统计表'"/>
