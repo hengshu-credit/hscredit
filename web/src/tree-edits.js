@@ -17,7 +17,41 @@ export function treeSplitChoice(row,mode){
 export function setTreeSplitInput(row,key,text){
   if(row.splitMode==='missing')row.splitMode='manual'
   row[key]=text
-  row.missing='bins'
+  // 输入过程可能经过空串和 []，不要据此覆盖用户选定的开关状态。
+  if(row.missing!=='learn')row.missing='bins'
+  row.missingBranch=null
+}
+
+function splitMarker(row,categorical){
+  if(row.splitMode==='missing')return {separate:true,only:true}
+  if(!['manual','thresholds'].includes(row.splitMode||'manual'))return null
+  const text=categorical?row.categories:row.values
+  if(!text?.trim().startsWith('['))return null
+  let values
+  try{values=splitArray(text,categorical)}catch{return null}
+  if((!categorical&&!values.length)||(values.length===1&&values[0]===null))return {separate:true,only:true}
+  if(categorical){
+    const group=values.find(item=>Array.isArray(item)&&item.includes(null))
+    if(!group)return null
+    return {separate:group.length===1,clean:values.map(g=>g.filter(v=>v!==null)).filter(g=>g.length)}
+  }
+  const index=values.indexOf(null)
+  if(index<0)return null
+  return {separate:index===values.length-1,clean:values.filter(v=>v!==null)}
+}
+
+export function treeSeparation(row,categorical){
+  const marker=splitMarker(row,categorical)
+  return {enabled:marker?.separate??['bins','separate'].includes(row.missing),fixed:!!marker?.only}
+}
+
+export function setTreeSeparation(row,categorical,enabled){
+  const marker=splitMarker(row,categorical)
+  if(marker?.only)return
+  if(marker&&marker.separate!==enabled){
+    row[categorical?'categories':'values']=JSON.stringify(marker.clean)
+  }
+  row.missing=enabled?'bins':'learn'
   row.missingBranch=null
 }
 
@@ -48,18 +82,20 @@ export function beginTreeEdit(rows,applied,{action,node,split}) {
     // 从模型参数还原，图上的标题可能是字段别名，切点也可能已缩短。
     const row=rows.at(-1)
     Object.assign(row,treeEditRow({...split,action,node},id-1))
-    if(split.missing_branch!=null){
-      // 模型会将用户写入的 null 拆成分支序号。只有与当前分裂完全匹配才恢复该标记，
-      // 避免把模型自动选出的缺失方向变成下一次编辑的固定配置。
+    if(split.missing_branch!=null||split.missing_separate){
+      // 仅恢复与实际分裂吻合的手填标记。自动学到的分支不能变成下次的固定归属，
+      // 尤其是最后一支，不能误写为代表独立缺失箱的末尾 null。
       const last=applied.findLast(item=>item.node===node)
-      if(last?.feature===split.feature&&last.action==='split'&&last.splitMode==='manual'){
-        if(split.thresholds&&last.values?.includes('null')){
-          const cuts=splitArray(last.values,false)
-          if(cuts.indexOf(null)===split.missing_branch&&JSON.stringify(cuts.filter(v=>v!==null))===row.values)row.values=last.values
-        }
-        if(split.category_groups&&last.categories?.includes('null')){
+      if(split.missing_branch!=null&&last?.action==='split'&&last.missing==='learn'&&
+        (last.feature===split.feature||last.splitMode==='auto'||last.splitMode==='thresholds'))row.missing='learn'
+      if(last?.feature===split.feature&&last.action==='split'&&(last.splitMode||'manual')==='manual'){
+        const marker=splitMarker(last,!!split.category_groups)
+        if(marker?.clean&&split.thresholds&&JSON.stringify(marker.clean)===row.values){
+          const index=splitArray(last.values,false).indexOf(null)
+          if(marker.separate?split.missing_separate:index===split.missing_branch)row.values=last.values
+        }else if(marker?.clean&&split.category_groups&&!marker.separate){
           const groups=splitArray(last.categories,true)
-          if(groups[split.missing_branch]?.includes(null)&&JSON.stringify(groups.map(g=>g.filter(v=>v!==null)))===row.categories)row.categories=last.categories
+          if(groups[split.missing_branch]?.includes(null)&&JSON.stringify(marker.clean)===row.categories)row.categories=last.categories
         }
       }
     }
@@ -73,26 +109,18 @@ export function appendTreeEdit(rows,action,node=null) {
   return id
 }
 
-// 图上将已有节点实际合并的缺失位置写回数组，编辑时不再暗中沿用旧分支号。
-export function nodeEditDraft(row,mode,missingCount=0) {
+// 只沿用当前节点独立成箱的设置，不将拟合得出的合并序号带到新分裂。
+export function nodeEditDraft(row,mode) {
   if(mode!=='multiway'||row.action!=='split')return row
-  const draft={...row,missing:'bins',missingBranch:null,grow:false}
+  const draft={...row,missing:row.missing==='learn'?'learn':'bins',missingBranch:null,grow:false}
   if(row.splitMode==='missing')return {...draft,splitMode:'manual',values:'[null]',categories:'[null]'}
-  try{
-    if(row.missing==='separate'&&row.values==='[]')draft.values='[null]'
-    if(row.categories){
-      const groups=splitArray(row.categories,true)
-      if(!groups.flat().includes(null)){
-        if(row.missing==='separate')groups.push([null])
-        else if(missingCount&&row.missing==='branch')groups[row.missingBranch].push(null)
-        draft.categories=JSON.stringify(groups)
-      }
-    }else if(missingCount&&row.missing==='branch'&&row.values){
-      const cuts=splitArray(row.values,false)
-      if(!cuts.includes(null))cuts.splice(row.missingBranch,0,null)
-      draft.values=JSON.stringify(cuts)
+  if(row.missing==='separate'){
+    if(row.values==='[]')draft.values='[null]'
+    if(row.categories&&!splitMarker(draft,true)){
+      try{draft.categories=JSON.stringify([...splitArray(row.categories,true),[null]])}
+      catch{ /* 保留未完成的类别草稿。 */ }
     }
-  }catch{ /* 未完成的草稿原样保留，交由提交校验提示。 */ }
+  }
   return draft
 }
 
@@ -123,7 +151,7 @@ export function treeEditPayload(row, mode, fields) {
   if (choice === 'grow') return edit
   if (multi && row.grow) edit.grow = true
   if (multi && choice !== 'missing') {
-    if (row.missing === 'separate') edit.missing_separate = true
+    if (row.missing === 'separate'||(row.missing==='bins'&&['feature','auto'].includes(choice))) edit.missing_separate = true
     if (row.missing === 'learn') edit.missing_separate = false
     if (row.missing === 'branch') {
       if (!Number.isSafeInteger(row.missingBranch) || row.missingBranch<0) throw Error('请填写从 0 开始的缺失分支序号')
@@ -142,7 +170,10 @@ export function treeEditPayload(row, mode, fields) {
     if (!groups.length || groups.some(group => !Array.isArray(group) || !group.length)) {
       throw Error('请使用嵌套数组填写非空类别组')
     }
-    if(row.missing==='bins'&&!groups.flat().includes(null))edit.missing_separate=true
+    if(groups.flat().includes(null)){
+      // 显式类别标记决定缺失归属，不能再附带与独立缺失组相反的开关。
+      if(row.missing==='learn')delete edit.missing_separate
+    }else if(row.missing==='bins')edit.missing_separate=true
     return {...edit,feature:field.name,category_groups:groups}
   }
   const text=row.values.trim()
@@ -155,17 +186,21 @@ export function treeEditPayload(row, mode, fields) {
     thresholds=multi&&!text?[]:parts.map(value=>value===''?NaN:Number(value))
   }
   const cuts=multi?thresholds.filter(value=>value!==null):thresholds
-  if(cuts.length!==thresholds.length){
+  if(multi&&thresholds.at(-1)===null){
+    if(edit.missing_branch!=null)throw Error('末尾 null 表示缺失单独成箱，不能同时指定合并分支')
+    thresholds=cuts
+    edit.missing_separate=true
+  }else if(cuts.length!==thresholds.length){
     if(edit.missing_branch!=null||edit.missing_separate)throw Error('切点中的 null 不能与指定分支或独立缺失分支同时使用')
-    // 单独的标记没有普通切点可合并。树需要两个分支，按非缺失和缺失分开。
-    if(!cuts.length){thresholds=[];edit.missing_separate=true}
+  }else if(multi&&text&&row.missing==='bins'){
+    edit.missing_separate=true
   }
   if(!cuts.every(Number.isFinite))throw Error('请输入有效的数值阈值')
   if (mode === 'binary') {
     if (thresholds.length !== 1) throw Error('二叉树只需一个阈值')
     return {...edit,feature:field.name,threshold:thresholds[0],...(row.missingLeftField===row.feature?{missing_left:true}:{})}
   }
-  if(text&&!thresholds.includes(null)&&(row.missing==='bins'||(!thresholds.length&&row.missing==='default')))edit.missing_separate=true
+  if(text&&!thresholds.length&&edit.missing_branch==null)edit.missing_separate=true
   if(!thresholds.length&&!edit.missing_separate)throw Error('请填写分裂阈值，如 [28, 36]')
   if (cuts.some((value, i) => i > 0 && value <= cuts[i - 1])) throw Error('请按递增顺序填写阈值')
   if (edit.missing_branch > thresholds.length) throw Error('缺失分支序号不能超过切点数')

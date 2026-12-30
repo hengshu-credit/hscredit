@@ -12,8 +12,8 @@ test('图上重分裂只使用当前字段和条件，不继承旧的缺失分�
   const parse=changes=>treeEditPayload({...row,...changes},'multiway',fields)
   assert.deepEqual(parse({values:'[10]'}),{action:'split',node:5,feature:'次数',thresholds:[10],missing_separate:true})
   assert.deepEqual(parse({feature:'渠道',categories:'[["甲"],["乙"]]'}),{action:'split',node:5,feature:'渠道',category_groups:[['甲'],['乙']],missing_separate:true})
-  assert.deepEqual(parse({splitMode:'feature'}),{action:'split',node:5,feature:'次数',split_mode:'feature'})
-  assert.deepEqual(parse({splitMode:'auto'}),{action:'split',node:5,split_mode:'auto'})
+  assert.deepEqual(parse({splitMode:'feature'}),{action:'split',node:5,feature:'次数',split_mode:'feature',missing_separate:true})
+  assert.deepEqual(parse({splitMode:'auto'}),{action:'split',node:5,split_mode:'auto',missing_separate:true})
   assert.throws(()=>parse({values:''}),/阈值/)
   assert.deepEqual(parse({values:'[]'}),{action:'split',node:5,feature:'次数',thresholds:[],missing_separate:true})
   assert.equal(original.missingBranch,3)
@@ -67,6 +67,36 @@ test('同一层的短叶标题只占一行，整树在不同窗口和缩放比�
     const v=fitTreeView(layout,w,h,zoom,{id:2,x:w-10,y:10})
     assert.ok(v.x>=0&&v.y>=0&&v.x+v.width<=w+1e-6&&v.y+v.height<=v.frameHeight+1e-6&&v.frameHeight<=h)
   }
+})
+
+test('多叉树撤销和重做恢复原始切点与缺失开关，保留规范化请求中省略的末尾 null',async t=>{
+  const scope=effectScope()
+  t.after(()=>scope.stop())
+  const config=ref({strategy_mode:'multiway',tree_edits:[]})
+  let rows=[],requests=0
+  const snapshot=()=>rows.map(row=>({...row}))
+  const restore=(edits,source)=>{
+    rows=source
+    config.value.tree_edits=rows.map(row=>treeEditPayload(row,'multiway',fields))
+    assert.deepEqual(config.value.tree_edits,edits)
+  }
+  const api=async()=>({tree:{nodes:[{node_id:0}]},version:++requests})
+  const state=scope.run(()=>useStrategyPreview(config,api,undefined,snapshot))
+  const row=nodeEditDraft(draft({feature:'评分',thresholds:[1,2,12],missing_separate:false}),'multiway')
+  const apply=async item=>{
+    const edits=[treeEditPayload(item,'multiway',fields)]
+    await state.applyTreeEdits(edits,new AbortController().signal,()=>restore(edits,[item]))
+  }
+  await apply(row)
+  await apply({...row,values:'[1, 2, 12, null]'})
+  assert.deepEqual(config.value.tree_edits[0].thresholds,[1,2,12])
+  await state.history.value.restore('undo',restore)
+  assert.equal(rows[0].values,'[1,2,12]')
+  assert.equal(config.value.tree_edits[0].missing_separate,false)
+  await state.history.value.restore('redo',restore)
+  assert.equal(rows[0].values,'[1, 2, 12, null]')
+  assert.equal(config.value.tree_edits[0].missing_separate,true)
+  assert.equal(requests,2)
 })
 
 test('撤销和重做同步恢复表单和统计快照，失败不入栈，新分裂清空重做，切换样本清空历史',async t=>{

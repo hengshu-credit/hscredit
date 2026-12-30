@@ -15,7 +15,9 @@ const treeFields=computed(()=>props.legacy&&['binary','multiway'].includes(props
 const selected=ref('')
 const activeField=computed(()=>props.config.features.includes(selected.value)?selected.value:props.config.features[0])
 const request=computed(()=>treeFields.value?{...props.config,features:[activeField.value]}:props.config)
-const {result,loading,error,retry,applyTreeEdit,applyTreeEdits,history}=useStrategyPreview(request,api,()=>props.legacy)
+const {result,loading,error,retry,applyTreeEdit,applyTreeEdits,history}=useStrategyPreview(
+  request,api,()=>props.legacy,()=>props.treeEditor?.snapshotRows()
+)
 const controller=new AbortController()
 onBeforeUnmount(()=>controller.abort())
 function applyList(edits,commit){

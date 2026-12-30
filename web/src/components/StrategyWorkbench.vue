@@ -84,10 +84,13 @@ const draftEdits=computed(()=>parseEdits(treeRows.value,mode.value,splitFields.v
 const checkedEdits=computed(()=>parseEdits(drafts[mode.value].appliedRows,mode.value,splitFields.value))
 const pendingEdits=computed(()=>JSON.stringify(treeRows.value)!==JSON.stringify(drafts[mode.value].appliedRows))
 const previewPanel=ref(null)
-const treeEditor=computed(()=>({mode:mode.value,fields:splitFields.value,begin:beginNodeEdit,pending:pendingEdits.value,restore:restoreEdits}))
-function restoreEdits(edits){
+const treeEditor=computed(()=>({
+  mode:mode.value,fields:splitFields.value,begin:beginNodeEdit,pending:pendingEdits.value,
+  snapshotRows:()=>copyRows(drafts[mode.value].appliedRows),restore:restoreEdits,
+}))
+function restoreEdits(edits,rows){
   const draft=drafts[mode.value]
-  draft.rows=edits.map(treeEditRow)
+  draft.rows=rows?copyRows(rows):edits.map(treeEditRow)
   draft.appliedRows=copyRows(draft.rows)
 }
 function beginNodeEdit(edit){
@@ -95,7 +98,7 @@ function beginNodeEdit(edit){
   const original=JSON.stringify(draft.rows)
   const rows=copyRows(draft.rows)
   if(beginTreeEdit(rows,draft.appliedRows,edit)===null)throw Error('已有未应用的手工调整。请先应用或放弃这些调整，以免节点编号变化。')
-  rows[rows.length-1]=nodeEditDraft(rows.at(-1),mode.value,edit.missingCount)
+  rows[rows.length-1]=nodeEditDraft(rows.at(-1),mode.value)
   return {row:rows.at(-1),commit(){
     if(draft!==drafts[mode.value]||JSON.stringify(draft.rows)!==original)throw Error('调整列表已变化，请重新选择节点。')
     draft.rows=rows

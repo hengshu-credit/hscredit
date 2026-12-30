@@ -11,7 +11,7 @@ const popup=ref(null),draft=ref(null),confirmation=ref(null),saving=ref(false),e
 const controller=new AbortController()
 const editorHeight=ref(null)
 const split=node.missing_only&&!node.split?.category_groups?{...node.split,split_mode:'missing'}:node.split
-try{draft.value=props.editor.begin({action:'split',node:node.node_id,split,missingCount:node.missing_count})}
+try{draft.value=props.editor.begin({action:'split',node:node.node_id,split})}
 catch(e){error.value=e.message}
 const pruning=computed(()=>confirmation.value?.edit.action==='prune')
 const showErrorInBody=computed(()=>!draft.value||draft.value.row.splitMode==='missing'&&props.editor.mode==='binary')
@@ -39,9 +39,8 @@ const missingHint=computed(()=>{
   const edit=parsed.value.edit
   if(!edit)return ''
   if(edit.split_mode==='missing'||edit.thresholds?.length===0)return '非缺失与缺失各一箱'
-  if(edit.missing_separate)return '缺失值单独成箱'
   const index=edit.thresholds?.indexOf(null)??edit.category_groups?.findIndex(g=>g.includes(null))
-  if(index==null||index<0)return ''
+  if(index==null||index<0)return edit.missing_separate?'缺失值单独成箱':'缺失值自动合并'
   return edit.category_groups?.[index]?.length===1?'缺失值单独成箱':'缺失值并入第 '+(index+1)+' 箱'
 })
 let observer,initialHeight
@@ -131,7 +130,7 @@ onBeforeUnmount(()=>{
     <div v-if="confirmation" class="node-body review" role="alertdialog" :aria-label="pruning?'确认剪枝':'确认分裂'">
       <strong>{{pruning?'确认剪除下级分支？':'确认应用分裂条件？'}}</strong>
       <p v-if="!pruning">{{summary}}<template v-if="confirmation.edit.grow"> · 继续分裂</template></p>
-      <p v-if="!pruning&&missingHint&&(confirmation.edit.thresholds?.length||confirmation.edit.category_groups)">{{missingHint}}</p>
+      <p v-if="!pruning&&missingHint&&confirmation.edit.thresholds?.length!==0&&confirmation.edit.split_mode!=='missing'">{{missingHint}}</p>
       <span class="muted" v-if="pruning">将移除该节点的所有下级分支，节点 {{node.node_id}} 会成为叶节点。</span>
       <span class="muted" v-else-if="!node.is_leaf&&confirmation.edit.split_mode!=='grow'">这次分裂会替换该节点现有的下级分支。</span>
     </div>
@@ -163,6 +162,7 @@ onBeforeUnmount(()=>{
 header,footer{display:flex;align-items:center;gap:8px}
 .node-popup .el-button{margin:0}
 .node-popup.multiway{height:calc(256px + var(--editor-height,4 * var(--code-line-height) + 14px))}
+@media(max-width:365px){.node-popup.multiway{height:calc(284px + var(--editor-height,4 * var(--code-line-height) + 14px))}}
 .node-popup .node-body{flex:1;scrollbar-gutter:stable}
 .review{overflow-wrap:anywhere}
 .review strong{display:block;margin:0 0 8px}

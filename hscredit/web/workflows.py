@@ -194,17 +194,17 @@ def _split_tree_node(tree, training, mode, node, edit):
     options = {key: edit[key] for key in ("grow", "missing_branch", "missing_separate") if key in edit}
     if "grow" in options and type(options["grow"]) is not bool:
         raise ValueError("继续生长必须为布尔值")
+    if options.get("missing_separate") is not None and type(options["missing_separate"]) is not bool:
+        raise ValueError("missing_separate 必须是布尔值")
     thresholds = edit.get("thresholds")
-    if isinstance(thresholds, list) and len(thresholds) == 1:
-        from hscredit.core.binning._contracts import parse_numerical_user_splits
-
-        # 单独一个缺失标记没有普通切点可合并，按 Web 编辑器的“非缺失 / 缺失”简写处理。
-        # 含普通切点的数组保持原样，分支位置仍由分箱器解析。
-        _, marker = parse_numerical_user_splits(feature or "分裂字段", thresholds)
-        if marker is not None:
-            if options.get("missing_branch") is not None or options.get("missing_separate") is False:
-                raise ValueError("仅区分缺失与非缺失时不能指定合并分支")
-            thresholds = []
+    if isinstance(thresholds, list):
+        # Web 的末尾标记代表独立缺失分支，[] 和 [null] 均只区分缺失与非缺失。
+        # 前置、中间标记和历史请求的显式分支仍按原规则合并，不改变 Python 分箱接口。
+        cuts, marker = tree._parse_thresholds(feature or "分裂字段", thresholds)
+        if cuts.size == 0 and options.get("missing_branch") is not None:
+            raise ValueError("仅区分缺失与非缺失时不能指定合并分支")
+        if options.get("missing_branch") is None and (cuts.size == 0 or marker == cuts.size):
+            thresholds = cuts.tolist()
             options["missing_separate"] = True
     if choice == "thresholds":
         tree.set_thresholds(node, thresholds, **options)

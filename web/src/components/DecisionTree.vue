@@ -54,8 +54,8 @@ function apply(edit,signal,commit){
 }
 function restore(direction){
   if(locked.value)return
-  return props.history.restore(direction,edits=>{
-    props.editor.restore(edits)
+  return props.history.restore(direction,(edits,rows)=>{
+    props.editor.restore(edits,rows)
     preservePosition()
   })
 }

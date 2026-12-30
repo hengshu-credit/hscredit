@@ -41,14 +41,15 @@ async function exploreBins(config,api,signal){
     rows:rows.map(row=>Object.fromEntries(columns.filter(key=>key in row).map(key=>[key,row[key]])))}
 }
 
-export function useStrategyPreview(config,api,legacy=()=>false){
+export function useStrategyPreview(config,api,legacy=()=>false,snapshotRows=()=>undefined){
   const result=shallowRef(null),loading=ref(false),error=ref(''),retry=ref(0)
   const key=computed(()=>config.value&&JSON.stringify(config.value))
   // 节点旁提交先验证候选树。只有同一份配置仍在展示时才提交草稿，
   // 并让配置监听器直接采用这次响应，避免清空画布和重复拟合。
   let prepared=null
   const undo=shallowRef([]),redo=shallowRef([]),updating=ref(false)
-  const current=()=>({body:key.value,response:result.value})
+  // 规范化请求会把末尾 null 转为独立缺失标志。历史记录还需保留用户输入的原始切点。
+  const current=()=>({body:key.value,response:result.value,rows:snapshotRows()})
   async function publish(frame,commit){
     prepared=frame
     try{
@@ -65,7 +66,7 @@ export function useStrategyPreview(config,api,legacy=()=>false){
     const previous=current(),target=from.value.at(-1)
     updating.value=true
     try{
-      await publish(target,()=>commit(JSON.parse(target.body).tree_edits))
+      await publish(target,()=>commit(JSON.parse(target.body).tree_edits,target.rows))
       from.value=from.value.slice(0,-1)
       to.value=[...to.value,previous]
     }finally{updating.value=false}
