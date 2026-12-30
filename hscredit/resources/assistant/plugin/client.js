@@ -582,6 +582,14 @@ window.__ModuleLoader__.load({
       }, 'hscredit: header controls')
     }
 
+    // 与天枢会话框共用同一纸飞机轮廓，遮罩随平台主题切换前景色。
+    const sendPlane = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+      <path d="M36.221 214.17 L471.815 71.611 L150.772 272.14 Z"/>
+      <path d="M161.191 284.816 L431.998 116.035 L247.565 322.672 L211.165 411.949 Z"/>
+      <path d="M229.442 410.429 L259.105 337.703 L300.049 358.859 Z"/>
+      <path d="M268.021 323.989 L484.157 82.297 L437.697 411.682 Z"/>
+    </svg>`)
+
     // 使用宿主的语义色而非复制一份预设色卡，插件页、设置页和浮层继承同一套变量。
     const themeStyle = `
       [class*="_headerActions"]:has(> [data-hs-files]):not([class*="_headerActionsHidden"]) {max-width:92px}
@@ -608,8 +616,20 @@ window.__ModuleLoader__.load({
       html[data-hs-theme] [data-composer-card] button[class*="_primary"] {
         --dsw-alias-button-info-fill:var(--hs-brand);--dsw-alias-button-info-hover:var(--hs-brand);
         --dsw-alias-label-on-color:var(--hs-on-brand);
+        &:enabled:hover {filter:brightness(1.08)}
+        /* DSH 复用主按钮。仅替换单路径的发送箭头，保留转圈、停止方块和继续图标。 */
+        &:not([data-sending]):has(> svg > path:only-child) {
+          width:32px;height:32px;padding:0;border:0;border-radius:50%;box-shadow:none;
+          &:disabled:not([data-hs-offline] *) {opacity:.88}
+          & > svg {display:none}
+          &::before {
+            content:'';width:24px;height:24px;background:currentColor;
+            /* 将四块机翼的面积重心移到圆心。 */
+            transform:translate(-10%,1.56%);
+            mask:url("data:image/svg+xml,${sendPlane}") center / contain no-repeat;
+          }
+        }
       }
-      html[data-hs-theme] [data-composer-card] button[class*="_primary"]:enabled:hover {filter:brightness(1.08)}
       html[data-hs-theme] .dssm-main-panel {font-size:var(--hs-font-body)}
       html[data-hs-theme] .dssm-main-panel :is(.dssm-skill-desc,.dssm-source-label) {color:var(--hs-muted)}
       /* 原生插件页有折叠和测量用的两套页头，同步放宽，保留它自己的吸顶和滚动容器。 */
