@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {starterGraph} from '../src/flow-starters.js'
+import {datasetLabelParams,labelSource,nodeParams} from '../src/flow-graph.js'
 import {arrangeNodes,canvasFragment,connectionError,graphLearningCanvas,groupingSelection,groupSelection,inputPorts,labelFields,mergedFields,projectedFields,nodeSize,nodeSummary,normalizeCanvas,outputPorts,portPosition,removeCanvasNodes,selectionPositions,exampleSource,templateGraph} from '../src/flow-graph.js'
 
 test('图建模模板按图类型创建独立算子，保留划分、搜索与报告连线',()=>{
@@ -454,6 +455,65 @@ function exampleCatalog(){
     apply_selection:{...op('frame',['frame','fitted']),input_ports:[{id:'data',types:['frame']},{id:'fitted',types:['fitted']}]},regression_report:op('report',['regression_artifact']),
     evaluate_report:op('report',['artifact']),mine_rules:op('rules',['samples']),combine_rules:op('artifact',['rules'])}
 }
+test('数据集配置映射为分类主标签和独立评估标签，保留零与布尔正类',()=>{
+  const ds={columns:[{name:'复贷'},{name:'FPD'}],target_definition:{targets:['FPD','复贷'],primary_index:1,positive_labels:{复贷:0,FPD:false},handle_missing_target:'positive'}}
+  const p=nodeParams('label_definition',exampleCatalog(),ds)
+  assert.equal(p.target,'复贷')
+  assert.equal(p.positive_label,0)
+  assert.deepEqual(p.evaluation_targets,['FPD'])
+  assert.deepEqual(p.positive_labels,{FPD:false})
+  assert.equal(p.handle_missing_target,'positive')
+  assert.equal(labelFields(p,ds.columns).find(c=>c.primaryLabel).name,'复贷')
+  assert.equal(datasetLabelParams(ds,[{name:'FPD'}]),null)
+  assert.equal(datasetLabelParams({...ds,kind:'graph'}),null)
+})
+test('模板与快速入门继承逾期和字典定义，按主标签分层且不将来源列纳入特征',()=>{
+  const catalog={...exampleCatalog(),exploration_report:{output:'report',inputs:['frame'],defaults:{}},
+    feature_batch_report:{output:'report',inputs:['frame'],defaults:{},input_ports:[{id:'sample',multiple:true,types:['frame']}]}}
+  for(const [target_definition,primary] of [
+    [{label_mode:'overdue',overdue:['MOB1'],dpds:[7,3],overdue_operator:'>=',del_grey:true,primary_index:1},'MOB1>=3'],
+    [{target:{7:{field:'MOB1',operator:'>',value:7},3:{field:'MOB1',operator:'>',value:3}},target_order:['7','3'],primary_index:1},'3']
+  ]){
+    const ds={id:'样本',revision:3,columns:[{name:'评分'},{name:'MOB1'}],default_features:['MOB1','评分'],target_definition}
+    const graphs=[templateGraph('model',catalog,ds),...['model','rules','features','exploration'].map(kind=>starterGraph(kind,catalog,ds,{features:ds.default_features}))]
+    for(const graph of graphs){
+      const p=graph.nodes.find(n=>n.op==='label_definition').params
+      assert.equal(labelFields(p,ds.columns).find(c=>c.primaryLabel).name,primary)
+      if(p.overdue)assert.equal(p.del_grey,true)
+      const split=graph.nodes.find(n=>n.op==='split_stratified')
+      if(split)assert.equal(split.params.stratify,primary)
+      assert.deepEqual(graph.nodes.find(n=>n.op==='field_set')?.params.fields||graph.nodes.at(-1).params.features,['评分'])
+    }
+    const p=graphs[0].nodes.find(n=>n.op==='label_definition').params
+    if(p.dpds)p.dpds[0]=0
+    else p.target['7'].value=0
+    assert.equal(target_definition.dpds?.[0]??target_definition.target['7'].value,7)
+    for(const key of ['model','regression']){
+      const n=starterGraph(key,catalog,ds,{target:'MOB1',features:['评分'],positive:0}).nodes.find(n=>n.op==='label_definition')
+      assert.deepEqual(n.params,{target:'MOB1',task_type:key==='regression'?'regression':'classification',positive_label:0})
+    }
+    assert.ok(!starterGraph('exploration',catalog,ds,{target:'',features:['评分']}).nodes.some(n=>n.op==='label_definition'))
+  }
+})
+test('多源画布不自动借用另一支的定义，按实际端口读取，保留已有标签和历史版本',()=>{
+  const catalog=exampleCatalog()
+  const ds={id:'甲',revision:2,columns:[{name:'FPD'}],target_definition:{targets:['FPD'],positive_labels:{FPD:1}}}
+  const a={id:'a',op:'pandas_frame',params:{dataset_id:'甲',revision:2}},b={id:'b',op:'pandas_frame',params:{dataset_id:'乙',revision:2}}
+  const field={id:'f',op:'field_set',params:{}},merge={id:'m',op:'merge_frames',params:{}}
+  const graph={nodes:[a,b,field,merge],edges:[{source:'a',target:'f',target_port:'in'},{source:'b',target:'f',target_port:'in_2'},
+    {source:'a',target:'m',target_port:'left'},{source:'b',target:'m',target_port:'right'}]}
+  assert.equal(labelSource(graph,catalog),null)
+  assert.equal(labelSource(graph,catalog,field,'out'),a)
+  assert.equal(labelSource(graph,catalog,field,'out_2'),b)
+  assert.equal(labelSource(graph,catalog,merge),null)
+  for(const source of [b,{...a,params:{dataset_id:'甲',revision:1}}]){
+    const template=templateGraph('model',catalog,ds,source)
+    assert.ok(!template.nodes.find(n=>n.op==='label_definition').params.target)
+  }
+  const label={id:'y',op:'label_definition',params:{target:'自定义',positive_label:'拒绝'}}
+  const used=templateGraph('model',catalog,ds,a,'LR',{current:{nodes:[a,label],edges:[{source:'a',target:'y',target_port:'in'}]}})
+  assert.deepEqual(used.nodes.find(n=>n.id==='y').params,label.params)
+})
 test('起步流程只绑定明确选定的版本、目标与字段，训练和分析均包含对应报告',()=>{
   const catalog={...exampleCatalog(),exploration_report:{output:'report',inputs:['frame'],defaults:{}},
     feature_batch_report:{output:'report',inputs:['frame'],defaults:{},input_ports:[{id:'sample',multiple:true,types:['frame']}]}}

@@ -4,7 +4,7 @@ import {beginTreeEdit,nodeEditDraft,restoreTreeRows,treeEditPayload,treeEditRow,
 import CodeEditor from './CodeEditor.vue'
 import FieldSelect from "./FieldSelect.vue"
 import TargetConfig from './TargetConfig.vue'
-import {copyTargetDraft,useTargetConfig} from '../target-config'
+import {useTargetConfig} from '../target-config'
 import {datasetDraftKey,rememberForm,readDraft,writeDraft} from '../form-drafts'
 import {computed,inject,ref,reactive,watch,onBeforeUnmount} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
@@ -44,7 +44,8 @@ const section = computed({
   get: () => ['binary','multiway'].includes(mode.value) ? 'tree' : mode.value,
   set: value => { mode.value = value === 'tree' ? treeMode.value : value },
 })
-const targetConfig=useTargetConfig(()=>props.dataset,()=>mode.value==='ruleset'?'report':'training')
+const parametersPending=ref(false)
+const targetConfig=useTargetConfig(()=>props.dataset,()=>mode.value==='ruleset'?'report':'training',{page:true})
 const drafts = reactive(Object.fromEntries(['single','pair','binary','multiway','ruleset'].map(key => [key, {
   form:{...workflowDefaults(props.catalog,key),features:[],library_params:{},rule_logic:props.catalog.defaults.rule_logic,rule_name:props.catalog.defaults.rule_name},
   rows:[], appliedRows:[], jobId:'',
@@ -58,7 +59,7 @@ function parseEdits(rows,key,fields){
   })
 }
 rememberForm(datasetDraftKey(props.dataset,'strategy'),
-  () => ({mode:savedMode.value, treeMode:treeMode.value, treeNodeOrder, drafts, target:targetConfig.draft}),
+  () => ({mode:savedMode.value, treeMode:treeMode.value, treeNodeOrder, drafts, target:targetConfig.saved}),
   saved => {
     for (const key of Object.keys(drafts)) {
       const data = saved.drafts?.[key]
@@ -76,7 +77,7 @@ rememberForm(datasetDraftKey(props.dataset,'strategy'),
     }
     if (Object.hasOwn(drafts,saved.mode)) mode.value = saved.mode
     if (saved.treeMode === 'multiway') treeMode.value = 'multiway'
-    if (saved.target) copyTargetDraft(targetConfig.draft,saved.target)
+    targetConfig.restore(saved.target)
   })
 const form = computed(() => drafts[mode.value].form)
 const treeRows = computed(() => drafts[mode.value].rows)
@@ -173,7 +174,7 @@ const preview=computed(()=>{
   return training
 })
 async function run(){
-  if(!ready.value||pendingEdits.value||props.samplePlan.error)return
+  if(parametersPending.value||!ready.value||pendingEdits.value||props.samplePlan.error)return
   const current=++request
   const draft=drafts[mode.value]
   loading.value=true;error.value=''
@@ -213,7 +214,7 @@ onBeforeUnmount(()=>{request++})
     <el-form @submit.prevent label-position="top"><TargetConfig :config="targetConfig" :dataset="dataset" :training="mode!=='ruleset'"/><div class="form-grid">
       <el-form-item v-if="section==='tree'" label="树类型" required><el-select v-model="mode"><el-option value="binary" label="手工二叉树"/><el-option value="multiway" label="手工多叉树"/></el-select></el-form-item>
       <el-form-item v-if="mode!=='ruleset'" label="分析字段" required><FieldSelect v-model="form.features" :fields="features.filter(c=>mode!=='binary'||c.kind==='numeric')" multiple :limit="mode==='single'?1:mode==='pair'?2:undefined" label="分析字段" :placeholder="mode==='single'?'选择 1 个字段':mode==='pair'?'选择 2 个字段':'选择一个或多个字段'"/></el-form-item>
-    </div><OptionalParameters :context="mode" :key="mode" :specs="specs" :values="form" :extensions="scopeOptions(catalog,mode)" v-model:overrides="form.library_params" @change="(key,value)=>form[key]=value"/>
+    </div><OptionalParameters :context="mode" @pending="parametersPending=$event" :key="mode" :specs="specs" :values="form" :extensions="scopeOptions(catalog,mode)" v-model:overrides="form.library_params" @change="(key,value)=>form[key]=value"/>
 </el-form>
     <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="rowErrors" :checking="previewPanel?.checking"
       :pending="pendingEdits" :numbers="rowNumbers" @apply="applyEdits" @discard="discardEdits"/>
@@ -227,7 +228,7 @@ onBeforeUnmount(()=>{request++})
       <span v-else>{{mode==='pair'&&form.features.length===1?'再选择一个字段即可预览二维分箱。':'选好字段后自动预览拟合样本，点击「生成分析」获取完整报告和候选规则。'}}</span>
     </template>
     <el-button v-if="running(job)" :loading="stopping" @click="stop">{{report?'停止任务':'停止上次任务'}}</el-button>
-    <el-button :disabled="!ready||pendingEdits||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
+    <el-button :disabled="parametersPending||!ready||pendingEdits||!!samplePlan.error" :loading="loading" type="primary" @click="run">{{mode==='ruleset'?'评估规则集并生成置换报告':'生成分析'}}</el-button>
   </TaskRunBar>
   <el-alert v-if="job&&!report" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。" type="info" :closable="false"/>
   <BatchResultPicker :job="job" @select="open"/>

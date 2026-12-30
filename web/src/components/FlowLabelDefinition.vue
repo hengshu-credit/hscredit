@@ -30,8 +30,15 @@ const names=computed(()=>{
   const p=config.value
   if(mode.value==='overdue')return flowOverdueLabels(p).map(item=>item.title)
   if(p.label_mode==='python')return p.target_order||[]
-  return mode.value==='dictionary'&&p.target&&typeof p.target==='object'?Object.keys(p.target):[]
+  return mode.value==='dictionary'&&p.target&&typeof p.target==='object'?(p.target_order?.length?p.target_order:Object.keys(p.target)):[]
 })
+function changeTarget(target){
+  if(target===config.value.target)return
+  // 手动另选标签时不再携带数据集原有的评估字段和正类映射。
+  if(config.value.evaluation_targets?.length){
+    update({target,positive_label:config.value.positive_labels?.[target]??1,evaluation_targets:[],positive_labels:{},primary_index:0})
+  }else update({target})
+}
 function update(values){emit('update:modelValue',{...config.value,...values})}
 function switchMode(next,task=config.value.task_type||'classification'){
   drafts.set((config.value.task_type||'classification')+':'+mode.value,{...config.value})
@@ -81,9 +88,10 @@ function positive(value){positiveText.value=value;update({positive_label:parseVa
     </template>
     <template v-if="regression||mode==='column'">
       <label>{{regression?'连续目标列名':'分类标签列名'}} · target</label>
-      <FlowFieldSelect v-if="columns?.length" :columns="columns" :model-value="config.target" aria-label="目标列名" @update:model-value="v=>update({target:v})"/>
-      <el-input v-else :model-value="config.target" aria-label="目标列名" @update:model-value="v=>update({target:v})"/>
+      <FlowFieldSelect v-if="columns?.length" :columns="columns" :model-value="config.target" aria-label="目标列名" @update:model-value="changeTarget"/>
+      <el-input v-else :model-value="config.target" aria-label="目标列名" @update:model-value="changeTarget"/>
       <template v-if="!regression"><label>坏样本取值</label><el-autocomplete :model-value="positiveText" :fetch-suggestions="positiveSuggestions" aria-label="坏样本取值" @update:model-value="positive"/></template>
+      <small v-if="!regression&&config.evaluation_targets?.length" class="muted">评估标签 · {{config.evaluation_targets.map(fieldLabel).join('、')}}。更换目标列后仅保留新标签。</small>
     </template>
     <template v-else-if="mode==='dictionary'">
       <div class="dictionary-heading"><label>Python 标签字典 · target</label><el-button link :disabled="!code.trim()" @click="copyDictionary">复制代码</el-button></div>

@@ -1,45 +1,13 @@
 <script setup>
-import {useFieldLabels,useTargetLabels} from '../use-field-labels'
-import TableFrame from './TableFrame.vue'
+import {useFieldLabels} from '../use-field-labels'
+import TargetStatistics from './TargetStatistics.vue'
 import FieldSelect from "./FieldSelect.vue"
-import {computed, ref, watch} from 'vue'
+import {computed} from 'vue'
 import DictionaryTargets from './DictionaryTargets.vue'
-import {api} from '../api'
 const props = defineProps({config: {type: Object, required: true}, dataset: {type: Object, required: true}, training: {type: Boolean, default: true}})
 const {fieldLabel,conditionLabel}=useFieldLabels(undefined,()=>props.dataset)
-const {targetLabel}=useTargetLabels(()=>props.config.payload,()=>props.dataset)
 const draft = computed(() => props.config.draft)
 const training = computed(() => props.training && props.config.purpose === 'training')
-const preview = ref(null), busy = ref(false), message = ref('')
-let generation = 0
-watch(() => JSON.stringify([props.dataset.id, props.dataset.revision, props.config.payload]), () => {
-  generation++
-  preview.value = null
-  message.value = ''
-  busy.value = false
-}, {flush: 'sync'})
-async function loadPreview() {
-  const current = ++generation
-  busy.value = true
-  message.value = ''
-  try {
-    const params = {...props.config.payload}
-    delete params.primary_index
-    if (typeof params.target === 'string') {
-      params.targets = [params.target, ...params.evaluation_targets]
-      params.positive_labels = {...params.positive_labels, [params.target]: params.positive_label}
-      delete params.target
-      delete params.positive_label
-      delete params.evaluation_targets
-    }
-    const result = await api('/datasets/'+props.dataset.id+'/target-preview?revision='+(props.dataset.revision || 1), {method: 'POST', body: JSON.stringify(params)})
-    if (current === generation) preview.value = result
-  } catch (e) {
-    if (current === generation) message.value = e.message
-  } finally {
-    if (current === generation) busy.value = false
-  }
-}
 </script>
 
 <template>
@@ -73,17 +41,7 @@ async function loadPreview() {
       <section v-if="training && !config.error && config.conditions.length>1" class="target-section"><h3>训练主标签 <small>单选 · 其余口径用于评估</small></h3>
         <el-select v-model="config.primary" filterable aria-label="训练主标签"><el-option v-for="c in config.conditions" :key="c" :value="c" :label="draft.mode==='dict'?c:conditionLabel(c)"/></el-select></section>
       <p v-if="config.error" class="target-error" role="status">{{config.error}}</p>
-      <section v-else class="target-section"><div class="preview-heading"><h3>样本分布 <small>{{config.conditions.length}} 个口径</small></h3>
-        <el-button v-if="dataset.id" :loading="busy" @click="loadPreview">预览样本分布</el-button></div>
-        <p v-if="message" class="target-error" role="alert">{{message}}</p>
-        <TableFrame v-if="preview" max-height="240" v-slot="{tableSize}">
-          <el-table v-bind="tableSize" :data="preview" stripe size="small">
-            <el-table-column prop="标签" label="标签" min-width="120"><template #default="{row,$index}">{{targetLabel(row.标签)}} <el-tag v-if="training&&$index===(draft.mode==='target'?0:config.primaryIndex)" size="small">主标签</el-tag></template></el-table-column>
-            <el-table-column v-for="k in ['有效样本','好样本','坏样本','剔除样本']" :key="k" :prop="k" :label="k" min-width="72" align="right"/>
-            <el-table-column label="坏样本率" min-width="80" align="right"><template #default="{row}">{{row.坏样本率===null?'—':(100*row.坏样本率).toFixed(2)+'%'}}</template></el-table-column>
-          </el-table>
-        </TableFrame>
-      </section>
+      <TargetStatistics v-else class="target-section" :config="config" :dataset="dataset" :training="training" refreshable/>
     </template>
   </section>
 </template>
@@ -96,6 +54,6 @@ async function loadPreview() {
 .definition,.target-editor>.muted{margin-top:14px}.target-section{border-top:1px solid var(--line-soft);padding-top:14px;margin-top:14px}.target-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}.span-all{grid-column:1/-1}
 .target-grid>label:only-child{grid-column:1/-1}
 .value-list{margin-top:10px}.value-list>div{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(150px,1fr);gap:10px;padding:5px 10px;border-bottom:1px solid var(--line-soft);overflow-wrap:anywhere}.value-head{color:var(--muted);background:var(--table-head);font-size:12px}
-.preview-heading{display:flex;align-items:center;justify-content:space-between}.preview-heading h3{margin:0}.target-error{color:var(--danger)}.target-editor .el-table{margin-top:10px}
+.target-error{color:var(--danger)}
 @media(max-width:600px){.target-grid{grid-template-columns:1fr}.target-editor .el-radio-group{row-gap:4px}}
 </style>

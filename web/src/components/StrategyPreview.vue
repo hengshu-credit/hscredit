@@ -64,7 +64,7 @@ function format(key,value){
                  aria-label="切换预览字段" @change="selected=$event">
         <el-option v-for="field in config.features" :key="field" :label="fieldLabel(field)" :value="field"/>
       </el-select>
-      <span class="muted">拟合样本 · 主标签 {{target}}</span>
+      <span class="muted">拟合样本 · {{target}}（主标签）</span>
     </header>
     <p v-if="loading" class="muted" role="status">正在计算{{title}}统计…</p>
     <el-alert v-else-if="error" type="error" :closable="false">

@@ -4,12 +4,12 @@ import operator
 from math import isfinite
 from typing import Any, Dict, List, Literal, Optional, Union
 
+import numpy as np
+import pandas as pd
 from pydantic import BaseModel, Field, root_validator, validator
 
-import pandas as pd
-
 from hscredit.utils.input_utils import normalize_dpd_values
-from hscredit.utils.overdue import apply_missing_target, overdue_label
+from hscredit.utils.overdue import apply_missing_target, overdue_grey_mask, overdue_label
 from hscredit.utils.targets import bind_targets
 
 
@@ -223,19 +223,25 @@ def training_label(labels):
     return name, values
 
 
+def _overdue_labels(data, config, name=None):
+    """逐个生成逾期标签并保留来源列和阈值，避免从标签名反推口径。"""
+    options = overdue_options(data, config)
+    columns = options.pop("overdue")
+    thresholds = options.pop("dpds")
+    for col in columns:
+        projected = data[[col]]
+        for dpd in thresholds:
+            if name is not None and overdue_label(col, dpd, options["overdue_operator"]) != name:
+                continue
+            frame, targets = bind_targets(projected, overdue=col, dpds=dpd, **options)
+            yield targets.names()[0], frame[targets.columns[0]], col, dpd
+
+
 def iter_labels(data, config, name=None):
     """逐个生成汇总或筛选所需的标签，沿用同一套灰样本和缺失规则。"""
     if config.get("label_mode") == "overdue":
-        options = overdue_options(data, config)
-        columns = options.pop("overdue")
-        thresholds = options.pop("dpds")
-        for col in columns:
-            projected = data[[col]]
-            for dpd in thresholds:
-                if name is not None and overdue_label(col, dpd, options["overdue_operator"]) != name:
-                    continue
-                frame, targets = bind_targets(projected, overdue=col, dpds=dpd, **options)
-                yield targets.names()[0], frame[targets.columns[0]]
+        for label, values, _, _ in _overdue_labels(data, config, name):
+            yield label, values
     else:
         if name is not None:
             if isinstance(config.get("target"), dict) and name in config["target"]:
@@ -248,11 +254,35 @@ def iter_labels(data, config, name=None):
         yield from label_map(data, config).items()
 
 
-def preview_counts(data, config):
-    for name, values in iter_labels(data, config):
-        yield _counts(name, values)
+def preview_counts(data, config, *, detailed=False):
+    """详细预览分别统计原始缺失和灰区，处理后的有效量沿用实际标签。"""
+    if not detailed:
+        for name, values in iter_labels(data, config):
+            yield _counts(name, values)
+        return
+    if config.get("label_mode") == "overdue":
+        for name, values, column, dpd in _overdue_labels(data, config):
+            source = data[column]
+            grey = overdue_grey_mask(source, dpd, config.get("overdue_operator", ">"))
+            yield _counts(name, values, source, int(grey.sum()))
+        return
+    # 预览允许全空或单类标签；训练入口仍校验主标签须同时包含好坏样本。
+    dictionary = config.get("target")
+    for name, values in label_map(data, config, evaluation=True).items():
+        if isinstance(dictionary, dict):
+            definition = dictionary[name]
+            source = data[definition["field"]] if isinstance(definition, dict) else pd.Series(np.asarray(definition))
+            raw = not isinstance(definition, dict) or definition.get("operator") is None
+            grey = int((source.notna() & ~source.isin([0, 1])).sum()) if raw else 0
+        else:
+            source, grey = data[name], 0
+        yield _counts(name, values, source, grey)
 
 
-def _counts(name, values):
+def _counts(name, values, source=None, grey=0):
     valid, bad = int(values.count()), int(values.sum())
-    return {"标签": name, "有效样本": valid, "好样本": valid - bad, "坏样本": bad, "剔除样本": len(values) - valid, "坏样本率": bad / valid if valid else None}
+    result = {"标签": name, "有效样本": valid, "好样本": valid - bad, "坏样本": bad, "剔除样本": len(values) - valid, "坏样本率": bad / valid if valid else None}
+    if source is not None:
+        result.update(总样本数=len(values), 缺失样本数=int(source.isna().sum()), 灰样本数=grey)
+        result.update({key + "数": result[key] for key in ("有效样本", "剔除样本", "好样本", "坏样本")})
+    return result

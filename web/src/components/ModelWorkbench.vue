@@ -1,7 +1,7 @@
 <script setup>
 import {useDatasetLabels} from '../dataset-labels'
 import TargetConfig from './TargetConfig.vue'
-import {copyTargetDraft,useTargetConfig} from '../target-config'
+import {useTargetConfig} from '../target-config'
 import {datasetDraftKey,rememberForm} from '../form-drafts'
 import {modelResultSelection,followModelResult} from '../model-result'
 import {computed,ref,reactive,watch} from 'vue'
@@ -22,7 +22,8 @@ const props=defineProps({dataset:Object,datasets:Array,runDatasets:{type:Array,r
 const emit=defineEmits(['created','settled'])
 const job=ref(null),error=ref(''),busy=ref(false),searchText=ref('{}'),explainJob=ref(null),sampleText=ref('1'),sampleDataset=ref(''),modelFile=ref('model.joblib')
 const sampleOverrides=ref({})
-const targetConfig=useTargetConfig(()=>props.dataset,'training')
+const parametersPending=ref(false),explainPending=ref(false)
+const targetConfig=useTargetConfig(()=>props.dataset,'training',{page:true})
 const form=reactive({...workflowDefaults(props.catalog.parameters,'model'),library_params:{},features:[],models:props.catalog.parameters.defaults.models.slice(0,1),model_params:{},model_fit_params:{}})
 const columns=computed(()=>props.dataset?.columns||[]),models=computed(()=>props.catalog.models||{})
 sampleDataset.value=props.dataset.id
@@ -35,12 +36,12 @@ const {output,stop,stopping}=useWorkflowOutput(job,api,onError,onSettled)
 const {output:explainOutput,stop:stopExplain,stopping:stoppingExplain}=useWorkflowOutput(explainJob,api,onError,onSettled)
 const explaining=ref(false)
 rememberForm(datasetDraftKey(props.dataset,props.compare?'compare':'experiment'),
-  () => ({form,cvEnabled:form.cv!=null,target:targetConfig.draft,searchText:searchText.value,sampleText:sampleText.value,sampleDataset:sampleDataset.value,sampleOverrides:sampleOverrides.value,modelFile:modelFile.value}),
+  () => ({form,cvEnabled:form.cv!=null,target:targetConfig.saved,searchText:searchText.value,sampleText:sampleText.value,sampleDataset:sampleDataset.value,sampleOverrides:sampleOverrides.value,modelFile:modelFile.value}),
   saved => {
     Object.assign(form,saved.form)
     // 旧版草稿总会写入默认三折；新版显式选择的三折可原样恢复。
     if(saved.cvEnabled===undefined && form.cv===3)form.cv=null
-    if (saved.target) copyTargetDraft(targetConfig.draft,saved.target)
+    targetConfig.restore(saved.target)
     searchText.value=saved.searchText ?? '{}'
     sampleText.value=saved.sampleText ?? '1'
     sampleDataset.value=saved.sampleDataset ?? props.dataset.id
@@ -114,7 +115,7 @@ const panels=computed(()=>{
 })
 let resultRequest=0
 async function run(){
-  if(props.samplePlan.error)return
+  if(parametersPending.value||props.samplePlan.error)return
   busy.value=true
   error.value=''
   const token=++resultRequest
@@ -145,7 +146,7 @@ async function open(row){
   }catch(e){if(token===resultRequest)error.value=e.message}
 }
 async function explain(){
-  if(explaining.value||busy.value||running(currentExplanation.value))return
+  if(explainPending.value||explaining.value||busy.value||running(currentExplanation.value))return
   explaining.value=true
   error.value=''
   const source=job.value.id
@@ -163,7 +164,7 @@ async function explain(){
   <section class="panel config-panel"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-form @submit.prevent label-position="top"><TargetConfig :config="targetConfig" :dataset="dataset"/>
       <ModelSelection shared-editor v-model:models="form.models" v-model:parameters="form.model_params" v-model:fit-parameters="form.model_fit_params" :catalog="models" :compare="compare"/>
-      <OptionalParameters context="model" :specs="allSpecs" :values="settings" :extensions="groups" v-model:overrides="overrides" @change="setOption"/>
+      <OptionalParameters context="model" @pending="parametersPending=$event" :specs="allSpecs" :values="settings" :extensions="groups" v-model:overrides="overrides" @change="setOption"/>
 
     <p v-if="form.selector==='iv_batch'" class="muted">在训练样本上分批读取原始字段，按分箱 IV 筛选后再编码训练。预筛明细随模型报告一并导出。</p>
     <p v-else-if="(form.features.length||dataset.default_features?.length||columns.length)>200" class="muted">当前选择将整表取数并训练。字段较多时，单模型直接训练可在「特征选择」中启用分批 IV 预筛以降低内存占用。</p>
@@ -177,15 +178,15 @@ async function explain(){
       <label>模型文件<el-select v-model="modelFile"><el-option v-for="file in job.artifacts.filter(f=>f.startsWith('model')&&f.endsWith('.joblib'))" :key="file" :value="file"/></el-select></label>
       <label>样本数据集<el-select v-model="sampleDataset"><el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="datasetLabel(d)"/></el-select></label>
       <label>样本行号（从1开始，最多10个）<el-input v-model="sampleText" placeholder="1,2,3"/></label>
-      <OptionalParameters context="explain" title="解释参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explain')" v-model:overrides="sampleOverrides"/>
+      <OptionalParameters context="explain" @pending="explainPending=$event" title="解释参数" :specs="[]" :values="{}" :extensions="scopeOptions(catalog.parameters,'explain')" v-model:overrides="sampleOverrides"/>
     </div>
   </section>
   <TaskRunBar>
     <template #summary>{{runDatasets.length>1?runDatasets.length+' 份训练样本':datasetLabel(dataset)}} · {{form.models.length}} 个模型</template>
     <el-button v-if="running(explainJob)" :loading="stoppingExplain" @click="stopExplain">{{currentExplanation?'停止解释':'停止上次解释'}}</el-button>
-    <el-button v-if="current&&job?.status==='成功'" :loading="explaining" :disabled="busy||running(currentExplanation)" @click="explain">分析样本 SHAP</el-button>
+    <el-button v-if="current&&job?.status==='成功'" :loading="explaining" :disabled="explainPending||busy||running(currentExplanation)" @click="explain">分析样本 SHAP</el-button>
     <el-button v-if="running(job)" :loading="stopping" @click="stop">{{current?'停止任务':'停止上次任务'}}</el-button>
-    <el-button type="primary" :disabled="!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button>
+    <el-button type="primary" :disabled="parametersPending||!!targetConfig.error||!!samplePlan.error||!form.models.length" :loading="busy" @click="run">{{compare?'运行模型对比':'运行模型实验'}}</el-button>
   </TaskRunBar>
   <el-alert v-if="job&&!current" type="info" :closable="false" title="配置已变更，原结果可在任务管理查看。请重新运行以生成当前结果。"/>
   <BatchResultPicker :job="job" @select="open"/>

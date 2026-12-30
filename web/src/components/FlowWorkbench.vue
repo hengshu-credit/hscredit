@@ -9,7 +9,7 @@ import HeightResizeHandle from './HeightResizeHandle.vue'
 import {api} from '../api'
 import {flowCanvasDraftKey as canvasKey,readDraft,writeDraft} from '../form-drafts'
 import {windowMessageBox} from '../window-message-box'
-import {nodeParams,clone,normalizeCanvas,graphLearningCanvas} from '../flow-graph'
+import {labelSource,nodeParams,clone,normalizeCanvas,graphLearningCanvas} from '../flow-graph'
 import {dictionaryCode} from '../flow-target-code'
 import {flowDatasetForNode,inputFieldRequests} from '../flow-schema'
 import {annotatedColumns} from '../field-labels'
@@ -425,9 +425,22 @@ function datasetForNode(n,forOutput=false,port='out'){
   return flowDatasetForNode(n,{graph:graph.value,catalog:catalog.value,hint:dataset.value,snapshots:snapshots.value,legacyBinding:legacyBinding.value,portColumns:portColumns.value},forOutput,port)
 }
 const nodeDataset=computed(()=>datasetForNode(node.value))
+function labelDataset(source,port){
+  const origin=labelSource(graph.value,catalog.value,source,port)
+  if(origin===null)return null
+  const id=origin?origin.params.dataset_id:hintSelection.value?.id
+  const revision=(origin?origin.params.revision:hintSelection.value?.revision)||1
+  if(!id)return null
+  // 以数据源绑定的版本为准。历史快照不能借用最新版的目标定义。
+  const meta=props.datasets.find(d=>d.id===id&&(d.revision||1)===revision)
+  if(!meta)return null
+  if(!source||source===origin)return meta
+  return {...meta,columns:datasetForNode(source,true,port)?.columns||[]}
+}
 function addNext(id,op,port,slot){
   const source=graph.value.nodes.find(n=>n.id===id)
-  board.value.addNext(id,op,nodeParams(op,catalog.value,datasetForNode(source,true,port)||dataset.value||{}),port,slot)
+  const current=op==='label_definition'?labelDataset(source,port):datasetForNode(source,true,port)||dataset.value
+  board.value.addNext(id,op,nodeParams(op,catalog.value,current||{}),port,slot)
 }
 watch([specKey,retry],(_,__,cleanup)=>{
   if(!graph.value)return
@@ -452,7 +465,11 @@ watch([specKey,retry],(_,__,cleanup)=>{
 function paletteTemplate(op,presetId){
   const key=presetId||op
   const preset=customLibrary.value.find(s=>s.id===presetId&&s.op===op)
-  return paletteDrafts.get(key)||{id:'preview:'+key,key,op,title:preset?.label,params:preset?clone(preset.params):nodeParams(op,catalog.value,dataset.value||{})}
+  const current=op==='label_definition'?labelDataset():dataset.value
+  const scope=op==='label_definition'?JSON.stringify([current?.id,current?.revision,current?.target_revision]):null
+  const saved=paletteDrafts.get(key)
+  if(saved&&saved.scope===scope)return saved
+  return {id:'preview:'+key,key,scope,op,title:preset?.label,params:preset?clone(preset.params):nodeParams(op,catalog.value,current||{})}
 }
 function previewOperator(op,presetId){
   mode.value='graph'

@@ -7,7 +7,7 @@ import OptionalParameters from './OptionalParameters.vue'
 const props=defineProps({models:{type:Array,required:true},parameters:{type:Object,default:()=>({})},fitParameters:{type:Object,default:()=>({})},catalog:{type:Object,required:true},compare:Boolean,sharedEditor:Boolean})
 const extraValues=row=>({model:Object.fromEntries(Object.entries(row.params).filter(([key])=>!row.specs.some(s=>s.key===key))),fit:props.fitParameters[row.key]||{}})
 const extraGroup=row=>modelParameterGroups(row.key,props.catalog[row.key])
-const emit=defineEmits(['update:models','update:parameters','update:fitParameters'])
+const emit=defineEmits(['update:models','update:parameters','update:fitParameters','pending'])
 const options=computed(()=>modelOptions(props.catalog))
 const pickerProps=computed(()=>({multiple:props.compare,emitPath:false}))
 const selection=computed({
@@ -42,7 +42,7 @@ function applyModel(key,values,extra){
       <template #default="{data}"><span :title="data.reason||undefined">{{data.label}}</span></template>
     </el-cascader>
   </el-form-item></div>
-  <OptionalParameters context="estimator" v-if="!sharedEditor&&!compare&&rows.length" :key="rows[0].key" :title="rows[0].name+'参数'" :specs="rows[0].specs" :values="rows[0].params"
+  <OptionalParameters context="estimator" @pending="emit('pending',$event)" v-if="!sharedEditor&&!compare&&rows.length" :key="rows[0].key" :title="rows[0].name+'参数'" :specs="rows[0].specs" :values="rows[0].params"
     :extensions="extraGroup(rows[0])" :overrides="extraValues(rows[0])" @apply="(values,extra)=>applyModel(rows[0].key,values,extra)"/>
   <TableFrame v-if="compare&&rows.length" v-slot="{tableSize}">
     <el-table v-bind="tableSize" :data="rows" row-key="key" stripe aria-label="对比模型参数列表" class="comparison-models">

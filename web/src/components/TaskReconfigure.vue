@@ -24,6 +24,7 @@ let visible=true
 onScopeDispose(()=>{visible=false})
 const draft = ref({...JSON.parse(JSON.stringify(props.job.config)),
   dataset_revision:props.job.dataset_revision || props.job.config.dataset_revision || 1})
+const parametersPending=ref(false),modelPending=ref(false)
 const advanced = ref(false), json = ref(''), error = ref(''), busy = ref(false)
 const draftKey='reconfigure/'+props.job.id
 const saved=readDraft(draftKey)
@@ -132,7 +133,7 @@ function switchMode() {
   } catch (e) { error.value = e.message }
 }
 async function submit() {
-  if (busy.value) return
+  if (busy.value||parametersPending.value||modelPending.value) return
   busy.value = true
   error.value = ''
   try {
@@ -166,7 +167,7 @@ async function submit() {
         <SavedTaskTargets :config="draft" :dataset="source" @apply="replaceLabels"/>
       </div>
       <div v-if="job.kind==='model'" class="full-width">
-        <ModelSelection v-model:models="draft.models" v-model:parameters="draft.model_params" v-model:fit-parameters="draft.model_fit_params" :catalog="catalog" :compare="compare"/>
+        <ModelSelection @pending="modelPending=$event" v-model:models="draft.models" v-model:parameters="draft.model_params" v-model:fit-parameters="draft.model_fit_params" :catalog="catalog" :compare="compare"/>
       </div>
       <template v-if="job.kind==='explore'&&draft.workflow&&job.config.features?.length">
         <el-form-item label="探索字段（按 X、Y、Z 顺序）" class="full-width"><FieldSelect v-model="draft.features" :fields="columns.filter(c=>c.name!==draft.group)" label="探索字段" multiple :limit="3"/></el-form-item>
@@ -180,14 +181,14 @@ async function submit() {
       <small v-if="['strategy','model','third_party'].includes(job.kind)&&featureConsent(draft)" class="full-width muted" role="status">已手动勾选标签来源字段，请确认预测时可取得这些字段。</small>
       <el-form-item v-if="['explore','interaction'].includes(job.kind)&&!specs.length" label="分布格数"><el-input-number v-model="draft.bins" :min="2" :max="100" step-strictly/></el-form-item>
       <div v-if="specs.length||Object.keys(groups).length" class="full-width">
-        <OptionalParameters :context="parameterContext" title="分析参数" :specs="specs" :values="settings" :extensions="groups" v-model:overrides="draft.library_params" @change="setOption"/>
+        <OptionalParameters @pending="parametersPending=$event" :context="parameterContext" title="分析参数" :specs="specs" :values="settings" :extensions="groups" v-model:overrides="draft.library_params" @change="setOption"/>
       </div>
       <el-form-item v-if="job.kind==='ruleset'" label="规则集名称"><el-input v-model="draft.rule_name" aria-label="规则集名称" maxlength="100"/></el-form-item>
       <el-form-item v-if="job.kind==='ruleset'" label="组合逻辑"><el-radio-group v-model="draft.rule_logic"><el-radio-button value="or">任一命中</el-radio-button><el-radio-button value="and">全部命中</el-radio-button></el-radio-group></el-form-item>
       <el-form-item v-if="job.kind==='explain'" label="样本行号（从 1 开始，最多 10 个）"><el-select :model-value="(draft.sample_rows||[]).map(n=>n+1)" multiple :multiple-limit="10" filterable allow-create default-first-option @update:model-value="v=>draft.sample_rows=v.map(n=>Number(n)-1)"/></el-form-item>
     </el-form>
     <el-alert v-if="error||(!advanced&&datasetError)" :title="error||datasetError" type="error" :closable="false"/>
-    <template #footer><el-button :disabled="busy" @click="cancel">取消</el-button><el-button type="primary" :loading="busy" @click="submit">提交新任务</el-button></template>
+    <template #footer><el-button :disabled="busy" @click="cancel">取消</el-button><el-button type="primary" :loading="busy" :disabled="parametersPending||modelPending" @click="submit">提交新任务</el-button></template>
     <WindowResizeHandle/>
   </el-dialog>
 </template>

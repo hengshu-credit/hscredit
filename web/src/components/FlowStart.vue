@@ -5,6 +5,7 @@ import {api} from '../api'
 import {useDatasetLabels} from '../dataset-labels'
 import {annotatedColumns} from '../field-labels'
 import {starterGraph,starters} from '../flow-starters'
+import {datasetLabelParams,labelFields,nodeSummary} from '../flow-graph'
 import FieldSelect from './FieldSelect.vue'
 import DatasetImport from './DatasetImport.vue'
 import GraphDatasetImport from './GraphDatasetImport.vue'
@@ -20,9 +21,12 @@ const choices=computed(()=>props.datasets.filter(d=>(d.kind==='graph')===graph.v
 const columns=computed(()=>annotatedColumns(data.value))
 const targets=computed(()=>columns.value.filter(c=>kind.value==='regression'?c.kind==='numeric':c.unique===2))
 const values=computed(()=>targets.value.find(c=>c.name===target.value)?.values||[])
-const fields=computed(()=>columns.value.filter(c=>c.name!==target.value))
+const useDefault=ref(false)
+const defaults=computed(()=>kind.value==='regression'?null:datasetLabelParams(data.value))
+const definition=computed(()=>useDefault.value&&defaults.value)
+const fields=computed(()=>definition.value?labelFields(definition.value,columns.value).filter(c=>!c.labelSource&&!c.labelField):columns.value.filter(c=>c.name!==target.value))
 const exploration=computed(()=>kind.value==='exploration')
-const ready=computed(()=>data.value&&!pending.value&&(graph.value||(target.value||exploration.value)&&features.value.length))
+const ready=computed(()=>data.value&&!pending.value&&(graph.value||(definition.value||target.value||exploration.value)&&features.value.length))
 function imported(d){
   emit('created')
   id.value=d.id
@@ -36,8 +40,12 @@ watch(target,name=>{
   features.value=features.value.filter(f=>f!==name)
   positive.value=values.value.some(v=>v.value===1)?1:values.value[0]?.value??1
 })
+watch(useDefault,()=>{
+  const available=new Set(fields.value.map(c=>c.name))
+  features.value=features.value.filter(name=>available.has(name))
+})
 watch([kind,id],async([key,selected],_,cleanup)=>{
-  data.value=null;target.value='';features.value=[];error.value='';pending.value=false
+  data.value=null;target.value='';features.value=[];useDefault.value=false;error.value='';pending.value=false
   if(!key||!selected)return
   const revision=choices.value.find(d=>d.id===selected)?.revision||1
   const ctl=new AbortController()
@@ -48,17 +56,18 @@ watch([kind,id],async([key,selected],_,cleanup)=>{
     if(ctl.signal.aborted)return
     data.value=d
     if(!graph.value){
-      if(key!=='regression'&&targets.value.some(c=>c.name===d.default_target))target.value=d.default_target
+      useDefault.value=!!defaults.value
+      if(!useDefault.value&&key!=='regression'&&targets.value.some(c=>c.name===d.default_target))target.value=d.default_target
       const names=new Set(fields.value.map(c=>c.name))
-      const defaults=(d.default_features||[]).filter(name=>names.has(name))
-      features.value=exploration.value?defaults.slice(0,3):defaults
+      const suggested=(d.default_features||[]).filter(name=>names.has(name))
+      features.value=exploration.value?suggested.slice(0,3):suggested
     }
   }catch(e){if(!ctl.signal.aborted)error.value=e.message}
   finally{if(!ctl.signal.aborted)pending.value=false}
 })
 function create(){
   try{
-    const next=starterGraph(kind.value,props.catalog,data.value,{target:target.value,features:features.value,positive:positive.value,direction:props.direction})
+    const next=starterGraph(kind.value,props.catalog,data.value,{target:definition.value?undefined:target.value,features:features.value,positive:positive.value,direction:props.direction})
     emit('start',next)
   }catch(e){error.value=e.message}
 }
@@ -90,11 +99,15 @@ function create(){
         </el-form-item>
         <p v-if="pending" role="status">正在读取字段…</p>
         <template v-if="data&&!graph">
-          <el-form-item :label="kind==='regression'?'连续目标':exploration?'分类标签（可选）':'分类标签'">
+          <el-form-item v-if="defaults" label="目标变量">
+            <el-checkbox v-model="useDefault">使用数据集默认目标</el-checkbox>
+            <small v-if="definition" class="muted starter-target">{{nodeSummary({op:'label_definition',params:definition})}}</small>
+          </el-form-item>
+          <el-form-item v-if="!definition" :label="kind==='regression'?'连续目标':exploration?'分类标签（可选）':'分类标签'">
             <FieldSelect v-model="target" :clearable="exploration" label="目标字段" :fields="targets" :placeholder="kind==='regression'?'选择数值字段':'选择二分类字段'"/>
             <small v-if="!targets.length&&!exploration" class="muted">{{kind==='regression'?'此数据集没有数值目标。':'未找到二分类字段。也可从数据源开始，用标签定义节点配置逾期口径。'}}</small>
           </el-form-item>
-          <el-form-item v-if="kind!=='regression'&&target&&values.length" label="正类取值">
+          <el-form-item v-if="!definition&&kind!=='regression'&&target&&values.length" label="正类取值">
             <el-select v-model="positive" aria-label="正类取值"><el-option v-for="v in values" :key="v.value" :value="v.value" :label="String(v.value)"/></el-select>
           </el-form-item>
           <el-form-item :label="exploration?'探索字段（1 至 3 个）':'特征字段'">
@@ -111,6 +124,7 @@ function create(){
   </div>
 </template>
 <style scoped>
+.starter-target{width:100%;overflow-wrap:anywhere}
 .flow-start{position:relative;grid-row:2;grid-column:1;display:grid;place-items:safe center;min-height:0;overflow:auto;pointer-events:none;padding:14px}
 .start-body{pointer-events:auto;max-width:590px;width:100%;text-align:center;padding:22px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 6px 28px var(--shadow)}
 .start-body h3{margin:0;font-size:18px}

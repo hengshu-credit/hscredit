@@ -1,4 +1,4 @@
-import {arrangeNodes,graphLearningCanvas,nodeParams,normalizeCanvas,templateGraph} from './flow-graph.js'
+import {arrangeNodes,datasetLabelParams,graphLearningCanvas,labelFields,nodeParams,normalizeCanvas,templateGraph} from './flow-graph.js'
 
 export const starters={
   model:['分类建模','逻辑回归 · 分类评估与预测明细'],
@@ -17,14 +17,21 @@ export function starterGraph(kind,catalog,dataset,{target,features=[],positive=1
     arrangeNodes(graph,catalog,direction)
     return graph
   }
-  const node=(id,op,params)=>({id,op,params:{...nodeParams(op,catalog,dataset),...params}})
+  const node=(id,op,params)=>({id,op,params:{...nodeParams(op,catalog),...params}})
   const source=node('source','pandas_frame',{dataset_id:dataset.id,revision:dataset.revision||1})
-  const label=node('label','label_definition',{target,positive_label:positive,task_type:kind==='regression'?'regression':'classification'})
+  // undefined 表示使用数据集定义，空字符串则是用户明确选了无标签探索。
+  const defaults=target===undefined&&kind!=='regression'?datasetLabelParams(dataset):null
+  const label=node('label','label_definition',defaults||{target,positive_label:positive,task_type:kind==='regression'?'regression':'classification'})
+  const hasLabel=!!(target||defaults)
+  if(defaults){
+    const excluded=new Set(labelFields(defaults,dataset.columns||[]).filter(c=>c.labelSource||c.labelField).map(c=>c.name))
+    features=features.filter(name=>!excluded.has(name))
+  }
   if(kind==='features'||kind==='exploration'){
     const report=node('report',kind==='features'?'feature_batch_report':'exploration_report',{features:[...features]})
-    const nodes=target?[source,label,report]:[source,report]
-    const edges=target?[{source:source.id,target:label.id,source_port:'out',target_port:'in'}]:[]
-    edges.push({source:target?label.id:source.id,source_port:target?'data':'out',target:report.id,
+    const nodes=hasLabel?[source,label,report]:[source,report]
+    const edges=hasLabel?[{source:source.id,target:label.id,source_port:'out',target_port:'in'}]:[]
+    edges.push({source:hasLabel?label.id:source.id,source_port:hasLabel?'data':'out',target:report.id,
       ...(kind==='features'?{target_port:'sample',input_order:1}:{target_port:'in'})})
     const graph={version:2,direction,nodes,edges,groups:[]}
     arrangeNodes(graph,catalog,direction)

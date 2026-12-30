@@ -1,16 +1,17 @@
 <script setup>
-import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue'
+import {computed,inject,nextTick,onBeforeUnmount,ref,watch} from 'vue'
 import {Plus,Search,Setting,Star,StarFilled} from '@element-plus/icons-vue'
 import {api} from '../api'
 import {readDraft,writeDraft} from '../form-drafts'
-import FieldSelect from './FieldSelect.vue'
-import CrossValidationSetting from './CrossValidationSetting.vue'
+import ParameterControl from './ParameterControl.vue'
+import TableFrame from './TableFrame.vue'
+import {adjustedValues,adjustmentOrder,emptyLabel,monotonicLabels,optionLabel,splitExample} from '../parameter-adjustments'
 import CodeEditor from './CodeEditor.vue'
 import {acceptsParameter,availableParameters,findParameters,mergeParameterPatch,parameterCheckRequest,parameterSchema,parameterSections,parameterRows,parameterText,parseParameterValue,parseParameterJson,parseRows,parameterDocument,readParameterDocument,validateFormValue} from '../parameter-overrides'
 import {orderParameters,parameterGroup} from '../workflow-parameters'
 import {isSplitParameter,normalizeBinningJson} from '../binning-input'
-const props=defineProps({context:{type:String,required:true},specs:{type:Array,required:true},values:{type:Object,required:true},title:{type:String,default:'运行参数'},rowEditor:Boolean,extensions:{type:Object,default:()=>({})},overrides:{type:Object,default:()=>({})}})
-const emit=defineEmits(['change','apply','update:overrides'])
+const props=defineProps({context:{type:String,required:true},specs:{type:Array,required:true},values:{type:Object,required:true},title:{type:String,default:'运行参数'},rowEditor:Boolean,inlineTarget:String,extensions:{type:Object,default:()=>({})},overrides:{type:Object,default:()=>({})}})
+const emit=defineEmits(['change','apply','update:overrides','pending'])
 const opened=ref(false), filter=ref(''), query=ref(''), draft=ref({}), rows=ref([])
 const view=ref('common'), scrollArea=ref(null)
 const mode=ref('form'), jsonText=ref('')
@@ -28,42 +29,20 @@ const clone=v=>v==null?v:JSON.parse(JSON.stringify(v))
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const value=s=>props.values[s.key]===undefined?s.default:props.values[s.key]
 const display=v=>v===undefined?'由底层决定':JSON.stringify(v)
-const monotonicLabels={monotonic:'单调性约束',monotonic_x:'X 轴单调性约束',monotonic_y:'Y 轴单调性约束'}
-const trendLabels={false:'不限制',true:'自动判断',auto:'自动判断',auto_asc_desc:'自动递增或递减',auto_heuristic:'启发式自动判断',ascending:'递增',descending:'递减',peak:'单峰',valley:'单谷',peak_heuristic:'启发式单峰',valley_heuristic:'启发式单谷',convex:'凸形',concave:'凹形'}
-function emptyLabel(s){
-  if(['method_x','method_y'].includes(s.key))return '沿用分箱方法'
-  if(['monotonic_x','monotonic_y'].includes(s.key))return '沿用二维单调性约束'
-  return s.scope?'未指定':'未选择'
-}
-function optionLabel(s,v){
-  if(v===null)return s.default===null?emptyLabel(s):'默认'
-  if(Object.hasOwn(monotonicLabels,s.key)){
-    const name=typeof v==='boolean'?(v?'True':'False'):v
-    return trendLabels[v]?name+'（'+trendLabels[v]+'）':name
-  }
-  return String(v)
-}
 const splitLabels={user_splits:'手工分箱',user_splits_x:'X 轴手工分箱',user_splits_y:'Y 轴手工分箱',user_splits_fixed:'固定手工切点或类别组'}
 const frequencies=computed(()=>props.specs.find(item=>item.key==='freq')?.choices||[])
 const splitHelp=`支持单、双引号。np.nan、None、null 表示缺失。类别中 '' 和 "" 表示空字符串，'"' 表示一个双引号，'""' 表示两个双引号，'np.nan' 是普通文本。`
-function splitExample(key){
-  if(key==='user_splits')return `{"评分":[10,np.nan,20],"类别":[[null],[""],['""'],["A","B"]]}`
-  return key.startsWith('special_codes')?'[null, "", -999]':'[10, np.nan, 20]'
-}
-const sampler=computed(()=>{
-  const row=rows.value.find(r=>r.scope==='tuner'&&r.name==='sampler')
+function samplerOf(rows){
+  const row=rows.find(r=>r.scope==='tuner'&&r.name==='sampler')
   try{return row?parseParameterValue(row.text,row.name):'random'}catch{return 'random'}
-})
-function selectedOverride(spec){
-  const row=overridesById.value.get(spec.id)
-  if(!row)return spec.default
-  try{return parseParameterValue(row.text,row.name)}catch{return undefined}
 }
-const entries=computed(()=>{
+const sampler=computed(()=>samplerOf(rows.value))
+function parameterEntries(values,activeRows){
   const entries=props.specs.map(spec=>({...spec,group:props.extensions[spec.formScope]?.label||parameterGroup(spec),id:spec.key}))
+  const activeSampler=samplerOf(activeRows)
   for(const [scope,group] of Object.entries(props.extensions)){
-    const params=availableParameters(group,draft.value.method,sampler.value)
-    for(const r of rows.value.filter(r=>r.scope===scope)){
+    const params=availableParameters(group,values.method,activeSampler)
+    for(const r of activeRows.filter(r=>r.scope===scope)){
       if(!Object.hasOwn(params,r.name))params[r.name]=acceptsParameter(group,params,r.name)
         ?{manual:true,description:'手动添加的参数，应用时由当前接口校验。'}
         :{unavailable:true,description:'当前配置不使用此参数，请删除覆盖值或切回原方法'}
@@ -72,11 +51,12 @@ const entries=computed(()=>{
       entries.push({label:splitLabels[key]||monotonicLabels[key],...spec,id:scope+'.'+key,group:group.label,key,scope})
     }
   }
-  for(const r of rows.value){
+  for(const r of activeRows){
     if(!Object.hasOwn(props.extensions,r.scope))entries.push({id:r.scope+'.'+r.name,key:r.name,scope:r.scope,group:r.scope,unavailable:true,description:'原任务参数已不适用，可删除后继续。'})
   }
   return orderParameters(entries,props.context)
-})
+}
+const entries=computed(()=>parameterEntries(draft.value,rows.value))
 const groups=computed(()=>Array.from(new Set(entries.value.map(s=>s.group))))
 const common=computed(()=>entries.value.filter(s=>pins.value.includes(s.id)||(s.common&&(!s.when||s.when(draft.value)))))
 const overridesById=computed(()=>new Map(rows.value.map(row=>[row.scope+'.'+row.name,row])))
@@ -104,19 +84,21 @@ function defaultLabel(s){
   if(!s.scope&&s.choices&&!Array.isArray(s.default))return s.choices.find(c=>c.value===s.default)?.label??display(s.default)
   return display(s.default)
 }
-function choiceText(s){
-  return !overridesById.value.has(s.id)&&s.default===null?undefined:parameterText(selectedOverride(s))
+const touched=new Set()
+function touch(id){
+  touched.delete(id)
+  touched.add(id)
 }
-function selectChoice(s,text){
-  // 轴参数的「沿用」清除覆盖值，其他参数仍区分显式 null 与省略。
-  const inherit=s.scope==='pair_binning'&&s.default===null&&text==='null'
-  setOverride(s.scope,s.key,inherit?'':text??'')
+function updateDraft(s,value){
+  touch(s.id)
+  if(s.scope)setRow(rows.value,s.scope,s.key,value||undefined)
+  else draft.value[s.key]=value
 }
-function setOverride(scope,name,text){
-  const index=rows.value.findIndex(row=>row.scope===scope&&row.name===name)
-  if(text===''){if(index!==-1)rows.value.splice(index,1);return}
-  if(index===-1)rows.value.push({scope,name,text})
-  else rows.value[index].text=text
+function setRow(list,scope,name,text){
+  const index=list.findIndex(row=>row.scope===scope&&row.name===name)
+  if(text===undefined){if(index!==-1)list.splice(index,1);return}
+  if(index===-1)list.push({scope,name,text})
+  else list[index].text=text
 }
 const sections=computed(()=>parameterSections(entries.value,props.extensions))
 const section=computed(()=>sections.value.get(newScope.value))
@@ -162,6 +144,7 @@ function add(again=false){
       throw Error('当前分组仅配置任务字段。请切换到对应的底层用途后输入参数名。')
     }
     const result=mergeParameterPatch(newScope.value,patch,props.specs,props.extensions,snapshot.value)
+    for(const key of Object.keys(patch))touch(section.value.params.get(key)?.id||newScope.value+'.'+key)
     loadForm(result.values,result.overrides)
     selectView('modified')
     if(again){clearAddition();focusAddition()}else adding.value=false
@@ -169,12 +152,11 @@ function add(again=false){
   }
   catch(e){addError.value=e instanceof SyntaxError?'请输入有效的 JSON 对象':e.message;return false}
 }
-const changed=computed(()=>props.specs.filter(s=>(!s.when||s.when(props.values))&&!same(value(s),s.default)))
-const overrideCount=computed(()=>parameterRows(props.overrides).length)
-const snapshot=computed(()=>{
+const changed=computed(()=>props.specs.filter(s=>adjusted.value.has(s.key)))
+const overrideCount=computed(()=>adjusted.value.size-changed.value.length)
+function formSnapshot(source,list){
   try{
-    if(mode.value==='json')return readParameterDocument(jsonText.value,props.specs,props.extensions)
-    const values={...draft.value}
+    const values={...source}
     for(const s of props.specs.filter(s=>s.jsonValue||s.type==='json')){
       let parsed
       try{parsed=parseParameterValue(values[s.key],s.label)}catch{throw Error(s.label+' 需要有效的 JSON 值')}
@@ -185,11 +167,15 @@ const snapshot=computed(()=>{
       else values[s.key]=normalizeBinningJson(values[s.key])
     }
     for(const s of props.specs)if(typeof s.default==='number'&&!s.jsonValue)validateFormValue(s,values[s.key])
-    return {values,overrides:parseRows(rows.value,props.extensions,values.method)}
+    return {values,overrides:parseRows(list,props.extensions,values.method)}
   }catch(e){return {error:e.message}}
+}
+const snapshot=computed(()=>{
+  if(mode.value!=='json')return formSnapshot(draft.value,rows.value)
+  try{return readParameterDocument(jsonText.value,props.specs,props.extensions)}
+  catch(e){return {error:e.message}}
 })
-const validation=computed(()=>{
-  const {values,overrides,error}=snapshot.value
+function validate({values,overrides,error}){
   if(error)return error
   if(overrides.selector&&values.selector==='none')return '请先选择特征筛选方法'
   if(overrides.selector&&('regularization' in overrides.selector||'bin_params' in overrides.selector)&&values.selector==='null')return 'regularization 和 bin_params 用于 IV 筛选'
@@ -201,22 +187,35 @@ const validation=computed(()=>{
   }
   if(values.min_n_bins>values.max_n_bins)return '最少分箱数不能超过最多分箱数'
   return ''
-})
+}
+const validation=computed(()=>validate(snapshot.value))
+function formValues(values){
+  return Object.fromEntries(props.specs.map(s=>[s.key,s.jsonValue?JSON.stringify(values[s.key]):clone(values[s.key])]))
+}
 function loadForm(values,overrides){
-  draft.value=Object.fromEntries(props.specs.map(s=>[s.key,s.jsonValue?JSON.stringify(values[s.key]):clone(values[s.key])]))
+  draft.value=formValues(values)
   rows.value=parameterRows(overrides)
 }
 function edit(){
+  abortCheck()
   mode.value='form';checkError.value=''
   const stored=readDraft(pinKey.value)
   pins.value=Array.isArray(stored)?stored:[]
-  loadForm(Object.fromEntries(props.specs.map(s=>[s.key,value(s)])),props.overrides)
+  touched.clear()
+  if(inlineChanges.value.size){
+    draft.value=clone(inlineDraft.value.values)
+    rows.value=clone(inlineDraft.value.list)
+    for(const id of inlineChanges.value.keys())touch(id)
+  }else loadForm(applied.value.values,props.overrides)
   selectView(common.value.length?'common':'all');adding.value=false;opened.value=true
 }
 function switchMode(next){
   if(next===mode.value||adding.value||snapshot.value.error)return
   const {values,overrides}=snapshot.value
-  if(next==='json')jsonText.value=JSON.stringify(parameterDocument(props.specs,values,overrides,props.extensions),null,2)
+  if(next==='json'){
+    lastDocument=adjustedValues(props.specs,{values,overrides})
+    jsonText.value=JSON.stringify(parameterDocument(props.specs,values,overrides,props.extensions),null,2)
+  }
   else {
     loadForm(values,overrides)
     selectView(modified.value.length?'modified':common.value.length?'common':'all')
@@ -225,18 +224,63 @@ function switchMode(next){
 }
 function resetVisible(){
   for(const s of visible.value){
-    if(s.scope)setOverride(s.scope,s.key,'')
+    if(s.scope)setRow(rows.value,s.scope,s.key,undefined)
     else draft.value[s.key]=s.jsonValue?JSON.stringify(s.default):clone(s.default)
   }
 }
+// 仅记录顺序。生效的参数仍由父表单按样本版本保存，调整表不向任务配置附加私有字段。
+const dataset=inject('fieldPickerDataset',ref(null))
+const tableEnabled=computed(()=>!props.rowEditor||!!props.inlineTarget)
+const orderKey=computed(()=>JSON.stringify(['parameter-order',dataset.value?.id,dataset.value?.revision||1,
+  props.context,props.title,props.extensions.model?.modelKey,!!props.extensions.comparison]))
+const savedOrder=ref([]),inlineChanges=ref(new Map())
+const applied=computed(()=>({values:Object.fromEntries(props.specs.map(s=>[s.key,value(s)])),overrides:props.overrides}))
+const adjusted=computed(()=>adjustedValues(props.specs,applied.value))
+const tableRows=computed(()=>{
+  if(!tableEnabled.value||!adjusted.value.size)return []
+  const entries=parameterEntries(applied.value.values,parameterRows(props.overrides))
+  const byId=new Map(entries.map(entry=>[entry.id,entry]))
+  return adjustmentOrder(savedOrder.value,adjusted.value,adjusted.value).map(id=>byId.get(id)).filter(Boolean)
+})
+const inlineDraft=computed(()=>{
+  const values=formValues(applied.value.values),list=parameterRows(props.overrides)
+  for(const {spec,value} of inlineChanges.value.values()){
+    if(spec.scope)setRow(list,spec.scope,spec.key,value)
+    else values[spec.key]=value
+  }
+  return {values,list}
+})
+function inlineValue(s){
+  if(inlineChanges.value.has(s.id))return inlineChanges.value.get(s.id).value
+  return s.scope?parameterText(props.overrides[s.scope][s.key]):inlineDraft.value.values[s.key]
+}
 function abortCheck(){request?.abort();checking.value=false;checkError.value=''}
-watch([opened,snapshot],abortCheck,{flush:'sync'})
-onBeforeUnmount(abortCheck)
-async function apply(){
-  if(checking.value||validation.value)return
-  if(adding.value&&!add())return
-  if(validation.value)return
-  const {values,overrides}=clone(snapshot.value)
+function discardChanges(){
+  abortCheck()
+  inlineChanges.value.clear()
+}
+watch(orderKey,key=>{
+  discardChanges()
+  const previous=readDraft(key)
+  savedOrder.value=Array.isArray(previous)?previous:[]
+  opened.value=false
+},{immediate:true})
+let lastDocument
+watch([opened,snapshot],([visible,state])=>{
+  abortCheck()
+  if(!visible||mode.value!=='json'||state.error)return
+  const next=adjustedValues(props.specs,state)
+  for(const [id,value] of next)if(!same(lastDocument?.get(id),value))touch(id)
+  lastDocument=next
+},{flush:'sync'})
+// 暂存值在校验通过后才写入父表单。期间不允许使用旧值直接提交任务。
+watch(()=>inlineChanges.value.size>0,pending=>emit('pending',pending))
+onBeforeUnmount(()=>{
+  abortCheck()
+  if(inlineChanges.value.size)emit('pending',false)
+})
+async function publish(state,ids){
+  const {values,overrides}=clone(state)
   const body=parameterCheckRequest(props.context,props.specs,props.extensions,{values,overrides},props.values)
   if(body){
     const controller=request=new AbortController()
@@ -249,17 +293,73 @@ async function apply(){
     }finally{if(!controller.signal.aborted)checking.value=false}
     if(controller.signal.aborted)return
   }
+  if(tableEnabled.value){
+    const next=adjustedValues(props.specs,{values,overrides})
+    savedOrder.value=adjustmentOrder(savedOrder.value,adjusted.value,next,ids)
+    writeDraft(orderKey.value,savedOrder.value)
+  }
   if(!same(overrides,props.overrides))emit('update:overrides',overrides)
   emit('apply',values,overrides)
   if(!props.rowEditor)for(const s of props.specs)if(!same(value(s),values[s.key]))emit('change',s.key,values[s.key])
+  inlineChanges.value.clear()
   opened.value=false
 }
-watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
+function setInline(s,value){
+  abortCheck()
+  inlineChanges.value.delete(s.id)
+  inlineChanges.value.set(s.id,{spec:s,value})
+}
+function applyInline(){
+  if(!inlineChanges.value.size||checking.value||opened.value)return
+  const {values,list}=inlineDraft.value
+  const proposed=formSnapshot(values,list)
+  checkError.value=validate(proposed)
+  if(checkError.value)return
+  if(same(proposed,applied.value)){discardChanges();return}
+  return publish(proposed,[...inlineChanges.value.keys()])
+}
+function reset(s){
+  setInline(s,s.scope?undefined:s.jsonValue?JSON.stringify(s.default):clone(s.default))
+  applyInline()
+}
+function apply(){
+  if(checking.value||validation.value)return
+  if(adding.value&&!add())return
+  if(!validation.value)return publish(snapshot.value,[...touched])
+}
+watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false;discardChanges()})
 </script>
 <template>
   <el-button v-if="rowEditor" link type="primary" :aria-label="'配置'+title" @click="edit">配置参数</el-button>
   <div v-else class="config-summary"><div><strong>{{title}}</strong><small>可选</small><span :title="changed.map(s=>s.label).join('、')">{{changed.length?'已调整 '+changed.slice(0,2).map(s=>s.label).join('、')+(changed.length>2?' 等 '+changed.length+' 项':''):overrideCount?'':'使用默认参数'}}{{overrideCount?' 底层参数 '+overrideCount+' 项':''}}</span></div>
     <el-button plain :icon="Setting" @click="edit">配置{{title}}</el-button></div>
+  <Teleport v-if="tableRows.length" defer :disabled="!inlineTarget" :to="inlineTarget||'body'">
+    <section class="adjusted-parameters" :aria-label="'已调整的'+title">
+      <TableFrame v-slot="{viewportStyle}">
+        <div class="adjusted-scroll" :style="viewportStyle">
+          <table class="params-table" :aria-label="title+'配置表'">
+            <thead><tr><th>参数</th><th>作用说明</th><th>配置值</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="s in tableRows" :key="s.id" :data-parameter="s.id" :class="{'pending-parameter':inlineChanges.has(s.id)}">
+                <th scope="row"><strong>{{s.label||s.key}}</strong><code v-if="s.label&&s.label!==(s.apiName||s.key)">{{s.apiName||s.key}}</code><small>{{s.group}}</small></th>
+                <td class="param-description"><span class="param-help-preview" :title="s.description">{{s.description||'当前接口未提供说明'}}</span></td>
+                <td class="param-control">
+                  <ParameterControl inline :s="s" :values="inlineDraft.values" :frequencies="frequencies"
+                    :model-value="inlineValue(s)" @update:model-value="v=>setInline(s,v)" @commit="applyInline"/>
+                </td>
+                <td><el-button link type="primary" :aria-label="'重置 '+s.id" :title="'默认值 · '+defaultLabel(s)" @click="reset(s)">重置</el-button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </TableFrame>
+      <div v-if="inlineChanges.size&&!opened" class="adjusted-status">
+        <span v-if="checkError" role="alert">{{checkError}}</span>
+        <small v-else class="muted">{{checking?'正在校验参数…':'修改尚未生效，移开焦点后校验。'}}</small>
+        <el-button link type="primary" @click="discardChanges">放弃修改</el-button>
+      </div>
+    </section>
+  </Teleport>
   <el-dialog v-model="opened" :title="'配置'+title" class="parameter-dialog" width="min(1060px, 96vw)" align-center append-to-body destroy-on-close :close-on-click-modal="false">
     <div class="param-mode-row">
     <el-radio-group :model-value="mode" aria-label="参数编辑方式" class="parameter-mode" @update:model-value="switchMode">
@@ -322,32 +422,9 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
             </el-tooltip>
             <template v-else>{{s.description||'当前接口未提供说明'}}</template>
           </td>
-          <td class="param-control"><div v-if="s.scope" class="params-value">
-            <span v-if="s.unavailable" class="muted">{{overridesById.get(s.id)?.text}}</span>
-            <el-select v-else-if="s.scope==='summary'&&s.key==='freq'" filterable allow-create default-first-option clearable
-              :model-value="selectedOverride(s)" :aria-label="s.group+' '+s.key" placeholder="选择或输入 pandas 频率后按回车"
-              @change="v=>setOverride(s.scope,s.key,v?.trim()||'')">
-              <el-option v-for="c in frequencies" :key="c.value" :value="c.value" :label="c.label"/>
-            </el-select>
-            <el-select v-else-if="s.choices" :model-value="choiceText(s)"
-              :placeholder="emptyLabel(s)" :aria-label="s.group+' '+s.key" :clearable="overridesById.has(s.id)" filterable
-              @change="v=>selectChoice(s,v)">
-              <el-option v-for="v in s.choices" :key="parameterText(v)" :label="optionLabel(s,v)" :value="parameterText(v)"/>
-            </el-select>
-            <el-switch v-else-if="typeof s.default==='boolean'&&typeof selectedOverride(s)==='boolean'" :model-value="selectedOverride(s)" :aria-label="s.group+' '+s.key" @change="v=>setOverride(s.scope,s.key,parameterText(v))"/>
-            <el-input v-else-if="isSplitParameter(s.key)" type="textarea" :autosize="{minRows:2,maxRows:7}" :model-value="overridesById.get(s.id)?.text??''" :placeholder="splitExample(s.key)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
-            <el-input v-else :model-value="overridesById.get(s.id)?.text??''" :placeholder="s.default===null?emptyLabel(s):display(s.default)" :aria-label="s.group+' '+s.key" @update:model-value="v=>setOverride(s.scope,s.key,v)"/>
-            <el-button v-if="overridesById.has(s.id)" link :aria-label="'删除 '+s.key+' 覆盖值'" @click="setOverride(s.scope,s.key,'')">删除</el-button>
-          </div>
-          <span v-else-if="s.when&&!s.when(draft)" class="muted">{{display(draft[s.key])}} · {{s.requires}}</span>
-          <CrossValidationSetting v-else-if="s.type==='cv'" v-model="draft[s.key]"/>
-          <FieldSelect v-else-if="s.fields" v-model="draft[s.key]" :fields="s.fields" :multiple="s.multi" :limit="s.limit" :label="s.label" clearable/>
-          <el-select v-else-if="s.choices" :class="{'scrollable-tags':s.multi}" v-model="draft[s.key]" :aria-label="s.label" :multiple="s.multi" filterable :allow-create="s.custom" default-first-option><el-option v-for="c in s.choices" :key="c.value" :value="c.value" :label="c.label"/></el-select>
-          <CodeEditor v-else-if="s.type==='json'" v-model="draft[s.key]" :label="s.label" :schema="s.schema" :rows="4" binning-input/>
-          <el-input v-else-if="s.jsonValue" v-model="draft[s.key]" :aria-label="s.label"/>
-          <el-switch v-else-if="typeof s.default==='boolean'" v-model="draft[s.key]" :aria-label="s.label"/>
-          <el-input-number v-else-if="typeof s.default==='number'" :model-value="draft[s.key]" :aria-label="s.label" :controls="false" :min="s.min" :max="s.max" :step="s.step||1" :step-strictly="s.integer" @update:model-value="v=>draft[s.key]=v??s.default"/>
-          <el-input v-else v-model="draft[s.key]" :aria-label="s.label"/>
+          <td class="param-control">
+            <ParameterControl :s="s" :values="draft" :frequencies="frequencies"
+              :model-value="s.scope?overridesById.get(s.id)?.text:draft[s.key]" @update:model-value="v=>updateDraft(s,v)"/>
           <small class="param-default">默认值 · {{defaultLabel(s)}}</small></td>
         </tr></tbody>
       </table>
@@ -377,7 +454,7 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
 .parameter-views button{display:inline-flex;gap:6px;align-items:baseline;border:0;border-bottom:2px solid transparent;background:transparent;padding:4px 2px 9px;color:var(--muted);font:inherit;font-weight:600;cursor:pointer}
 .parameter-views button[aria-pressed=true]{color:var(--accent-text);border-bottom-color:currentColor}
 .parameter-views button span{font-size:12px;font-variant-numeric:tabular-nums}
-.params-toolbar,.custom-parameter,.params-value{display:flex;align-items:center;gap:8px}
+.params-toolbar,.custom-parameter{display:flex;align-items:center;gap:8px}
 .params-toolbar{margin-bottom:8px;flex-wrap:wrap}
 .params-toolbar>.el-input{width:min(355px,100%)}.params-toolbar>.el-select{width:180px}
 .params-toolbar>span{margin-left:auto;color:var(--muted);font-size:12px}
@@ -399,7 +476,19 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
 .params-table tbody th{font-weight:400}.params-table th>strong,.param-default{display:block}
 .params-table th>code{margin-right:8px}
 .params-table th>code,.params-table small{color:var(--muted);font-size:var(--font-caption);line-height:1.5}
-.param-description{line-height:1.6}.param-default{margin-top:3px}.params-table .el-input-number{width:100%}
+.param-description{line-height:1.6}.param-default{margin-top:3px}
+.adjusted-parameters{min-width:0;grid-column:1/-1;margin-top:12px}
+.adjusted-scroll{max-height:308px;overflow:auto;border-block:2px solid var(--table-rule)}
+.adjusted-scroll .params-table{min-width:740px}
+.adjusted-scroll .params-table thead th{background:var(--table-head);color:var(--text);height:var(--table-header-height)}
+.adjusted-scroll .params-table th:first-child{width:23%;padding-left:12px}
+.adjusted-scroll .params-table th:nth-child(2){width:32%}
+.adjusted-scroll .params-table tr>:last-child{width:76px;text-align:center}
+.adjusted-scroll .params-table tbody tr:nth-child(even){background:var(--table-stripe)}
+.adjusted-scroll .params-table tbody tr:hover{background:var(--table-hover)}
+.pending-parameter th{box-shadow:inset 3px 0 var(--accent-text)}
+.adjusted-status{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}
+.adjusted-status [role=alert]{color:var(--danger);font-size:var(--font-caption);overflow-wrap:anywhere}
 .param-help-preview{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;cursor:help}
 .params-note{margin-top:6px}.params-empty{padding:14px;text-align:center;color:var(--muted)}
 .parameter-footer{width:100%}
@@ -408,6 +497,7 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false})
   .params-toolbar>span{display:none}
   .parameter-footer{flex-wrap:wrap;justify-content:flex-end}
   .parameter-views{gap:12px}.params-toolbar>.el-input,.params-toolbar>.el-select{width:auto;flex:1 1 125px}
+  .adjusted-scroll .params-table{min-width:0}.adjusted-scroll .params-table tr>:last-child{width:100%;text-align:right}.adjusted-scroll .params-table th:first-child{width:100%;padding-left:0}
   .params-table,.params-table tbody{display:block}.params-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .params-table tbody tr{display:grid;gap:5px;padding:10px 12px;border-bottom:1px solid var(--border)}
   .params-table tbody th,.params-table tbody td{display:block;border:0;padding:0}.params-table tbody th>:is(strong,code,small){display:inline;margin-right:7px}

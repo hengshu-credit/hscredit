@@ -6,7 +6,8 @@ import SamplePlan from './components/SamplePlan.vue'
 import {provideDatasetLabels} from './dataset-labels'
 import {useSamplePlan} from './sample-plan'
 import TargetConfig from './components/TargetConfig.vue'
-import {copyTargetDraft,useTargetConfig} from './target-config'
+import TargetStatistics from './components/TargetStatistics.vue'
+import {useTargetConfig} from './target-config'
 import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
@@ -32,6 +33,7 @@ import DatasetSplit from './components/DatasetSplit.vue'
 import DatasetImport from './components/DatasetImport.vue'
 import {useFieldLabels} from './use-field-labels'
 import DatasetDictionary from './components/DatasetDictionary.vue'
+import DatasetTarget from './components/DatasetTarget.vue'
 import DeferredPanel from './components/DeferredPanel.vue'
 import DatasetSummary from './components/DatasetSummary.vue'
 import {assetHierarchy,datasetHierarchy} from './split-editor'
@@ -169,8 +171,9 @@ provide('fieldPickerDataset',selected)
 provide('platformDatasets',datasets)
 const {fieldLabel}=useFieldLabels(undefined,()=>selected.value)
 const numeric=computed(()=>columns.value.filter(c=>c.kind==='numeric')),dates=computed(()=>columns.value.filter(c=>c.kind==='date'))
-const reportTarget=useTargetConfig(()=>selected.value,'report')
-const summaryTarget=useTargetConfig(()=>selected.value,'explore')
+const explorePending=ref(false),reportPending=ref(false)
+const reportTarget=useTargetConfig(()=>selected.value,'report',{page:true})
+const summaryTarget=useTargetConfig(()=>selected.value,'explore',{page:true})
 const newReportForm=()=>({features:[],library_params:{},...workflowDefaults(catalog.value.parameters,'third_party')})
 const form=reactive(newReportForm())
 const availableFeatures=columns
@@ -212,7 +215,7 @@ const previewRequest=computed(()=>{
 })
 const completedView=computed(()=>chartsCurrent.value&&eda.value?.interaction?eda.value:null)
 const {view:fieldView,loading:previewLoading,error:previewError,retry:previewRetry}=useFieldPreview({request:previewRequest,completed:completedView,api})
-function loadExplore(){if(axes.value.length&&!summaryTarget.error)return submitExplore()}
+function loadExplore(){if(!explorePending.value&&axes.value.length&&!summaryTarget.error)return submitExplore()}
 const settleExplore=()=>settle(jobs.value)
 const analysisKey=computed(()=>selected.value && datasetDraftKey(selected.value,'analysis'))
 watch(analysisKey,key=>{
@@ -224,8 +227,8 @@ watch(analysisKey,key=>{
   const draft=key && readDraft(key)
   groupTime.value=draft?.groupTime??null
   if (draft) {
-    if(draft.reportTarget) copyTargetDraft(reportTarget.draft,draft.reportTarget)
-    if(draft.summaryTarget) copyTargetDraft(summaryTarget.draft,draft.summaryTarget)
+    reportTarget.restore(draft.reportTarget)
+    summaryTarget.restore(draft.summaryTarget)
     Object.assign(form,draft.form)
     axes.value=draft.axes
     chartGroup.value=draft.group
@@ -246,7 +249,7 @@ watch(analysisKey,key=>{
 })
 watch([exploreJobId,exploreTrackingKey],([id,trackingKey])=>{if(id && analysisKey.value)writeDraft(analysisKey.value+'/explore-result',{id,trackingKey})})
 watch(thirdJobId,id=>{if(id && analysisKey.value)writeDraft(analysisKey.value+'/third-result',id)})
-watch(()=>({form,reportTarget:reportTarget.draft,summaryTarget:summaryTarget.draft,axes:axes.value,group:chartGroup.value,groupTime:groupTime.value,bins:histBins.value,freq:timeFreq.value,summaryParams:summaryParams.value,axisSettings:[...axisSettings],formats:[...formats],pairFormats:[...pairFormats]}),
+watch(()=>({form,reportTarget:reportTarget.saved,summaryTarget:summaryTarget.saved,axes:axes.value,group:chartGroup.value,groupTime:groupTime.value,bins:histBins.value,freq:timeFreq.value,summaryParams:summaryParams.value,axisSettings:[...axisSettings],formats:[...formats],pairFormats:[...pairFormats]}),
   draft=>{if(analysisKey.value) writeDraft(analysisKey.value,draft)}, {deep:true,flush:'post'})
 async function guard(fn){try{error.value='';return await fn()}catch(e){error.value=e.message;ElMessage.error(e.message)}}
 async function refresh(){await guard(async()=>{
@@ -268,6 +271,16 @@ const splitOpen=ref(false),splitDataset=ref(null),splitPlanId=ref(''),splitOutpu
 const splitSources=computed(()=>new Set(datasets.value.filter(d=>d.splitting?.plan_id).map(d=>d.parent_id)))
 function splitLabel(row){return row.parent_id||splitSources.value.has(row.id)?'更新划分':'划分'}
 const assetTable=ref(null)
+const targetDataset=ref(null)
+const assetTarget=useTargetConfig(()=>selected.value,'training')
+function openDatasetTarget(row){
+  selectPrimary(row.id)
+  targetDataset.value=row
+}
+async function targetSaved(){
+  targetDataset.value=null
+  await refresh()
+}
 const dictionaryDataset=ref(null)
 function openDictionary(row){
   selectPrimary(row.id)
@@ -367,7 +380,7 @@ function updateFinishedJob(record){
 provide('refreshTaskList',pollTasks)
 const thirdConfig=computed(()=>({...form,...reportTarget.payload,kind:'third_party',include_target_features:form.features.some(c=>reportTarget.sources.includes(c)),dataset_id:datasetId.value,dataset_revision:selected.value?.revision||1}))
 const thirdCurrent=computed(()=>!reportTarget.error&&matchesJob(jobs.value.find(j=>j.id===thirdJobId.value),thirdConfig.value,runDatasets.value))
-async function submit(){if(!datasetId.value||!form.features.length){ElMessage.warning('请选择数据集和分析特征');return}submitting.value=true;await guard(async()=>{
+async function submit(){if(reportPending.value)return;if(!datasetId.value||!form.features.length){ElMessage.warning('请选择数据集和分析特征');return}submitting.value=true;await guard(async()=>{
   if(reportTarget.error)throw new Error(reportTarget.error)
   const config=thirdConfig.value
   const created=await submitDatasetRuns(api,config,runDatasets.value)
@@ -471,9 +484,10 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                 <el-table-column label="数据字典" width="124"><template #default="{row}">
                   <el-button v-if="!row.isGroup&&row.kind!=='graph'" link type="primary" :icon="Notebook" :aria-label="'编辑'+datasetLabel(row)+'的数据字典'" title="查看或导入数据字典" @click.stop="openDictionary(row)">{{row.dictionary?.length||0}} / {{row.columns.length}}</el-button>
                 </template></el-table-column>
-                <el-table-column label="操作" width="244" :fixed="compact?undefined:'right'"><template #default="{row}">
+                <el-table-column label="操作" width="310" :fixed="compact?undefined:'right'"><template #default="{row}">
                   <el-button v-if="row.kind!=='graph'&&(!row.isGroup||row.splitting)" link type="primary" :title="row.group_path?'编辑此分组，预览整体划分':row.parent_id?'修改所属划分方案':'配置或更新数据集划分'" @click.stop="editSplit(row)">{{splitLabel(row)}}</el-button>
                   <template v-if="!row.isGroup">
+                    <el-button v-if="row.kind!=='graph'" link type="primary" :aria-label="'配置'+datasetLabel(row)+'的目标变量'" :title="row.target_source_id===row.id?'修改目标变量':row.target_source_id?'继承父级目标变量，点击单独配置':'配置默认目标变量'" @click.stop="openDatasetTarget(row)">目标变量</el-button>
                     <el-button v-if="row.parent_id&&!row.group_path" link type="primary" title="划分此子集" @click.stop="openSplit(row)">细分</el-button>
                     <el-button v-if="!row.parent_id&&row.kind!=='graph'" link type="primary" title="复制数据集并配置新划分" :loading="copyingId===row.id" :disabled="!!copyingId" @click.stop="copyAndSplit(row)">复制</el-button>
                     <el-button link type="primary" title="加工字段" @click.stop="openProcessing(row)">加工</el-button>
@@ -484,6 +498,14 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                 </template></el-table-column>
               </el-table>
             </TableFrame></section>
+          <section v-if="selected?.target_definition" class="panel asset-targets">
+            <header class="panel-heading">
+              <h2>目标变量 <span class="muted">/ {{datasetLabel(selected)}}</span></h2>
+              <span v-if="selected.target_source_id!==selected.id" class="muted">继承自 {{datasetLabel(selected.target_source_id)}}</span>
+            </header>
+            <TargetStatistics :config="assetTarget" :dataset="selected"/>
+            <p v-if="assetTarget.error" role="alert">{{assetTarget.error}}</p>
+          </section>
           <section v-if="selected?.graph" class="panel">
             <h2>{{datasetLabel(selected)}}</h2>
             <p>{{selected.graph.graph_type==='heterogeneous'?'异构图':'同构图'}} · {{selected.graph.nodes}} 个节点 · {{selected.graph.edges}} 条有向边 · {{selected.rows}} 个{{({node:'节点',edge:'边',subgraph:'子图',graph:'整图'})[selected.graph.task]}}标签</p>
@@ -527,10 +549,11 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
               </template>
               <template #combinations><div v-if="combinations.length" class="combination-formats"><strong>交叉图形</strong><label v-for="p in combinations" :key="p.key">{{p.name}} <el-select class="compact-choice" :aria-label="p.name+'的布局图形'" :model-value="chosenFormat(p.choices,pairFormats.get(p.key))" @update:model-value="pairFormats.set(p.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in p.choices" :key="id" :value="id" :label="label"/></el-select></label></div></template>
               <template #actions>
-                <OptionalParameters context="explore" row-editor title="基础字段统计参数" :specs="exploreOptions" :values="exploreConfig" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams" @apply="applyExploreOptions"/>
+                <OptionalParameters context="explore" @pending="explorePending=$event" row-editor inline-target="#explore-adjusted-parameters" title="基础字段统计参数" :specs="exploreOptions" :values="exploreConfig" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams" @apply="applyExploreOptions"/>
               </template>
               <template #settings>
                 <TargetConfig :config="summaryTarget" :dataset="selected"/>
+                <div id="explore-adjusted-parameters"></div>
               </template>
               <p v-if="previewError" role="alert">字段预览失败：{{previewError}} <el-button link @click="previewRetry++">重试</el-button></p>
               <div v-if="!fieldView&&!previewError" class="panel board-placeholder" role="status"><el-icon><DataAnalysis/></el-icon>{{previewLoading?'正在读取所选字段的分布…':'将字段放入分析位置后，在这里查看分布图。'}}</div>
@@ -540,7 +563,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
               <TaskRunBar>
                 <template #summary>{{runDatasets.length>1?runDatasets.length+' 份样本':datasetLabel(selected)}} · {{axes.length}} 个分析字段</template>
                 <el-button v-if="followingExplore&&exploreJobId" @click="stopJob({id:exploreJobId})">停止</el-button>
-                <el-button type="primary" :loading="runningCurrentConfig" :disabled="!axes.length||!!summaryTarget.error" @click="loadExplore">运行分析</el-button>
+                <el-button type="primary" :loading="runningCurrentConfig" :disabled="explorePending||!axes.length||!!summaryTarget.error" @click="loadExplore">运行分析</el-button>
               </TaskRunBar>
               <BatchResultPicker :job="exploreJob" @select="viewExploreJob"/>
               <TaskDetail v-if="followingExplore&&exploreJobId" :key="exploreJobId" :id="exploreJobId" :jobs="jobs" :stopping="stoppingJobs" embedded tracking live-only @open="job=>openCenter('explore',job.id)"/>
@@ -555,12 +578,12 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                 <div class="form-grid">
                   <el-form-item label="分析特征" class="full-width" required><div class="feature-field"><FieldSelect v-model="form.features" :fields="availableFeatures" multiple label="分析特征" placeholder="选择参与分析的字段"/><el-button @click="selectAllFeatures">全选</el-button><el-button @click="form.features=[]">清空</el-button></div><span class="form-help">已选择 {{form.features.length}} 个特征。标签来源默认不勾选，可手动选回。</span></el-form-item>
                 </div>
-                <OptionalParameters context="third_party" :key="selected.id+':'+selected.revision" :specs="reportOptions" :extensions="scopeOptions(catalog.parameters,'third_party')" v-model:overrides="form.library_params" :values="form" @change="(k,v)=>form[k]=v"/>
+                <OptionalParameters context="third_party" @pending="reportPending=$event" :key="selected.id+':'+selected.revision" :specs="reportOptions" :extensions="scopeOptions(catalog.parameters,'third_party')" v-model:overrides="form.library_params" :values="form" @change="(k,v)=>form[k]=v"/>
               </el-form>
             </section>
             <TaskRunBar>
               <template #summary>{{runDatasets.length>1?runDatasets.length+' 份样本':datasetLabel(selected)}} · {{form.features.length}} 个特征</template>
-              <el-button type="primary" :loading="submitting" :disabled="!form.features.length||!!reportTarget.error" @click="submit">生成三方测试报告 <el-icon><ArrowRight/></el-icon></el-button>
+              <el-button type="primary" :loading="submitting" :disabled="reportPending||!form.features.length||!!reportTarget.error" @click="submit">生成三方测试报告 <el-icon><ArrowRight/></el-icon></el-button>
             </TaskRunBar>
           </template>
           <el-alert v-if="page==='third_party'&&thirdJobId&&!thirdCurrent" title="配置已变更，请重新生成三方测试报告。" type="info" :closable="false"/>
@@ -577,11 +600,16 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
   <DatasetSplit v-model="splitOpen" :dataset="splitDataset" :datasets="datasets" :plan-id="splitPlanId" :output-name="splitOutput?.name" @saved="splitSaved"/>
   <DatasetProcessing v-model="processingOpen" :dataset="processingDataset" :catalog="catalog.processing||{functions:[],operators:[]}" @saved="processingSaved"/>
   <DatasetImport v-model="uploadOpen" @imported="datasetImported"/>
+  <DatasetTarget v-if="targetDataset" :dataset="targetDataset" :datasets="datasets" @close="targetDataset=null" @saved="targetSaved"/>
   <DatasetDictionary v-if="dictionaryDataset" :dataset="dictionaryDataset" @close="dictionaryDataset=null" @saved="dictionarySaved"/>
   <ThemeSettings v-model="drawer" :theme="theme" @preview="Object.assign(theme,$event)" @save="saveTheme" @cancel="cancelTheme"/>
 </template>
 
 <style scoped>
+#explore-adjusted-parameters:empty{display:none}
+.asset-targets .muted{font-size:var(--font-caption);font-weight:400;overflow-wrap:anywhere}
+.asset-targets .target-statistics{margin-bottom:0}
+.asset-targets [role=alert]{color:var(--danger)}
 .shell.ai-layout{height:100dvh;min-height:420px}
 .ai-layout .workspace{min-height:0}
 .ai-layout .page-footer{flex:none;margin:0;padding:8px 12px;background:var(--surface)}

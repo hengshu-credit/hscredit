@@ -647,9 +647,59 @@ export function graphLearningCanvas(asset){
       .map(([source,target,target_port='in'])=>({source,target,source_port:'out',target_port}))}
 }
 
-export function nodeParams(op,catalog,dataset){
+// 只给新建节点翻译数据集定义。已有节点的参数是画布快照，不随数据集再次更新。
+export function datasetLabelParams(dataset,columns=dataset?.columns){
+  const definition=dataset?.target_definition
+  if(!definition||dataset.kind==='graph')return null
+  const {targets=[],positive_labels={},target,overdue=[],primary_index=0,del_grey=false,handle_missing_target='drop'}=definition
+  const common={task_type:'classification',label_mode:'target',del_grey,handle_missing_target}
+  let params,sources
+  if(definition.label_mode==='overdue'){
+    sources=overdue
+    params={...common,label_mode:'overdue',overdue,dpds:definition.dpds,overdue_operator:definition.overdue_operator||'>',primary_index}
+  }else if(target){
+    sources=Object.values(target).map(rule=>rule.field)
+    params={...common,target,target_order:definition.target_order||Object.keys(target),primary_index}
+  }else{
+    const name=targets[primary_index]
+    if(!name)return null
+    const others=targets.filter(field=>field!==name)
+    sources=targets
+    params={...common,target:name,positive_label:positive_labels[name]??1,primary_index:0,evaluation_targets:others,
+      positive_labels:Object.fromEntries(others.map(field=>[field,positive_labels[field]??1]))}
+  }
+  // 上游字段集可能已移除部分来源，此时不应偷偷改成另一套标签。
+  const available=columns&&new Set(columns.map(c=>c.name))
+  return !sources.length||available&&sources.some(name=>!available.has(name))?null:clone(params)
+}
+
+// 多输入算子按当前输出端口回溯。合并表、未绑定的来源均不能借用另一条分支的定义。
+export function labelSource(graph,catalog,node,port='out'){
+  const isSource=n=>catalog[n.op]?.data_source||n.op==='custom_source'
+  if(!node){
+    const sources=graph.nodes.filter(isSource)
+    return sources.length>1?null:sources[0]
+  }
+  const seen=new Set()
+  while(node&&!seen.has(node.id)){
+    if(isSource(node))return node
+    seen.add(node.id)
+    const links=dataLinks(node,graph).filter(e=>e.target_port!=='tuning')
+    const edge=frameMethod(node.op)?methodLink(node,graph,port):links.length===1?links[0]:null
+    if(!edge)return null
+    port=edge.source_port||'out'
+    node=graph.nodes.find(n=>n.id===edge.source)
+  }
+  return null
+}
+
+export function nodeParams(op,catalog,dataset={}){
   const p=clone(catalog[op].defaults)
-  if(op==='define_labels')p.target=dataset.default_target||dataset.columns?.find(c=>c.unique===2)?.name||null
+  if(op==='label_definition'||op==='define_labels'){
+    const definition=datasetLabelParams(dataset)
+    if(definition&&p.task_type!=='regression')return {...p,...definition}
+    if(op==='define_labels')p.target=dataset.default_target||dataset.columns?.find(c=>c.unique===2)?.name||null
+  }
   if(['read_source','pair_samples'].includes(op)){
     const columns=dataset.columns||[]
     p.target=dataset.default_target||columns.find(c=>c.unique===2)?.name||''
@@ -817,8 +867,12 @@ export function templateGraph(kind,catalog,dataset={},source=null,direction='LR'
     if(!label){
       const ruleEdge=splitRule||current.edges.find(e=>downstream.has(e.target)&&e.target_port==='labels'&&byId.get(e.source)?.op==='label_definition')
       const config=byId.get(ruleEdge?.source)||same('label_definition')
+      const upstream=labelSource(graph,catalog,used.get(table.source),table.source_port)
+      const sameDataset=upstream&&(!source&&!sources.length||upstream.params.dataset_id===dataset.id&&
+        (upstream.params.revision||1)===(dataset.revision||1))
       const target=present(dataset.default_target)?dataset.default_target:columns?.find(c=>c.unique===2&&c.values?.some(v=>v.value===1))?.name||null
-      label=node('label_definition',config,{target})
+      const settings=dataset.target_definition?sameDataset&&datasetLabelParams(dataset,columns):{target}
+      label=node('label_definition',config,settings||{})
       if(projection)wire(output(label),projection,'labels')
       else{wire(table,label);table=output(label,'data')}
     }

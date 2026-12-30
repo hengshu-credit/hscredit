@@ -22,6 +22,7 @@ from .form_catalog import JOB_FEATURE_LIMIT, form_catalog
 from .parameters import OptimalBinning, parameter_catalog, validate_library_params
 from .models import model_catalog
 from .targets import LabelDictionary, TargetOptions, label_map, overdue_options, preview_counts, source_columns, training_label, validate_columns
+from .dataset_targets import TargetUpdate, dataset_detail, save_dataset_target, with_dataset_targets
 from .exploration import bind_psi_dataset, explore_dataset, explore_target_view, preview_exploration, selected_field_summary
 from .explore_time import exploration_offset
 from .interactions import exploration_group_labels
@@ -520,7 +521,12 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/datasets")
     def datasets():
-        return workspace.subsets.datasets_with_groups()
+        with workspace.lock:
+            return with_dataset_targets(workspace, workspace.subsets.datasets_with_groups())
+
+    @app.put("/api/datasets/{identifier}/target")
+    def update_dataset_target(identifier: str, request: TargetUpdate):
+        return save_dataset_target(workspace, identifier, request)
 
     @app.post("/api/datasets")
     def upload(file: UploadFile = File(...), name: str = Form(""), encoding: str = Form("utf-8-sig"), sheet: str = Form("")):
@@ -563,7 +569,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/datasets/{identifier}")
     def dataset(identifier: str, revision: Optional[int] = Query(None, ge=1)):
-        return workspace.dataset_version(identifier, revision) if revision else workspace.get("datasets", identifier)
+        return dataset_detail(workspace, identifier, revision)
 
     @app.patch("/api/datasets/{identifier}")
     def rename(identifier: str, request: RenameRequest):
@@ -630,7 +636,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             frame = workspace.read_dataset(identifier, metadata.get("revision", 1), columns=fields)
         else:
             frame = pd.DataFrame(index=pd.RangeIndex(metadata["rows"]))
-        return list(preview_counts(frame, config))
+        return list(preview_counts(frame, config, detailed=True))
 
     @app.get("/api/datasets/{identifier}/column-profile")
     def preview_column_profile(identifier: str, column: str, revision: Optional[int] = Query(None, ge=1)):
