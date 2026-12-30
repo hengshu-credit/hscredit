@@ -172,6 +172,13 @@ function pasteSearch(event){
   const text=event.clipboardData?.getData('text/plain')||''
   if(/[\r\n\t,，;；、]/.test(text)){event.preventDefault();enterManual(text)}
 }
+// 下拉列表收起后，el-select 仍会拦截 Esc。此时只关闭内容选择器，保留下层表单。
+function closeFromSelect(event){
+  if(event.isComposing||!event.target.matches('.el-select__input[aria-expanded="false"]'))return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('update:modelValue',false)
+}
 function beginDrag(field,event){
   if(!bulk.value||event.pointerType!=='mouse'||event.button!==0||event.shiftKey)return
   drag.value={from:field.name,to:field.name,on:!selectedNames.value.has(field.name)}
@@ -299,7 +306,7 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
       <h2 :id="titleId" :class="titleClass">内容选择器</h2>
       <el-button v-if="!manual" class="picker-manual-button" @click="enterManual()">手工输入</el-button>
     </template>
-    <div ref="workspace" class="picker-workspace" :class="{'manual-workspace':manual}">
+    <div ref="workspace" class="picker-workspace" :class="{'manual-workspace':manual}" @keydown.esc.capture="closeFromSelect">
       <nav v-if="!manual" class="picker-categories" aria-label="字段分类">
         <button v-for="[key,label,count] in categories" :key="key" type="button" :aria-pressed="category===key"
           @click="category=key"><span>{{label}}</span><small>{{count}}</small></button>

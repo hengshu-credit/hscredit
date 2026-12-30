@@ -69,3 +69,42 @@ def test_future_missing_label_follows_leftmost_branch_without_training_missing()
     missing_leaf = missing_edges[0]["target"]
     assert positions[missing_leaf][0] == min(positions[edge["target"]][0] for edge in edges)
     assert tree.apply(pd.DataFrame({"评分": [np.nan]})).tolist() == [missing_leaf]
+
+
+@pytest.mark.parametrize("categorical", [False, True])
+def test_two_populated_missing_branches_share_plot_preview_and_rule_labels(categorical):
+    from hscredit.web.tree_preview import tree_preview
+
+    values = ["甲", "乙", None] if categorical else [1.0, 2.0, np.nan]
+    data = pd.DataFrame({"x": values * 10, "target": [0, 1, 1] * 10})
+    tree = MultiwayTreeExtractor(feature_map={"x": "字段"}, n_jobs=1).fit(data)
+    options = {"category_groups": [["甲", "乙"]]} if categorical else {"thresholds": []}
+    tree.manual_split(feature="x", missing_separate=True, **options)
+    for view in (_extract_tree_data(tree), tree_preview(tree, "multiway")):
+        assert view["nodes"][0]["condition"] == "字段 是否缺失"
+        assert view["nodes"][0]["missing_only"] is True
+        assert [edge["label"] for edge in view["edges"]] == ["非缺失", "缺失"]
+    figure = plot_tree(tree)
+    try:
+        assert {"字段 是否缺失", "非缺失", "缺失"} <= {text.get_text() for ax in figure.axes for text in ax.texts}
+    finally:
+        plt.close(figure)
+    assert tree.get_rule_table()["指标含义"].tolist() == ["全部样本", "x: 非缺失", "x: 缺失"]
+    assert tree.get_node_table()["分支条件"].tolist() == ["全部样本", "非缺失", "缺失"]
+    if categorical:
+        probe = pd.DataFrame({"x": ["甲", "新类别", None]})
+        assert tree.get_rules()[0].predict(probe).tolist() == [True, True, False]
+
+
+@pytest.mark.parametrize("reversed_order", [False, True])
+def test_empty_or_reversed_missing_group_keeps_category_details(reversed_order):
+    values = ["甲", "乙", None] if reversed_order else ["甲", "乙", "乙"]
+    data = pd.DataFrame({"x": values * 10, "target": [0, 1, 1] * 10})
+    tree = MultiwayTreeExtractor(n_jobs=1).fit(data)
+    groups = [[None], ["甲", "乙"]] if reversed_order else [["甲", "乙"]]
+    tree.manual_split(feature="x", category_groups=groups, missing_separate=True)
+    view = _extract_tree_data(tree)
+    assert not view["nodes"][0].get("missing_only")
+    route = int(reversed_order)
+    assert view["edges"][route]["label"] == "[甲, 乙] 或未知类别"
+    assert tree.get_rules()[route].description == "x: [甲, 乙] 或未知类别"

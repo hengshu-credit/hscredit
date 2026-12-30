@@ -11,6 +11,9 @@ if(!swatches.length)throw new Error('未找到 hscredit 品牌色卡中的色块
 const backend = {target:'http://127.0.0.1:8765', changeOrigin:false}
 export default defineConfig({
   plugins:[vue()],
+  // 多个工作目录可以共用 node_modules，但不能相互覆盖 Vite 的依赖预构建。
+  // 混用不同版本的依赖块会让 Monaco 在同一页面重复注册扩展。
+  cacheDir:'.cache/vite',
   define:{__HSCREDIT_SWATCHES__:JSON.stringify(swatches)},
   build:{outDir:'../hscredit/resources/platform', emptyOutDir:true, chunkSizeWarningLimit:1600, rollupOptions:{output:{
     // 工作台与 DSH 插件共用文档站的品牌文件，插件安装时从发布资源读取。

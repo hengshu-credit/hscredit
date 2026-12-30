@@ -1025,11 +1025,32 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
         probability = self.predict_proba(X)
         return self.classes_[probability.argmax(axis=1)]
 
+    def _is_missing_only(self, node):
+        """仅将拟合时非缺失与缺失两支都非空、缺失居右的节点展示为专用分裂。"""
+        return node.missing_separate and len(node.children) == 2 and node.missing_branch == 1 and all(self.nodes_[child].counts.sum() > 0 for child in node.children)
+
+    def _branch_label(self, parent, spec, precision=8, *, show_unknown=True):
+        """在图表和规则说明中共用分支名称，保留普通类别组的未知值路由。"""
+        if self._is_missing_only(parent):
+            return "缺失" if spec.kind == "missing" else "非缺失"
+        return spec.label(precision) + (" 或未知类别" if show_unknown and spec.unknown else "")
+
     @staticmethod
-    def _format_rule(path):
+    def _format_rule(path, *, labels=None):
+        """独立的 BinSpec 路径仍可直接导出；拟合树可提供与树图一致的分支说明。"""
         expression = " & ".join(f"({spec.to_expression()})" for spec in path) or "True"
-        description = " 且 ".join(f"{spec.feature}: {spec.label(8)}" + (" 或未知类别" if spec.unknown else "") for spec in path) or "全部样本"
+        if labels is None:
+            labels = [spec.label(8) + (" 或未知类别" if spec.unknown else "") for spec in path]
+        description = " 且 ".join(f"{spec.feature}: {label}" for spec, label in zip(path, labels)) or "全部样本"
         return Rule(optimize_expr(expression), description=description)
+
+    def _format_node_rule(self, path):
+        labels = []
+        parent = self.nodes_[0]
+        for spec in path:
+            labels.append(self._branch_label(parent, spec))
+            parent = self.nodes_[parent.children[spec.bin_id]]
+        return self._format_rule(path, labels=labels)
 
     def get_rules(self, leaf_only=True):
         """将根到节点的路径导出为可执行的 ``Rule`` 对象。
@@ -1055,7 +1076,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
         for node, current in self.nodes_.items():
             if leaf_only and current.children:
                 continue
-            rule = self._format_rule(current.path)
+            rule = self._format_node_rule(current.path)
             rule.name = f"MultiwayTree_N{node}"
             rules.append(rule)
         return rules
@@ -1084,7 +1105,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
         rules = []
         for node in selected:
             current = self._node(node)
-            rule = self._format_rule(current.path)
+            rule = self._format_node_rule(current.path)
             rule.name = f"MultiwayTree_N{node}"
             rules.append(rule)
         return RuleSet(name="多叉树规则集", logic="or", rules=rules, n_jobs=self.n_jobs)
@@ -1254,7 +1275,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
                 ancestor = self.nodes_.get(ancestor.parent)
         result = _node_hit_report(
             rules,
-            self._format_rule,
+            self._format_node_rule,
             datasets,
             target,
             overdue,
@@ -1358,6 +1379,7 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
         self._check_fitted()
         rows = []
         for node, current in self.nodes_.items():
+            rule = self._format_node_rule(current.path)
             row = {
                 "节点编号": node,
                 "父节点": current.parent,
@@ -1370,9 +1392,9 @@ class MultiwayTreeExtractor(ClassifierMixin, ParallelizableMixin, ArtifactSerial
                 "缺失分支": current.missing_branch,
                 "缺失独立分支": "是" if getattr(current, "missing_separate", False) else "否",
                 "样本总数": int(current.counts.sum()),
-                "规则表达式": self._format_rule(current.path).expr,
-                "指标含义": self._format_rule(current.path).description,
-                "分支条件": current.path[-1].label(8) if current.path else "全部样本",
+                "规则表达式": rule.expr,
+                "指标含义": rule.description,
+                "分支条件": self._branch_label(self.nodes_[current.parent], current.path[-1], show_unknown=False) if current.path else "全部样本",
                 "分裂增益": current.gain,
                 "人工分裂": "是" if current.manual else "否",
                 "未知类别分支": current.unknown_branch,

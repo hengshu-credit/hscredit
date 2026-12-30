@@ -156,14 +156,14 @@ def _extract_tree_from_multiway(tree):
             depth=current.depth,
             fill_color=_COLOR_BG,
         )
+        if tree._is_missing_only(current):
+            node.update(missing_only=True, condition=f"{feature} 是否缺失")
         if not binary:
             node["metric_rows"] = [("样本总数", str(n)), ("样本占比", f"{n / total:.2%}")]
             node["metric_rows"] += [(str(label), f"{int(count)} / {count / n:.2%}" if n else "0 / 0.00%") for label, count in zip(tree.classes_, current.counts)]
         nodes.append(node)
         for child, spec in zip(current.children, current.branches):
-            label = spec.label(precision=5)
-            if spec.unknown:
-                label += " 或未知类别"
+            label = tree._branch_label(current, spec, precision=5)
             edges.append(dict(source=node_id, target=child, label=label, label_pos=0.72))
     return dict(nodes=nodes, edges=edges, total_samples=total, overall_bad_rate=base)
 

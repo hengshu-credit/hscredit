@@ -66,16 +66,10 @@ def _label_branches(tree, mode, cards, edges):
         card["missing_count"] = int(missing.sum())
         if mode == "multiway":
             node = tree.nodes_[key]
-            # 只将两个分支均命中且缺失在右的结构回填为专用分裂。其余保留原分组及其顺序。
-            if node.missing_separate and len(node.children) == 2 and node.missing_branch == 1 and 0 < card["missing_count"] < card["n_samples"]:
-                card["missing_only"] = True
-                card["condition"] = f"{card['split_feature']} 是否缺失"
-                incoming[node.children[0]]["label"] = "非缺失"
             for child, spec in zip(node.children, node.branches):
                 if spec.include_missing and not card["missing_count"]:
                     # 从分支定义生成显示文本，不能误删类别名称中的「或缺失」。
-                    label = replace(spec, include_missing=False).label(precision=5)
-                    incoming[child]["label"] = label + (" 或未知类别" if spec.unknown else "")
+                    incoming[child]["label"] = tree._branch_label(node, replace(spec, include_missing=False), precision=5)
                 if child in splits:
                     pending.append((child, positions[spec.mask(values).to_numpy(dtype=bool)]))
             continue
@@ -151,6 +145,8 @@ def tree_preview(tree, mode):
         )
         if not node["is_leaf"]:
             cards[-1]["split"] = _node_split(tree, mode, key)
+            if node.get("missing_only"):
+                cards[-1]["missing_only"] = True
     _label_branches(tree, mode, cards, edges)
     links = [dict(source=int(edge["source"]), target=int(edge["target"]), label=edge["label"], manual=manual[edge["source"]]) for edge in edges]
     return {"nodes": cards, "edges": links}
