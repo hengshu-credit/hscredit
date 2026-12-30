@@ -24,7 +24,23 @@ export function beginTreeEdit(rows,applied,{action,node,split}) {
   const id=appendTreeEdit(rows,action,node)
   if(action==='split'&&split){
     // 从模型参数还原，图上的标题可能是字段别名，切点也可能已缩短。
-    Object.assign(rows.at(-1),treeEditRow({...split,action,node},id-1))
+    const row=rows.at(-1)
+    Object.assign(row,treeEditRow({...split,action,node},id-1))
+    if(split.missing_branch!=null){
+      // 模型会将用户写入的 null 拆成分支序号。只有与当前分裂完全匹配才恢复该标记，
+      // 避免把模型自动选出的缺失方向变成下一次编辑的固定配置。
+      const last=applied.findLast(item=>item.node===node)
+      if(last?.feature===split.feature&&last.action==='split'&&last.splitMode==='manual'){
+        if(split.thresholds&&last.values?.includes('null')){
+          const cuts=JSON.parse(last.values)
+          if(cuts.indexOf(null)===split.missing_branch&&JSON.stringify(cuts.filter(v=>v!==null))===row.values)row.values=last.values
+        }
+        if(split.category_groups&&last.categories?.includes('null')){
+          const groups=JSON.parse(last.categories)
+          if(groups[split.missing_branch]?.includes(null)&&JSON.stringify(groups.map(g=>g.filter(v=>v!==null)))===row.categories)row.categories=last.categories
+        }
+      }
+    }
   }
   return id
 }
@@ -53,14 +69,13 @@ export function nodeEditDraft(row,mode) {
 export function treeEditRow(edit, index) {
   if (edit.draft) return {...edit.draft}
   const multi = edit.thresholds || []
-  const marker = multi.indexOf(null)
-  const missingBranch = edit.missing_branch ?? (marker >= 0 ? marker : null)
+  const missingBranch = edit.missing_branch ?? null
   const missing = missingBranch != null ? 'branch' : edit.missing_separate == null ? 'default' : edit.missing_separate ? 'separate' : 'learn'
   const splitMode = edit.split_mode || (edit.threshold == null && !edit.thresholds && !edit.category_groups ? 'feature' : 'manual')
   return {
     id:index+1, node:edit.node, action:edit.action || 'split', splitMode, missing, missingBranch, grow:!!edit.grow,
     ...(edit.missing_left?{missingLeftField:edit.feature}:{}),
-    feature:edit.feature || '', values:edit.thresholds?JSON.stringify(multi.filter(value=>value!=null)):String(edit.threshold??''),
+    feature:edit.feature || '', values:edit.thresholds?JSON.stringify(multi):String(edit.threshold??''),
     categories:edit.category_groups ? JSON.stringify(edit.category_groups) : '',
   }
 }
@@ -71,12 +86,13 @@ export function treeEditPayload(row, mode, fields) {
   if (row.action === 'prune') return edit
   const choice = row.splitMode || 'manual'
   const multi = mode === 'multiway'
-  const modes = multi ? ['manual','auto','feature','thresholds','grow'] : ['manual','auto','feature','missing']
+  const modes = multi ? ['manual','auto','feature','thresholds','grow','missing'] : ['manual','auto','feature','missing']
   if (!modes.includes(choice)) throw Error('请选择有效的分裂方式')
+  if (multi && row.missingLeftField) throw Error('多叉树分裂方式不支持二叉树的缺失方向')
   if (choice !== 'manual') edit.split_mode = choice
   if (choice === 'grow') return edit
-  if (multi) {
-    if (row.grow) edit.grow = true
+  if (multi && row.grow) edit.grow = true
+  if (multi && choice !== 'missing') {
     if (row.missing === 'separate') edit.missing_separate = true
     if (row.missing === 'learn') edit.missing_separate = false
     if (row.missing === 'branch') {
@@ -109,13 +125,18 @@ export function treeEditPayload(row, mode, fields) {
     const parts=text.split(/[,，]/).map(value=>value.trim())
     thresholds=multi&&!text?[]:parts.map(value=>value===''?NaN:Number(value))
   }
-  if(!thresholds.every(Number.isFinite))throw Error('请输入有效的数值阈值')
+  const cuts=multi?thresholds.filter(value=>value!==null):thresholds
+  if(cuts.length!==thresholds.length){
+    if(!cuts.length||cuts.length!==thresholds.length-1)throw Error('切点中最多可填一个 null，仅区分缺失请选「区分缺失」')
+    if(edit.missing_branch!=null||edit.missing_separate)throw Error('切点中的 null 不能与指定分支或独立缺失分支同时使用')
+  }
+  if(!cuts.every(Number.isFinite))throw Error('请输入有效的数值阈值')
   if (mode === 'binary') {
     if (thresholds.length !== 1) throw Error('二叉树只需一个阈值')
     return {...edit,threshold:thresholds[0],...(row.missingLeftField===row.feature?{missing_left:true}:{})}
   }
   if(!thresholds.length&&!edit.missing_separate)throw Error('请填写分裂阈值，如 [28, 36]')
-  if (thresholds.some((value, i) => i > 0 && value <= thresholds[i - 1])) throw Error('请按递增顺序填写阈值')
+  if (cuts.some((value, i) => i > 0 && value <= cuts[i - 1])) throw Error('请按递增顺序填写阈值')
   if (edit.missing_branch > thresholds.length) throw Error('缺失分支序号不能超过切点数')
   return {...edit, thresholds}
 }

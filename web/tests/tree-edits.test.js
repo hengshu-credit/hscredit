@@ -1,9 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {appendTreeEdit,beginTreeEdit,splitModeGroup,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
+import {appendTreeEdit,beginTreeEdit,nodeEditDraft,splitModeGroup,treeEditPayload,treeEditRow} from '../src/tree-edits.js'
 
 const fields = [{name:'评分', kind:'numeric'}, {name:'布尔', kind:'numeric', dtype:'boolean'}]
 const split = {action:'split', node:2, feature:'评分', values:'0', categories:''}
+
+test('继续分裂开关默认关闭，只对当前多叉分裂生效，历史操作仍可重放',()=>{
+  const rows=[]
+  appendTreeEdit(rows,'split',0)
+  const row=rows[0]
+  assert.equal(row.grow,false)
+  Object.assign(row,{splitMode:'missing',feature:'评分',grow:true})
+  const edit=treeEditPayload(row,'multiway',fields)
+  assert.equal(edit.grow,true)
+  const saved=treeEditRow(edit,0)
+  assert.equal(saved.grow,true)
+  assert.equal(nodeEditDraft(saved,'multiway').grow,false)
+  assert.equal(saved.grow,true)
+  appendTreeEdit(rows,'split',1)
+  assert.equal(rows[1].grow,false)
+  row.grow=false
+  assert.deepEqual(treeEditPayload(row,'multiway',fields),{action:'split',node:0,feature:'评分',split_mode:'missing'})
+})
 
 test('二叉树仅按缺失分裂时清除旧切点和方向，节点回填后仍能继续手工分裂',()=>{
   const row={...split,splitMode:'missing',missingLeftField:'评分'}
@@ -16,6 +34,36 @@ test('二叉树仅按缺失分裂时清除旧切点和方向，节点回填后�
   beginTreeEdit(rows,[...rows],{action:'split',node:3})
   Object.assign(rows[1],{feature:'评分',values:'0.18'})
   assert.deepEqual(treeEditPayload(rows[1],'binary',fields),{action:'split',node:3,feature:'评分',threshold:0.18})
+})
+
+test('多叉区分缺失仅发送当前节点、字段和可选的继续分裂设置',()=>{
+  const row={...split,splitMode:'missing',missing:'branch',missingBranch:5,values:'[1,2]',categories:'[["甲"]]'}
+  const expected={action:'split',node:2,feature:'评分',split_mode:'missing'}
+  const parse=item=>treeEditPayload(item,'multiway',fields)
+  assert.deepEqual(parse(row),expected)
+  assert.deepEqual(parse({...row,grow:true}),{...expected,grow:true})
+  assert.deepEqual(parse({...row,feature:'布尔'}),{...expected,feature:'布尔'})
+  assert.deepEqual(parse(treeEditRow({...expected,grow:true},0)),{...expected,grow:true})
+  assert.throws(()=>parse({...row,feature:''}),/分裂字段/)
+})
+
+test('多叉切点中的 null 可以指定缺失分支，回填时区分用户标记和自动学习的方向',()=>{
+  const edit={action:'split',node:0,feature:'评分',thresholds:[-1,null,3]}
+  const previous=treeEditRow(edit,0)
+  const parse=values=>treeEditPayload({...previous,values},'multiway',fields)
+  assert.deepEqual(parse(previous.values),edit)
+  for(const thresholds of [[null,1],[1,null]])assert.deepEqual(parse(JSON.stringify(thresholds)),{...edit,thresholds})
+  for(const invalid of ['[null]','[null,1,null]','[1,null,1]','[2,null,1]','[false,null,1]'])assert.throws(()=>parse(invalid))
+  const applied=[previous]
+  for(const branch of [0,1]){
+    const rows=[...applied]
+    beginTreeEdit(rows,applied,{action:'split',node:0,split:{feature:'评分',thresholds:[-1,3],missing_branch:branch}})
+    assert.deepEqual(JSON.parse(rows.at(-1).values),branch===1?edit.thresholds:[-1,3])
+  }
+  const categories={action:'split',node:1,feature:'布尔',category_groups:[[false,null],[true]]}
+  const rows=[treeEditRow(categories,0)]
+  beginTreeEdit(rows,[...rows],{action:'split',node:1,split:{feature:'布尔',category_groups:[[false],[true]],missing_branch:0}})
+  assert.deepEqual(JSON.parse(rows.at(-1).categories),categories.category_groups)
 })
 
 test('节点弹窗的三个互斥选项保留多叉树的调整切点和继续生长操作',()=>{

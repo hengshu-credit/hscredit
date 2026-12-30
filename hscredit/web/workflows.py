@@ -142,15 +142,36 @@ def single_sections(bundle, frames, labels_by_dataset, config, binner, feature):
                         bundle.configured_plot(f"{prefix} / {title} / {group_name}", config, "target_plot", bin_overdues_plot, bin_table=group_table, n_jobs=1, title=f"{desc or feature} · {group_name}")
 
 
+def _split_multiway_missing(tree, training, node, feature, grow):
+    """用当前节点的非缺失值构造一个普通组，独立缺失分支始终在右侧。"""
+    from hscredit.core.binning._categorical import unique_non_missing_typed
+
+    if type(grow) is not bool:
+        raise ValueError("继续生长必须为布尔值")
+    if feature not in tree.features_:
+        raise ValueError("请从当前分析字段中选择分裂字段")
+    if node not in tree.nodes_:
+        raise ValueError(f"节点 {node} 不存在")
+    values = training[feature].iloc[tree._positions(node)]
+    if not 0 < values.count() < len(values):
+        raise ValueError("当前节点的分裂字段需同时有缺失值和非缺失值，请选择其他分裂方式")
+    # 不向普通组传递其他节点的类别或缺失分支位置。交给原有分裂器处理未知类别和后续生长。
+    groups = {"thresholds": []} if tree._numeric[feature] else {"category_groups": [unique_non_missing_typed(values)]}
+    tree.manual_split(training, node=node, feature=feature, missing_separate=True, grow=grow, **groups)
+
+
 def _split_tree_node(tree, training, mode, node, edit):
     """显式选择自动方式后才省略字段或切点，旧配置继续按手填方式解释。"""
     choice = edit.get("split_mode", "manual")
-    if choice == "missing" and mode == "binary":
+    if choice == "missing" and mode in ("binary", "multiway"):
         if not edit.get("feature"):
             raise ValueError("请选择分裂字段")
-        if any(key in edit for key in ("threshold", "thresholds", "category_groups", "missing_left", "missing_branch", "missing_separate", "grow")):
+        if any(key in edit for key in ("threshold", "thresholds", "category_groups", "missing_left", "missing_branch", "missing_separate")) or (mode == "binary" and "grow" in edit):
             raise ValueError("仅按缺失与非缺失分裂时只需指定字段，请移除阈值和其他分裂配置")
-        tree.manual_split(training, feature=edit["feature"], node=node, missing_separate=True)
+        if mode == "multiway":
+            _split_multiway_missing(tree, training, node, edit["feature"], edit.get("grow", False))
+        else:
+            tree.manual_split(training, feature=edit["feature"], node=node, missing_separate=True)
         return
     if choice not in ("manual", "feature", "auto", "thresholds", "grow"):
         raise ValueError("请选择有效的分裂方式")

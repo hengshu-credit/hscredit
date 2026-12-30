@@ -7,6 +7,7 @@ import FieldSelectFrame from './FieldSelectFrame.vue'
 import SelectedFieldNames from './SelectedFieldNames.vue'
 
 const props = defineProps({
+  appendTo: Object, disabled: Boolean,
   modelValue: [String, Array], fields: {type:Array, required:true}, label: {type:String, required:true},
   placeholder: {type:String, default:'选择字段'}, multiple:Boolean, limit:Number, clearable:Boolean, allowManual:Boolean
 })
@@ -58,14 +59,15 @@ function apply(value) {
         :aria-label="label" placeholder="输入字段名，按回车确认" @change="apply"/>
       <el-input v-else :model-value="modelValue" :aria-label="label" placeholder="输入字段名" :clearable="clearable" @update:model-value="apply"/>
     </template>
-    <el-button v-else class="field-trigger" :class="{'has-fields':names.length}" :aria-label="label" aria-haspopup="dialog" :aria-expanded="open"
+    <el-button v-else class="field-trigger" :disabled="disabled" :class="{'has-fields':names.length}" :aria-label="label" aria-haspopup="dialog" :aria-expanded="open"
       :aria-description="names.length?'已选 '+names.length+' 个字段。可滚动查看，或直接输入和粘贴字段名。':placeholder"
       @click="openFromClick" @paste="paste" @keydown="typeName" @keydown.down.prevent="show()"
       @keydown.page-down.prevent="display.page(1)" @keydown.page-up.prevent="display.page(-1)">
-      <SelectedFieldNames ref="display" :names="names.map(fieldLabel)" :placeholder="placeholder"/><el-icon v-if="!names.length"><ArrowDown/></el-icon>
+      <SelectedFieldNames ref="display" :names="names.map(fieldLabel)" :placeholder="placeholder"/>
+      <slot name="suffix"><el-icon v-if="!names.length"><ArrowDown/></el-icon></slot>
     </el-button>
     <FieldContentPicker v-if="open" v-model="open" :fields="fields" :selected="modelValue" :multiple="multiple"
-      :limit="limit" :clearable="clearable" :initial-text="initialText" @select="apply"/>
+      :limit="limit" :clearable="clearable" :append-to="appendTo" :initial-text="initialText" @select="apply"/>
   </FieldSelectFrame>
 </template>
 <style>

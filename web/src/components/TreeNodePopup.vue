@@ -10,9 +10,11 @@ const node=props.selection.node
 const popup=ref(null),draft=ref(null),confirmation=ref(null),saving=ref(false),error=ref('')
 const controller=new AbortController()
 const editorHeight=ref(null)
-try{draft.value=props.editor.begin({action:'split',node:node.node_id,split:node.split})}
+const split=node.missing_only?{...node.split,split_mode:'missing'}:node.split
+try{draft.value=props.editor.begin({action:'split',node:node.node_id,split})}
 catch(e){error.value=e.message}
 const pruning=computed(()=>confirmation.value?.edit.action==='prune')
+const showErrorInBody=computed(()=>!draft.value||draft.value.row.splitMode==='missing')
 const summary=computed(()=>{
   const edit=confirmation.value?.edit
   if(!edit||pruning.value)return ''
@@ -23,7 +25,7 @@ const summary=computed(()=>{
   if(edit.split_mode==='feature')return field+' · 自动选择分裂条件'
   if(edit.category_groups)return field+' · 类别组 '+JSON.stringify(edit.category_groups)
   const cuts=edit.thresholds??[edit.threshold]
-  return field+(cuts.length?' · 切点 '+cuts.join('，'):' · 区分缺失与非缺失')
+  return field+(cuts.length?' · 切点 '+cuts.map(c=>c===null?'缺失':c).join('，'):' · 区分缺失与非缺失')
 })
 const parsed=computed(()=>{
   if(!draft.value)return {}
@@ -117,14 +119,14 @@ onBeforeUnmount(()=>{
     </header>
     <div v-if="confirmation" class="node-body review" role="alertdialog" :aria-label="pruning?'确认剪枝':'确认分裂'">
       <strong>{{pruning?'确认剪除下级分支？':'确认应用分裂条件？'}}</strong>
-      <p v-if="!pruning">{{summary}}</p>
+      <p v-if="!pruning">{{summary}}<template v-if="confirmation.edit.grow"> · 继续分裂</template></p>
       <span class="muted" v-if="pruning">将移除该节点的所有下级分支，节点 {{node.node_id}} 会成为叶节点。</span>
       <span class="muted" v-else-if="!node.is_leaf&&confirmation.edit.split_mode!=='grow'">这次分裂会替换该节点现有的下级分支。</span>
     </div>
     <div v-else class="node-body">
       <TreeSplitFields v-if="draft" v-model:editor-height="editorHeight" :row="draft.row" :mode="editor.mode" :fields="editor.fields"
                        inline :append-to="overlays" :disabled="saving"/>
-      <p v-if="error&&!draft" role="alert">{{error}}</p>
+      <p v-if="error&&showErrorInBody" role="alert">{{error}}</p>
     </div>
     <footer v-if="confirmation">
       <el-button class="review-back" :disabled="saving" @click="cancel">返回修改</el-button>
@@ -132,7 +134,7 @@ onBeforeUnmount(()=>{
     </footer>
     <footer v-else>
       <el-button v-if="!node.is_leaf" type="danger" link :icon="Scissor" @click="review('prune')">剪枝</el-button>
-      <span v-if="error&&draft" role="alert" :title="error">{{error}}</span>
+      <span v-if="error&&!showErrorInBody" role="alert" :title="error">{{error}}</span>
       <span v-else class="muted">{{parsed.warning}}</span>
       <el-button @click="cancel">取消</el-button>
       <el-button type="primary" :disabled="!parsed.edit" @click="review('split')">应用调整</el-button>
@@ -144,11 +146,11 @@ onBeforeUnmount(()=>{
 .node-popup{position:fixed;z-index:1000;display:flex;flex-direction:column;width:min(440px,100vw - 16px);height:260px;max-height:calc(100dvh - 16px);
   background:var(--surface);border:1px solid var(--border);box-shadow:var(--el-box-shadow-light);font-size:var(--font-body);color:var(--text);
   --el-font-size-base:var(--font-body);--el-font-size-small:var(--font-body);--font-caption:var(--font-body)}
-.node-popup :deep(.el-button),.node-popup :deep(.el-checkbox__label),.node-popup :deep(.el-select__wrapper),
+.node-popup :deep(.el-button),.node-popup :deep(.el-select__wrapper),
 .node-popup :deep(.el-input__inner),.node-popup :deep(.el-textarea__inner){font-size:var(--font-body)}
 header,footer{display:flex;align-items:center;gap:8px}
 .node-popup .el-button{margin:0}
-.node-popup.multiway{height:calc(226px + var(--editor-height,4 * var(--code-line-height) + 14px))}
+.node-popup.multiway{height:calc(256px + var(--editor-height,4 * var(--code-line-height) + 14px))}
 .node-popup .node-body{flex:1;scrollbar-gutter:stable}
 .review{overflow-wrap:anywhere}
 .review strong{display:block;margin:0 0 8px}
@@ -161,6 +163,7 @@ header .rate{border-left:1px solid var(--border);padding-left:8px;line-height:1.
 .node-popup header .el-button{margin-left:auto}
 .node-body{padding:14px;overflow:auto;overscroll-behavior:contain;min-height:0}
 [role=alert]{margin:0;color:var(--danger);overflow-wrap:anywhere}
+.node-body .split-fields+[role=alert]{margin-top:14px}
 footer{flex:none;height:60px;padding:8px 14px;justify-content:flex-end;border-top:1px solid var(--line-soft)}
 footer span{flex:1;line-height:1.4;max-height:100%;overflow:auto;overscroll-behavior:contain}
 </style>

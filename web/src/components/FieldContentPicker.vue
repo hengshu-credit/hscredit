@@ -16,6 +16,7 @@ import ManualFieldSuggestions from './ManualFieldSuggestions.vue'
 import {addFields,bulkFieldState,fieldNameIndex,fieldTerms,resolveFieldTerms,suggestedFieldNames} from '../field-selection'
 
 const props = defineProps({
+  appendTo: Object,
   modelValue: Boolean, fields: {type: Array, required: true}, selected: [String, Array],
   multiple: Boolean, limit: Number, clearable: Boolean, confirmLabel: {type: String, default: '确定'}, initialText:{type:String,default:''}
 })
@@ -293,7 +294,7 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
 </script>
 <template>
   <el-dialog :model-value="modelValue" class="field-picker-dialog" width="min(940px, 96vw)" top="5vh"
-    append-to-body destroy-on-close @open-auto-focus="manual?writer?.focus():finder?.focus()" @update:model-value="emit('update:modelValue',$event)">
+    append-to-body :append-to="appendTo" destroy-on-close @open-auto-focus="manual?writer?.focus():finder?.focus()" @update:model-value="emit('update:modelValue',$event)">
     <template #header="{titleId,titleClass}">
       <h2 :id="titleId" :class="titleClass">内容选择器</h2>
       <el-button v-if="!manual" class="picker-manual-button" @click="enterManual()">手工输入</el-button>
@@ -318,12 +319,12 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
       </section>
       <div v-else class="picker-main">
         <div class="picker-filters" role="group" aria-label="字段筛选">
-          <el-autocomplete ref="finder" v-model="search" :fetch-suggestions="suggestNames" :debounce="0" :trigger-on-focus="false"
+          <el-autocomplete ref="finder" v-model="search" :append-to="appendTo" :fetch-suggestions="suggestNames" :debounce="0" :trigger-on-focus="false"
             :prefix-icon="Search" placeholder="原始字段名或中文名称" aria-label="筛选字段名称" clearable
             @input="exactName=null" @select="item=>exactName=item.value" @clear="exactName=null" @paste="pasteSearch">
             <template #default="{item}"><span :title="fieldLabel(item.value)">{{fieldLabel(item.value)}}</span></template>
           </el-autocomplete>
-          <el-select v-model="selectedTypes" multiple collapse-tags collapse-tags-tooltip clearable aria-label="筛选数据类型"
+          <el-select v-model="selectedTypes" :append-to="appendTo" multiple collapse-tags collapse-tags-tooltip clearable aria-label="筛选数据类型"
             :placeholder="activeTypeFragment?'类型含「'+typeQuery.trim()+'」':'全部数据类型'" @change="typeQuery=''">
             <template #header><el-input v-model="typeQuery" clearable placeholder="输入类型片段" aria-label="搜索数据类型"/></template>
             <el-option v-for="dtype in typeOptions" :key="dtype" :label="dtype" :value="dtype"/>
@@ -374,7 +375,7 @@ onBeforeUnmount(()=>{stopTimer();window.removeEventListener('pointerup',endDrag)
         <div class="picker-paging">
           <small v-if="bulk" class="picker-hint">拖选或 Shift 连选</small>
           <span>共 {{filtered.length}} 条</span>
-          <el-select class="compact-choice" :model-value="size" aria-label="每页字段数" @update:model-value="resize(Number($event)); hideTransient()" size="small" :empty-values="[null, undefined]">
+          <el-select class="compact-choice" :append-to="appendTo" :model-value="size" aria-label="每页字段数" @update:model-value="resize(Number($event)); hideTransient()" size="small" :empty-values="[null, undefined]">
             <el-option v-for="n in pageSizes" :key="n" :value="n" :label="n+' 条/页'"/>
           </el-select>
           <el-pagination :current-page="current" :page-size="size" :total="filtered.length" :pager-count="5" size="small"

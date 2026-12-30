@@ -82,7 +82,29 @@ function resizeKey(event){
   event.preventDefault()
   event.stopPropagation()
 }
-let editor, runtime, focusRequested = false, syncing = false
+let editor, runtime, focusRequested = false, syncing = false, disposed = false
+
+const loadRuntime=()=>import('../code-editor.js')
+async function openRuntime(){
+  try{return await loadRuntime()}
+  catch(error){
+    // 首次请求可能遇到开发服务重载或网络中断。仅重试模块加载，不重复创建编辑器。
+    if(disposed||!(error instanceof TypeError))throw error
+    await new Promise(resolve=>setTimeout(resolve,250))
+    if(!disposed)return loadRuntime()
+  }
+}
+function disposeEditor(){
+  const current=editor
+  editor=null
+  if(!current)return
+  try{
+    if(current.getModel()){
+      runtime.setCodeFormatter(current,null)
+      runtime.setEditorSchema(current,null)
+    }
+  }finally{current.dispose()}
+}
 
 // 粘贴完整规则后再规范化，避免逐键改写打断输入或影响其他 JSON 编辑器。
 function normalizePastedRules(){
@@ -128,8 +150,8 @@ async function formatCode(model,token){
 onMounted(async () => {
   window.addEventListener(codeStyleEvent,syncCodeStyle)
   try {
-    runtime = await import('../code-editor.js')
-    if (!host.value) return
+    runtime = await openRuntime()
+    if (disposed||!host.value) return
     editor = runtime.createCodeEditor(host.value, {
       value: props.modelValue, language: props.language, ariaLabel: props.label,
       placeholder: props.placeholder, readOnly: locked.value,tabFocusMode:!props.fill,
@@ -151,8 +173,11 @@ onMounted(async () => {
     ready.value = true
     if (focusRequested) editor.focus()
   } catch (error) {
-    console.error('代码编辑器加载失败', error)
+    if(disposed)return
+    console.warn('代码编辑器初始化异常', error)
+    ready.value = false
     failed.value = true
+    disposeEditor()
     await nextTick()
     if(focusRequested)fallback.value?.focus()
   }
@@ -168,13 +193,10 @@ watch(locked, readOnly => editor?.updateOptions({readOnly}))
 watch(() => props.schema, schema => { if (editor) runtime.setEditorSchema(editor, schema) })
 watch(expressionContext, context => { if (editor) runtime.setExpressionContext(editor, context) })
 onBeforeUnmount(() => {
+  disposed=true
   window.removeEventListener(codeStyleEvent,syncCodeStyle)
   formatController?.abort()
-  if (editor) {
-    runtime.setCodeFormatter(editor, null)
-    runtime.setEditorSchema(editor, null)
-    editor.dispose()
-  }
+  disposeEditor()
 })
 </script>
 
@@ -195,12 +217,11 @@ onBeforeUnmount(() => {
         <el-button v-if="readOnly&&!$slots.actions" size="small" :icon="CopyDocument" :aria-label="'复制'+label" @click="copyCode">复制代码</el-button>
       </div>
     </div>
-    <div v-if="failed" class="code-editor-toolbar" role="status">编辑器加载失败，当前以纯文本显示。</div>
     <div ref="surface" class="code-editor-surface" :style="{height:fill?undefined:height}">
-      <div v-show="!failed" ref="host" class="code-editor-host">
+      <div v-if="!failed" ref="host" class="code-editor-host">
         <span v-if="!ready" class="code-editor-loading" role="status">正在加载编辑器…</span>
       </div>
-      <textarea v-if="failed" ref="fallback" class="code-editor-fallback" :aria-label="label" :value="modelValue" :rows="rows" :placeholder="placeholder"
+      <textarea v-else ref="fallback" class="code-editor-fallback" :aria-label="label" :value="modelValue" :rows="rows" :placeholder="placeholder"
                 :disabled="disabled" :readonly="readOnly" spellcheck="false" @input="!locked&&emit('update:modelValue', $event.target.value)"/>
       <div v-if="$slots.actions&&!showToolbar" class="editor-actions"><slot name="actions"/></div>
       <button v-if="resize!=='none'" type="button" class="editor-resize-handle" :data-axis="resize"
