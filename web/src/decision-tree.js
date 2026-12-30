@@ -75,7 +75,7 @@ function metrics(node,options,amount=false){
     ['样本总数',treeQuantity(node.n_samples,amount)+' ('+pct(node.sample_pct)+')'],
     ['坏样本数',treeQuantity(node.bad_count,amount)+' ('+(node.n_samples?pct(node.bad_rate):'—')+')'],
     ['LIFT指标',node.n_samples?ratio(node.lift,2):'—'],
-    ['风险拒绝比',ratio(node.risk_reject_ratio,2)],
+    ['风险拒绝比',pct(node.risk_reject_ratio)],
   ]
   if(options.show_gini!==false)rows.unshift(['GINI系数',node.n_samples?ratio(node.gini,4):'—'])
   return rows

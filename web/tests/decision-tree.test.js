@@ -58,10 +58,11 @@ test('订单和金额同一节点按各自的总体占比和节点坏率显示�
     edges:[{source:0,target:1,label:'≤ 15'},{source:0,target:2,label:'> 15'}]}
   const layout=decisionTreeLayout(tree,measure)
   const {nodes,amountNodes}=layout
-  assert.deepEqual(nodes[1].metrics,[['GINI系数','0.2188'],['样本总数','8 (80.00%)'],['坏样本数','1 (12.50%)'],['LIFT指标','0.63'],['风险拒绝比','-1.88']])
+  assert.deepEqual(nodes[1].metrics,[['GINI系数','0.2188'],['样本总数','8 (80.00%)'],['坏样本数','1 (12.50%)'],['LIFT指标','0.63'],['风险拒绝比','-187.50%']])
   assert.deepEqual(amountNodes[0].metrics,[['GINI系数','0.2438'],['样本总数','4,087,203.00 (100.00%)'],['坏样本数','580,611.00 (14.21%)'],['LIFT指标','1.00'],['风险拒绝比','—']])
   assert.equal(amountNodes[1].metrics[1][1],'376,908,700,000,220.50 (25.00%)')
-  assert.deepEqual(amountNodes[2].metrics.map(row=>row[1]),['—','0.00 (0.00%)','0.00 (—)','—','0.00'])
+  assert.deepEqual(amountNodes[1].metrics.at(-1),['风险拒绝比','175.00%'])
+  assert.deepEqual(amountNodes[2].metrics.map(row=>row[1]),['—','0.00 (0.00%)','0.00 (—)','—','0.00%'])
   const geometry=row=>[row.node_id,row.x,row.y,row.header,row.height,row.lines]
   assert.deepEqual(nodes.map(geometry),amountNodes.map(geometry))
   for(const [cards,offset] of [[nodes,layout.orderOffset],[amountNodes,layout.amountOffset]]){

@@ -115,7 +115,7 @@ function format(v,col,row){
   if(ksCell(row,col.key)&&typeof v==='number')return profileValue('KS',v)
   if(summary.value)return profileValue(col.label,v,hasQuantiles.value)
   if(props.formatValue)return props.formatValue(col.label,v)
-  if(binning.value)return featureBinValue(col.label,v)
+  if(binning.value||(!props.fieldHeaders&&typeof col.label==='string'&&col.label.endsWith('风险拒绝比')))return featureBinValue(col.label,v)
   if(v==null)return '—'
   if(typeof v==='number'&&!Number.isInteger(v))return Number(v.toPrecision(6))
   return typeof v==='object'?JSON.stringify(v):String(v)

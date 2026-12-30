@@ -92,9 +92,6 @@ def _write_report_table(data, excel_writer, *, amount_basis=False, merge_columns
         "指标IV值",
         "分档IV值",
         "分档WOE值",
-        "风险拒绝比",
-        "累计风险拒绝比",
-        "累积风险拒绝比",
         "分裂增益",
         "原始IV值",
         "有效IV值",
@@ -105,7 +102,7 @@ def _write_report_table(data, excel_writer, *, amount_basis=False, merge_columns
         if metric in identifiers:
             continue
         numeric = pd.api.types.is_numeric_dtype(data[column])
-        percent = column in (kwargs.get("percent_cols") or ()) or metric.endswith(("率", "占比", "KS值")) or metric in {"KS", "坏账改善", "累积坏账改善"}
+        percent = column in (kwargs.get("percent_cols") or ()) or metric.endswith(("率", "占比", "KS值")) or metric in {"KS", "坏账改善", "累积坏账改善", "风险拒绝比", "累计风险拒绝比", "累积风险拒绝比"}
         if percent:
             number_format = "0.00%"
         elif "金额" in metric or (metric in counts and amount_basis):

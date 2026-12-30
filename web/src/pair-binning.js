@@ -7,8 +7,8 @@ export const binMetrics=['样本总数','样本占比','好样本数','坏样本
 export function binValue(key,value){
   if(value==null||value==='')return '—'
   if(typeof value!=='number')return value
-  if(['样本占比','坏样本率','坏账改善'].includes(key))return (100*value).toFixed(2)+'%'
-  if(key==='风险拒绝比'||key.endsWith('值'))return value.toFixed(4)
+  if(['样本占比','坏样本率','坏账改善'].includes(key)||key.endsWith('风险拒绝比'))return (100*value).toFixed(2)+'%'
+  if(key.endsWith('值'))return value.toFixed(4)
   if(key==='二维分箱'&&value===-3)return '未分配'
   if(['分箱','二维分箱'].includes(key)&&value===-2)return '特殊值'
   return value.toLocaleString()

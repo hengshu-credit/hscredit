@@ -72,6 +72,20 @@ test('两表共享当前排序和搜索，重名标签不覆盖，不用格式�
   assert.deepEqual(stats.rows.map(row=>row.节点编号),[3,8])
 })
 
+test('风险拒绝比各标签都显示百分数，搜索匹配显示值，排序保留原始精度',()=>{
+  const data=sample()
+  data.nodes[0].风险拒绝比=-.5680583
+  data.node_labels[0].amount_nodes[0].风险拒绝比=.123442
+  data.node_labels[0].amount_nodes[1].风险拒绝比=.123441
+  const stats=nodeStatistics(data)
+  const [order,amount]=stats.panes
+  const metric=amount.columns[5].children.at(-1)
+  assert.equal(order.format(metric.label,stats.rows[0][order.columns[4].children.at(-1).key]),'-56.81%')
+  assert.deepEqual(stats.rows.map(row=>amount.format(metric.label,row[metric.key])),['12.34%','12.34%'])
+  assert.deepEqual(nodeTableRows(stats,stats.panes,'-56.81%',null).map(row=>row.节点编号),[3])
+  assert.deepEqual(nodeTableRows(stats,stats.panes,'',{prop:metric.key,order:'ascending'}).map(row=>row.节点编号),[8,3])
+})
+
 test('单目标使用平铺表头，未传金额只输出订单，百分比、比值和空值保持原口径',()=>{
   const {nodes}=sample()
   const stats=nodeStatistics({nodes},'主标签')
@@ -79,7 +93,10 @@ test('单目标使用平铺表头，未传金额只输出订单，百分比、�
   assert.deepEqual(stats.panes[0].columns.slice(4).map(col=>col.label),metrics)
   assert.equal(statisticValue('坏账改善',-.125),'-12.50%')
   assert.equal(statisticValue('风险拒绝比',null),'—')
-  assert.equal(statisticValue('风险拒绝比',-.162),'-0.1620')
+  assert.equal(statisticValue('风险拒绝比',-.162),'-16.20%')
+  assert.equal(statisticValue('风险拒绝比',1.234567,true),'123.46%')
+  assert.equal(statisticValue('风险拒绝比',0,true),'0.00%')
+  assert.equal(statisticValue('LIFT值',1.25,true),'1.2500')
   assert.equal(statisticValue('样本总数',125000,true),'125,000.00')
   assert.equal(statisticValue('节点编号',1024),'1024')
   assert.equal(statisticValue('样本占比',.321),'32.10%')

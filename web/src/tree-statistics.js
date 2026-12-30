@@ -11,7 +11,7 @@ const identifiers=[
 ]
 const metrics=['样本总数','样本占比','好样本数','坏样本数','坏样本率','LIFT值','坏账改善','风险拒绝比']
 const volumes=new Set(['样本总数','好样本数','坏样本数'])
-const rates=new Set(['样本占比','坏样本率','坏账改善'])
+const rates=new Set(['样本占比','坏样本率','坏账改善','风险拒绝比'])
 
 export function statisticValue(label,value,amount=false){
   if(value==null)return '—'
@@ -41,8 +41,8 @@ export function nodeStatistics(result,primary,targetLabel=name=>name){
   for(const [index,label] of labels.entries()){
     // 相同的列宽让两张表横向滚动时仍按标签和指标对齐。金额列按实际显示位数留白。
     const widths=columns.map(name=>{
-      if(!volumes.has(name))return 104
-      let width=100
+      if(!volumes.has(name)&&name!=='风险拒绝比')return 104
+      let width=volumes.has(name)?100:104
       for(const pane of panes)for(const row of pane.series[index]){
         width=Math.max(width,pane.format(name,row[name]).length*8+24)
       }

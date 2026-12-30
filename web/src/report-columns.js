@@ -59,7 +59,6 @@ export function reportColumns(rows,reportLabel=name=>name,headers){
 export function featureBinValue(key,value){
   if(typeof value==='number'){
     if(key.endsWith('占比')||key.endsWith('坏账改善'))return (100*value).toFixed(2)+'%'
-    if(key.endsWith('风险拒绝比'))return value.toFixed(4)
     if(/(IV|WOE|KS)值$/.test(key))return value.toFixed(6)
   }
   return binValue(key,value)

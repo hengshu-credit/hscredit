@@ -68,6 +68,13 @@ def test_shared_rule_apis_and_excel(tree, data, tmp_path, long_format):
     headings = ["节点编号", "指标含义", "组合策略", "是否叶子", "是否调整"]
     headers = [(r, c) for r in range(1, detail.max_row + 1) for c in range(2, detail.max_column - 3) if [detail.cell(r, c + j).value for j in range(5)] == headings]
     assert len(headers) == 8
+    for header in {row for row, _ in headers}:
+        ratios = [cell.column for cell in detail[header] if cell.value == "风险拒绝比"]
+        assert len(ratios) >= 2  # 订单与金额各一列，宽表中每个标签都应保留百分比格式。
+        for column in ratios:
+            assert detail.cell(header + 1, column).value is None  # 根节点命中全部样本
+            assert detail.cell(header + 1, column).number_format == "0.00%"
+            assert detail.cell(header + 2, column).number_format == "0.00%"
     node_ids = tree.get_rule_table()["节点编号"].tolist()
     expressions = tree.get_rule_table()["组合策略"].tolist()
     for ordinal, ((header, column), image) in enumerate(zip(headers, detail._images)):
@@ -467,6 +474,7 @@ def test_report_formats_metric_levels_and_preserves_full_precision(tmp_path):
             ("PSI", "FPD"): [rate],
             ("样本总数", "FPD"): [1234],
             ("样本金额", "FPD"): [1234.56789],
+            ("累计风险拒绝比", "FPD"): [rate],
         }
     )
     mixed = pd.DataFrame(
@@ -476,15 +484,16 @@ def test_report_formats_metric_levels_and_preserves_full_precision(tmp_path):
             "LIFT值": [1, 2],
             "指标IV值": [rate, rate],
             "分档KS值": [rate, rate],
+            "累积风险拒绝比": [-rate, np.nan],
         }
     )
-    rule_wide = pd.DataFrame({("分箱详情", "节点编号"): [1], ("AUC", "坏样本率"): [rate]})
+    rule_wide = pd.DataFrame({("分箱详情", "节点编号"): [1], ("AUC", "坏样本率"): [rate], ("金额", "风险拒绝比"): [rate], ("金额", "LIFT值"): [rate]})
     path = tmp_path / "格式.xlsx"
     with ExcelWriter() as writer:
         writer.set_filename(str(path))
         _write_report_table(wide, writer, sheet_name="宽表", percent_cols=["坏样本率", "KS"], decimal=None)
         _write_report_table(mixed, writer, sheet_name="混合口径", decimal=None)
-        _write_report_table(rule_wide, writer, sheet_name="规则宽表", decimal=None)
+        _write_report_table(rule_wide, writer, sheet_name="规则宽表", amount_basis=True, decimal=None)
     book = load_workbook(path)
     assert [book["宽表"].cell(4, c).number_format for c in range(3, 9)] == [
         "0.00%",
@@ -501,6 +510,11 @@ def test_report_formats_metric_levels_and_preserves_full_precision(tmp_path):
     assert book["混合口径"]["D3"].number_format == "0.0000"
     assert book["混合口径"]["F3"].number_format == "0.00%"
     assert book["规则宽表"]["C4"].number_format == "0.00%"
+    for sheet, cell, expected in [("宽表", "I4", rate), ("混合口径", "G3", -rate), ("混合口径", "G4", None), ("规则宽表", "D4", rate)]:
+        assert book[sheet][cell].number_format == "0.00%"
+        assert book[sheet][cell].value == expected
+    assert book["规则宽表"]["E4"].number_format == "0.0000"
+    assert book["规则宽表"]["E4"].value == rate
     book.close()
 
 

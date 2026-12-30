@@ -69,6 +69,9 @@ test('单标签和长表保留分箱信息、行标签和指标，空表无列',
 test('分箱指标按子列格式化，占比和坏率与规则表一致，保留微小 IV',()=>{
   assert.equal(featureBinValue('坏样本率',0.541667),'54.17%')
   assert.equal(featureBinValue('好样本占比',0.001541),'0.15%')
+  assert.equal(featureBinValue('风险拒绝比',-.162),'-16.20%')
+  assert.equal(featureBinValue('累计风险拒绝比',1.25),'125.00%')
+  assert.equal(featureBinValue('累积风险拒绝比',null),'—')
   assert.equal(featureBinValue('分档IV值',0.000045),'0.000045')
   assert.equal(featureBinValue('LIFT值',2.003),'2.0030')
   assert.equal(featureBinValue('分档KS值',null),'—')
