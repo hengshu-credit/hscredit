@@ -5,7 +5,8 @@ import HeightResizeHandle from './HeightResizeHandle.vue'
 const props = defineProps({height:[String,Number], maxHeight:[String,Number], fill:Boolean})
 const viewport = ref(null)
 const chosen = defineModel({type:Number, default:null})
-const tableSize = computed(() => props.fill?{height:'100%'}:({
+// 切换到填满外框时显式清除表格高度上限，否则 Element Plus 会保留内联 max-height。
+const tableSize = computed(() => props.fill?{height:'100%',maxHeight:''}:({
   height: chosen.value ?? props.height ?? '',
   maxHeight: chosen.value === null ? props.maxHeight ?? '' : '',
 }))
