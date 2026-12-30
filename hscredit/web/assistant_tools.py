@@ -81,14 +81,19 @@ def _tool(name, description, properties, *required):
 _TOOLS = [
     _tool(
         "hscredit_fields",
-        "分页查询当前数据版本的字段名、类型、缺失数及唯一值数。可按名称或字典中文名搜索，不返回样本值。",
+        "分页查询字段名、类型、用途、缺失数及唯一值数。“仅作标签”不能用作特征。可按名称或字典中文名搜索，不返回样本值。",
         {
             "query": {"type": "string", "maxLength": 128},
             "page": _PAGE,
             "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
         },
     ),
-    _tool("hscredit_target", "核对标签的有效样本、好坏样本数和坏样本率，缺失标签按平台口径剔除。", _LABEL, "target"),
+    _tool(
+        "hscredit_target",
+        "剔除缺失标签后核对有效样本、好坏样本数和坏样本率。非 0/1 二分类先确认 positive_label，逾期天数用 dpd。",
+        _LABEL,
+        "target",
+    ),
     _tool(
         "hscredit_binning",
         "对一个特征计算分箱坏样本率、IV、WOE、KS 和 LIFT。类别值使用箱号代替。",
@@ -157,8 +162,10 @@ def validate_features(metadata, features, target):
         validate_columns(available, [target])
     if features:
         validate_columns(available, features)
-    if any(field == target or _outcome(metadata, field) for field in features):
-        raise ValueError("请从特征中移除目标标签和逾期结果字段")
+    excluded = [field for field in features if field == target or _outcome(metadata, field)]
+    if excluded:
+        names = json.dumps(excluded, ensure_ascii=False)
+        raise ValueError(f"请从特征中移除目标和“仅作标签”的字段 {names}。可用 hscredit_fields 核对用途。")
 
 
 def _fields(metadata, query="", page=1, page_size=20):
@@ -489,7 +496,12 @@ class AssistantTools:
             raise ValueError("投影超过 500 万个单元格，请使用平台后台任务")
         data = self.workspace.read_snapshot_columns(meta, [target, *features])
         if name == "hscredit_target":
-            result = next(preview_counts(data, labels))
+            try:
+                result = next(preview_counts(data, labels))
+            except ValueError as exc:
+                if "dpd" in arguments:
+                    raise
+                raise ValueError(f"{exc}。请确认二分类坏样本取值后传 positive_label，不要猜测。逾期天数请用 dpd。") from None
         else:
             result = _binning(data, labels, features[0], arguments.get("method", "quantile"), arguments.get("bins", 5))
         names = feature_map(data)

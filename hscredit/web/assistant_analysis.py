@@ -22,7 +22,11 @@ _TOOLS = [
         "诊断全表缺失、常量、重复行和疑似标识字段，列出日期与标签线索。指定 features 后再检查集中度和数值异常。",
         {
             "missing_threshold": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.5, "description": "高缺失率下限，含边界"},
-            "features": {**_FEATURES, "maxItems": 8, "description": "额外检查的非标签字段，最多 8 个"},
+            "features": {
+                **_FEATURES,
+                "maxItems": 8,
+                "description": "最多 8 个，排除 hscredit_fields 标为“仅作标签”的字段。查全表概况时省略",
+            },
         },
     ),
     _tool(
@@ -31,7 +35,7 @@ _TOOLS = [
         {
             "date": {**_FIELD, "description": "日期时间字段"},
             "freq": {"type": "string", "enum": ["D", "W", "M", "Q", "Y"], "default": "M"},
-            "features": {**_FEATURES, "maxItems": 4, "description": "跟踪缺失率的非标签字段，最多 4 个"},
+            "features": {**_FEATURES, "maxItems": 4, "description": "跟踪缺失率，最多 4 个。排除分期日期、目标和“仅作标签”的字段"},
             "page": {"type": "integer", "minimum": 1, "maximum": 100000, "default": 1},
             **_LABEL,
         },

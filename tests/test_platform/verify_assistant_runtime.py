@@ -9,6 +9,7 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -109,8 +110,6 @@ def test_native_workspace_directory_and_presets(tmp_path, monkeypatch):
 
 def test_workspace_context_bundle_hot_switch(tmp_path, monkeypatch):
     """同一原生页面反复停用和启用整包，验证实际会话、工具、技能和冷启动。"""
-    from time import monotonic, sleep
-
     for key in ("HSCREDIT_AI_API_KEY", "DEEPSEEK_API_KEY", "HSCREDIT_AI_BASE_URL"):
         monkeypatch.delenv(key, raising=False)
     name = "dsh-hscredit-context"
@@ -234,7 +233,7 @@ def test_native_web_profile_starts_reuses_and_shuts_down(tmp_path, monkeypatch):
 
 
 @contextmanager
-def _mock_model(monkeypatch, *, guide=False, target=None, connector=False, actions=None):
+def _mock_model(monkeypatch, *, guide=False, target=None, connector=False, actions=None, failures=None):
     requests = []
     answered = Event()
 
@@ -242,6 +241,16 @@ def _mock_model(monkeypatch, *, guide=False, target=None, connector=False, actio
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers.get("Authorization"), body))
+            if failures and len(requests) in failures:
+                status, delay = failures[len(requests)]
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("x-request-id", "test-request")
+                if delay is not None:
+                    self.send_header("Retry-After", str(delay))
+                self.end_headers()
+                self.wfile.write(b'{"message":"resource pool tpm exhausted","code":"8"}')
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -379,8 +388,8 @@ def _native_prompt(client, question, *followups, binding=None, preset=None, prep
                 "payload": {"args": args},
             }
             result = browser.post("/api/" + method, json=message).json()["result"]
-            assert result["ok"]
-            if method != "connectors/saveServer":
+            assert result["ok"], result.get("error", {}).get("message")
+            if method not in {"connectors/saveServer", "credentials/set"}:
                 return result["value"]
 
         roster = rpc("agentPresets/list")["presets"]
@@ -406,6 +415,103 @@ def _native_prompt(client, question, *followups, binding=None, preset=None, prep
         if after:
             after(rpc, session["sessionId"])
         return roster
+
+
+def _wait_for_event(rpc, sid, kind):
+    deadline = monotonic() + 30
+    while True:
+        page = rpc("session/page", request={"address": {"kind": "session", "sessionId": sid}})
+        events = [row["event"] for row in page["records"] if row["type"] == "event"]
+        if any(event["type"] == kind for event in events):
+            return events
+        assert not any(event["type"] == "turn/end" for event in events), kind
+        assert monotonic() < deadline, [event["type"] for event in events]
+        sleep(0.05)
+
+
+def test_workspace_recovers_from_rate_limit_without_replaying_tools(tmp_path, monkeypatch):
+    """真实 DSH 先查字段，随后模型限流并短暂不可用，同一步重试共用计数，工具只执行一次。"""
+    events = []
+
+    def fields(body):
+        row = json.loads(body["messages"][-1]["content"])["数据集"][0]
+        return "fields", {"reference": row["reference"]}
+
+    steps = [lambda _: ("datasets", {}), fields, None, None, lambda _: None]
+    with _mock_model(monkeypatch, actions=steps, failures={3: (429, None), 4: (503, 1)}) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            frame = pd.DataFrame({"评分": [600, 635], "FPD": [0, 1], "MOB1": [0, 8], "商品类别": ["甲", "乙"]})
+            client.app.state.workspace.add_dataset(frame, "演示贷款")
+            _native_prompt(client, "查演示贷款的字段。", binding={"workspace": True}, after=lambda rpc, sid: events.extend(_wait_for_event(rpc, sid, "turn/end")))
+            assert answered.is_set() and len(requests) == 5
+            receipts = [json.loads(body["messages"][-1]["content"]) for _, _, body in requests[2:]]
+            assert receipts[0] == receipts[1] == receipts[2]
+            columns = receipts[0]["列顺序"]
+            rows = [dict(zip(columns, row)) for row in receipts[0]["字段列表"]]
+            assert [row["字段"] for row in rows] == list(frame.columns)
+            assert [row["用途"] for row in rows] == ["", "仅作标签", "仅作标签", ""]
+    assert sum(event["type"] == "tool/call" for event in events) == 2
+    retries = [event["data"] for event in events if event["type"] == "llm/retry"]
+    assert [r["retry"] for r in retries] == [1, 2] and retries[0]["retryId"] == retries[1]["retryId"]
+    assert 4500 <= retries[0]["delayMs"] <= 5500 and retries[0]["maxRetries"] == 4
+    assert "限流" in retries[0]["failure"]["message"] and retries[1]["delayMs"] == 1000
+    assert next(e["data"]["reason"]["kind"] for e in events if e["type"] == "turn/end") == "completed"
+
+
+@pytest.mark.parametrize("delay,cancel", [(30, True), (61, False)])
+def test_workspace_respects_rate_limit_and_cancel(tmp_path, monkeypatch, delay, cancel):
+    """可取消服务端指定的等待。超过上限时直接说明原因，不抢先重发。"""
+
+    def check(rpc, sid):
+        if cancel:
+            waiting = _wait_for_event(rpc, sid, "llm/retry")
+            retry = next(e["data"] for e in waiting if e["type"] == "llm/retry")
+            assert retry["delayMs"] == 30000
+            rpc("session/cancel", request={"sessionId": sid})
+        events = _wait_for_event(rpc, sid, "turn/end")
+        assert not any(e["type"] == "llm/retry-started" for e in events)
+        reason = next(e["data"]["reason"] for e in events if e["type"] == "turn/end")
+        if cancel:
+            assert reason["kind"] == "aborted"
+        else:
+            error = reason["error"]
+            assert error["code"] == "RATE_LIMIT" and error["status"] == 429 and error["requestId"] == "test-request"
+            assert "限流" in error["message"] and "61 秒" in error["message"]
+
+    with _mock_model(monkeypatch, failures={1: (429, delay)}) as (requests, _):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            _native_prompt(client, "你好", binding={"workspace": True}, after=check)
+        assert len(requests) == 1
+
+
+@pytest.mark.parametrize("disable", [False, True])
+def test_workspace_rate_limit_stops_at_budget(tmp_path, monkeypatch, disable):
+    """持续限流最多补发四次，用户显式关闭时一次都不补发。"""
+    events = []
+
+    def configure(rpc, sid):
+        provider = {
+            "api": "openai-completions",
+            "apiKeyEnv": "TEST_LIMIT_KEY",
+            "baseURL": os.environ["HSCREDIT_AI_BASE_URL"],
+            "models": [{"id": "test-risk-model", "name": "test-risk-model", "contextWindow": 65536, "maxTokens": 4096}],
+        }
+        if disable:
+            provider["retryPolicy"] = {"mode": "normal", "maxRetries": 0}
+        rpc("credentials/set", ref="TEST_LIMIT_KEY", value="local-test-token")
+        rpc("settings/update", ns="llm-pi-ai", patch={"providers": {"local-test": provider}})
+        rpc("session/selectModel", request={"sessionId": sid, "provider": "local-test", "model": "test-risk-model"})
+
+    with _mock_model(monkeypatch, failures={i: (429, 0.1) for i in range(1, 8)}) as (requests, _):
+        # 使用用户在工作台配置的服务商，避免平台预设锁定模型配置。
+        monkeypatch.delenv("HSCREDIT_AI_API_KEY")
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            _native_prompt(client, "你好", binding={"workspace": True}, prepare=configure, after=lambda rpc, sid: events.extend(_wait_for_event(rpc, sid, "turn/end")))
+        assert len(requests) == (1 if disable else 5)
+        retries = [event["data"]["retry"] for event in events if event["type"] == "llm/retry-started"]
+        assert retries == ([] if disable else [1, 2, 3, 4])
+        reason = next(e["data"]["reason"] for e in events if e["type"] == "turn/end")
+        assert reason["error"]["code"] == "RATE_LIMIT"
 
 
 @pytest.mark.parametrize("preset", ["standard", "ptc", "cordis"])

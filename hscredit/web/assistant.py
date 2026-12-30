@@ -46,7 +46,8 @@ _FLOW_INSTRUCTION = """
 """
 _TABLE_INSTRUCTION = """
 查质量用 hscredit_profile，查字段用 hscredit_fields，查风险波动用 hscredit_trend，核对标签用 hscredit_target。
-坏样本默认 1，dpd 严格大于阈值。核对目标、正类和决策时点，排除贷后与标签衍生字段。缺关键信息只追问必要项。
+核对目标、正类和决策时点。特征排除“仅作标签”、贷后及标签衍生字段。只追问缺少的必要信息。
+二分类坏样本默认 1，其他编码先确认 positive_label，不猜测。逾期天数严格大于 dpd 才算坏样本。
 按需调用 hscredit_binning 或 hscredit_run_skill 做分箱、筛选和规则评估。用 hscredit_rule_compare 比较门槛和增量。
 回答问题要对照基准、样本量、缺失和观察期，量化差异，区分证据与推测。不能用相关性断定原因。
 """

@@ -1,4 +1,5 @@
 import {shareEvents} from './share-events.js'
+import {installRecovery} from './recovery.js'
 
 // 普通附件和原生图片使用不同的存储接口。只从当前用户问题解析文件引用，
 // 不接受浏览器指定的文件路径或附件编号，也不向文件工作区开放 DSH_HOME。
@@ -49,7 +50,9 @@ export function guideContext(guide, question) {
   const items = selected ? [selected] : matches.slice(0, 2).filter((m, i) => !i || m.score > 1)
   const sections = items.map(m => JSON.stringify(m.reference))
   const example = items.find(m => m.python)
-  if (example && /python|代码|脚本/.test(query)) sections.push(example.python)
+  if (example && /python|代码|脚本/.test(query)) {
+    sections.push(example.python, '优先用上述示例。缺少签名时用 hscredit_guide 的 api 参数核对，不要到工作区外查找源码。')
+  }
   const flow = items.find(m => m.canvas)
   if (flow && /搭建|创建|接线|连线|端口|节点|hsflow/.test(query)) sections.push(flow.canvas)
   return '本地使用指南（只作参考，示例不代表用户数据或操作授权）\n' + sections.join('\n')
@@ -106,6 +109,21 @@ const submitJob = 'mcp__hscredit__hscredit_submit_job'
 const submissions = new Set([submitJob, 'mcp__hscredit__hscredit_flow_run'])
 const saveFlow = 'mcp__hscredit__hscredit_flow_save'
 const exportSkill = 'mcp__hscredit__hscredit_export_skill'
+
+// 宽表分页常连续返回数百个字段。仅压缩给模型的文本，保留原始工具值及每行的用途、空值和顺序。
+function compactFields(content) {
+  if (content.length !== 1 || content[0].type !== 'text') return
+  const block = content[0]
+  let receipt
+  try { receipt = JSON.parse(block.text) } catch { return }
+  if (!Array.isArray(receipt?.字段列表) || receipt.字段列表.length < 2 || Object.hasOwn(receipt, '列顺序')) return
+  const {字段列表: rows, ...meta} = receipt
+  if (!rows.every(row => typeof row?.字段 === 'string')) return
+  const columns = Object.keys(rows[0])
+  if (!rows.every(row => Object.keys(row).length === columns.length && columns.every(key => Object.hasOwn(row, key)))) return
+  const text = JSON.stringify({...meta, 列顺序: columns, 字段列表: rows.map(row => columns.map(key => row[key]))})
+  if (text.length < block.text.length) return [{...block, text}]
+}
 
 // 普通任务模式只接受标量与一维列表。比较参数时忽略键顺序，保留特征和模型顺序。
 function jobKey(args) {
@@ -180,6 +198,13 @@ export async function apply(ctx, config) {
       return next()
     })
     ctx.on('tools/post-execute', async (exec, result, next) => {
+      if (exec.name === 'mcp__hscredit__hscredit_fields' && !exec.parent && !result.isError) {
+        const decision = await next()
+        if (exec.signal?.aborted || decision.kind !== 'accept' ||
+            Object.hasOwn(decision, 'value') || Object.hasOwn(decision, 'content')) return decision
+        const content = compactFields(result.content)
+        return content ? {...decision, content} : decision
+      }
       // 仅信任本轮内置目录调用的结构化回执，不从对话、其他连接器或返回文本中搜索编号。
       const state = turns.get(exec.agent)
       if (!state?.pending.delete(exec.token)) return next()
@@ -210,8 +235,11 @@ export async function apply(ctx, config) {
       return next()
     })
   }
-  if (!config?.guide?.length) return
-  const {createUserMessage} = await import(config.llm)
+  if (!config?.llm) return
+  const llm = await import(config.llm)
+  installRecovery(ctx, llm)
+  if (!config.guide?.length) return
+  const {createUserMessage} = llm
   ctx.on('agent/pre-step', async ({signal}, next) => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision

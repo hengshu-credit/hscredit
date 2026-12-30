@@ -22,6 +22,8 @@ test('首轮只提供匹配主题，限定英文缩写边界，按需附一份�
   assert.doesNotMatch(demo,/流程画布|示例代码/)
   const question=guideContext(index,'hscredit 用 Python 演示分箱，目标变量是 FPD，私有信息')
   assert.match(question,/目标变量.*\n.*分箱.*\n示例代码/)
+  assert.match(question,/hscredit_guide.*工作区外/)
+  assert.doesNotMatch(guideContext(index,'分箱是什么'),/工作区外/)
   assert.doesNotMatch(question,/产品入门|私有信息/)
   const snapshot=['衡枢业务上下文','```json',JSON.stringify({html:'分箱'.repeat(900)}),'```'].map(line=>'> '+line).join('\n')
   assert.equal(guideContext(index,snapshot+'\n\nＫＳ 的含义'),guideContext(index,'ＫＳ 的含义'))

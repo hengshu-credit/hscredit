@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from jsonschema import Draft202012Validator
 
+from hscredit.web.assistant import _TurnTools, _WebBinding, _instruction, _workspace_definitions
 from hscredit.web.assistant_tools import AssistantTools
 from hscredit.web.storage import Workspace, write_json
 
@@ -52,6 +53,43 @@ def test_field_search_never_loads_rows_or_examples(tools, monkeypatch):
     assert (row["字段"], row["类型"], row["唯一值数"]) == ("渠道", "类别", 2)
     assert "原始类别" not in json.dumps(result, ensure_ascii=False)
     assert tools.call("hscredit_fields", {"query": "fpd"})["匹配数"] == 1
+
+
+def test_workspace_describes_feature_and_label_constraints_before_calling():
+    catalog = {tool["name"]: tool for tool in _workspace_definitions()}
+    profile = catalog["hscredit_profile"]["inputSchema"]["properties"]
+    assert "仅作标签" in profile["features"]["description"]
+    assert "positive_label" in catalog["hscredit_target"]["description"]
+    instruction = _instruction({}, workspace=True)
+    assert "仅作标签" in instruction and "positive_label" in instruction
+
+
+def test_profile_rejects_label_features_with_actionable_feedback(tools, monkeypatch):
+    binding = _WebBinding(dataset_id=tools.dataset_id, revision=tools.revision)
+    turn = _TurnTools(tools.workspace, binding, tools.submit_job)
+    read = Mock(wraps=tools.workspace.read_snapshot_columns)
+    monkeypatch.setattr(tools.workspace, "read_snapshot_columns", read)
+    result = turn.execute("hscredit_profile", {"features": ["评分", "MOB1", "逾期记录"]})
+    assert result["error"]
+    hint = result["result"]["提示"]
+    assert "仅作标签" in hint and "MOB1" in hint and "逾期记录" in hint and "评分" not in hint
+    read.assert_not_called()
+    corrected = turn.execute("hscredit_profile", {"features": ["评分"]})
+    assert not corrected["error"] and corrected["result"]["指定字段检查"][0]["字段"] == "评分"
+
+
+@pytest.mark.parametrize("extra", [{}, {"positive_label": "错误猜测"}])
+def test_target_requires_confirmed_positive_without_disclosing_values(tools, extra):
+    binding = _WebBinding(dataset_id=tools.dataset_id, revision=tools.revision)
+    turn = _TurnTools(tools.workspace, binding, tools.submit_job)
+    result = turn.execute("hscredit_target", {"target": "渠道", **extra})
+    assert result["error"]
+    hint = result["result"]["提示"]
+    assert "确认" in hint and "positive_label" in hint
+    assert "错误猜测" not in hint and "原始类别" not in hint
+    confirmed = turn.execute("hscredit_target", {"target": "渠道", "positive_label": "原始类别乙"})
+    assert not confirmed["error"] and confirmed["result"]["坏样本"] == 20
+    assert "原始类别" not in json.dumps(confirmed, ensure_ascii=False)
 
 
 def test_counts_and_bins_use_only_pinned_columns(tools, monkeypatch):
