@@ -4,10 +4,40 @@ from contextlib import closing
 
 import pytest
 from openpyxl import load_workbook
+from openpyxl.drawing.spreadsheet_drawing import TwoCellAnchor
+from openpyxl.utils import get_column_letter
 
 from hscredit.report.model_comparison import write_model_comparison
 
 _CHAPTERS = ["目录", "1-基本信息", "2-模型性能", "3-模型对比", "4-稳定性分析", "5-模型摘要", "6-样本分布", "7-指标横评", "8-指标口径"]
+
+
+def _picture_height(sheet, picture):
+    """按实际起止行及偏移量计算图高（磅），并独立验证原图比例。"""
+    anchor = picture.anchor
+    assert isinstance(anchor, TwoCellAnchor) and anchor.editAs == "twoCell"
+    first, last = anchor._from, anchor.to
+    height = sum(sheet.row_dimensions[i + 1].height for i in range(first.row, last.row)) + (last.rowOff - first.rowOff) / 12700
+    width_px = sum(round(sheet.column_dimensions[get_column_letter(i + 1)].width * 8) for i in range(first.col, last.col)) + (last.colOff - first.colOff) / 9525
+    assert 0 < width_px <= 980
+    assert height == pytest.approx(width_px * 0.75 * picture.height / picture.width, abs=0.001)
+    return height
+
+
+def _check_panel_spacing(sheet):
+    """用文件中的实际图高和显式行高核对图前、图后留白，不假设阅读器的默认行高。"""
+    titles = [row for (row, col), cell in sheet._cells.items() if col == 2 and cell.value]
+    for image in sheet._images:
+        start = image.anchor._from.row + 1
+        title = max(row for row in titles if row < start)
+        assert start == title + 2
+        assert sheet.row_dimensions[title].height >= 20
+        assert 6 <= sheet.row_dimensions[start - 1].height <= 12
+        after = min((row for row in titles if row > start), default=max(sheet.row_dimensions) + 1)
+        heights = [sheet.row_dimensions[i].height for i in range(start, after)]
+        assert all(height is not None and height > 0 for height in heights)
+        gap = sum(heights) - _picture_height(sheet, image)
+        assert 10 <= gap <= 16
 
 
 def _comparison(labels):
@@ -65,6 +95,7 @@ def test_comparison_report(tmp_path, labels):
         cover = book["2-模型性能"]
         assert cover["B2"].value == "二、模型性能评估"
         assert len(cover._images) == len(labels)
+        _check_panel_spacing(cover)
         assert len({img.anchor._from.row for img in cover._images}) == len(labels)
         assert cover["B7"].style == "header_left" and cover["C7"].style == "header_middle"
         assert cover["B8"].style == "middle_odd"
@@ -123,7 +154,7 @@ def test_many_models_and_samples_preserve_every_pair_when_chart_is_split(tmp_pat
         assert len(cover._images) == 4
         for left, right in zip(cover._images, cover._images[1:]):
             height = (right.anchor._from.row - left.anchor._from.row - 1) * 12
-            assert left.anchor.ext.cy / 12700 <= height
+            assert _picture_height(cover, left) <= height
         matrix = book["7-指标横评"]
         rows = matrix[matrix.auto_filter.ref]
         assert len(rows) == 16 and len(rows[0]) == 11
@@ -166,6 +197,7 @@ def test_metric_panels_stability_and_dataset_name_preserved(tmp_path, monkeypatc
     assert "0.4300" in seen["AUC"][1]
     with closing(load_workbook(path)) as book:
         assert len(book["2-模型性能"]._images) == 3
+        _check_panel_spacing(book["2-模型性能"])
         stable = book["4-稳定性分析"]
         rows = stable[stable.auto_filter.ref]
         assert len(rows) == 5
@@ -208,5 +240,6 @@ def test_curve_sheets_follow_analysis_mode(tmp_path, labels, monkeypatch):
             assert all(book[title].column_dimensions[col].width == 18 for col in "BCDEFGHI")
             assert data["preferred_dataset"] in book[title]["B5"].value
             assert len(book[title]._images) == 2 * len(data["datasets"]) * (len(labels) if i == 0 else len(data["models"]))
+            _check_panel_spacing(book[title])
             for image, following in zip(book[title]._images, book[title]._images[1:]):
-                assert image.anchor.ext.cy / 12700 <= (following.anchor._from.row - image.anchor._from.row - 1) * 12
+                assert _picture_height(book[title], image) <= (following.anchor._from.row - image.anchor._from.row - 1) * 12

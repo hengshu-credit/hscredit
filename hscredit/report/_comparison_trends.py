@@ -5,7 +5,7 @@ from textwrap import fill
 
 import numpy as np
 
-from ._comparison_plots import _COLORS, _legend, _save_panel, _series_style, _style_axis
+from ._comparison_plots import _COLORS, _insert_panel, _legend, _panel_caption, _save_panel, _series_style, _style_axis
 
 _METRICS = ("AUC", "KS", "PSI")
 _GROUP_LIMIT = 12
@@ -118,7 +118,7 @@ def write_trend_charts(writer, ws, data, detail, *, time):
     """每个样本与标签分面，每六个模型一幅图。高基数分组限制图片规模，明细不裁剪。"""
     from openpyxl.utils import quote_sheetname
 
-    from .model_comparison import _note, _section
+    from .model_comparison import _note, _text
 
     writer.insert_value2sheet(ws, "B3", value="查看全部趋势明细", style="middle", font_color=writer.theme_color, end_space="D3")
     writer.insert_hyperlink2sheet(ws, "B3", hyperlink=f"#{quote_sheetname(detail.title)}!B2")
@@ -141,7 +141,7 @@ def write_trend_charts(writer, ws, data, detail, *, time):
     row = 6
     for number, pair in enumerate(sorted(panels, key=lambda key: key[0] != data["preferred_dataset"]), 1):
         dataset, label = pair
-        row = _section(writer, ws, row, f"{number}、{dataset}  /  评估标签 {label}")
+        row = _panel_caption(writer, ws, row, _text(f"{number}、{dataset}  /  评估标签 {label}"))
         records = panels[pair]
         names = {item["模型"] for item in records}
         models = [entry["模型"] for entry in data["models"] if entry["模型"] in names]
@@ -149,6 +149,5 @@ def write_trend_charts(writer, ws, data, detail, *, time):
             chart = _chart(records, models[offset : offset + len(_COLORS)], time)
             if chart:
                 image, size = chart
-                row, _ = writer.insert_pic2sheet(ws, image, (row, 2), figsize=size)
-                row += 1
+                row = _insert_panel(writer, ws, row, image, size)
     return row

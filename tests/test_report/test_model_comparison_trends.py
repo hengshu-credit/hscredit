@@ -14,7 +14,7 @@ from PIL import Image
 from hscredit.report._comparison_curves import comparison_curves
 from hscredit.report._comparison_plots import _panel, _RANKING
 from hscredit.report.model_comparison import write_model_comparison
-from .test_model_comparison_workbook import _comparison
+from .test_model_comparison_workbook import _check_panel_spacing, _comparison
 
 
 def _trends(labels, dimensions, count=14):
@@ -90,6 +90,7 @@ def test_trend_chapters_keep_every_row_and_gap(tmp_path, labels, dimensions, sec
             if i < len(sections) - 1:
                 assert page["B3"].hyperlink.location == f"#'{sections[-1]}'!B2"
                 assert len(page._images) == len(labels) * 2
+                _check_panel_spacing(page)
         detail = book[sections[-1]]
         rows = detail[detail.auto_filter.ref]
         assert [cell.value for cell in rows[0]] == list(data["trends"][0])

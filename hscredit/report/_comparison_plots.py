@@ -2,8 +2,11 @@
 
 from collections import defaultdict
 from io import BytesIO
+from math import ceil
 
 import numpy as np
+from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
+from openpyxl.utils.units import pixels_to_EMU
 
 # 主题蓝、橙、黄绿、莓红、淡紫来自品牌色卡，青色补足第六个系列。
 # 黄绿在白底上用同色相的深色线条。形状和线型辅助辨认相近或重合的曲线。
@@ -28,6 +31,46 @@ def _save_panel(fig, *, dpi):
     fig.clear()
     buffer.seek(0)
     return buffer
+
+
+def _panel_caption(writer, ws, row, text, *, style="header_middle"):
+    """先按合并后的宽度为多行标题计高，标题边框与图例之间另留间距。"""
+    writer.insert_value2sheet(ws, (row, 2), text, style=style, end_space=(row, 9), horizontal="left", vertical="center", wrap_text=True)
+    writer.adjust_rows_height(ws, rows=row, min_height=21, extra_padding=8)
+    return row + 1
+
+
+def _insert_panel(writer, ws, row, image, size):
+    """在空白区域按图片实际显示高度排版，返回可写下一段标题的行号。"""
+    writer.set_row_height(ws, row, 9)
+    start = row + 1
+    writer.insert_pic2sheet(ws, image, (start, 2), figsize=size)
+    # 图片按 96 DPI 锚定，而工作表行高用磅。Excel 可能重算模板的默认行高，
+    # 所以显式写入图占用的行，并将不足一行的余量与图后 12 磅留白放在同一行。
+    picture = ws._images[-1]
+    rows = int(picture.height // 16)
+    tail = picture.height - rows * 16
+    for index in range(start, start + rows):
+        writer.set_row_height(ws, index, 12)
+    bottom = start + rows
+    writer.set_row_height(ws, bottom, 12 + ceil(tail) * 72 / 96)
+    # 打印时 Excel 会按打印机的字体度量缩放列宽、行高。两端都锚定在单元格上，
+    # 保证图底跟随行高变化，避免固定尺寸的图片遮盖下一节。模板常规字体的数字宽为 8 px。
+    col, offset = 2, picture.width
+    while True:
+        width = max(1, round(writer._effective_column_width(ws, col) * 8))
+        if offset < width:
+            break
+        col += 1
+        offset -= width
+    picture.anchor = TwoCellAnchor(
+        editAs="twoCell",
+        _from=AnchorMarker(col=1, row=start - 1),
+        to=AnchorMarker(col=col - 1, colOff=pixels_to_EMU(offset), row=bottom - 1, rowOff=pixels_to_EMU(tail)),
+    )
+    # 最后一张图之后可能没有文字，仍让工作表的有效范围覆盖图底。
+    ws.cell(bottom, 2)
+    return bottom + 1
 
 
 def _series_style(i, count, *, dense=False):
@@ -133,16 +176,14 @@ def write_curve_sections(writer, ws, data, row, *, axis, first_section=1):
             suffix = f"（第 {start // 6 + 1} 组）" if len(lines) > 6 else ""
             scope = "评估标签" if fixed == "标签" else "模型"
             heading = f"{section}、{dataset}  /  {scope} {name}{suffix}"
-            writer.insert_value2sheet(ws, (row, 2), value=heading, style="header_middle", align={"horizontal": "left"})
-            row += 1
+            row = _panel_caption(writer, ws, row, heading)
             for index, specs in enumerate((_RANKING, _DECISIONS), 1):
                 if not any(series.get(key) for series, _ in part for key, *_ in specs):
                     continue
                 subtitle = "ROC、KS、PR、累计 LIFT、增益与概率校准" if index == 1 else f"分类阈值与决策指标（虚线为任务阈值 {data['threshold']:g}）"
-                writer.insert_value2sheet(ws, (row, 2), value=f"{section}.{index}、{subtitle}", style="header_middle", align={"horizontal": "left"})
+                row = _panel_caption(writer, ws, row, f"{section}.{index}、{subtitle}")
                 image, size = _panel(part, axis, specs, data["threshold"])
-                row, _ = writer.insert_pic2sheet(ws, image, (row + 1, 2), figsize=size)
-                row += 1
+                row = _insert_panel(writer, ws, row, image, size)
     return row
 
 

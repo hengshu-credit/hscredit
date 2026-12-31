@@ -12,7 +12,7 @@ from openpyxl.utils import get_column_letter, quote_sheetname
 
 from ..excel import ExcelWriter, dataframe2excel
 from ..excel.writer import literal_strings
-from ._comparison_plots import _COLORS, _save_panel, _style_axis
+from ._comparison_plots import _COLORS, _insert_panel, _panel_caption, _save_panel, _style_axis
 from ._comparison_trends import trend_sections, write_trend_charts
 from ._excel_layout import title_pattern
 from ._model_layout import chapter_number, configuration_table, fit_report_titles, write_model_contents
@@ -174,8 +174,7 @@ def _draw_chart(writer, ws, row, part, metrics, spans):
     fig.legend(handles, names, loc="upper center", ncol=min(3, len(models)), frameon=False, fontsize=sizes["legend"])
     fig.tight_layout(rect=(0, 0, 1, 1 - (0.65 if len(models) > 3 else 0.39) / height))
     image = _save_panel(fig, dpi=get_defaults()["dpi"])
-    end, _ = writer.insert_pic2sheet(ws, image, (row, 2), figsize=(980, int(980 * height / 11)))
-    return end
+    return _insert_panel(writer, ws, row, image, (980, int(980 * height / 11)))
 
 
 def _chart_blocks(part):
@@ -243,14 +242,14 @@ def _performance(writer, ws, data, performance, percentages, curves):
         spans[name] = (lo, 1 if spec["percent"] or hi == lo else hi)
     for number, label in enumerate(data["labels"], 2):
         name = label["标签"]
-        end = _section(writer, ws, end + 2, f"{number}、各数据集模型效果（{name}，{label['用途']}）")
+        end = _section(writer, ws, end + 2 if number == 2 else end, f"{number}、各数据集模型效果（{name}，{label['用途']}）")
         block = performance[performance["标签"] == name]
         for part in _chart_blocks(block):
             for start in range(0, len(ordered), 4):
                 group = ordered[start : start + 4]
                 title = "、".join(m["name"] for m in group)
-                _note(writer, ws, end, f"评估标签「{name}」    {title}", end_col=9)
-                end = _draw_chart(writer, ws, end + 1, part, group, spans) + 1
+                end = _panel_caption(writer, ws, end, _text(f"评估标签「{name}」    {title}"), style="middle")
+                end = _draw_chart(writer, ws, end, part, group, spans)
 
 
 def _stability(writer, ws, performance, percentages):

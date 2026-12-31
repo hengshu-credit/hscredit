@@ -8,6 +8,7 @@ from datetime import date as calendar_date
 import pandas as pd
 import numpy as np
 from openpyxl.cell.cell import MergedCell
+from openpyxl.drawing.spreadsheet_drawing import TwoCellAnchor
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.cell import coordinate_to_tuple
 import re
@@ -86,6 +87,11 @@ def fit_report_titles(worksheet):
         else:
             merged.append(area)
     for picture in worksheet._images:
+        if isinstance(picture.anchor, TwoCellAnchor):
+            pic_row = picture.anchor._from.row + 1
+            end = picture.anchor.to
+            right[pic_row] = max(right.get(pic_row, 0), end.col + int(end.colOff > 0))
+            continue
         if isinstance(picture.anchor, str):
             pic_row, column = coordinate_to_tuple(picture.anchor)
             width = picture.width
