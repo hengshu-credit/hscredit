@@ -1,8 +1,9 @@
 """可通过 Python 启动的本地风控工作台，Web 依赖按需加载。"""
 
 from .launcher import launch, launch_inference
+from .notebook_datasets import list_datasets, read_dataset
 
-__all__ = ["launch", "create_app", "launch_inference", "create_inference_app"]
+__all__ = ["launch", "create_app", "launch_inference", "create_inference_app", "list_datasets", "read_dataset"]
 
 
 def create_inference_app(data_dir=None, *, local_only=False, record_prediction_bodies=None):

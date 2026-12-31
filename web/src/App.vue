@@ -11,7 +11,7 @@ import {useTargetConfig} from './target-config'
 import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
-import {Coin,DataLine,Filter,Cpu,DocumentChecked,Share,Cloudy,Calendar,FolderOpened,DataAnalysis,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
+import {Coin,DataLine,Filter,Cpu,DocumentChecked,Share,Cloudy,Calendar,FolderOpened,DataAnalysis,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,Tickets,CircleCheck} from '@element-plus/icons-vue'
 import TianshuAiLogo from './components/TianshuAiLogo.vue'
 import {api} from './api'
 import {useExploration,useFieldPreview,runningStatuses} from './exploration'
@@ -20,6 +20,7 @@ import {chosenFormat,columnKind,fieldChoices,pairChoices} from './explore-format
 import {THEME_KEY,normalizeTheme,applyTheme} from './theme'
 import ThemeSettings from './components/ThemeSettings.vue'
 import AssistantHost from './components/AssistantHost.vue'
+import JupyterLab from './components/JupyterLab.vue'
 import {assistantSource} from './assistant-navigation'
 import DatasetCorrelation from './components/DatasetCorrelation.vue'
 import TaskCenter from './components/TaskCenter.vue'
@@ -63,6 +64,12 @@ const flowSection=ref(''), savedFlowId=ref('')
 const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeCanvas=ref(false)
 const flowJobId=ref(''), serviceSource=ref(null)
 const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
+const labOpened=ref(false),snippetsOpen=ref(false)
+watch(assistantOpen,open=>{if(open)snippetsOpen.value=false})
+function toggleSnippets(){
+  snippetsOpen.value=!snippetsOpen.value
+  if(snippetsOpen.value)assistantOpen.value=false
+}
 const topbar=ref(null)
 const recentPages=ref([businessSource.value])
 const referenceTarget=ref(null)
@@ -71,6 +78,7 @@ const menus=[
   {id:'ai',name:'AI 工作台',icon:TianshuAiLogo},
   {id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'},
   {id:'explore',name:'数据探索',icon:DataLine,desc:'从分布、缺失与相关性出发，理解每一个变量。'},
+  {id:'jupyter',name:'JupyterLab',icon:Notebook,desc:'在 Python 笔记本中读取和分析平台数据集。'},
   {id:'strategy',name:'策略挖掘',icon:Filter,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'},
   {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'},
   {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'},
@@ -154,6 +162,7 @@ function onHash(){
   savedFlowId.value=flowSection.value==='saved'?(jobId||''):''
   if(id==='compare'&&!referenceTarget.value)modelTab.value='compare'
   page.value=id==='compare'?'model':menus.some(m=>m.id===id)?id:'datasets'
+  if(page.value==='jupyter')labOpened.value=true
   if(page.value==='ai')assistantOpen.value=false
   else if(location.hash!==referenceTarget.value?.hash){
     businessSource.value=assistantSource(location.hash)
@@ -423,7 +432,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
 </script>
 
 <template>
-  <div class="shell" @keydown.esc="mobileSidebarOpen=false" :class="{'top-layout':theme.layout==='top',collapsed:sidebarCollapsed,'mobile-sidebar-open':compact&&mobileSidebarOpen,'services-layout':page==='services','ai-layout':page==='ai'}" :style="{'--sidebar-width':sidebarWidth+'px','--sidebar-space':(compact?64:sidebarWidth)+'px'}">
+  <div class="shell" @keydown.esc="mobileSidebarOpen=false" :class="{'top-layout':theme.layout==='top',collapsed:sidebarCollapsed,'mobile-sidebar-open':compact&&mobileSidebarOpen,'services-layout':page==='services','ai-layout':page==='ai','jupyter-layout':page==='jupyter'}" :style="{'--sidebar-width':sidebarWidth+'px','--sidebar-space':(compact?64:sidebarWidth)+'px'}">
     <PlatformSidebar :menus="menus" :active="page" :width="sidebarWidth" :collapsed="sidebarCollapsed" :resizable="!compact&&theme.layout==='left'" :top="theme.layout==='top'" @navigate="navigate" @toggle="toggleSidebar" @resize="sidebarPreview=$event" @resize-end="resizeSidebar"/>
     <button v-if="compact&&mobileSidebarOpen&&theme.layout==='left'" class="sidebar-backdrop" aria-label="关闭导航" @click="mobileSidebarOpen=false"/>
     <div class="workspace" :style="{paddingRight:assistantSpace+'px'}">
@@ -435,7 +444,8 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         <div class="header-right">
           <el-button v-if="page==='flow'" :icon="FolderOpened" text @click="navigate(flowSection==='library'?'flow/editor':'flow')">{{flowSection==='library'?'继续编辑':'画布管理'}}</el-button>
           <el-button v-if="taskModules[page]" :icon="List" text @click="openCenter(page)">查看历史任务</el-button>
-          <el-button v-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
+          <el-button v-if="page==='jupyter'" :icon="Tickets" :type="snippetsOpen?'primary':undefined" text :bg="snippetsOpen" aria-controls="jupyter-snippets" :aria-expanded="snippetsOpen" @click="toggleSnippets">代码片段</el-button>
+          <el-button v-else-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
           <el-button v-if="activeCount" :icon="List" text title="查看正在执行的任务" @click="showActiveTask">{{activeCount}} 个任务进行中</el-button>
           <span v-else class="workspace-status" role="status"><el-icon><CircleCheck/></el-icon>工作空间就绪</span>
           <el-button v-if="page!=='ai'" text :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">
@@ -445,7 +455,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           <el-button :icon="Setting" text @click="openTheme">主题配置</el-button>
         </div>
       </header>
-      <main v-if="page!=='ai'" v-loading="busy && page!=='explore'" :aria-label="current.name">
+      <main v-if="page!=='ai'&&page!=='jupyter'" v-loading="busy && page!=='explore'" :aria-label="current.name">
         <el-alert v-if="error" :title="error" type="error" show-icon closable @close="error=''" class="error-alert"/>
         <template v-if="page==='datasets'">
           <div class="stat-grid"><div class="stat-card"><span>已接入数据集</span><strong>{{datasetTree.length}}<small>个</small></strong><el-icon><Coin/></el-icon></div><div class="stat-card"><span>数据总量</span><strong>{{datasetTree.reduce((n,d)=>n+d.rows,0).toLocaleString()}}<small>行</small></strong><el-icon><DataAnalysis/></el-icon></div><div class="stat-card"><span>已完成分析</span><strong>{{jobs.filter(j=>j.status==='成功').length}}<small>次</small></strong><el-icon><DocumentChecked/></el-icon></div></div>
@@ -588,10 +598,12 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         </template>
         <PlatformFooter/>
       </main>
+      <!-- 首次访问才挂载。切换菜单时保留原 iframe 和未保存的单元格。 -->
+      <JupyterLab v-if="labOpened" v-show="page==='jupyter'" v-model:snippets="snippetsOpen" :dataset="selected" @select="selectPrimary" @refresh="refresh"/>
       <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
         @space="assistantSpace=$event"/>
-      <PlatformFooter v-if="page==='ai'"/>
+      <PlatformFooter v-if="page==='ai'||page==='jupyter'"/>
     </div>
   </div>
   <DatasetSplit v-model="splitOpen" :dataset="splitDataset" :datasets="datasets" :plan-id="splitPlanId" :output-name="splitOutput?.name" @saved="splitSaved"/>
@@ -606,7 +618,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
 .asset-targets .muted{font-size:var(--font-caption);font-weight:400;overflow-wrap:anywhere}
 .asset-targets .target-statistics{margin-bottom:0}
 .asset-targets [role=alert]{color:var(--danger)}
-.shell.ai-layout{height:100dvh;min-height:420px}
-.ai-layout .workspace{min-height:0}
-.ai-layout .page-footer{flex:none;margin:0;padding:8px 12px;background:var(--surface)}
+.shell:is(.ai-layout,.jupyter-layout){height:100dvh;min-height:420px}
+:is(.ai-layout,.jupyter-layout) .workspace{min-height:0}
+:is(.ai-layout,.jupyter-layout) .page-footer{flex:none;margin:0;padding:8px 12px;background:var(--surface)}
 </style>

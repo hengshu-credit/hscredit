@@ -1,0 +1,74 @@
+"""嵌入式 JupyterLab 的启动、鉴权、同源隔离和文件持久化。"""
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from hscredit.web import create_app
+from hscredit.web import jupyter
+
+ORIGIN = "http://127.0.0.1:8765"
+AUTH = {"Authorization": "Bearer " + "a" * 24}
+LOCAL = {"base_url": ORIGIN, "client": ("127.0.0.1", 1234)}
+
+
+def test_platform_starts_lab_before_menu_and_guards_http_and_websocket(tmp_path):
+    app = create_app(tmp_path, token="a" * 24, local_only=True)
+    lab = app.state.jupyter
+    with TestClient(app, **LOCAL) as client:
+        assert client.get("/api/health", headers=AUTH).status_code == 200
+        assert lab.alive
+        process = lab.process
+        assert client.post("/api/jupyter/session").status_code == 401
+        assert client.get("/jupyter/lab", headers=AUTH).status_code == 403
+        assert client.post("/api/jupyter/session", headers={**AUTH, "Origin": "http://localhost:8765"}).status_code == 403
+        remote = TestClient(app, base_url=ORIGIN, client=("192.0.2.2", 1000), headers=AUTH)
+        assert remote.post("/api/jupyter/session").status_code == 403
+        remote.close()
+        session = client.post("/api/jupyter/session", headers=AUTH)
+        assert session.status_code == 200, session.text
+        assert "Path=/jupyter/" in session.headers["set-cookie"]
+        assert "samesite=strict" in session.headers["set-cookie"].lower()
+        assert lab.process is process
+        page = client.get(session.json()["url"], headers={"Origin": ORIGIN})
+        assert page.status_code == 200
+        assert "jupyter-config-data" in page.text and lab.token not in page.text
+        assert "hscredit-theme" in page.text
+        for resource in ("remoteEntry.js", "theme.css"):
+            asset = client.get("/jupyter/lab/extensions/hscredit-theme/static/" + resource)
+            assert asset.status_code == 200 and asset.content
+            assert lab.token not in asset.text
+        assert "set-cookie" not in page.headers
+        assert "frame-ancestors 'self'" in page.headers["content-security-policy"]
+        for headers in ({"Origin": "http://127.0.0.1:9999"}, {"Sec-Fetch-Site": "same-site"}, {"Sec-Fetch-Site": "cross-site"}):
+            assert client.get("/jupyter/api/contents", headers=headers).status_code == 403
+        for origin in ("http://127.0.0.1:9999", "null", "https://example.org"):
+            with pytest.raises(WebSocketDisconnect), client.websocket_connect("ws://127.0.0.1:8765/jupyter/api/events/subscribe", headers={"Origin": origin}):
+                pytest.fail("跨站 WebSocket 不应连接成功")
+        saved = client.put("/jupyter/api/contents/分析.txt", json={"type": "file", "format": "text", "content": "样本分析"})
+        assert saved.status_code == 201, saved.text
+        assert client.get("/jupyter/api/contents/分析.txt").json()["content"] == "样本分析"
+    assert process.poll() is not None
+    assert (tmp_path / "notebooks" / "分析.txt").read_text(encoding="utf-8") == "样本分析"
+
+
+def test_shared_platform_does_not_spawn_lab(tmp_path):
+    app = create_app(tmp_path, token="a" * 24, local_only=False)
+    with TestClient(app, headers=AUTH, **LOCAL) as client:
+        assert not app.state.jupyter.alive
+        assert client.post("/api/jupyter/session").status_code == 403
+        assert client.get("/jupyter/api/contents").status_code == 403
+        assert client.get("/api/datasets").status_code == 200
+        assert not (tmp_path / "jupyter").exists()
+
+
+def test_missing_lab_preserves_platform_and_reports_install_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(jupyter, "find_spec", lambda name: None)
+    app = create_app(tmp_path)
+    with TestClient(app, **LOCAL) as client:
+        assert client.get("/api/health").json() == {"status": "正常"}
+        assert client.get("/api/datasets").json() == []
+        response = client.post("/api/jupyter/session")
+        assert response.status_code == 503
+        assert "hscredit[web]" in response.json()["detail"]
+        assert not app.state.jupyter.alive

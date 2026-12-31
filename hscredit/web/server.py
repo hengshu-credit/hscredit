@@ -37,6 +37,7 @@ from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
 from .jobs import MAX_ACTIVE_JOBS, JobManager, read_chart_index
+from .jupyter import install_jupyter
 from .job_canvas import canvas_results, install_job_canvas, task_request
 from .job_output import read_flow_result, read_output, SUMMARY_FILE
 from .cache import ReadCache
@@ -457,7 +458,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             app.state.strategy_preview_slots = asyncio.Semaphore(2)
             # Python 3.9 在构造信号量时绑定事件循环，须在服务启动后初始化。
             app.state.assistant_slots = asyncio.Semaphore(3)
-            async with calls.running(app):
+            async with calls.running(app), app.state.jupyter.running():
                 manager.start()
                 yield
         finally:
@@ -474,6 +475,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     app.state.jobs = manager
 
     install_guard(app, local_only=local_only, token=token)
+    install_jupyter(app, workspace, local_only)
 
     @app.exception_handler(ValueError)
     async def value_error(request, exc):

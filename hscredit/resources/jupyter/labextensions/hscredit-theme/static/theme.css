@@ -1,0 +1,102 @@
+@font-face {
+  font-family: AlimamaFangYuanTiVF;
+  src: url('/fonts/font.woff2') format('woff2');
+  font-display: swap;
+}
+
+/* 覆盖原生主题公开的变量，保留编辑器语法色、图表和用户输出的样式。 */
+:root[data-hscredit] {
+  --jp-ui-font-family: var(--hs-app-font);
+  --jp-content-font-family: var(--hs-app-font);
+  --jp-code-font-family-default: var(--hs-code-font);
+  --jp-code-font-family: var(--hs-code-font);
+  --jp-cell-prompt-font-family: var(--hs-code-font);
+  --jp-ui-font-size0: var(--hs-font-caption);
+  --jp-ui-font-size1: var(--hs-font-body);
+  --jp-ui-font-size2: var(--hs-font-section);
+  --jp-ui-font-size3: var(--hs-font-title);
+  --jp-content-font-size1: var(--hs-font-body);
+  --jp-code-font-size: var(--hs-font-body);
+  --jp-code-line-height: 1.6;
+  --jp-ui-font-color0: var(--hs-text);
+  --jp-ui-font-color1: var(--hs-text);
+  --jp-ui-font-color2: var(--hs-muted);
+  --jp-content-font-color0: var(--hs-text);
+  --jp-content-font-color1: var(--hs-text);
+  --jp-content-font-color2: var(--hs-muted);
+  --jp-content-link-color: var(--hs-accent-text);
+  --jp-content-link-visited-color: var(--hs-chart-secondary);
+  --jp-layout-color0: var(--hs-surface);
+  --jp-layout-color1: var(--hs-surface);
+  --jp-layout-color2: var(--hs-page);
+  --jp-layout-color3: var(--hs-border);
+  --jp-layout-color4: var(--hs-muted);
+  --jp-border-color0: var(--hs-muted);
+  --jp-border-color1: var(--hs-border);
+  --jp-border-color2: var(--hs-line-soft);
+  --jp-border-color3: var(--hs-line-soft);
+  --jp-border-radius: var(--hs-radius);
+  --jp-brand-color0: var(--hs-accent-text);
+  --jp-brand-color1: var(--hs-accent-text);
+  --jp-brand-color2: color-mix(in srgb, var(--hs-accent) 55%, var(--hs-surface));
+  --jp-brand-color3: color-mix(in srgb, var(--hs-accent) 22%, var(--hs-surface));
+  --jp-brand-color4: var(--hs-accent-soft);
+  --jp-accept-color-normal: var(--hs-accent-text);
+  --jp-accept-color-foreground: var(--hs-on-primary);
+  --jp-accept-color-hover: color-mix(in srgb, var(--hs-accent-text) 90%, var(--hs-text));
+  --jp-accept-color-active: var(--hs-accent-text);
+  --jp-accept-outline-color: var(--hs-accent-text);
+  --jp-success-color1: var(--hs-success);
+  --jp-error-color1: var(--hs-danger);
+  --jp-warn-color1: var(--hs-warning);
+  --jp-input-background: var(--hs-soft);
+  --jp-input-border-color: var(--hs-border);
+  --jp-input-active-box-shadow-color: var(--hs-accent-soft);
+  --jp-input-box-shadow: none;
+  --jp-dialog-background: var(--hs-mask);
+  --jp-toolbar-box-shadow: none;
+  --jp-toolbar-active-background: var(--hs-hover);
+  --jp-cell-editor-background: var(--hs-soft);
+  --jp-cell-editor-border-color: var(--hs-border);
+  --jp-cell-editor-box-shadow: none;
+  --jp-cell-editor-active-border-color: var(--hs-accent-text);
+  --jp-cell-inprompt-font-color: var(--hs-accent-text);
+  --jp-cell-outprompt-font-color: var(--hs-chart-secondary);
+  --jp-cell-prompt-not-active-font-color: var(--hs-muted);
+  --jp-notebook-multiselected-color: var(--hs-accent-soft);
+  --jp-editor-selected-background: var(--hs-hover);
+  --jp-editor-selected-focused-background: var(--jp-brand-color3);
+  --jp-rendermime-error-background: var(--hs-danger-bg);
+  --jp-rendermime-table-row-background: var(--hs-table-stripe);
+  --jp-rendermime-table-row-hover-background: var(--hs-table-hover);
+}
+:root[data-hscredit=dark] {color-scheme:dark}
+:root[data-hscredit=light] {color-scheme:light}
+:root[data-hscredit] body {
+  font-family:var(--hs-app-font);
+  font-variation-settings:var(--hs-variation);
+}
+:root[data-hscredit] :is(.jp-Toolbar, .lm-MenuBar, .jp-Dialog) :is(input, select, button) {
+  font-family:var(--hs-app-font);
+}
+:root[data-hscredit] :is(.cm-content, .cm-gutters, .CodeMirror, .jp-OutputArea-output pre) {
+  font-family:var(--hs-code-font);
+  line-height:var(--hs-code-line-height);
+}
+:root[data-hscredit] .jp-LauncherCard {
+  border:1px solid var(--hs-border);
+  border-radius:var(--hs-radius);
+  box-shadow:none;
+}
+:root[data-hscredit] .jp-LauncherCard:hover {
+  border-color:var(--hs-accent-text);
+  background:var(--hs-accent-soft);
+}
+:root[data-hscredit] .jp-DirListing-item.jp-mod-selected {
+  background:var(--hs-brand);
+  color:var(--hs-on-brand);
+}
+:root[data-hscredit] .jp-RenderedHTMLCommon table.dataframe thead {
+  background:var(--hs-table-head);
+  color:var(--hs-text);
+}

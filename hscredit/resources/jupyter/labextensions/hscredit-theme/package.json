@@ -1,0 +1,13 @@
+{
+  "name": "hscredit-theme",
+  "version": "1.0.0",
+  "description": "在内嵌 JupyterLab 中同步衡枢真信工作台的配色和字体",
+  "license": "MIT",
+  "jupyterlab": {
+    "extension": true,
+    "_build": {
+      "load": "static/remoteEntry.js",
+      "extension": "./extension"
+    }
+  }
+}

@@ -29,6 +29,43 @@ print(server.url)
 
 普通 Python 脚本可直接调用 `launch(demo=True)`，保持前台运行。指定 `port=0` 会选取空闲端口；`data_dir` 指定持久化目录，`open_browser=False` 禁止自动打开页面。命令行对应 `--port`、`--data-dir`、`--no-browser`。也支持 `python -m hscredit.web --demo`。
 
+## JupyterLab 数据分析
+
+本机启动平台时会同时启动 JupyterLab Server。点击一级菜单 **JupyterLab**，在启动页的 **笔记本** 下选择 **Python 3 (HSCredit)**。切换平台菜单会保留当前笔记本。
+
+点击页头的 **代码片段** 打开右侧栏。选择平台数据集或划分子集后，可以切换以下片段，调整选项时会实时更新 Python 代码。点击 **复制代码**，粘贴到单元格，按 **Shift + Enter** 运行。关闭侧栏后再打开会保留已选内容。
+
+| 片段 | 用法 |
+| --- | --- |
+| 读取预览 | 搜索并多选字段，设置预览行数。未选字段时读取全表，预览行数只控制展示。 |
+| 字段概览 | 选择字段，生成描述统计表。 |
+| 分组汇总 | 指定分组字段、统计字段和聚合方式，例如按 FPD 汇总放款金额。 |
+| 图概况 | 选择图数据集时查看图的结构和规模。 |
+| 查看目录 | 列出当前工作区的数据集及版本。 |
+
+片段默认固定数据集 ID 和版本。取消 **固定版本** 可在每次执行时读取最新版。平台内置的 `hscredit-theme` 扩展会同步 **主题配置** 的明暗模式、主题色、界面字体和代码字体。预览或取消主题时无需重载笔记本，独立启动的 JupyterLab 不受影响。
+
+也可以在单元格中直接调用以下方法。先查看当前工作区的目录，再将示例中的名称和字段换成自己的数据。
+
+```python
+from hscredit.web import list_datasets, read_dataset
+
+list_datasets()
+```
+
+```python
+df = read_dataset("放款数据", columns=["放款金额", "FPD"])
+df.groupby("FPD")["放款金额"].agg(["count", "sum", "mean"])
+```
+
+- `read_dataset` 接受数据集 ID 或唯一名称。重名时请使用 ID。省略 `revision` 读取当前版，指定 `revision=1` 可读取保留的第一版。省略 `columns` 读取全表，宽表建议只选需要的字段。
+- 表格和划分子集返回 DataFrame，修改它不会覆盖平台数据。图数据集返回 GraphDataset，可用 `graph.summary()` 查看规模。
+- 内嵌内核自动使用平台启动时的 Python 和数据目录。在外部 Python 中，两种方法都支持 `data_dir` 指向已有的平台数据目录。
+
+按 **Ctrl + S** 保存笔记本。文件存放在平台数据目录的 `notebooks/` 下。停止平台会关闭 JupyterLab 和内核，重启后可以打开已保存的文件，内存中的变量需要重新运行单元格恢复。
+
+**仅运行可信代码。** 笔记本和终端具有启动平台的本机用户权限。文件浏览器的起始目录不限制 Python 访问其他文件。本机模式通过同源 iframe 提供 JupyterLab，浏览器无需另外输入令牌。共享监听和独立推理服务不启动 JupyterLab。开发模式使用 Vite 时，`/jupyter/` 的 HTTP 和 WebSocket 请求均由 Vite 转发。
+
 ## AI 助手与 AI 工作台
 
 在业务页面点击右上角的 **AI 助手** 或按 **Ctrl + J**，可以一边查看业务数据一边提问。拖动侧栏左边缘调整宽度。点击 **在工作台打开**，或从一级菜单进入 **AI 工作台**，可以在完整的 DeepSeek Harness Web 中查找历史会话、使用插件和查看执行轨迹。在工作台按 **Ctrl + J**，可带着原会话回到业务页侧栏。

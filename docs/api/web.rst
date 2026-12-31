@@ -6,3 +6,7 @@
 .. autofunction:: hscredit.web.launch
 
 .. autofunction:: hscredit.web.create_app
+
+.. autofunction:: hscredit.web.list_datasets
+
+.. autofunction:: hscredit.web.read_dataset

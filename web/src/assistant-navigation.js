@@ -11,7 +11,7 @@ export function businessHash(hash){
   const [page,section,identifier,rest]=path.split('/')
   if(rest!==undefined)return ''
   if(!query){
-    if(['datasets','explore','strategy','model','compare','services','third_party','tasks','flow'].includes(path))return '#'+path
+    if(['datasets','explore','jupyter','strategy','model','compare','services','third_party','tasks','flow'].includes(path))return '#'+path
     if(page==='tasks'&&Object.hasOwn(taskModules,section)&&(identifier===undefined||id.test(identifier)))return '#'+path
     if(page==='services'&&id.test(section)&&/^[\w.-]+\.(?:joblib|json)$/.test(identifier))return '#'+path
     if(page==='flow'&&(

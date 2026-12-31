@@ -47,7 +47,7 @@ test('工作台刷新后仍返回此前的业务页和具体任务，不跨标�
   const session={getItem:key=>store.get(key),setItem:(key,value)=>store.set(key,value)}
   assert.equal(assistantSource('#ai',session),'#datasets')
   for(const hash of [
-    '#datasets','#model','#compare','#strategy','#third_party','#explore','#tasks/model','#services',
+    '#datasets','#model','#compare','#strategy','#third_party','#explore','#jupyter','#tasks/model','#services',
     '#flow','#flow/library','#flow/editor','#flow/new','#flow/'+id,'#flow/saved/'+id,
     '#flow/new?graph='+id+'&revision=2',flowReportUrl(id,'#flow/saved/'+id),
     '#services/'+id+'/model_logistic.joblib','#tasks/third_party/'+id,
