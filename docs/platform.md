@@ -56,6 +56,8 @@ print(server.url)
 
 片段默认固定数据集 ID 和版本。取消 **固定版本** 可在每次执行时读取最新版。平台内置的 `hscredit-theme` 扩展会同步 **主题配置** 的明暗模式和主题色。代码编辑器、纯文本输出和片段预览使用 HSCredit 的阿里妈妈方圆体。终端使用随包提供的圆角等宽字体 [Maple Mono v8.0](https://github.com/subframe7536/maple-font/tree/v8.0/woff2/variable)，中文回退到平台字体。[SIL OFL 1.1 许可证](https://github.com/subframe7536/maple-font/blob/v8.0/OFL.txt) 随扩展分发。预览或取消主题时无需重载笔记本，独立启动的 JupyterLab 不受影响。
 
+**查看表格。** 运行 `df.head()` 等代码后，拖动表头右边缘调整列宽，拖动表格底部的双线手柄调整高度。长表和宽表在各自的区域内滚动，纵向滚动时表头保持可见。拖动中按 **Esc** 取消，双击手柄恢复默认尺寸。也可以聚焦手柄，用方向键微调，按 **Home** 复位。调整只作用于当前显示的表格，重新执行单元格后恢复默认布局。
+
 如果在独立 JupyterLab 中使用，可[从 GitHub 单独安装 hscredit-theme](https://github.com/hengshu-credit/hscredit/tree/main/hscredit/resources/jupyter/labextensions/hscredit-theme)，重启后在 **设置 → 主题** 中选择 **HSCredit Light** 或 **HSCredit Dark**。平台内嵌版无需重复安装。
 
 也可以在单元格中直接调用以下方法。先查看当前工作区的目录，再将示例中的名称和字段换成自己的数据。

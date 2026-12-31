@@ -95,6 +95,10 @@
 }
 :root[data-hscredit=dark] {color-scheme:dark}
 :root[data-hscredit=light] {color-scheme:light}
+/* Lab 3 使用侧栏边框，Lab 4 使用伪元素。两者与当前标签的相邻边共用同一色值。 */
+:root[data-hscredit] :is(#jp-top-panel, #jp-menu-panel, .jp-SideBar) {
+  --jp-border-color0:color-mix(in srgb, var(--hs-accent-text) 12%, var(--hs-border));
+}
 /* 工作区底层使用主题表面色，避免透明标签栏和周围留白透出深色边框底。 */
 :root[data-hscredit] #jp-main-dock-panel {
   background-color:var(--hs-surface);
@@ -332,3 +336,79 @@
 :root[data-hscredit] .jp-RenderedHTMLCommon table tbody tr:nth-child(odd) {background:var(--hs-table-row)}
 :root[data-hscredit] .jp-RenderedHTMLCommon table tbody tr:nth-child(even) {background:var(--hs-table-stripe)}
 :root[data-hscredit] .jp-RenderedHTMLCommon table tbody tr:hover {background:var(--hs-table-hover)}
+
+/* 每张表只使用一个滚动视口。行列数、调整高度的手柄和其他输出留在视口外。 */
+:root[data-hscredit] .hs-table-frame {
+  width:100%;
+  min-width:0;
+  max-width:100%;
+  margin:0 0 6px;
+  overflow-anchor:none;
+}
+:root[data-hscredit] .hs-table-scroll {
+  box-sizing:border-box;
+  width:100%;
+  height:var(--hs-height,auto);
+  max-height:var(--hs-height,clamp(180px,46vh,460px));
+  overflow:auto;
+  isolation:isolate;
+  overflow-anchor:none;
+}
+:root[data-hscredit] .jp-RenderedHTMLCommon .hs-table-scroll > table {margin:0}
+:root[data-hscredit] .jp-RenderedHTMLCommon table.hs-fixed-columns {
+  table-layout:fixed;
+  min-width:0;
+  width:var(--hs-width);
+}
+:root[data-hscredit] .jp-RenderedHTMLCommon table.hs-fixed-columns :is(th,td) {
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+:root[data-hscredit] .hs-table-scroll > table > thead > tr > :is(th,td) {
+  vertical-align:middle;
+  background-color:var(--hs-table-head);
+}
+:root[data-hscredit] .hs-table-frame [data-hs-resize] {
+  box-sizing:border-box;
+  touch-action:none;
+  user-select:none;
+}
+:root[data-hscredit] .hs-table-frame [data-hs-resize=column] {
+  position:absolute;
+  inset:0 0 0 auto;
+  z-index:1;
+  width:9px;
+  cursor:col-resize;
+}
+:root[data-hscredit] .hs-table-frame [data-hs-resize=column]:is(:hover,:focus-visible,.is-dragging) {
+  box-shadow:inset -2px 0 var(--hs-accent-text);
+  background:var(--hs-accent-soft);
+}
+:root[data-hscredit] .hs-table-frame [data-hs-resize=height] {
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:100%;
+  height:18px;
+  cursor:ns-resize;
+  color:var(--hs-muted);
+  background:var(--hs-soft);
+}
+:root[data-hscredit] .hs-table-frame [data-hs-resize=height]::before {
+  content:"";
+  width:38px;
+  height:3px;
+  border-block:1px solid currentColor;
+}
+:root[data-hscredit] .hs-table-frame [data-hs-resize=height]:is(:hover,:focus-visible,.is-dragging) {
+  color:var(--hs-accent-text);
+  background:var(--hs-accent-soft);
+}
+:root[data-hscredit] .hs-table-frame [data-height]::after {
+  content:attr(data-height);
+  position:absolute;
+  right:8px;
+  font-size:var(--hs-font-caption);
+  pointer-events:none;
+}
+:root[data-hscredit] .hs-table-frame :focus-visible {outline:1px solid var(--hs-accent-text);outline-offset:-1px}

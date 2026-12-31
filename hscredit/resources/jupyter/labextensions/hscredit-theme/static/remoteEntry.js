@@ -145,6 +145,15 @@
     }, {once:true})
   }
 
+  async function enableTables(signal) {
+    try {
+      const {bindTables} = await import(new URL('tables.js', stylesheet).href)
+      bindTables(signal)
+    } catch (error) {
+      console.warn('JupyterLab 表格交互初始化失败', error)
+    }
+  }
+
   function activate(app) {
     const embedded = window.parent !== window && window.frameElement?.hscredit
     if (!embedded && !shared) return
@@ -164,12 +173,14 @@
         import(new URL('standalone.js', stylesheet).href),
       ]).then(([manager, {registerThemes}]) => {
         if (manager) registerThemes(manager, root, stylesheet, signal => {
+          enableTables(signal)
           bindTerminals(app, signal, true).catch(error => console.warn('终端字体加载失败', error))
         })
       })
     }
     const host = window.parent
     const source = host.document.documentElement
+    if (app.shell) enableTables(lifetime.signal)
     if (shared && app.commands) {
       app.restored.then(async () => {
         if (lifetime.signal.aborted) return

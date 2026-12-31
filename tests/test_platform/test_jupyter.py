@@ -36,7 +36,7 @@ def test_platform_starts_lab_before_menu_and_guards_http_and_websocket(tmp_path)
         assert page.status_code == 200
         assert "jupyter-config-data" in page.text and lab.token not in page.text
         for extension, resources in {
-            "hscredit-theme": ("remoteEntry.js", "theme.css", "completion.js", "MapleMono-VF.woff2", "MapleMono-OFL.txt", "hscredit-logo.svg", "standalone.js", "standalone.css", "HSCredit-FangYuan.woff2"),
+            "hscredit-theme": ("remoteEntry.js", "theme.css", "completion.js", "tables.js", "drag.js", "MapleMono-VF.woff2", "MapleMono-OFL.txt", "hscredit-logo.svg", "standalone.js", "standalone.css", "HSCredit-FangYuan.woff2"),
             "hscredit-snippets": ("remoteEntry.js", "panel.css", "panel.js", "dataset-tree.js", "notebook.js", "assistant-notebook.js", "code.js", "editor.js", "resize.js", "hscredit-logo.svg"),
         }.items():
             assert extension in page.text

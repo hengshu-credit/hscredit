@@ -19,6 +19,10 @@ test('独立主题与 Web 使用相同的表格尺寸、分隔线及配色，宽
   assert.match(css,/\.jp-RenderedHTMLCommon table\s*\{[^}]*width:\s*max-content;[^}]*table-layout:\s*auto;/)
   assert.match(css,/table thead :is\(th,td\)\s*\{[^}]*white-space:\s*nowrap/)
   assert.match(css,/\.jp-RenderedHTMLCommon:has\(table\)\s*\{[^}]*overflow-x:\s*auto/)
+  assert.match(css,/\.hs-table-scroll\s*\{[^}]*max-height:\s*var\(--hs-height,[^}]*overflow:\s*auto/)
+  assert.match(css,/table thead\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/)
+  assert.match(css,/table\.hs-fixed-columns\s*\{[^}]*table-layout:\s*fixed;[^}]*width:\s*var\(--hs-width\)/)
+  assert.match(css,/#jp-top-panel, #jp-menu-panel, \.jp-SideBar\)\s*\{[^}]*--jp-border-color0:[^}]*var\(--hs-accent-text\)[^}]*var\(--hs-border\)/)
 })
 
 test('主题和片段两个预构建扩展均使用平台官方 SVG，独立主题自带字库', () => {

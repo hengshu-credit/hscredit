@@ -18,6 +18,8 @@ python -m pip install "hscredit-theme @ git+https://github.com/hengshu-credit/hs
 
 独立主题使用内置的蓝色配色，代码区使用阿里妈妈方圆体，终端使用 Maple Mono。独立安装不需要平台账号，也不包含平台数据集或代码片段。HSCredit Web 已内置主题，使用平台的主题配置。
 
+DataFrame 等 HTML 表格支持表内滚动和固定表头。拖动表头右边缘可调列宽，拖动底部双线手柄可调高度。按 **Esc** 取消拖动，双击手柄恢复默认尺寸。尺寸调整仅作用于当前视图，不会改写笔记本。
+
 卸载前切回 JupyterLab 自带主题，然后在同一环境运行 `python -m pip uninstall hscredit-theme`，重启 JupyterLab。
 
 主题代码、阿里妈妈方圆体和 Maple Mono 的许可分别见 [MIT](static/HSCredit-MIT.txt)、[阿里妈妈方圆体使用声明](static/AlimamaFangYuanTiVF-LICENSE.txt) 和 [SIL OFL 1.1](static/MapleMono-OFL.txt)。
