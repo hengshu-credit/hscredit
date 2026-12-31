@@ -48,6 +48,22 @@ TOPICS = (
         api=("feature_summary",),
     ),
     dict(
+        id="jupyter",
+        page="jupyter",
+        title="用 AI 助手读写和运行 JupyterLab 笔记本",
+        keywords=("JupyterLab", "Jupyter", "Notebook", "ipynb", "笔记本", "单元格"),
+        what="本机平台的 AI 助手能读取未保存的单元格和输出，编写代码与 Markdown，并在当前笔记本的内核运行代码。",
+        why="复用已加载的数据和变量，可以直接核对笔记本中的实际结果。",
+        steps=(
+            "在 JupyterLab 打开笔记本，点击右上角「AI 助手」。也可从 AI 工作台直接要求新建笔记本。",
+            "用标准模式说明文件名、单元格和操作。只想检查结果时明确说「只读取，不执行」。",
+            "核对将发给模型的信息。需要运行时检查完整代码，再点「确认执行」。",
+            "在笔记本检查输出或错误。需要保留结果时明确要求保存，或按 Ctrl + S。",
+        ),
+        demo="已有变量 df 时，可说「在当前笔记本末尾追加一格，执行 print(df.shape) 并告诉我行数和列数」。",
+        api=(),
+    ),
+    dict(
         id="strategy",
         page="strategy",
         title="策略挖掘与候选规则",

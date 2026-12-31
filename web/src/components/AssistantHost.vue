@@ -15,9 +15,10 @@ import AssistantNative from './AssistantNative.vue'
 import AssistantPages from './AssistantPages.vue'
 import AssistantGuide from './AssistantGuide.vue'
 import AssistantFiles from './AssistantFiles.vue'
+import AssistantNotebook from './AssistantNotebook.vue'
 
 const props=defineProps({
-  modelValue:Boolean,full:Boolean,source:String,modelTab:String,sidebarWidth:Number,menus:Array,recent:Array,
+  modelValue:Boolean,full:Boolean,source:String,modelTab:String,sidebarWidth:Number,menus:Array,recent:Array,notebook:Function,
 })
 const emit=defineEmits(['update:modelValue','space','reference-target'])
 const native=ref(null),session=ref(''),pages=ref(null)
@@ -253,6 +254,7 @@ onBeforeUnmount(()=>{
       @guide="guideOpen=true" @files="openFiles" @restart="restart" @toggle="toggle"/>
   </section>
   <AssistantFiles v-if="session" ref="files"/>
+  <AssistantNotebook v-if="session&&visible&&notebook" :key="session" :session="session" :operate="notebook"/>
   <el-drawer v-if="session" v-model="guideOpen" title="使用指南与示例" size="min(760px, 100vw)" append-to-body destroy-on-close class="assistant-tool-drawer">
     <AssistantGuide :source="source" :model-tab="modelTab" :busy="busy" :ready="!!session" @suggest="suggest" @back="revealChat"/>
     <WindowResizeHandle/>

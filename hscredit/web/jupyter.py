@@ -19,6 +19,7 @@ from fastapi import HTTPException, Request, Response, WebSocket, WebSocketDiscon
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
+from .assistant_jupyter import NotebookBridge, _CHANNEL
 from .jobs import terminate_process_tree
 from .python_processing import python_available
 from .storage import write_json
@@ -280,6 +281,14 @@ async def _relay(browser, upstream):
 def install_jupyter(app, workspace, local_only):
     """浏览器只持有本次平台签发的同源 Cookie，Jupyter 令牌留在反向代理。"""
     lab = app.state.jupyter = JupyterLab(workspace.root, local_only)
+    lab.assistant = NotebookBridge()
+
+    @app.websocket(_CHANNEL)
+    async def notebook_assistant(websocket: WebSocket):
+        if not _same_origin(websocket, local_only):
+            await websocket.close(code=1008)
+            return
+        await lab.assistant.connect(websocket)
 
     @app.post("/api/jupyter/session")
     async def open_session(request: Request, response: Response):

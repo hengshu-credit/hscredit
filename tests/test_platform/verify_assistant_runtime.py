@@ -431,6 +431,40 @@ def _wait_for_event(rpc, sid, kind):
         sleep(0.05)
 
 
+def test_notebook_calls_follow_the_host_session_and_current_turn(tmp_path, monkeypatch):
+    """模拟浏览器回执，验证真实预设和 MCP 传输中的会话归属、执行结果与跨轮权限。"""
+    calls, sessions = [], []
+    read = {"action": "read"}
+    run = {"action": "run", "path": "分析.ipynb", "index": 1, "revision": "b" * 64}
+
+    def notebook(arguments, context):
+        calls.append((arguments, context))
+        result = {"笔记本": run["path"], "版本": run["revision"]}
+        if arguments["action"] == "run":
+            result.update({"执行状态": "成功", "单元格": [{"序号": 1, "输出": "[stdout] 42"}]})
+        return {"result": result, "error": False}
+
+    actions = [
+        lambda body: ("jupyter", read),
+        lambda body: ("jupyter", run),
+        lambda body: None,
+        lambda body: ("jupyter", read),
+        lambda body: ("jupyter", run),
+        lambda body: None,
+    ]
+    with _mock_model(monkeypatch, actions=actions) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            monkeypatch.setattr(client.app.state.jupyter.assistant, "call", notebook)
+            _native_prompt(client, "读取当前笔记本并运行第一格", "只读第一格，不要执行", binding={"workspace": True}, prepare=lambda _, sid: sessions.append(sid))
+            assert answered.wait(40)
+            assert [args for args, _ in calls] == [read, run, read]
+            assert {ctx["sessionId"] for _, ctx in calls} == set(sessions)
+            scopes = [ctx["scope"] for _, ctx in calls]
+            assert scopes[0] == scopes[1] != scopes[2] and all(scope not in str(requests) for scope in scopes)
+            assert "[stdout] 42" in requests[2][2]["messages"][-1]["content"]
+            assert "未授权" in requests[-1][2]["messages"][-1]["content"]
+
+
 def test_workspace_recovers_from_rate_limit_without_replaying_tools(tmp_path, monkeypatch):
     """真实 DSH 先查字段，随后模型限流并短暂不可用，同一步重试共用计数，工具只执行一次。"""
     events = []
@@ -608,6 +642,7 @@ def test_workspace_discovers_session_skills_and_new_mcp_server(tmp_path, monkeyp
                         assert "skill" in names and "read" in names
                         assert {name for name in names if name.startswith("mcp__")} == {
                             "mcp__demo__welcome",
+                            "mcp__hscredit__hscredit_jupyter",
                             "mcp__hscredit__hscredit_export_workbook",
                             "mcp__hscredit__hscredit_datasets",
                             "mcp__hscredit__hscredit_recent_jobs",

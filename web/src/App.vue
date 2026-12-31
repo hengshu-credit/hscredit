@@ -8,7 +8,7 @@ import {useSamplePlan} from './sample-plan'
 import TargetConfig from './components/TargetConfig.vue'
 import TargetStatistics from './components/TargetStatistics.vue'
 import {useTargetConfig} from './target-config'
-import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
+import {computed,defineAsyncComponent,nextTick,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
 import {Coin,DataLine,Filter,Cpu,DocumentChecked,Share,Cloudy,Calendar,FolderOpened,DataAnalysis,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
@@ -64,7 +64,12 @@ const flowSection=ref(''), savedFlowId=ref('')
 const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeCanvas=ref(false)
 const flowJobId=ref(''), serviceSource=ref(null)
 const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
-const labOpened=ref(false)
+const labOpened=ref(false),lab=ref(null)
+async function operateNotebook(request){
+  labOpened.value=true
+  await nextTick()
+  return lab.value.operate(request)
+}
 const topbar=ref(null)
 const recentPages=ref([businessSource.value])
 const referenceTarget=ref(null)
@@ -592,9 +597,9 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         </template>
         <PlatformFooter/>
       </main>
-      <!-- 首次访问才挂载。切换菜单时保留原 iframe 和未保存的单元格。 -->
-      <JupyterLab v-if="labOpened" v-show="page==='jupyter'" :dataset="selected" @select="selectPrimary" @refresh="refresh"/>
-      <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
+      <!-- 首次访问或助手调用才挂载。切换菜单时保留原 iframe 和未保存的单元格。 -->
+      <JupyterLab v-if="labOpened" ref="lab" v-show="page==='jupyter'" :dataset="selected" @select="selectPrimary" @refresh="refresh"/>
+      <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab" :notebook="catalog.processing?.python?operateNotebook:null"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
         @space="assistantSpace=$event"/>
       <PlatformFooter v-if="page==='ai'||page==='jupyter'"/>

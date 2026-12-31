@@ -7,7 +7,7 @@ import {join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {pathToFileURL} from 'node:url'
 import {startWeb} from './web.mjs'
-import {guideContext} from './plugin/index.js'
+import {guideContext, notebookKey} from './plugin/index.js'
 
 const runtime = createRequire(join(process.cwd(), 'package.json'))
 const load = name => import(pathToFileURL(runtime.resolve(name)))
@@ -20,16 +20,40 @@ const send = event => process.stdout.write(JSON.stringify(event) + '\n')
 
 // MCP 只监听回环临时端口。能力令牌仅本轮有效，模型拿不到平台凭证或数据目录。
 function connector(tools, authorization, invoke) {
+  const bindings = new Map()
   return createServer(async (request, response) => {
-    if (request.url !== '/mcp' || request.headers.authorization !== authorization || request.headers.origin) {
+    if (request.headers.authorization !== authorization || request.headers.origin) {
       return response.writeHead(403).end()
     }
     if (request.method !== 'POST') return response.writeHead(405).end()
+    if (request.url === '/mcp/notebook') {
+      try {
+        let body = ''
+        for await (const chunk of request) body += chunk
+        const {key, sessionId, scope} = JSON.parse(body)
+        if (bindings.has(key)) return response.writeHead(409).end()
+        const timer = setTimeout(() => bindings.delete(key), 5000)
+        timer.unref()
+        bindings.set(key, {sessionId, scope, timer})
+        return response.writeHead(204).end()
+      } catch { return response.writeHead(400).end() }
+    }
+    if (request.url !== '/mcp') return response.writeHead(403).end()
     const server = new Server({name: 'hscredit', version: '1'}, {capabilities: {tools: {}}})
     const transport = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true})
     server.setRequestHandler(ListToolsRequestSchema, () => ({tools}))
-    server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
-      const {result, error} = await invoke(params.name, params.arguments ?? {})
+    server.setRequestHandler(CallToolRequestSchema, async ({params}, {signal}) => {
+      const args = params.arguments ?? {}
+      let notebook
+      if (params.name === 'hscredit_jupyter') {
+        const key = notebookKey(args)
+        const binding = bindings.get(key)
+        if (!binding) return {content:[{type:'text', text:'笔记本请求缺少有效的对话绑定'}], isError:true}
+        bindings.delete(key)
+        clearTimeout(binding.timer)
+        notebook = {sessionId:binding.sessionId, scope:binding.scope}
+      }
+      const {result, error} = await invoke(params.name, args, signal, notebook)
       return {content: [{type: 'text', text: JSON.stringify(result)}], isError: error}
     })
     response.on('close', () => server.close())
@@ -48,10 +72,19 @@ async function run(input, lines) {
   let serial = 0
   const pending = new Map()
   const authorization = 'Bearer ' + randomBytes(32).toString('hex')
-  const mcp = connector(tools, authorization, (name, args) => new Promise(resolve => {
+  const mcp = connector(tools, authorization, (name, args, signal, notebook) => new Promise(resolve => {
     const id = ++serial
-    pending.set(id, resolve)
-    send({type: 'call', id, name, arguments: args})
+    const cancel = () => {
+      if (!pending.delete(id)) return
+      send({type:'cancel', id})
+      resolve({result:{提示:'笔记本操作已取消'}, error:true})
+    }
+    if (input.web && name === 'hscredit_jupyter') signal.addEventListener('abort', cancel, {once:true})
+    pending.set(id, value => {
+      signal.removeEventListener('abort', cancel)
+      resolve(value)
+    })
+    send({type: 'call', id, name, arguments: args, notebook})
   }))
   let harness
   try {

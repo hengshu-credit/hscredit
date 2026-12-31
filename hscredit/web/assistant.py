@@ -14,10 +14,11 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from anyio import CancelScope
-from fastapi import HTTPException, Query, Request
+from fastapi import HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, ValidationError, conint
 
+from . import assistant_jupyter
 from .assistant_analysis import AssistantAnalysis
 from .assistant_catalog import AssistantCatalog
 from .assistant_flow import AssistantFlows, FLOW_SKILL
@@ -410,7 +411,7 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
         return {"reference": app.state.assistant_web.reference(binding, snapshot.get("kind") == "graph")}
 
     @app.post("/api/assistant/web")
-    def native(binding: _WebStart, request: Request):
+    def native(binding: _WebStart, request: Request, response: Response):
         if binding.restart and not binding.workspace:
             raise ValueError("只能重启公共工作台")
         hostname = request.url.hostname
@@ -427,9 +428,14 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
             raise HTTPException(503, settings["message"])
 
         tools = _workspace_definitions() if binding.workspace else _definitions(graph, bool(snapshot))
+        notebook = binding.workspace and app.state.jupyter.local_only
+        if notebook:
+            tools.append(assistant_jupyter.definition())
         referenced = [item["name"] for item in tools if "reference" in item["inputSchema"]["properties"]]
 
-        def execute(name, arguments):
+        def execute(name, arguments, context=None):
+            if notebook and name == "hscredit_jupyter":
+                return app.state.jupyter.assistant.call(arguments, context)
             if name in referenced:
                 arguments = dict(arguments)
                 target = app.state.assistant_web.resolve(arguments.pop("reference", None))
@@ -445,13 +451,16 @@ def install_assistant(app, workspace, submit, save_flow, run_flow, plan_job=None
             "baseUrl": settings["baseUrl"],
             "workspace": binding.workspace,
             "workspaceDirectory": str(ensure_assistant_workspace(app.state.assistant_workspace)),
-            "instruction": _instruction(snapshot, workspace=binding.workspace),
+            "instruction": _instruction(snapshot, workspace=binding.workspace) + (assistant_jupyter.INSTRUCTION if notebook else ""),
             "tools": tools,
             "referenced": referenced,
             "skills": _skills(graph, binding.workspace or bool(snapshot)),
             "guide": prompt_index(),
         }
-        return {"url": app.state.assistant_web.open(binding, hostname, settings, config, execute)}
+        url = app.state.assistant_web.open(binding, hostname, settings, config, execute)
+        if notebook:
+            app.state.jupyter.assistant.authorize(request, response)
+        return {"url": url}
 
     @app.get("/api/assistant")
     def assistant():

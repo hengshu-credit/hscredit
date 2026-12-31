@@ -12,6 +12,14 @@
   async function activate(app) {
     const frame = window.frameElement
     if (!frame?.hscredit) return
+    // 独立于片段面板的显示和加载。仅在收到操作时加载助手模块。
+    const detach = frame.hscredit.registerNotebook?.(async request => {
+      const {operateNotebook} = await import(new URL('assistant-notebook.js', base).href)
+      await app.restored
+      request.signal.throwIfAborted()
+      return operateNotebook(app, request, dependency)
+    })
+    if (detach) window.addEventListener('pagehide', detach, {once:true})
     const [{Widget}, {LabIcon}, {CodeEditor, IEditorServices}, {createSidebar, setupPanel}, logo] = await Promise.all([
       dependency('@lumino/widgets'), dependency('@jupyterlab/ui-components'),
       dependency('@jupyterlab/codeeditor'), import(new URL('panel.js', base).href),

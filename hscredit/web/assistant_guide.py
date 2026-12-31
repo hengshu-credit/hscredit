@@ -17,6 +17,7 @@ from .assistant_topics import TOPICS
 PAGES = {
     "datasets": "数据管理",
     "explore": "数据探索",
+    "jupyter": "JupyterLab",
     "strategy": "策略挖掘",
     "model": "模型构建",
     "compare": "模型构建 → 模型效果对比",

@@ -50,6 +50,7 @@ export async function installContext(home, input, runtime, stringify, {managedSk
   // 文件视图是独立的无依赖 ES 模块，内联到插件作用域后仍由 DSH 管理启停。
   const views = await readFile(join(plugin, 'file-views.js'), 'utf8')
   await writeFile(client, (await readFile(client, 'utf8'))
+    .replace('/* hscredit:notebook */ false', String(tools.some(tool => tool.name === 'hscredit_jupyter')))
     .replace('/* hscredit:theme.css */', () => theme)
     .replace('/* hscredit:file-views.js */', () => views.replace(/^export /gm, '')))
   await cp(new URL('../../platform/assets/hscredit-logo.svg', import.meta.url), join(plugin, 'lib/assets/hscredit-logo.svg'))

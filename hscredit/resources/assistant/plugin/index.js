@@ -1,6 +1,8 @@
 import {shareEvents} from './share-events.js'
 import {installRecovery} from './recovery.js'
 import {fileInfoHandler} from './file-info.js'
+import {createHash, randomUUID} from 'node:crypto'
+import {session} from './session.js'
 
 // 普通附件和原生图片使用不同的存储接口。只从当前用户问题解析文件引用，
 // 不接受浏览器指定的文件路径或附件编号，也不向文件工作区开放 DSH_HOME。
@@ -111,6 +113,13 @@ const submissions = new Set([submitJob, 'mcp__hscredit__hscredit_flow_run'])
 const saveFlow = 'mcp__hscredit__hscredit_flow_save'
 const exportSkill = 'mcp__hscredit__hscredit_export_skill'
 const exportWorkbook = 'mcp__hscredit__hscredit_export_workbook'
+const jupyter = 'mcp__hscredit__hscredit_jupyter'
+
+// MCP 的工具参数由模型提供，不能用其中的字段选择浏览器会话。由 Host 单独登记此调用的归属。
+export function notebookKey(args) {
+  const fields = Object.keys(args).sort().map(key => [key, args[key]])
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+}
 
 // 宽表分页常连续返回数百个字段。仅压缩给模型的文本，保留原始工具值及每行的用途、空值和顺序。
 function compactFields(content) {
@@ -132,12 +141,46 @@ function jobKey(args) {
   return JSON.stringify(Object.keys(args).sort().map(key => [key, args[key]]))
 }
 
+// 只在领取本轮用户正文时判断意图。代码与引用本身不授权执行，最终确认由笔记本展示实际代码。
+function notebookActions(text) {
+  const request = text.normalize('NFKC').toLowerCase()
+    .replace(/^\s*>.*$/gm, '')
+    .replace(/(\x60{3}|~~~)[\s\S]*?(?:\1|$)|\x60[^\x60\n]*\x60|“[^”]*”|"[^"\n]*"|(?<!\w)'[^'\n]*'/g, ' ')
+    .replace(/\s+/g, ' ').trim()
+  const actions = new Set()
+  if (!request) return actions
+  for (const action of ['list', 'read', 'open']) actions.add(action)
+  const compact = request.replace(/ /g, '')
+  if (/(?:仅|只)(?:需|要)?(?:查|看|读|分析|诊断|解释|讲解|演示|预览|检查)/.test(compact) ||
+      /\bread[ -]?only\b|\bonly (?:read|view|inspect|explain|review|analyze)\b/.test(request)) return actions
+
+  const negative = /(?:不(?:需要|要|用|必|能|得|可|准|允许)?|别|禁止|无需|暂缓)(?:再|直接|自动|实际|立即|重新|重复)?(?:(?:保存|执行|运行|覆盖|删除)[或和并、])?/
+  const denied = (zh, en) => new RegExp(negative.source + zh).test(compact) ||
+    new RegExp("\\b(?:no|not|never|without|don['’]t) (?:automatically )?" + en).test(request)
+  if (!denied('(?:写|改|修改|编辑|变更|更改|动)', '(?:writ|chang|modif|edit|alter)')) {
+    if (!denied('(?:插入|新增|添加|追加)', '(?:insert|add|append)')) actions.add('insert')
+    if (!denied('(?:覆盖|替换)', '(?:overwrit|replac)')) actions.add('replace')
+    if (!denied('(?:删|移除)', '(?:delet|remov)')) actions.add('delete')
+    // 新建文件也会落盘，单元格的内存编辑与保存分开处理。
+    if (!denied('(?:保存|落盘)', 'sav')) {
+      actions.add('create')
+      actions.add('save')
+    }
+  }
+  // 查询已有输出、错误原因和操作方法时，不把“执行结果”等描述当成运行指令。
+  const run = /(?<!(?:如何|怎样|怎么)[^,。!?]{0,16}|可|已|上次)(?:运行|执行|跑)(?!结果|输出|记录|计数|状态|环境|历史|失败|报错|成功|的|过)/.test(compact) ||
+    /(?<!\b(?:how to|how do i|how can i|last|previous|prior|a|the) )\b(?:(?:re-?)?run|execute)\b/.test(request)
+  if (run && !denied('(?:执行|运行|重?跑|试跑)', '(?:(?:re-?)?run|execut)')) actions.add('run')
+  return actions
+}
+
 // 对明确的只读要求在执行层再检查一次。引用的网页、附件和数据说明不能提供执行授权。
 function limits(text, user) {
   const request = text.replace(/^\s*>.*$/gm, '').replace(/\s+/g, '')
   const readOnly = !user || !request || /(?:仅|只)(?:需|要)?(?:查|看|读|分析|诊断|解释|讲解|演示|预览|预检|校验|配置|给出方案)/.test(request)
   const negative = '(?:不|别|禁止|无需|不要|不必|不能|不得|不用|不可|暂缓)(?:再|直接|自动|实际|立即)?'
   return {
+    notebook: notebookActions(text),
     noSubmit: readOnly || new RegExp(negative + '(?:提交|运行|执行|入队|开跑|跑|重跑|训练|保存.{0,5}(?:运行|执行|提交))').test(request),
     noSave: readOnly || new RegExp(negative + '保存').test(request),
     noExport: readOnly || new RegExp(negative + '(?:导出|保存|写入|生成文件)(?!客户|样本|原始|明细)').test(request),
@@ -186,17 +229,32 @@ export async function apply(ctx, config) {
       const references = new Set(Array.from(text.matchAll(/^(?:> )?【数据引用：([0-9a-f]{32})】$/gm), match => match[1]))
       previous?.release?.()
       const release = scoped.size && !references.size ? agent.ctx.tools.restrict({deny: [...scoped]}) : null
-      turns.set(agent, {turn, references, release, plans: new Set(), pending: new Set(), submitted: false, ...limits(text, user)})
+      turns.set(agent, {turn, scope:randomUUID(), references, release, plans: new Set(), pending: new Set(), submitted: false, ...limits(text, user)})
+    })
+    if (session && scoped.size) ctx.on('tools/execute', async (exec, next) => {
+      if (exec.name !== jupyter) return next()
+      const scope = turns.get(exec.agent)?.scope
+      if (!scope || !exec.agent?.id) throw Error('请从当前工作台会话操作笔记本')
+      const binding = await fetch(session.url + '/notebook', {
+        method:'POST', headers:session.headers, signal:exec.signal, redirect:'error',
+        body:JSON.stringify({sessionId:exec.agent.id, scope, key:notebookKey(exec.arguments)}),
+      })
+      if (!binding.ok) throw Error('已有相同笔记本操作，请等待回执')
+      return next()
     })
     ctx.on('tools/pre-execute', async (exec, next) => {
       const state = turns.get(exec.agent)
+      if (exec.name === jupyter && !state?.notebook.has(exec.arguments?.action)) {
+        return {kind: 'deny', reason: '本轮未授权此笔记本操作。执行单元格需要用户在本轮明确要求运行。'}
+      }
       if ((exec.name === saveFlow && state?.noSave !== false) || ((exec.name === exportSkill || exec.name === exportWorkbook) && state?.noExport !== false) || (submissions.has(exec.name) && state?.noSubmit !== false)) {
         return {kind: 'deny', reason: '本轮未授权此操作。只返回查询、分析或预检结果。'}
       }
       // 工作簿可以混合多个快照，逐块验证，目录和显式汇总表无需数据引用。
       const blocks = exec.name === exportWorkbook ? exec.arguments?.blocks : null
       // Python 侧每条管道消息最多读取 256 KiB，给事件信封留出空间。
-      if (exec.name === exportWorkbook && Buffer.byteLength(JSON.stringify(exec.arguments ?? {})) > 255 * 1024) {
+      if ((exec.name === exportWorkbook || exec.name === jupyter) && Buffer.byteLength(JSON.stringify(exec.arguments ?? {})) > 255 * 1024) {
+        if (exec.name === jupyter) return {kind: 'deny', reason: '笔记本请求过大，请缩短单元格内容。'}
         return {kind: 'deny', reason: '工作簿请求过大，请减少自定义表格内容，目录和字段请用对应的表块直接导出。'}
       }
       if ((scoped.has(exec.name) && !state?.references.has(exec.arguments?.reference)) ||

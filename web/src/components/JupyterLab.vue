@@ -1,5 +1,5 @@
 <script setup>
-import {onBeforeUnmount,onMounted,ref,watch} from 'vue'
+import {onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
 import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
 import {datasetCatalog,useJupyterSession} from '../jupyter'
@@ -7,16 +7,41 @@ import {useDatasetLabels} from '../dataset-labels'
 
 const props=defineProps({dataset:Object})
 const emit=defineEmits(['select','refresh'])
-const frame=ref(null)
+const frame=ref(null),notebook=shallowRef(null)
 const {assetTree}=useDatasetLabels()
-// 原生扩展只接收选项和字段元数据，不传递样本明细、授权令牌或 Vue 对象。
+// 目录只提供字段元数据。笔记本对象与内核连接留在 Lab 内，由原生扩展执行具体操作。
 const bridge={
+  registerNotebook(operate){
+    notebook.value=operate
+    return ()=>{if(notebook.value===operate)notebook.value=null}
+  },
   catalog(){return datasetCatalog(assetTree.value,props.dataset)},
   select(id){emit('select',id)},
   refresh(){emit('refresh')},
 }
 watch([assetTree,()=>props.dataset],()=>frame.value?.dispatchEvent(new Event('hscredit-datasets-change')),{flush:'post'})
 const {url,error,loaded,connect,frameLoaded,reset}=useJupyterSession(api)
+async function operate(request){
+  const {signal}=request
+  signal.throwIfAborted()
+  if(!notebook.value&&!error.value){
+    await new Promise(resolve=>{
+      const stop=watch([notebook,error],finish)
+      const timer=setTimeout(finish,55000)
+      signal.addEventListener('abort',finish,{once:true})
+      function finish(){
+        clearTimeout(timer)
+        signal.removeEventListener('abort',finish)
+        stop()
+        resolve()
+      }
+    })
+  }
+  signal.throwIfAborted()
+  if(!notebook.value)throw new Error(error.value||'请打开 JupyterLab，检查内置扩展是否已加载')
+  return notebook.value(request)
+}
+defineExpose({operate})
 onMounted(connect)
 onBeforeUnmount(reset)
 </script>

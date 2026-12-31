@@ -695,6 +695,12 @@ window.__ModuleLoader__.load({
         prompt: '请查平台最近的任务，列出编号、状态和进度。帮我分析最近一项已结束的任务，根据实际结果解读关键指标或排查失败原因，不要重跑。'},
       {id: 'flow', label: '搭建评分卡流程画布',
         prompt: '帮我搭建 WOE 评分卡流程画布。先核对数据版本、标签和特征，再生成流程并校验连线，说明如何隔离训练集和测试集。先不保存或运行。'},
+      ...(/* hscredit:notebook */ false ? [
+        {id: 'jupyter-read', label: '查看当前笔记本',
+          prompt: '请读取 JupyterLab 当前笔记本，概括各单元格的作用，检查已有输出和报错。只读取，不修改、不执行。'},
+        {id: 'jupyter-run', label: '在 JupyterLab 中生成并执行',
+          prompt: '请在 JupyterLab 新建「样本分析.ipynb」，写入代码并执行，统计放款样本的行数和列数，告诉我实际输出并保存笔记本。'},
+      ] : []),
     ]
     const tutorials = [
       {id: 'concept', label: '为什么要看 KS 和 AUC？',
@@ -762,6 +768,7 @@ window.__ModuleLoader__.load({
 
     // 内置 MCP 由 Host 插件注册。这里只读状态、探测工具和修改开关，不向客户端传递地址或认证头。
     const connectorTools = {
+      jupyter: 'JupyterLab 笔记本读写与执行',
       datasets: '平台数据集', profile: '数据质量诊断', trend: '分期趋势分析', rule_compare: '规则对比',
       recent_jobs: '最近任务', jobs: '当前版本任务', plan_job: '任务配置预检',
       guide: '使用指南', fields: '字段查询', target: '标签分布', binning: '分箱统计',

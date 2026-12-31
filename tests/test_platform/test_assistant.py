@@ -139,6 +139,9 @@ def test_public_workspace_resolves_each_reference_independently(tmp_path, monkey
         assert client.post("/api/assistant/web", json={"workspace": True}).status_code == 200
         _, _, _, config, execute = start.call_args.args
         schemas = {tool["name"]: tool["inputSchema"] for tool in config["tools"]}
+        notebook = schemas.pop("hscredit_jupyter")
+        assert notebook["required"] == ["action"] and "reference" not in notebook["properties"]
+        assert "hscredit_jupyter" not in config["referenced"]
         workbook = schemas.pop("hscredit_export_workbook")
         assert workbook["required"] == ["blocks"] and "reference" not in workbook["properties"]
         blocks = workbook["properties"]["blocks"]["items"]["oneOf"]

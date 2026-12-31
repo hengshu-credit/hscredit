@@ -5,6 +5,7 @@ import secrets
 import subprocess
 import threading
 from collections import OrderedDict
+from concurrent.futures import Future
 from contextlib import suppress
 from urllib.parse import urlsplit
 
@@ -20,6 +21,8 @@ class _WebProcess:
         self.url = None
         self.ready = threading.Event()
         self.execute = execute
+        self.pending = {}
+        self.pipe_lock = threading.Lock()
         self.process = subprocess.Popen(
             [settings["node"], str(_ASSETS / "worker.mjs")],
             cwd=_runtime(),
@@ -40,8 +43,17 @@ class _WebProcess:
             raise
 
     def _send(self, message):
-        self.process.stdin.write((_json(message) + "\n").encode())
-        self.process.stdin.flush()
+        with self.pipe_lock:
+            self.process.stdin.write((_json(message) + "\n").encode())
+            self.process.stdin.flush()
+
+    def _complete(self, identifier, future):
+        self.pending.pop(identifier, None)
+        if future.cancelled():
+            return
+        result = {"result": {"提示": "笔记本通信失败，请核对实际状态"}, "error": True} if future.exception() else future.result()
+        with suppress(OSError, ValueError):
+            self._send({"id": identifier, **result})
 
     def _listen(self):
         try:
@@ -58,17 +70,30 @@ class _WebProcess:
                         self.url = event["url"]
                         self.ready.set()
                     elif event["type"] == "call" and self.url:
-                        result = self.execute(event["name"], event["arguments"])
-                        self._send({"id": event["id"], **result})
+                        result = self.execute(event["name"], event["arguments"], event.get("notebook"))
+                        if isinstance(result, Future):
+                            # 等待笔记本确认或内核运行时，仍需处理停止请求和其他会话。
+                            self.pending[event["id"]] = result
+                            result.add_done_callback(lambda future, identifier=event["id"]: self._complete(identifier, future))
+                        else:
+                            self._send({"id": event["id"], **result})
+                    elif event["type"] == "cancel":
+                        pending = self.pending.pop(event["id"], None)
+                        if pending is not None:
+                            pending.cancel()
                     else:
                         return
         except (OSError, ValueError, KeyError, TypeError):
             # 不将含有临时登录地址或工具数据的协议行写入日志。
             pass
         finally:
+            for future in list(self.pending.values()):
+                future.cancel()
             self.ready.set()
 
     def close(self):
+        for future in list(self.pending.values()):
+            future.cancel()
         with suppress(OSError):
             self.process.stdin.close()
         try:
