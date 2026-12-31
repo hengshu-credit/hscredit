@@ -81,9 +81,12 @@
 }
 :root[data-hscredit=dark] {color-scheme:dark}
 :root[data-hscredit=light] {color-scheme:light}
-/* 半透明底色只覆盖主工作区的标签栏空白，保留标签、加号与分隔线本身的对比度。 */
+/* 工作区底层使用主题表面色，避免透明标签栏和周围留白透出深色边框底。 */
+:root[data-hscredit] #jp-main-dock-panel {
+  background-color:var(--hs-surface);
+}
 :root[data-hscredit] #jp-main-dock-panel > .lm-DockPanel-tabBar[data-orientation=horizontal] {
-  background-color:color-mix(in srgb, var(--hs-surface) 80%, transparent);
+  background-color:color-mix(in srgb, var(--hs-border) 4%, transparent);
 }
 :root[data-hscredit] body {
   font-family:var(--hs-app-font);
