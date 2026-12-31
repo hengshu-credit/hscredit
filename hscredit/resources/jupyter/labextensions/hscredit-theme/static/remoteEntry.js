@@ -5,7 +5,8 @@
   const tokens = [
     'surface', 'soft', 'page', 'border', 'line-soft', 'hover', 'text', 'muted', 'radius',
     'accent', 'accent-text', 'accent-soft', 'brand', 'on-brand', 'on-primary', 'chart-secondary',
-    'success', 'warning', 'danger', 'danger-bg', 'mask', 'shadow', 'table-head', 'table-stripe', 'table-hover',
+    'success', 'warning', 'danger', 'danger-bg', 'mask', 'shadow',
+    'table-rule', 'table-head', 'table-row', 'table-stripe', 'table-hover', 'table-header-height', 'table-row-height',
     'scrollbar-thumb', 'scrollbar-track', 'app-font', 'code-font', 'font-body', 'font-caption', 'font-section', 'font-title', 'code-line-height'
   ]
 

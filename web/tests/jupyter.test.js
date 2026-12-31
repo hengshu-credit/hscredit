@@ -20,6 +20,9 @@ test('仅在平台嵌入时同步宿主字体和主题',async()=>{
       '--app-font':'界面字体','--code-font':'代码字体','--surface':source.dataset.theme==='dark'?'#151d31':'#ffffff',
       '--scrollbar-track':source.dataset.theme==='dark'?'#182238':'#f8fafc',
       '--scrollbar-thumb':source.dataset.theme==='dark'?'#a26af5':'#2639e9',
+      '--table-header-height':'34px','--table-row-height':'36px',
+      '--table-row':source.dataset.theme==='dark'?'#182238':'#fafbff',
+      '--table-rule':source.dataset.theme==='dark'?'#6552a3':'#6572ec',
     })[k]||''})}
   class MutationObserver{constructor(cb){this.cb=cb}observe(){events.set('panel',this.cb)}disconnect(){events.delete('panel')}}
   runInNewContext(readFileSync(src,'utf8'),{URL,window,document,MutationObserver,AbortController})
@@ -36,12 +39,18 @@ test('仅在平台嵌入时同步宿主字体和主题',async()=>{
   assert.equal(values.get('--hs-code-font'),'代码字体')
   assert.equal(values.get('--hs-scrollbar-track'),'#f8fafc')
   assert.equal(values.get('--hs-scrollbar-thumb'),'#2639e9')
+  assert.equal(values.get('--hs-table-header-height'),'34px')
+  assert.equal(values.get('--hs-table-row-height'),'36px')
+  assert.equal(values.get('--hs-table-row'),'#fafbff')
+  assert.equal(values.get('--hs-table-rule'),'#6572ec')
   source.dataset.theme='dark'
   events.get('hscredit-theme-change')()
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(values.get('--hs-surface'),'#151d31')
   assert.equal(values.get('--hs-scrollbar-track'),'#182238')
   assert.equal(values.get('--hs-scrollbar-thumb'),'#a26af5')
+  assert.equal(values.get('--hs-table-row'),'#182238')
+  assert.equal(values.get('--hs-table-rule'),'#6552a3')
   assert.deepEqual(commands,[['apputils:change-theme','JupyterLab Dark']])
   events.get('pagehide')()
   assert.ok(!events.has('hscredit-theme-change')&&!events.has('panel'))

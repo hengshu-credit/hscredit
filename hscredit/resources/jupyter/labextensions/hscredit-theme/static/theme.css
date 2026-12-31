@@ -267,7 +267,68 @@
   background:var(--hs-brand);
   color:var(--hs-on-brand);
 }
-:root[data-hscredit] .jp-RenderedHTMLCommon table.dataframe thead {
-  background:var(--hs-table-head);
-  color:var(--hs-text);
+/* 宽表在渲染区内滚动。按内容分配列宽，不压缩长字段名或拆开日期时间。 */
+:root[data-hscredit] .jp-RenderedHTMLCommon:has(table) {
+  min-width:0;
+  max-width:100%;
+  overflow-x:auto;
 }
+:root[data-hscredit] .jp-RenderedHTMLCommon table {
+  width:max-content;
+  min-width:100%;
+  max-width:none;
+  margin:0 0 8px;
+  table-layout:auto;
+  border-collapse:separate;
+  border-spacing:0;
+  border-inline:0;
+  border-block:2px solid var(--hs-table-rule);
+  background:var(--hs-surface);
+  color:var(--hs-text);
+  font:var(--hs-font-caption)/20px var(--hs-app-font);
+  font-variant-numeric:tabular-nums;
+  font-variation-settings:var(--hs-variation);
+}
+:root[data-hscredit] .jp-RenderedHTMLCommon table :is(th,td) {
+  box-sizing:border-box;
+  padding:3px 8px;
+  border:0;
+  height:var(--hs-table-row-height);
+  line-height:20px;
+  text-align:left;
+  vertical-align:middle;
+  white-space:nowrap;
+  word-break:normal;
+  overflow-wrap:normal;
+}
+:root[data-hscredit] .jp-RenderedHTMLCommon table thead {
+  position:sticky;
+  top:0;
+  z-index:1;
+  border:0;
+  background:var(--hs-table-head);
+}
+:root[data-hscredit] .jp-RenderedHTMLCommon table thead :is(th,td) {
+  position:relative;
+  height:var(--hs-table-header-height);
+  border-bottom:1px solid var(--hs-table-rule);
+  font-weight:600;
+  white-space:nowrap !important;
+}
+:root[data-hscredit] .jp-RenderedHTMLCommon table thead th[colspan]:not([colspan="1"]) {text-align:center}
+:root[data-hscredit] .jp-RenderedHTMLCommon table thead th:not(:last-child)::after {
+  content:"";
+  position:absolute;
+  right:2px;
+  top:50%;
+  transform:translateY(-50%);
+  width:1px;
+  height:14px;
+  background:var(--hs-table-rule);
+  pointer-events:none;
+}
+/* 行底色不覆盖 Pandas Styler 为单元格指定的条件格式。 */
+:root[data-hscredit] .jp-RenderedHTMLCommon table tbody th {font-weight:400}
+:root[data-hscredit] .jp-RenderedHTMLCommon table tbody tr:nth-child(odd) {background:var(--hs-table-row)}
+:root[data-hscredit] .jp-RenderedHTMLCommon table tbody tr:nth-child(even) {background:var(--hs-table-stripe)}
+:root[data-hscredit] .jp-RenderedHTMLCommon table tbody tr:hover {background:var(--hs-table-hover)}

@@ -30,9 +30,14 @@
   --hs-danger-bg:#fef3f2;
   --hs-mask:#0f172a77;
   --hs-shadow:#0f172a26;
-  --hs-table-head:color-mix(in srgb,var(--hs-accent-text) 13%,var(--hs-surface));
-  --hs-table-stripe:color-mix(in srgb,var(--hs-accent-text) 5%,var(--hs-surface));
-  --hs-table-hover:color-mix(in srgb,var(--hs-accent-text) 12%,var(--hs-surface));
+  --hs-table-header-height:34px;
+  --hs-table-row-height:36px;
+  --hs-table-tint:color-mix(in srgb,var(--hs-accent) 32%,var(--hs-accent-text));
+  --hs-table-rule:color-mix(in srgb,var(--hs-table-tint) 55%,var(--hs-border));
+  --hs-table-head:color-mix(in srgb,var(--hs-table-tint) 13%,var(--hs-surface));
+  --hs-table-row:color-mix(in srgb,var(--hs-table-tint) 2%,var(--hs-surface));
+  --hs-table-stripe:color-mix(in srgb,var(--hs-table-tint) 5%,var(--hs-surface));
+  --hs-table-hover:color-mix(in srgb,var(--hs-table-tint) 12%,var(--hs-surface));
 }
 :root[data-hscredit=dark] {
   --hs-surface:#151d31;

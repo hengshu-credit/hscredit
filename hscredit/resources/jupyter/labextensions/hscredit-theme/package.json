@@ -1,6 +1,6 @@
 {
   "name": "hscredit-theme",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "衡枢真信明暗主题、编辑器字体和终端样式，支持独立安装与工作台主题同步",
   "homepage": "https://github.com/hengshu-credit/hscredit/tree/main/hscredit/resources/jupyter/labextensions/hscredit-theme",

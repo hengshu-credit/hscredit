@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hscredit-theme"
-version = "1.0.0"
+version = "1.0.1"
 description = "衡枢真信 JupyterLab 预构建主题扩展，提供明暗配色、编辑器字体和终端样式。"
 readme = "README.md"
 license = "MIT"

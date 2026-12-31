@@ -7,6 +7,20 @@ const extensions = new URL('../../hscredit/resources/jupyter/labextensions/', im
 const source = new URL('../../docs/_static/hengshucredit_logo.svg', import.meta.url)
 const logo = url => readFileSync(url, 'utf8').replaceAll('\r\n','\n')
 
+test('独立主题与 Web 使用相同的表格尺寸、分隔线及配色，宽表按单行内容布局',()=>{
+  const web=readFileSync(new URL('../src/theme.css',import.meta.url),'utf8')
+  const standalone=readFileSync(new URL('hscredit-theme/static/standalone.css',extensions),'utf8')
+  const css=readFileSync(new URL('hscredit-theme/static/theme.css',extensions),'utf8')
+  for(const token of ['header-height','row-height','tint','rule','head','row','stripe','hover']){
+    const property='--table-'+token
+    const definition=web.split(property+':')[1].split(';')[0]
+    assert.ok(standalone.includes((property+':'+definition+';').replaceAll('--','--hs-')),property)
+  }
+  assert.match(css,/\.jp-RenderedHTMLCommon table\s*\{[^}]*width:\s*max-content;[^}]*table-layout:\s*auto;/)
+  assert.match(css,/table thead :is\(th,td\)\s*\{[^}]*white-space:\s*nowrap/)
+  assert.match(css,/\.jp-RenderedHTMLCommon:has\(table\)\s*\{[^}]*overflow-x:\s*auto/)
+})
+
 test('主题和片段两个预构建扩展均使用平台官方 SVG，独立主题自带字库', () => {
   for (const name of ['hscredit-theme', 'hscredit-snippets']) {
     const base = new URL(name+'/', extensions)
