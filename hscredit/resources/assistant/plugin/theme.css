@@ -1,4 +1,10 @@
 /* 在 DSH 工作台和只读分享中使用相同的 HSCredit 主题。 */
+@font-face {
+  font-family:"Maple Mono";
+  src:url("plugins/dsh-hscredit-context/assets/MapleMono-VF.woff2") format("woff2");
+  font-weight:100 800;
+  font-display:swap;
+}
 html[data-hs-theme] body {
   --dsh-font-family-text:var(--hs-app-font)!important;
   --dsh-font-family-code:var(--hs-code-font)!important;
@@ -48,9 +54,12 @@ html[data-hs-theme] body {
 html[data-hs-theme] body, html[data-hs-theme] body :where(button,input,select,textarea,div,span,a,p,li,label,small,strong,h1,h2,h3,h4,h5,h6,table,th,td) {
   font-family:var(--hs-app-font)!important;font-variation-settings:var(--hs-variation)!important;
 }
-html[data-hs-theme] body :is(pre,code,kbd,samp,.xterm,.monaco-editor),
-html[data-hs-theme] body :is(pre,code,kbd,samp,.xterm,.monaco-editor) * {
+html[data-hs-theme] body :is(pre,code,kbd,samp,.monaco-editor),
+html[data-hs-theme] body :is(pre,code,kbd,samp,.monaco-editor) * {
   font-family:var(--hs-code-font)!important;font-variation-settings:normal!important;
+}
+html[data-hs-theme] body .xterm,html[data-hs-theme] body .xterm * {
+  font-family:var(--dsh-font-family-terminal,monospace)!important;font-variation-settings:normal!important;
 }
 html[data-hs-theme] body * {scrollbar-color:var(--hs-scrollbar-thumb) var(--hs-scrollbar-track)}
 html[data-hs-theme] body ::selection {background:var(--hs-accent-soft);color:var(--hs-text)}

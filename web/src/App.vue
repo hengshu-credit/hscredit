@@ -599,7 +599,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         <PlatformFooter/>
       </main>
       <!-- 首次访问或助手调用才挂载。切换菜单时保留原 iframe 和未保存的单元格。 -->
-      <JupyterLab v-if="labOpened" ref="lab" v-show="page==='jupyter'" :dataset="selected" @select="selectPrimary" @refresh="refresh"/>
+      <JupyterLab v-if="labOpened" ref="lab" v-show="page==='jupyter'" :active="page==='jupyter'" :dataset="selected" :theme-key="themeKey" @select="selectPrimary" @refresh="refresh"/>
       <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab" :notebook="catalog.processing?.python?operateNotebook:null"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
         @space="assistantSpace=$event"/>

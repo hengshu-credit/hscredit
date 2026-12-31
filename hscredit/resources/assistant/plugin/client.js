@@ -638,6 +638,8 @@ window.__ModuleLoader__.load({
             style = document.createElement('style')
             style.textContent = themeStyle
             document.head.append(style)
+            // 在打开终端之前预加载，避免 xterm 用后备字体测量字格。
+            document.fonts?.load('400 13px "Maple Mono"', 'Wi08').catch(() => {})
           }
           for (const [key,value] of Object.entries({...vars, variation})) {
             if (!/^[a-z-]{1,30}$/.test(key) || typeof value !== 'string' || value.length > 250 || /[{};@\\]|url\(|var\(|image-set\(/i.test(value)) continue

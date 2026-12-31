@@ -54,6 +54,11 @@ export async function installContext(home, input, runtime, stringify, {managedSk
     .replace('/* hscredit:theme.css */', () => theme)
     .replace('/* hscredit:file-views.js */', () => views.replace(/^export /gm, '')))
   await cp(new URL('../../platform/assets/hscredit-logo.svg', import.meta.url), join(plugin, 'lib/assets/hscredit-logo.svg'))
+  // 终端与 Jupyter 共用同一份等宽字库，助手独立启动时也可从自身端口加载。
+  const terminalAssets = new URL('../../jupyter/labextensions/hscredit-theme/static/', import.meta.url)
+  for (const file of ['MapleMono-VF.woff2', 'MapleMono-OFL.txt']) {
+    await cp(new URL(file, terminalAssets), join(plugin, 'lib/assets', file))
+  }
   // 升级前未绑定数据的通用会话中也写入过 hsflow。改用独立目录，不扫描旧的执行指引。
   const bound = tools.some(tool => tool.name === 'hscredit_flow_run')
   const skillRoot = globalSkillRoot ?? join(home, bound ? 'hscredit-skills' : 'hscredit-guide-skills')

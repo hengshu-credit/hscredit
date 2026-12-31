@@ -7,8 +7,16 @@ on:
       - "hscredit/resources/assistant/*.mjs"
       - "hscredit/resources/assistant/package*.json"
       - "hscredit/resources/assistant/plugin/client.js"
+      - "hscredit/resources/assistant/plugin/profile.js"
+      - "hscredit/resources/assistant/plugin/theme.css"
+      - "hscredit/resources/jupyter/labextensions/hscredit-theme/**"
+      - "hscredit/web/jupyter.py"
       - "web/tests/assistant-terminal*.test.js"
       - "web/tests/assistant-pwsh.test.js"
+      - "web/tests/assistant-console.test.js"
+      - "web/tests/assistant-theme.test.js"
+      - "web/tests/jupyter-theme.test.js"
+      - "tests/test_platform/test_jupyter_terminal.py"
       - "tests/test_platform/verify_assistant_terminal.mjs"
       - ".github/workflows/assistant-terminal.yml"
   workflow_dispatch:
@@ -34,6 +42,8 @@ jobs:
       - name: 按助手安装方式准备锁定依赖
         working-directory: hscredit/resources/assistant
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: 检查工作区路径边界与两种终端的主题字体
+        run: node --test web/tests/assistant-console.test.js web/tests/assistant-theme.test.js web/tests/jupyter-theme.test.js
       - name: 验证 Windows 终端选择、断线恢复和 PowerShell 编码
         if: runner.os == 'Windows'
         # 在与被测命令相同的 Windows PowerShell 5.1 宿主上运行，分离系统首次启动和子进程执行耗时。
@@ -46,3 +56,25 @@ jobs:
       - name: 启动本机终端并读取中文路径下的文件
         working-directory: hscredit/resources/assistant
         run: node --test ../../../tests/test_platform/verify_assistant_terminal.mjs
+
+  jupyter-terminal:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: 安装平台及 JupyterLab
+        run: python -m pip install -e ".[web]" pytest
+      - name: 验证平台终端请求和真实 JupyterLab 终端的工作区边界
+        run: python -m pytest tests/test_platform/test_jupyter_terminal.py -v --tb=short

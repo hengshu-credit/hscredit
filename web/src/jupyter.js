@@ -14,6 +14,37 @@ export function datasetCatalog(roots,selected){
   }
 }
 
+// 在工作台侧管理一个共享浮窗。浏览字段时只为停留的那一列挂载统计组件。
+export function useSnippetProfile(currentDataset){
+  const preview=ref(null),pinned=ref(false)
+  let timer
+  function enter(){clearTimeout(timer)}
+  function close(){
+    enter()
+    pinned.value=false
+    preview.value=null
+  }
+  function hide(){
+    enter()
+    if(!pinned.value)preview.value=null
+  }
+  function leave(){
+    enter()
+    if(!pinned.value)timer=setTimeout(hide,250)
+  }
+  function hover(id,revision,name,anchor){
+    enter()
+    if(pinned.value||preview.value?.field.name===name)return
+    timer=setTimeout(()=>{
+      const dataset=currentDataset()
+      if(pinned.value||!dataset||dataset.id!==id||(dataset.revision||1)!==revision)return
+      const field=dataset.columns.find(column=>column.name===name)
+      if(field)preview.value={field,anchor}
+    },300)
+  }
+  return {preview,pinned,enter,leave,close,hide,hover}
+}
+
 // iframe 的 load 只表示文档已到达。Lab 3 先挂载工作区，Lab 4 可能先显示启动遮罩。
 // 仅监听 body 的直接子节点和主题标记，保留原生遮罩的淡出、移除及超时恢复逻辑。
 function watchSplash(doc,show){

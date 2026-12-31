@@ -3,7 +3,7 @@
   const stylesheet = new URL('theme.css', document.currentScript.src)
   let shared
   const tokens = [
-    'surface', 'soft', 'page', 'border', 'line-soft', 'hover', 'text', 'muted', 'radius',
+    'surface', 'soft', 'page', 'border', 'line-soft', 'hover', 'text', 'muted', 'radius', 'control-height',
     'accent', 'accent-text', 'accent-soft', 'brand', 'on-brand', 'on-primary', 'chart-secondary',
     'success', 'warning', 'danger', 'danger-bg', 'mask', 'shadow',
     'table-rule', 'table-head', 'table-row', 'table-stripe', 'table-hover', 'table-header-height', 'table-row-height',

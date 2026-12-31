@@ -175,7 +175,7 @@
   padding:4px;
 }
 #hscredit-snippets [data-id=choices] label {padding:3px 5px;min-height:26px}
-#hscredit-snippets [data-id=choices] label:hover {background:var(--hs-panel-focus)}
+#hscredit-snippets [data-id=choices] label:is(:hover,:focus-within,:has(input:checked)) {color:var(--hs-accent-text)}
 #hscredit-snippets .hs-preview > .hs-row {height:24px;margin-bottom:5px}
 #hscredit-snippets #hs-snippet-editor {
   /* 按侧栏实际可用高度留出表单和手柄的位置，手动调整任一项不会挤压另一项。 */
@@ -185,14 +185,15 @@
   overflow:hidden;
   border:1px solid var(--hs-border);
 }
-#hscredit-snippets :is(#hs-snippet-editor,[data-id=choices]) {background:var(--hs-panel-tint)}
+#hscredit-snippets :is(#hs-snippet-editor,[data-id=choices]) {background:transparent}
 #hscredit-snippets :is(#hs-snippet-editor,[data-id=choices]):focus-within {
-  background:var(--hs-panel-focus);
   border-color:var(--hs-accent-text);
 }
 #hs-snippet-editor :is(.CodeMirror,.cm-editor) {height:100%;outline:none}
-#hs-snippet-editor :is(.CodeMirror,.CodeMirror-gutters,.cm-editor,.cm-gutters,.cm-scroller,.cm-content) {
-  background-color:transparent;
+/* 同时覆盖 Lab 3 和 4 的行号栏与活动行，保留语法高亮和文本选区。 */
+#hs-snippet-editor :is(.CodeMirror,.CodeMirror-gutters,.CodeMirror-gutter,.CodeMirror-activeline-background,.CodeMirror-activeline-gutter),
+#hs-snippet-editor :is(.cm-editor,.cm-gutters,.cm-gutter,.cm-scroller,.cm-content,.cm-activeLine,.cm-activeLineGutter) {
+  background:transparent;
 }
 #hs-snippet-editor :is(.cm-gutters,.CodeMirror-gutters) {
   color:var(--hs-muted);

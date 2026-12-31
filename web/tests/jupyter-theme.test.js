@@ -7,6 +7,23 @@ const extensions = new URL('../../hscredit/resources/jupyter/labextensions/', im
 const source = new URL('../../docs/_static/hengshucredit_logo.svg', import.meta.url)
 const logo = url => readFileSync(url, 'utf8').replaceAll('\r\n','\n')
 
+test('Lab 3 和 4 的弹窗与通知按钮使用平台尺寸及主题，危险、禁用和键盘焦点均可区分',()=>{
+  const file=name=>readFileSync(new URL('hscredit-theme/static/'+name,extensions),'utf8')
+  const css=file('theme.css')
+  const web=readFileSync(new URL('../src/theme.css',import.meta.url),'utf8')
+  const height=web.split('--control-height:')[1].split(';')[0]
+  assert.ok(file('standalone.css').includes('--hs-control-height:'+height+';'))
+  assert.ok(file('remoteEntry.js').includes("'control-height'"))
+  assert.match(css,/\.jp-Dialog-footer:has\(> \.jp-Dialog-button\),\.jp-Dialog-footerButtons,\.jp-toast-buttonBar\)[^{]*\{[^}]*flex-wrap:wrap/)
+  const rules=css.slice(css.indexOf(':is(.jp-Dialog-button,.jp-toast-button)'))
+  assert.match(rules,/min-height:var\(--hs-control-height\);[^}]*overflow-wrap:anywhere/)
+  assert.match(rules,/\.jp-mod-accept\s*\{[^}]*var\(--hs-brand\)[^}]*var\(--hs-on-brand\)/)
+  assert.match(rules,/\.jp-mod-warn\s*\{[^}]*var\(--hs-danger-bg\)[^}]*var\(--hs-danger\)/)
+  assert.match(rules,/:hover[^{]*\{[^}]*var\(--hs-accent-soft\)/)
+  assert.match(rules,/:focus-visible\s*\{[^}]*outline:2px solid var\(--hs-accent-text\)/)
+  assert.match(rules,/:disabled,\[aria-disabled=true\][^{]*\{[^}]*var\(--hs-soft\)[^}]*var\(--hs-muted\)[^}]*cursor:not-allowed/)
+})
+
 test('独立主题与 Web 使用相同的表格尺寸、分隔线及配色，宽表按单行内容布局',()=>{
   const web=readFileSync(new URL('../src/theme.css',import.meta.url),'utf8')
   const standalone=readFileSync(new URL('hscredit-theme/static/standalone.css',extensions),'utf8')

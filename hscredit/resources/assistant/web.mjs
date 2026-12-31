@@ -41,6 +41,8 @@ export async function startWeb({input, bridge, provider, send, lines, pending, r
   ]
   rows.push(
     {id: 'workspace-files', config: {nativeOpen: false}},
+    // xterm 按终端字体测量字符宽度，保持与 Jupyter 一致，不覆盖正文和代码设置。
+    {id: 'ui-theme', config: {terminalFontFamily: 'Maple Mono, Consolas, Liberation Mono, AlimamaFangYuanTiVF, monospace'}},
     {id: 'terminal-controller', config: {shell: {name: '工作区终端', path: 'hscredit-workspace', args: []}, shellCandidates: []}},
     {insert: [
       {id: 'hscredit-subprocess', name: new URL('./workspace-subprocess.mjs', import.meta.url).href},

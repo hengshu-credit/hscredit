@@ -93,6 +93,7 @@ export function setupPanel(panel, app, frame, services, CodeEditor) {
   const ui = Object.fromEntries(Array.from(root.querySelectorAll('[data-id]'), el => [el.dataset.id, el]))
   const kinds = Array.from(root.querySelectorAll('[data-kind]'))
   const picker = datasetPicker(ui.dataset, ui.tree, id => frame.hscredit.select(id))
+  const profile = frame.hscredit.profile
   let item, notebook, columns = [], kind = 'list', error = '', generated = ''
   const chosen = new Set()
   // 仅本次页面内保留最近修改的片段，不将用户写入的代码存到浏览器偏好中。
@@ -144,6 +145,7 @@ export function setupPanel(panel, app, frame, services, CodeEditor) {
   }
 
   function renderFields() {
+    profile?.hide()
     const query = ui.search.value.trim().toLowerCase()
     const matches = columns.filter(field => field.name.toLowerCase().includes(query))
     const choices = ui.choices
@@ -158,6 +160,11 @@ export function setupPanel(panel, app, frame, services, CodeEditor) {
         const input = document.createElement('input')
         input.type = 'checkbox'
         input.checked = chosen.has(name)
+        const inspect = () => profile?.hover(item.id,item.revision,name,label.getBoundingClientRect())
+        label.onpointerenter = event => { if (event.pointerType !== 'touch') inspect() }
+        label.onpointerleave = () => profile?.leave()
+        input.onfocus = () => { if (input.matches(':focus-visible')) inspect() }
+        input.onblur = () => { if (!label.matches(':hover')) profile?.leave() }
         input.onchange = () => {
           if (input.checked) chosen.add(name)
           else chosen.delete(name)
@@ -172,6 +179,7 @@ export function setupPanel(panel, app, frame, services, CodeEditor) {
     more()
     if (!matches.length) choices.textContent = '没有匹配的字段'
     choices.onscroll = () => {
+      profile?.hide()
       if (offset < matches.length && choices.scrollTop + choices.clientHeight >= choices.scrollHeight - 50) more()
     }
     fieldCount()
@@ -195,6 +203,7 @@ export function setupPanel(panel, app, frame, services, CodeEditor) {
     }
     ui.pin.parentElement.hidden = kind === 'list'
     ui.fields.hidden = kind !== 'read' && kind !== 'summary'
+    if (ui.fields.hidden) profile?.close()
     ui.rows.parentElement.hidden = kind !== 'read'
     ui.grouping.hidden = kind !== 'group'
     if (!ui.fields.hidden) renderFields()
@@ -228,6 +237,8 @@ export function setupPanel(panel, app, frame, services, CodeEditor) {
   }
 
   ui.refresh.onclick = () => frame.hscredit.refresh()
+  root.querySelector('.hs-form').onscroll = () => profile?.hide()
+  root.onkeydown = event => { if (event.key === 'Escape') profile?.close() }
   ui.pin.onchange = ui.value.onchange = ui.rows.oninput = preview
   ui.group.onchange = ui.agg.onchange = updateValues
   ui.search.oninput = renderFields
@@ -269,8 +280,12 @@ export function setupPanel(panel, app, frame, services, CodeEditor) {
   frame.addEventListener('hscredit-datasets-change', refresh)
   return {
     refresh,
-    close:picker.close,
+    close() {
+      profile?.close()
+      picker.close()
+    },
     dispose() {
+      profile?.close()
       picker.dispose()
       releaseFields()
       releaseEditor()

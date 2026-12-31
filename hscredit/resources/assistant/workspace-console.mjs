@@ -6,11 +6,10 @@ import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {resolveWorkspacePath} from './workspace-path.mjs'
 
-const rootName = 'hscredit-ai-workspace'
 const script = fileURLToPath(import.meta.url)
 const paths = fileURLToPath(new URL('./workspace-path.mjs', import.meta.url))
-const help = [
-  '工作区终端  仅可访问 hscredit-ai-workspace 内的目录和普通文件。',
+const help = name => [
+  '工作区终端  仅可访问 ' + name + ' 内的目录和普通文件。',
   'pwd  查看路径    ls / dir  列出文件    cd  进入目录    cd ..  返回上级    cd ~  返回根目录',
   'cat / type  读取文本    mkdir  新建目录    touch  新建文件    echo 文本 > 文件  新建文本',
   'cp  复制    mv  移动    rm  删除文件    rmdir  删除空目录    clear  清屏    exit  退出',
@@ -57,14 +56,15 @@ function textFile(path) {
   } finally { closeSync(fd) }
 }
 
-export function createConsole(root, start, writable) {
+export function createConsole(root, start, writable, rootName = 'hscredit-ai-workspace') {
   let cwd = resolveWorkspacePath(root, '.', start)
   const display = () => [rootName, relative(root, cwd).split(sep).join('/')].filter(Boolean).join('/')
   function target(value) {
     if (!value) throw Error('请指定工作区内的文件或目录')
     if (value === '~' || value === rootName) return resolveWorkspacePath(root, '.')
-    const match = /^(?:~|hscredit-ai-workspace)[\\/](.*)$/.exec(value)
-    return match ? resolveWorkspacePath(root, match[1] || '.') : resolveWorkspacePath(root, value, cwd)
+    const match = /^([^\\/]+)[\\/](.*)$/.exec(value)
+    if (match && (match[1] === '~' || match[1] === rootName)) return resolveWorkspacePath(root, match[2] || '.')
+    return resolveWorkspacePath(root, value, cwd)
   }
   function fresh(name) {
     const path = target(name)
@@ -80,7 +80,7 @@ export function createConsole(root, start, writable) {
     }
     const requireWrite = () => { if (!writable) throw Error('当前会话为只读模式') }
     switch (op) {
-      case 'help': case '?': return help
+      case 'help': case '?': return help(rootName)
       case 'pwd': case 'get-location': check(0); return display()
       case 'cd': case 'set-location': case 'chdir': {
         check(0, 1)
@@ -163,7 +163,9 @@ export function createConsole(root, start, writable) {
 
 function start() {
   const [root, cwd, mode, command] = process.argv.slice(2)
-  const session = createConsole(root, cwd, mode === 'write')
+  const session = mode === 'notebooks'
+    ? createConsole(root, process.cwd(), true, 'notebooks')
+    : createConsole(root, cwd, mode === 'write')
   if (command !== undefined) {
     const text = session.run(command)
     if (text) console.log(text)
@@ -171,7 +173,8 @@ function start() {
   }
   const input = createInterface({input:process.stdin, output:process.stdout, terminal:true, historySize:50})
   const prompt = () => { input.setPrompt(session.display() + '> '); input.prompt() }
-  console.log(help)
+  if (mode === 'notebooks') process.stdout.write('\x1b]0;笔记本终端\x07')
+  console.log(session.run('help'))
   input.on('line', line => {
     if (/^exit$/i.test(line.trim())) return input.close()
     if (/^(clear|cls)$/i.test(line.trim())) console.clear()

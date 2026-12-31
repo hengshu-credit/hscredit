@@ -3,6 +3,7 @@
 import asyncio
 import atexit
 import hmac
+import json
 import os
 import secrets
 import shutil
@@ -11,7 +12,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager, suppress
 from importlib.util import find_spec
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import quote
 
 import httpx
@@ -28,6 +29,46 @@ _PREFIX = "/jupyter/"
 _INSTALL = '请在启动平台的 Python 环境运行 pip install "hscredit[web]"，然后重启平台'
 _UNAVAILABLE = "JupyterLab 服务未就绪，请重试"
 _LOCAL = "JupyterLab 仅支持通过本机回环地址访问本机模式的平台"
+
+
+def _terminal_options(documents):
+    """仅允许启动工作区解释器。缺少运行环境时关闭终端，避免使用系统默认 Shell。"""
+    node = shutil.which(os.getenv("HSCREDIT_AI_NODE") or "node")
+    assistant = Path(__file__).resolve().parents[1] / "resources" / "assistant"
+    console, paths = assistant / "workspace-console.mjs", assistant / "workspace-path.mjs"
+    if not node or not console.is_file() or not paths.is_file() or documents.resolve() != documents.absolute():
+        return "--ServerApp.terminals_enabled=False"
+    root = str(documents.resolve())
+    argv = [
+        str(Path(node).resolve()),
+        "--permission",
+        f"--allow-fs-read={console}",
+        f"--allow-fs-read={paths}",
+        f"--allow-fs-read={root}",
+        f"--allow-fs-write={root}",
+        str(console),
+        root,
+        ".",
+        "notebooks",
+    ]
+    return "--ServerApp.terminado_settings=" + json.dumps({"shell_command": argv}, ensure_ascii=False)
+
+
+def _terminal_request(documents, body):
+    """终端 API 会把请求参数透传给 PTY。只允许指定笔记本目录下的起始位置。"""
+    try:
+        data = json.loads(body or b"{}")
+        if not isinstance(data, dict) or data.keys() - {"cwd"}:
+            raise ValueError
+        cwd = data.get("cwd", "")
+        if not isinstance(cwd, str) or PureWindowsPath(cwd).anchor or ".." in PureWindowsPath(cwd).parts:
+            raise ValueError
+        directory = documents.absolute() / cwd
+        if not directory.is_dir() or directory.resolve(strict=True) != directory:
+            raise ValueError
+        return json.dumps({"cwd": str(directory)}).encode()
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(400, "终端仅可在笔记本工作区内打开，不能指定其他启动参数。") from None
 
 
 def _conda_executable():
@@ -170,6 +211,7 @@ class JupyterLab:
                 f"--ServerApp.base_url={_PREFIX}",
                 f"--ServerApp.root_dir={documents}",
                 "--ServerApp.allow_root=True",
+                _terminal_options(documents),
             ]
             env = _environment(self.root, self.token)
             if env.get("CONDA_EXE"):
@@ -305,7 +347,10 @@ def install_jupyter(app, workspace, local_only):
         if not lab.alive:
             raise HTTPException(503, _UNAVAILABLE)
         headers = {key: request.headers[key] for key in ("accept", "accept-language", "content-type", "range", "if-none-match", "if-modified-since") if key in request.headers}
-        upstream = httpx.Request(request.method, _target(request, lab, path), headers={**headers, **lab.auth}, content=await request.body())
+        body = await request.body()
+        if request.method == "POST" and path.strip("/") == "api/terminals":
+            body = _terminal_request(lab.root / "notebooks", body)
+        upstream = httpx.Request(request.method, _target(request, lab, path), headers={**headers, **lab.auth}, content=body)
         try:
             result = await lab.client.send(upstream, stream=True)
         except httpx.HTTPError:

@@ -162,6 +162,89 @@
   font-family:var(--hs-app-font);
 }
 
+/* Lab 3 的按钮直接位于页脚，Lab 4 另有按钮组。保留复选框和原生关闭图标。 */
+:root[data-hscredit] :is(.jp-Dialog-footer:has(> .jp-Dialog-button),.jp-Dialog-footerButtons,.jp-toast-buttonBar) {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:flex-end;
+  gap:12px;
+}
+:root[data-hscredit] :is(.jp-Dialog-button,.jp-toast-button) {
+  --hs-action-bg:var(--hs-surface);
+  --hs-action-text:var(--hs-text);
+  --hs-action-border:var(--hs-border);
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  box-sizing:border-box;
+  min-width:0;
+  max-width:100%;
+  min-height:var(--hs-control-height);
+  height:auto;
+  margin:0;
+  padding:5px 12px;
+  border-radius:var(--hs-radius);
+  font:var(--hs-font-body)/1.5 var(--hs-app-font);
+  font-variation-settings:var(--hs-variation);
+  white-space:normal;
+  overflow-wrap:anywhere;
+  /* 原生通知对背景、前景、边框及阴影使用了 !important。 */
+  background:var(--hs-action-bg) !important;
+  color:var(--hs-action-text) !important;
+  border:1px solid var(--hs-action-border) !important;
+  box-shadow:var(--hs-action-shadow,none) !important;
+}
+:root[data-hscredit] :is(.jp-Dialog-buttonLabel,.jp-toast-button .bp3-button-text) {
+  min-width:0;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+:root[data-hscredit] :is(.jp-Dialog-button,.jp-toast-button).jp-mod-accept {
+  --hs-action-bg:var(--hs-brand);
+  --hs-action-text:var(--hs-on-brand);
+  --hs-action-border:transparent;
+}
+:root[data-hscredit] :is(.jp-Dialog-button,.jp-toast-button).jp-mod-warn {
+  --hs-action-bg:var(--hs-danger-bg);
+  --hs-action-text:var(--hs-danger);
+  --hs-action-border:var(--hs-danger);
+}
+:root[data-hscredit] .jp-toast-button.jp-mod-link {
+  --hs-action-bg:transparent;
+  --hs-action-text:var(--hs-accent-text);
+  --hs-action-border:transparent;
+}
+:root[data-hscredit] :is(.jp-Dialog-button,.jp-toast-button):hover:where(:not(.jp-mod-accept,.jp-mod-warn)) {
+  --hs-action-bg:var(--hs-accent-soft);
+  --hs-action-text:var(--hs-accent-text);
+  --hs-action-border:var(--hs-accent-text);
+}
+:root[data-hscredit] :is(.jp-Dialog-button,.jp-toast-button):where(.jp-mod-accept):hover {
+  --hs-action-shadow:inset 0 0 0 100px #ffffff14;
+}
+:root[data-hscredit] :is(.jp-Dialog-button,.jp-toast-button):where(.jp-mod-warn):hover {
+  --hs-action-bg:color-mix(in srgb,var(--hs-danger) 12%,var(--hs-danger-bg));
+  --hs-action-shadow:none;
+}
+:root[data-hscredit] :is(.jp-Dialog-button,.jp-toast-button):active {
+  --hs-action-shadow:inset 0 0 0 100px #00000014;
+}
+:root[data-hscredit] button:is(.jp-Dialog-button,.jp-toast-button):focus:not(:focus-visible) {outline:none}
+:root[data-hscredit] button:is(.jp-Dialog-button,.jp-toast-button):focus-visible {
+  outline:2px solid var(--hs-accent-text);
+  outline-offset:3px;
+}
+:root[data-hscredit] button:is(.jp-Dialog-button,.jp-toast-button).jp-mod-warn:focus-visible {outline-color:var(--hs-danger)}
+:root[data-hscredit] button:is(.jp-Dialog-button,.jp-toast-button):is(:disabled,[aria-disabled=true],.jp-mod-disabled,.bp3-disabled) {
+  --hs-action-bg:var(--hs-soft);
+  --hs-action-text:var(--hs-muted);
+  --hs-action-border:var(--hs-border);
+  --hs-action-shadow:none;
+  cursor:not-allowed;
+  opacity:1;
+}
+
 /* 保留原生表单的键盘、输入法和无障碍语义，浮层在 iframe 顶层绘制，不受右栏裁剪。 */
 :root[data-hscredit] select:not(.jp-OutputArea *),
 :root[data-hscredit] select:not(.jp-OutputArea *) option {

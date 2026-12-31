@@ -4,8 +4,9 @@ import {computed,watch} from 'vue'
 import {useProfileDrag} from '../profile-drag'
 import ColumnProfileBody from './ColumnProfileBody.vue'
 
-const props=defineProps({fieldLabel:String, field: Object, dataset: Object, left: Boolean, above: Boolean})
+const props=defineProps({fieldLabel:String, field: Object, dataset: Object, left: Boolean, above: Boolean, themeKey:String})
 const entry=computed(()=>!props.field.derived&&props.dataset?.dictionary?.find(item=>item.field===props.field.name))
+const alias=computed(()=>props.fieldLabel===props.field.name&&entry.value?.name!==props.field.name?entry.value?.name:'')
 const pinned = defineModel('pinned',{type:Boolean})
 const emit = defineEmits(['close','enter','leave'])
 const {position, dragging, floatingStyle, startDrag, moveDrag, stopDrag, resetPosition} = useProfileDrag(pinned,'.picker-float')
@@ -19,16 +20,18 @@ watch(pinned, value => { if (!value) resetPosition() })
       @pointerup="stopDrag" @pointercancel="stopDrag" @lostpointercapture="stopDrag">
       <span class="profile-grip" aria-hidden="true">⠿</span>
       <strong :title="fieldLabel">{{fieldLabel}}</strong>
+      <slot/>
       <div class="profile-actions" title=""><el-checkbox v-model="pinned" size="small">固定面板</el-checkbox>
         <el-button text :icon="Close" aria-label="关闭字段详情" @click="emit('close')"/></div>
     </div>
     <div :key="field.name" class="picker-float-content">
-      <div v-if="entry?.description||entry?.unit" class="column-dictionary">
-        <span v-if="entry.description">{{entry.description}}</span>
+      <div v-if="alias||entry?.description||entry?.unit" class="column-dictionary">
+        <strong v-if="alias">{{alias}}</strong>
         <span v-if="entry.unit" class="muted"> {{entry.unit}}</span>
+        <div v-if="entry.description">{{entry.description}}</div>
       </div>
       <p v-if="field.derived" class="profile-note">前序步骤结果，保存加工后可查看字段概况。</p>
-      <ColumnProfileBody v-else-if="dataset" :dataset="dataset" :column="field.name" visible/>
+      <ColumnProfileBody v-else-if="dataset" :dataset="dataset" :column="field.name" :theme-key="themeKey" visible/>
     </div>
     <WindowResizeHandle @resize-start="pinned=true"/>
   </aside>
