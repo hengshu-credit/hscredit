@@ -21,6 +21,11 @@
   background:url('./hscredit-logo.svg') center/contain no-repeat;
 }
 .jp-extensionmanager-entry[data-hscredit-logo] > div:first-child > * {visibility:hidden}
+/* 保留原生图标槽，标志与右侧菜单字号同步缩放。 */
+:root[data-hscredit] #jp-MainLogo {
+  background:url('./hscredit-logo.svg') center/auto calc(1.4 * var(--jp-ui-font-size1)) no-repeat;
+}
+:root[data-hscredit] #jp-MainLogo > svg {visibility:hidden}
 :root[data-hscredit] .jp-FileBrowser-toolbar .jp-ToolbarButtonComponent:is([data-command="filebrowser:create-main-launcher"],[data-command="launcher:create"]) {
   width:36px;
 }

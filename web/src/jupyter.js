@@ -14,15 +14,38 @@ export function datasetCatalog(roots,selected){
   }
 }
 
+// iframe 的 load 只表示文档已到达。Lab 3 先挂载工作区，Lab 4 可能先显示启动遮罩。
+// 仅监听 body 的直接子节点和主题标记，保留原生遮罩的淡出、移除及超时恢复逻辑。
+function watchSplash(doc,show){
+  let seen=false
+  function sync(){
+    const splash=doc.getElementById('jupyterlab-splash')
+    if(splash){
+      seen=true
+      const galaxy=splash.querySelector('#galaxy')
+      if(galaxy)galaxy.style.display='none'
+    }
+    const ready=!splash&&(seen||doc.body.dataset.jpThemeName&&doc.getElementById('jp-main-dock-panel'))
+    show(!ready&&!doc.querySelector('.jp-Dialog, dialog[open]'))
+  }
+  const observer=new doc.defaultView.MutationObserver(sync)
+  observer.observe(doc.body,{childList:true,attributeFilter:['data-jp-theme-name']})
+  sync()
+  return ()=>observer.disconnect()
+}
+
 export function useJupyterSession(api){
-  const url=ref(''),error=ref(''),loaded=ref(false)
-  let pending,deadline
+  const url=ref(''),error=ref(''),loaded=ref(false),loading=ref(true)
+  let pending,deadline,stopWatching
   function reset(){
     pending?.abort()
+    stopWatching?.()
+    stopWatching=undefined
     clearTimeout(deadline)
     url.value=''
     error.value=''
     loaded.value=false
+    loading.value=true
   }
   function fail(message){
     reset()
@@ -43,14 +66,19 @@ export function useJupyterSession(api){
     }
   }
   function frameLoaded(event){
-    // HTTP 错误页同样触发 load。仅检查首次加载的页面标记，不读取笔记本内容。
-    if(loaded.value||!url.value)return
-    if(!event.target.contentDocument?.getElementById('jupyter-config-data')){
+    // HTTP 错误页同样触发 load。只检查 Lab 页面标记，不读取笔记本内容。
+    if(!url.value)return
+    const doc=event.target.contentDocument
+    if(!doc?.getElementById('jupyter-config-data')){
       fail('未能载入 JupyterLab，请确认本机服务可用并允许浏览器使用 Cookie。')
       return
     }
-    clearTimeout(deadline)
+    stopWatching?.()
     loaded.value=true
+    stopWatching=watchSplash(doc,visible=>{
+      loading.value=visible
+      if(!visible)clearTimeout(deadline)
+    })
   }
-  return {url,error,loaded,connect,frameLoaded,reset}
+  return {url,error,loaded,loading,connect,frameLoaded,reset}
 }

@@ -1,6 +1,7 @@
 <script setup>
 import {onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
-import {Loading,Refresh} from '@element-plus/icons-vue'
+import {Refresh} from '@element-plus/icons-vue'
+import loadingLogo from '../../../docs/assets/brand/hscredit-loading.svg?url'
 import {api} from '../api'
 import {datasetCatalog,useJupyterSession} from '../jupyter'
 import {useDatasetLabels} from '../dataset-labels'
@@ -20,7 +21,7 @@ const bridge={
   refresh(){emit('refresh')},
 }
 watch([assetTree,()=>props.dataset],()=>frame.value?.dispatchEvent(new Event('hscredit-datasets-change')),{flush:'post'})
-const {url,error,loaded,connect,frameLoaded,reset}=useJupyterSession(api)
+const {url,error,loaded,loading,connect,frameLoaded,reset}=useJupyterSession(api)
 async function operate(request){
   const {signal}=request
   signal.throwIfAborted()
@@ -53,16 +54,49 @@ onBeforeUnmount(reset)
       <span>{{error}}</span>
       <el-button type="primary" :icon="Refresh" @click="connect">重试</el-button>
     </div>
-    <div v-else-if="!loaded" class="lab-state" role="status">
-      <el-icon class="is-loading"><Loading/></el-icon>正在连接 JupyterLab…
+    <div v-else :hidden="!loading" class="lab-splash" role="status" aria-label="正在加载 JupyterLab">
+      <div class="lab-mesh" aria-hidden="true"></div>
+      <img :src="loadingLogo" alt="" draggable="false"/>
     </div>
-    <iframe v-if="url" ref="frame" v-show="loaded" :src="url" :hscredit.prop="bridge" title="JupyterLab" referrerpolicy="no-referrer" @load="frameLoaded"/>
+    <iframe v-if="url" ref="frame" v-show="loaded" :inert="loading" :src="url" :hscredit.prop="bridge" title="JupyterLab" referrerpolicy="no-referrer" @load="frameLoaded"/>
   </main>
 </template>
 
 <style scoped>
-.lab{background:var(--surface);padding:0;min-height:260px}
+.lab{position:relative;background:var(--surface);padding:0;min-height:260px}
 .lab-state{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;text-align:center;padding:16px;overflow:auto;overflow-wrap:anywhere}
-.lab-state>.el-icon{font-size:22px;color:var(--accent-text)}
 iframe{flex:1;min-width:0;width:100%;border:0}
+/* 天枢登录后进入工作台的品牌动画，背景仅覆盖 Lab，跟随平台的明暗模式和主题色。 */
+.lab-splash{
+  position:absolute;inset:0;z-index:1;display:grid;place-items:center;overflow:hidden;
+  background:
+    radial-gradient(circle at 8% 12%,color-mix(in srgb,var(--accent) 14%,transparent),transparent 38%),
+    radial-gradient(circle at 92% 88%,color-mix(in srgb,var(--chart-secondary) 10%,transparent),transparent 42%),
+    linear-gradient(145deg,var(--page),var(--soft));
+}
+.lab-splash img{position:relative;width:clamp(96px,10vw,160px);aspect-ratio:1;user-select:none}
+.lab-mesh{
+  position:absolute;inset:0;opacity:.3;
+  --grid-line:color-mix(in srgb,var(--accent) 4%,transparent);
+  background:
+    radial-gradient(circle at 20% 30%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 45%),
+    radial-gradient(circle at 80% 70%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 40%),
+    linear-gradient(var(--grid-line) 1px,transparent 1px) 0 0/48px 48px,
+    linear-gradient(90deg,var(--grid-line) 1px,transparent 1px) 0 0/48px 48px;
+}
+.lab-splash::before,.lab-splash::after{
+  content:"";position:absolute;aspect-ratio:1;border-radius:50%;filter:blur(64px);opacity:.55;
+}
+.lab-splash::before{top:-8%;left:-5%;width:min(42vw,360px);background:color-mix(in srgb,var(--accent) 24%,transparent)}
+.lab-splash::after{bottom:-12%;right:-8%;width:min(50vw,420px);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.lab-splash[hidden]{display:none;opacity:0;pointer-events:none}
+@media (prefers-reduced-motion:no-preference){
+  .lab-mesh{animation:lab-drift 28s ease-in-out infinite alternate}
+  .lab-splash::before,.lab-splash::after{animation:lab-float 18s ease-in-out infinite}
+  .lab-splash::after{animation-delay:-6s}
+  /* Lab 的启动遮罩淡出后可能紧接着同步深色主题，复用同一动画直到切换结束。 */
+  .lab-splash[hidden]{transition:opacity .16s .2s,display .36s allow-discrete}
+}
+@keyframes lab-drift{to{transform:scale(1.04) translate(-1%,1%)}}
+@keyframes lab-float{50%{transform:translate(2%,3%) scale(1.05)}}
 </style>

@@ -21,6 +21,7 @@ import {THEME_KEY,normalizeTheme,applyTheme} from './theme'
 import ThemeSettings from './components/ThemeSettings.vue'
 import AssistantHost from './components/AssistantHost.vue'
 import JupyterLab from './components/JupyterLab.vue'
+import JupyterLogo from './components/JupyterLogo.vue'
 import {assistantSource} from './assistant-navigation'
 import DatasetCorrelation from './components/DatasetCorrelation.vue'
 import TaskCenter from './components/TaskCenter.vue'
@@ -78,7 +79,7 @@ const menus=[
   {id:'ai',name:'AI 工作台',icon:TianshuAiLogo},
   {id:'datasets',name:'数据管理',icon:Coin,desc:'统一管理分析数据，建立可复用的风控数据资产。'},
   {id:'explore',name:'数据探索',icon:DataLine,desc:'从分布、缺失与相关性出发，理解每一个变量。'},
-  {id:'jupyter',name:'JupyterLab',icon:Notebook,desc:'在 Python 笔记本中读取和分析平台数据集。'},
+  {id:'jupyter',name:'JupyterLab',icon:JupyterLogo,desc:'在 Python 笔记本中读取和分析平台数据集。'},
   {id:'strategy',name:'策略挖掘',icon:Filter,desc:'探索变量分箱与高风险规则，形成可检验的策略假设。'},
   {id:'model',name:'模型构建',icon:Cpu,desc:'训练模型，比较效果与解释预测。'},
   {id:'third_party',name:'三方测试',icon:DocumentChecked,desc:'评估三方变量价值，生成自动特征分析报告。'},

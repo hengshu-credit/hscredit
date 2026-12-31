@@ -2,6 +2,16 @@ import assert from 'node:assert/strict'
 import {readFileSync, readdirSync} from 'node:fs'
 import {test} from 'node:test'
 
+test('JupyterLab 启动画面随平台分发 HSCredit 品牌动画和减少动态效果的静态图',()=>{
+  const assets=new URL('../../hscredit/resources/platform/assets/',import.meta.url)
+  const files=readdirSync(assets).filter(name=>/^hscredit-loading-.*\.svg$/.test(name))
+  assert.equal(files.length,1)
+  const svg=readFileSync(new URL(files[0],assets),'utf8')
+  const original=readFileSync(new URL('../../docs/assets/brand/hscredit-loading.svg',import.meta.url),'utf8')
+  assert.equal(svg.replaceAll('\r\n','\n'),original.replaceAll('\r\n','\n'))
+  assert.match(svg,/prefers-reduced-motion:\s*reduce/)
+})
+
 test('AI 助手随安装包分发衡枢官方标识，插件与平台使用同一份 SVG',()=>{
   const logo=readFileSync(new URL('../../docs/_static/hengshucredit_logo.svg',import.meta.url),'utf8')
   const asset=readFileSync(new URL('../../hscredit/resources/platform/assets/hscredit-logo.svg',import.meta.url),'utf8')

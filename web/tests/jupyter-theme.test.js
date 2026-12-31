@@ -25,6 +25,17 @@ test('独立主题与 Web 使用相同的表格尺寸、分隔线及配色，宽
   assert.match(css,/#jp-top-panel, #jp-menu-panel, \.jp-SideBar\)\s*\{[^}]*--jp-border-color0:[^}]*var\(--hs-accent-text\)[^}]*var\(--hs-border\)/)
 })
 
+test('Lab 菜单栏使用平台标志，工作台导航和标题共用继承前景色的 Jupyter 图标',()=>{
+  const css=readFileSync(new URL('hscredit-theme/static/theme.css',extensions),'utf8')
+  assert.match(css,/:root\[data-hscredit\] #jp-MainLogo\s*\{[^}]*hscredit-logo\.svg[^}]*var\(--jp-ui-font-size1\)/)
+  assert.match(css,/#jp-MainLogo > svg\s*\{visibility:hidden/)
+  const app=readFileSync(new URL('../src/App.vue',import.meta.url),'utf8')
+  assert.match(app,/id:'jupyter',name:'JupyterLab',icon:JupyterLogo/)
+  const icon=readFileSync(new URL('../src/components/JupyterLogo.vue',import.meta.url),'utf8')
+  assert.match(icon,/fill="currentColor"/)
+  assert.doesNotMatch(icon,/(?:fill|stroke)="#/)
+})
+
 test('主题和片段两个预构建扩展均使用平台官方 SVG，独立主题自带字库', () => {
   for (const name of ['hscredit-theme', 'hscredit-snippets']) {
     const base = new URL(name+'/', extensions)

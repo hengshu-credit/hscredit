@@ -207,6 +207,25 @@ test('开发代理转发 JupyterLab HTTP 和内核 WebSocket 请求，保留平�
   assert.equal(proxy['/jupyter/'].ws,true)
 })
 
+function labDocument(){
+  const nodes=new Map([['jupyter-config-data',{}]])
+  const doc={
+    body:{dataset:{}},nodes,dialog:null,
+    getElementById:id=>nodes.get(id),
+    querySelector:selector=>selector.includes('.jp-Dialog')?doc.dialog:null,
+    defaultView:{MutationObserver:class{
+      constructor(callback){doc.sync=callback}
+      observe(target,options){
+        assert.equal(target,doc.body)
+        assert.equal(options.childList,true)
+        assert.ok(!options.subtree)
+      }
+      disconnect(){doc.sync=null}
+    }},
+  }
+  return doc
+}
+
 test('使用平台会话打开同源 JupyterLab，拒绝重定向或令牌链接，允许手动重试',async t=>{
   const responses=['https://example.org/', '//example.org/', '/jupyter/lab?token=secret', '/jupyter/lab']
   const session=useJupyterSession(async (path,{method})=>{
@@ -224,8 +243,70 @@ test('使用平台会话打开同源 JupyterLab，拒绝重定向或令牌链接
   assert.equal(session.url.value,'/jupyter/lab')
   assert.equal(session.error.value,'')
   assert.equal(session.loaded.value,false)
-  session.frameLoaded({target:{contentDocument:{getElementById:id=>id==='jupyter-config-data'}}})
+  const doc=labDocument()
+  doc.body.dataset.jpThemeName='JupyterLab Dark'
+  doc.nodes.set('jp-main-dock-panel',{})
+  session.frameLoaded({target:{contentDocument:doc}})
   assert.equal(session.loaded.value,true)
+  assert.equal(session.loading.value,false)
+})
+
+test('Lab 3 和 4 的启动顺序均连续显示品牌动画，恢复对话框可操作，重载和退出时释放监听',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const session=useJupyterSession(async()=>({url:'/jupyter/lab'}))
+  t.after(session.reset)
+  await session.connect()
+  let previous
+  for(const shellFirst of [true,false]){
+    const doc=labDocument()
+    const galaxy={style:{}}
+    const splash={querySelector:selector=>selector==='#galaxy'?galaxy:null}
+    session.frameLoaded({target:{contentDocument:doc}})
+    if(previous)assert.equal(previous.sync,null)
+    previous=doc
+    assert.equal(session.loading.value,true)
+    if(shellFirst)doc.nodes.set('jp-main-dock-panel',{})
+    else doc.nodes.set('jupyterlab-splash',splash)
+    doc.sync()
+    assert.equal(session.loading.value,true)
+    doc.nodes.set('jp-main-dock-panel',{})
+    doc.nodes.set('jupyterlab-splash',splash)
+    doc.body.dataset.jpThemeName='JupyterLab Light'
+    doc.sync()
+    assert.equal(session.loading.value,true)
+    assert.equal(galaxy.style.display,'none')
+    doc.dialog={}
+    doc.sync()
+    assert.equal(session.loading.value,false)
+    doc.dialog=null
+    doc.sync()
+    assert.equal(session.loading.value,true)
+    doc.nodes.delete('jupyterlab-splash')
+    doc.sync()
+    assert.equal(session.loading.value,false)
+    t.mock.timers.tick(60000)
+    assert.equal(session.error.value,'')
+    doc.nodes.set('jupyterlab-splash',splash)
+    doc.sync()
+    assert.equal(session.loading.value,true)
+  }
+  session.reset()
+  assert.equal(previous.sync,null)
+})
+
+test('仅收到文档而工作区未能启动时结束等待并允许重试',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const session=useJupyterSession(async()=>({url:'/jupyter/lab'}))
+  t.after(session.reset)
+  await session.connect()
+  const doc=labDocument()
+  session.frameLoaded({target:{contentDocument:doc}})
+  t.mock.timers.tick(60000)
+  assert.match(session.error.value,/超时/)
+  assert.equal(doc.sync,null)
+  await session.connect()
+  assert.equal(session.loading.value,true)
+  assert.equal(session.error.value,'')
 })
 
 test('后端错误和 iframe 错误页均可恢复，迟到的会话响应不会覆盖新状态',async t=>{
