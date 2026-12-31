@@ -211,7 +211,7 @@ def test_writer_installs_offline_and_upgrades_without_a_launcher(tmp_path):
     assert result.returncode == 0, result.stderr
     (writer,) = target.iterdir()
     assert writer.name == "hswriter"
-    for file in ("SKILL.md", "agents/openai.yaml", "references/operations.md", "runtime.json"):
+    for file in ("SKILL.md", "agents/openai.yaml", "references/operations.md", "scripts/check_references.py", "runtime.json"):
         assert (writer / file).read_bytes() == (source / file).read_bytes()
     assert not (writer / "scripts/run.py").exists()
     assert _install(target, "--skills", "hswriter", "--upgrade").returncode == 0

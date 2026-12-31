@@ -305,7 +305,7 @@ def main():
     repository = Path(__file__).resolve().parents[2]
     root, xlsx, output = (path.expanduser().resolve() for path in (args.skills_root, args.xlsx, args.output))
     require(not output.is_relative_to(repository) and not root.is_relative_to(repository), "技能及验收结果必须位于仓库外")
-    for name in ("SKILL.md", "agents/openai.yaml", "references/operations.md", "runtime.json"):
+    for name in ("SKILL.md", "agents/openai.yaml", "references/operations.md", "scripts/check_references.py", "runtime.json"):
         file = (root / "hswriter" / name).resolve()
         require(file.is_file() and file.is_relative_to(root), f"写作资料缺失或越界：{name}")
         require(file.read_text(encoding="utf-8") == (repository / "skills/hswriter" / name).read_text(encoding="utf-8"), f"写作资料与发布版本不一致：{name}")

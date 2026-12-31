@@ -80,7 +80,8 @@ def _web_skill(name, source):
     tool, route = _route(name)
     if name == "hswriter":
         # 原生聊天模式没有 MCP 也能使用完整写作规范，不能指向仅独立安装才有的文件。
-        body = source["body"].replace("(references/operations.md)", "(#写作参考与成稿核对)")
+        body = "\n".join(line for line in source["body"].splitlines() if "(scripts/check_references.py)" not in line)
+        body = body.replace("(references/operations.md)", "(#写作参考与成稿核对)")
         guide = f"""{body}
 
 {source["operations"]}

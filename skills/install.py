@@ -120,7 +120,7 @@ def _install(source: Path, target: Path, selected: Sequence[str], *, upgrade: bo
         raise ValueError("请使用与技能源码分开的目标目录")
     for name in selected:
         _check_skill(source / name)
-        required = ("references/operations.md", "agents/openai.yaml") if name in INSTRUCTION_SKILLS else ("scripts/run.py",)
+        required = ("references/operations.md", "agents/openai.yaml", "scripts/check_references.py") if name in INSTRUCTION_SKILLS else ("scripts/run.py",)
         for filename in required:
             if not (source / name / filename).is_file():
                 raise ValueError(f"技能缺少文件：{name}/{filename}")

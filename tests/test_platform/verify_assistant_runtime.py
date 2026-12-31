@@ -992,6 +992,8 @@ def test_native_workspace_loads_writer_without_dataset(tmp_path, monkeypatch, pr
             messages = str(body["messages"])
             assert "同一组客户或订单" in messages and "WeChatFigureBannerV1" in messages
             assert "停在研究阶段" in messages and "references/operations.md" not in messages
+            assert "## 参考资料" in messages and "| 参考内容 | 引用地址 |" in messages
+            assert "scripts/check_references.py" not in messages
             if preset == "chat":
                 assert not any(t["function"]["name"].startswith("mcp__hscredit__") for t in body["tools"])
 
