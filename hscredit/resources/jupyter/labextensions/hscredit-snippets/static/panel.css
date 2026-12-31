@@ -21,6 +21,9 @@
 }
 #hscredit-snippets .hs-form {
   flex:1;
+  container-type:size;
+  min-height:0;
+  overflow-anchor:none;
   display:flex;
   flex-direction:column;
   gap:12px;
@@ -34,7 +37,7 @@
 #hscredit-snippets .hs-pair label:first-child {flex:1}
 #hscredit-snippets .hs-pair label:last-child {width:35%}
 #hscredit-snippets small {font-size:var(--hs-font-caption);color:var(--hs-muted)}
-#hscredit-snippets :is(select,input,button,textarea) {
+#hscredit-snippets :is(select,input,button) {
   font:inherit;
   color:inherit;
   margin:0;
@@ -165,24 +168,66 @@
   border-color:var(--hs-accent-text);
 }
 #hscredit-snippets [data-id=choices] {
-  max-height:120px;
+  height:clamp(96px, 20cqh, 340px);
   overflow:auto;
   border:1px solid var(--hs-border);
   border-top:0;
   padding:4px;
 }
-#hscredit-snippets [data-id=choices] label {padding:3px 5px}
-#hscredit-snippets [data-id=choices] label:hover {background:var(--hs-hover)}
-#hscredit-snippets .hs-preview {flex:1;display:flex;flex-direction:column;min-height:168px}
-#hscredit-snippets textarea {
-  flex:1;
+#hscredit-snippets [data-id=choices] label {padding:3px 5px;min-height:26px}
+#hscredit-snippets [data-id=choices] label:hover {background:var(--hs-panel-focus)}
+#hscredit-snippets .hs-preview > .hs-row {height:24px;margin-bottom:5px}
+#hscredit-snippets #hs-snippet-editor {
+  /* 按侧栏实际可用高度留出表单和手柄的位置，手动调整任一项不会挤压另一项。 */
+  height:clamp(160px, calc(80cqh - 368px), 600px);
+  min-height:0;
   width:100%;
-  padding:9px;
-  resize:none;
-  overflow-wrap:anywhere;
+  overflow:hidden;
+  border:1px solid var(--hs-border);
+}
+#hscredit-snippets :is(#hs-snippet-editor,[data-id=choices]) {background:var(--hs-panel-tint)}
+#hscredit-snippets :is(#hs-snippet-editor,[data-id=choices]):focus-within {
+  background:var(--hs-panel-focus);
+  border-color:var(--hs-accent-text);
+}
+#hs-snippet-editor :is(.CodeMirror,.cm-editor) {height:100%;outline:none}
+#hs-snippet-editor :is(.CodeMirror,.CodeMirror-gutters,.cm-editor,.cm-gutters,.cm-scroller,.cm-content) {
+  background-color:transparent;
+}
+#hs-snippet-editor :is(.cm-gutters,.CodeMirror-gutters) {
+  color:var(--hs-muted);
+  border-right:1px solid var(--hs-border);
+}
+#hs-snippet-editor .cm-scroller {overflow:auto}
+#hscredit-snippets .hs-height-grip {
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:100%;
+  height:14px;
+  cursor:ns-resize;
+  user-select:none;
+  touch-action:none;
+  color:var(--hs-muted);
+}
+#hscredit-snippets .hs-height-grip::before {
+  content:"";
+  width:34px;
+  height:2px;
+  border-block:1px solid currentColor;
+}
+#hscredit-snippets .hs-height-grip:is(:hover,:focus-visible,.is-dragging) {
+  background:var(--hs-panel-tint);
+  color:var(--hs-accent-text);
+}
+#hscredit-snippets .hs-height-grip.is-dragging::after {
+  content:attr(data-height);
+  position:absolute;
+  right:6px;
+  padding:0 5px;
+  font:var(--hs-font-caption)/18px var(--hs-app-font);
   background:var(--hs-soft);
-  font:var(--hs-font-caption)/var(--hs-code-line-height) var(--jp-code-font-family);
-  font-variation-settings:var(--hs-variation);
+  pointer-events:none;
 }
 #hscredit-snippets footer {padding:12px 14px;border-top:1px solid var(--hs-border)}
 #hscredit-snippets footer small {display:block;margin-top:6px}

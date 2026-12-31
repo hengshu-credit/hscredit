@@ -76,11 +76,12 @@
     return app.resolveOptionalService(module[token])
   }
 
-  async function bindTerminals(app, signal) {
+  async function bindTerminals(app, signal, restore = false) {
     const tracker = await service(app, '@jupyterlab/terminal', 'ITerminalTracker')
     if (!tracker || signal.aborted) return
     // xterm 用 W 测量整屏字格。先加载等宽字形，中文继续回退到平台字体。
     const family = '"Maple Mono", Consolas, "Liberation Mono", AlimamaFangYuanTiVF, monospace'
+    const previous = new WeakMap()
     await document.fonts.load('400 13px "Maple Mono"', 'Wi08').catch(() => {})
     if (signal.aborted) return
     async function apply(widget) {
@@ -88,7 +89,11 @@
       // Lab 4 延迟创建 xterm，Lab 3 在构造时已经就绪。
       await terminal.ready
       if (signal.aborted || terminal.isDisposed) return
-      if (terminal.getOption('fontFamily') !== family) terminal.setOption('fontFamily', family)
+      const current = terminal.getOption('fontFamily')
+      if (current !== family) {
+        if (restore) previous.set(terminal, current)
+        terminal.setOption('fontFamily', family)
+      }
     }
     const applyFont = widget => apply(widget).catch(error => console.warn('终端字体更新失败', error))
     const update = () => tracker.forEach(applyFont)
@@ -98,6 +103,11 @@
     signal.addEventListener('abort', () => {
       tracker.widgetAdded.disconnect(added)
       settings?.changed.disconnect(update)
+      if (restore) tracker.forEach(({content}) => {
+        if (previous.has(content) && !content.isDisposed && content.getOption('fontFamily') === family) {
+          content.setOption('fontFamily', previous.get(content))
+        }
+      })
     }, {once:true})
     update()
     // 改字号等操作会让 Lab 重新应用整份终端设置。只同步字体，不改写用户偏好。
@@ -108,17 +118,57 @@
     }
   }
 
+  function watchLogos(app, signal) {
+    let panel
+    const update = () => {
+      for (const item of panel.querySelectorAll('.jp-extensionmanager-entry')) {
+        const name = item.querySelector('.jp-extensionmanager-entry-name')?.textContent.trim()
+        item.toggleAttribute('data-hscredit-logo', name === 'hscredit-theme' || name === 'hscredit-snippets')
+      }
+    }
+    const observer = new MutationObserver(update)
+    function attach() {
+      const current = document.getElementById('extensionmanager.main-view')
+      if (current === panel) return
+      observer.disconnect()
+      panel = current
+      if (!panel) return
+      observer.observe(panel, {childList:true, subtree:true, characterData:true})
+      update()
+    }
+    attach()
+    app.shell.layoutModified.connect(attach)
+    signal.addEventListener('abort', () => {
+      observer.disconnect()
+      app.shell.layoutModified.disconnect(attach)
+    }, {once:true})
+  }
+
   function activate(app) {
-    if (window.parent === window || !window.frameElement) return
-    const host = window.parent
-    const frame = window.frameElement
-    const source = host.document.documentElement
-    if (!source.dataset.theme || !frame.hscredit) return
+    const embedded = window.parent !== window && window.frameElement?.hscredit
+    if (!embedded && !shared) return
     const root = document.documentElement
     const link = document.createElement('link')
     link.rel = 'stylesheet'
     link.href = stylesheet.href
     const lifetime = new AbortController()
+    if (app.shell) app.restored.then(() => {
+      if (!lifetime.signal.aborted) watchLogos(app, lifetime.signal)
+    })
+    if (!embedded) {
+      document.head.appendChild(link)
+      window.addEventListener('pagehide', () => lifetime.abort(), {once:true})
+      return Promise.all([
+        service(app, '@jupyterlab/apputils', 'IThemeManager'),
+        import(new URL('standalone.js', stylesheet).href),
+      ]).then(([manager, {registerThemes}]) => {
+        if (manager) registerThemes(manager, root, stylesheet, signal => {
+          bindTerminals(app, signal, true).catch(error => console.warn('终端字体加载失败', error))
+        })
+      })
+    }
+    const host = window.parent
+    const source = host.document.documentElement
     if (shared && app.commands) {
       app.restored.then(async () => {
         if (lifetime.signal.aborted) return

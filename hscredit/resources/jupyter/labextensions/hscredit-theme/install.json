@@ -1,0 +1,5 @@
+{
+  "packageManager": "python",
+  "packageName": "hscredit-theme",
+  "uninstallInstructions": "请在安装 JupyterLab 的 Python 环境中运行 python -m pip uninstall hscredit-theme 卸载主题扩展。"
+}

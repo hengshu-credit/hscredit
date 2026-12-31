@@ -270,6 +270,7 @@ docs/validation/*
 !/docs/*.md
 !/docs/**/*.md
 !/hscredit/resources/datasets/README.md
+!/hscredit/resources/jupyter/labextensions/hscredit-theme/README.md
 !/skills/CATALOG.md
 !/skills/**/SKILL.md
 !/skills/**/references/*.md

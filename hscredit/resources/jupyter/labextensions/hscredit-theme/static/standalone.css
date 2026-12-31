@@ -1,0 +1,55 @@
+/* 独立 JupyterLab 使用平台默认色板，无需访问 HSCredit Web。 */
+:root[data-hscredit] {
+  --hs-app-font:AlimamaFangYuanTiVF,"PingFang SC","Microsoft YaHei",sans-serif;
+  --hs-code-font:Consolas,monospace;
+  --hs-variation:"wght" 600,"BEVL" 80;
+  --hs-font-title:16px;
+  --hs-font-section:14px;
+  --hs-font-body:13px;
+  --hs-font-caption:12px;
+  --hs-code-line-height:21px;
+  --hs-radius:0px;
+  --hs-surface:#fff;
+  --hs-page:#f3f4f6;
+  --hs-soft:#f8fafc;
+  --hs-border:#cbd5e1;
+  --hs-line-soft:#e2e8f0;
+  --hs-hover:#eef2f7;
+  --hs-text:#172033;
+  --hs-muted:#5b6678;
+  --hs-accent:#2639e9;
+  --hs-accent-text:var(--hs-accent);
+  --hs-accent-soft:color-mix(in srgb,var(--hs-accent) 10%,var(--hs-surface));
+  --hs-brand:var(--hs-accent);
+  --hs-on-brand:#fff;
+  --hs-on-primary:#fff;
+  --hs-chart-secondary:var(--hs-accent-text);
+  --hs-success:#166534;
+  --hs-warning:#9a3412;
+  --hs-danger:#b42318;
+  --hs-danger-bg:#fef3f2;
+  --hs-mask:#0f172a77;
+  --hs-shadow:#0f172a26;
+  --hs-table-head:color-mix(in srgb,var(--hs-accent-text) 13%,var(--hs-surface));
+  --hs-table-stripe:color-mix(in srgb,var(--hs-accent-text) 5%,var(--hs-surface));
+  --hs-table-hover:color-mix(in srgb,var(--hs-accent-text) 12%,var(--hs-surface));
+}
+:root[data-hscredit=dark] {
+  --hs-surface:#151d31;
+  --hs-page:#0b1020;
+  --hs-soft:#182238;
+  --hs-border:#34415d;
+  --hs-line-soft:#28344d;
+  --hs-hover:#26324d;
+  --hs-text:#edf2ff;
+  --hs-muted:#aab7cd;
+  --hs-accent-text:#7d88f2;
+  --hs-accent-soft:color-mix(in srgb,var(--hs-accent) 20%,var(--hs-surface));
+  --hs-on-primary:#111827;
+  --hs-success:#86efac;
+  --hs-warning:#fed7aa;
+  --hs-danger:#fda29b;
+  --hs-danger-bg:#442329;
+  --hs-mask:#020617b8;
+  --hs-shadow:#00000055;
+}

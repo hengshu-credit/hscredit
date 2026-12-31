@@ -1,6 +1,6 @@
 @font-face {
   font-family: AlimamaFangYuanTiVF;
-  src: url('/fonts/font.woff2') format('woff2');
+  src: url('./HSCredit-FangYuan.woff2') format('woff2');
   font-weight: 100 900;
   font-variation-settings: "wght" 600, "BEVL" 80;
   font-display: swap;
@@ -13,8 +13,22 @@
   font-display:swap;
 }
 
+/* 扩展管理器本身不读取本地 icon 字段。仅替换这两个包的图标槽。 */
+.jp-extensionmanager-entry[data-hscredit-logo] > div:first-child {
+  flex:none;
+  width:32px;
+  height:32px;
+  background:url('./hscredit-logo.svg') center/contain no-repeat;
+}
+.jp-extensionmanager-entry[data-hscredit-logo] > div:first-child > * {visibility:hidden}
+:root[data-hscredit] .jp-FileBrowser-toolbar .jp-ToolbarButtonComponent:is([data-command="filebrowser:create-main-launcher"],[data-command="launcher:create"]) {
+  width:36px;
+}
+
 /* 覆盖原生主题公开的变量，保留编辑器语法色、图表和用户输出的样式。 */
 :root[data-hscredit] {
+  --hs-panel-tint:color-mix(in srgb, var(--hs-accent) 10%, transparent);
+  --hs-panel-focus:color-mix(in srgb, var(--hs-accent) 15%, transparent);
   --jp-ui-font-family: var(--hs-app-font);
   --jp-content-font-family: var(--hs-app-font);
   --jp-code-font-family-default: var(--hs-app-font, var(--hs-code-font));
@@ -86,7 +100,10 @@
   background-color:var(--hs-surface);
 }
 :root[data-hscredit] #jp-main-dock-panel > .lm-DockPanel-tabBar[data-orientation=horizontal] {
-  background-color:color-mix(in srgb, var(--hs-border) 4%, transparent);
+  background-color:var(--hs-panel-tint);
+}
+:root[data-hscredit=dark] #jp-main-dock-panel > .lm-DockPanel-tabBar[data-orientation=horizontal] {
+  background-color:var(--hs-panel-focus);
 }
 :root[data-hscredit] body {
   font-family:var(--hs-app-font);

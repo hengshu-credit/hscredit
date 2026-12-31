@@ -7,7 +7,7 @@ import {datasetCode,snippetCode} from '../../hscredit/resources/jupyter/labexten
 import {createSidebar} from '../../hscredit/resources/jupyter/labextensions/hscredit-snippets/static/panel.js'
 import vite from '../vite.config.js'
 
-test('预构建扩展仅在平台嵌入时启用，同步字体和主题',async()=>{
+test('仅在平台嵌入时同步宿主字体和主题',async()=>{
   const base=new URL('../../hscredit/resources/jupyter/labextensions/hscredit-theme/',import.meta.url)
   const {name,jupyterlab:{_build}}=JSON.parse(readFileSync(new URL('package.json',base),'utf8'))
   const src=new URL(_build.load,base)

@@ -1,6 +1,8 @@
 import {snippetCode} from './code.js'
 import {insertSnippet, notebookProblem} from './notebook.js'
 import {datasetPicker} from './dataset-tree.js'
+import {createSnippetEditor} from './editor.js'
+import {bindHeight} from './resize.js'
 
 export function createSidebar(Widget, shell, view) {
   return new class Snippets extends Widget {
@@ -39,7 +41,9 @@ const template = `
     <div data-id="fields">
       <div class="hs-row"><strong>读取字段</strong><button data-id="clear">清空选择</button></div>
       <input data-id="search" type="search" placeholder="搜索字段，可多选" aria-label="搜索字段">
-      <div data-id="choices" role="group" aria-label="读取字段"></div>
+      <div id="hs-snippet-fields" data-id="choices" role="group" aria-label="读取字段"></div>
+      <div data-id="fieldGrip" class="hs-height-grip" role="separator" tabindex="0" aria-orientation="horizontal"
+        aria-controls="hs-snippet-fields" aria-label="调整字段列表高度" title="拖动调整字段列表高度，双击恢复默认"></div>
       <small data-id="count"></small>
     </div>
     <label class="hs-row">预览行数<input data-id="rows" type="number" min="1" max="100" step="1" value="5" aria-label="预览行数"></label>
@@ -53,7 +57,12 @@ const template = `
         </select></label>
       </div>
     </div>
-    <label class="hs-preview">Python 代码<textarea data-id="code" readonly spellcheck="false" aria-label="Python 代码预览"></textarea></label>
+    <section class="hs-preview">
+      <div class="hs-row"><strong>Python 代码</strong><button data-id="reset" hidden>恢复生成代码</button></div>
+      <div id="hs-snippet-editor" data-id="code" aria-label="Python 代码编辑器"></div>
+      <div data-id="codeGrip" class="hs-height-grip" role="separator" tabindex="0" aria-orientation="horizontal"
+        aria-controls="hs-snippet-editor" aria-label="调整代码编辑器高度" title="拖动调整编辑器高度，双击恢复默认"></div>
+    </section>
   </div>
   <footer>
     <div class="hs-actions"><button data-id="copy">复制代码</button><button data-id="insert">插入到下方</button></div>
@@ -77,33 +86,54 @@ function options(select, items, current) {
   if (current && list.some(item => item.value === current)) select.value = current
 }
 
-export function setupPanel(panel, app, frame) {
+export function setupPanel(panel, app, frame, services, CodeEditor) {
   const root = panel.node
   root.innerHTML = template
   root.setAttribute('aria-label', '代码片段')
   const ui = Object.fromEntries(Array.from(root.querySelectorAll('[data-id]'), el => [el.dataset.id, el]))
   const kinds = Array.from(root.querySelectorAll('[data-kind]'))
   const picker = datasetPicker(ui.dataset, ui.tree, id => frame.hscredit.select(id))
-  let item, editor, columns = [], kind = 'list', error = ''
+  let item, notebook, columns = [], kind = 'list', error = '', generated = ''
   const chosen = new Set()
+  // 仅本次页面内保留最近修改的片段，不将用户写入的代码存到浏览器偏好中。
+  const drafts = new Map()
+  const code = createSnippetEditor(ui.code, services, CodeEditor, updateActions)
+  const releaseFields = bindHeight(ui.choices, ui.fieldGrip, {
+    key:'hscredit.jupyter.fields.height', min:72, max:1600,
+  })
+  const releaseEditor = bindHeight(ui.code, ui.codeGrip, {
+    key:'hscredit.jupyter.editor.height', min:108, max:2000, onResize:code.refresh,
+  })
 
   function updateActions() {
+    const text = code.getValue()
     const problem = notebookProblem(app)
-    ui.insert.disabled = !!(error || problem)
-    ui.copy.disabled = !!error
-    ui.status.textContent = error || problem || '将在当前单元格下方插入代码，不自动运行。'
+    const invalid = !text.trim() && (error || '请输入 Python 代码。')
+    ui.reset.hidden = text === generated
+    ui.insert.disabled = !!(invalid || problem)
+    ui.copy.disabled = !!invalid
+    ui.status.textContent = invalid || problem || '将在当前单元格下方插入代码，不自动运行。'
   }
 
   function preview() {
+    let next = ''
     try {
-      ui.code.value = snippetCode(item, {
+      next = snippetCode(item, {
         kind, columns:[...chosen], pin:ui.pin.checked, rows:ui.rows.valueAsNumber,
         group:ui.group.value, value:ui.value.value, agg:ui.agg.value,
       })
       error = ''
     } catch (e) {
-      ui.code.value = ''
       error = e.message
+    }
+    if (generated !== next) {
+      const text = code.getValue()
+      if (generated && text !== generated) {
+        drafts.set(generated, text)
+        if (drafts.size > 20) drafts.delete(drafts.keys().next().value)
+      } else drafts.delete(generated)
+      generated = next
+      code.setValue(drafts.get(next) ?? next)
     }
     updateActions()
   }
@@ -194,6 +224,7 @@ export function setupPanel(panel, app, frame) {
       kind = !item ? 'list' : item.kind === 'graph' ? 'graph' : 'read'
     }
     show(kind)
+    code.refresh()
   }
 
   ui.refresh.onclick = () => frame.hscredit.refresh()
@@ -201,19 +232,24 @@ export function setupPanel(panel, app, frame) {
   ui.group.onchange = ui.agg.onchange = updateValues
   ui.search.oninput = renderFields
   ui.clear.onclick = () => {chosen.clear(); renderFields(); preview()}
+  ui.reset.onclick = () => {
+    drafts.delete(generated)
+    code.setValue(generated)
+    updateActions()
+  }
   for (const button of kinds) button.onclick = () => show(button.dataset.kind)
   ui.copy.onclick = async () => {
     try {
-      await navigator.clipboard.writeText(ui.code.value)
+      await navigator.clipboard.writeText(code.getValue())
       ui.status.textContent = '已复制 Python 代码'
     } catch {
-      ui.code.select()
+      code.selectAll()
       ui.status.textContent = '无法写入剪贴板，请手动复制已选代码。'
     }
   }
   ui.insert.onclick = () => {
     try {
-      insertSnippet(app, ui.code.value)
+      insertSnippet(app, code.getValue())
       ui.status.textContent = '已插入新代码单元格，按 Shift + Enter 运行。'
     } catch (e) {
       ui.status.textContent = e.message
@@ -221,10 +257,10 @@ export function setupPanel(panel, app, frame) {
   }
 
   function trackNotebook() {
-    editor?.activeCellChanged?.disconnect(updateActions)
+    notebook?.activeCellChanged?.disconnect(updateActions)
     const current = app.shell.currentWidget
-    editor = current?.content
-    editor?.activeCellChanged?.connect(updateActions)
+    notebook = current?.content
+    notebook?.activeCellChanged?.connect(updateActions)
     current?.context?.ready?.then(updateActions)
     updateActions()
   }
@@ -236,9 +272,13 @@ export function setupPanel(panel, app, frame) {
     close:picker.close,
     dispose() {
       picker.dispose()
+      releaseFields()
+      releaseEditor()
+      code.dispose()
+      drafts.clear()
       frame.removeEventListener('hscredit-datasets-change', refresh)
       app.shell.currentChanged.disconnect(trackNotebook)
-      editor?.activeCellChanged?.disconnect(updateActions)
+      notebook?.activeCellChanged?.disconnect(updateActions)
     }
   }
 }

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hscredit-theme"
+version = "1.0.0"
+description = "衡枢真信 JupyterLab 预构建主题扩展，提供明暗配色、编辑器字体和终端样式。"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = ["jupyterlab>=3.6,<5"]
+classifiers = [
+    "Framework :: Jupyter :: JupyterLab :: 3",
+    "Framework :: Jupyter :: JupyterLab :: 4",
+    "Framework :: Jupyter :: JupyterLab :: Extensions :: Prebuilt",
+    "Framework :: Jupyter :: JupyterLab :: Extensions :: Themes",
+]
+
+[project.urls]
+Repository = "https://github.com/hengshu-credit/hscredit"
+
+[tool.setuptools]
+packages = []
+
+[tool.setuptools.data-files]
+"share/jupyter/labextensions/hscredit-theme" = ["package.json", "install.json"]
+"share/jupyter/labextensions/hscredit-theme/static" = ["static/*"]

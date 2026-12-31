@@ -12,9 +12,12 @@
   async function activate(app) {
     const frame = window.frameElement
     if (!frame?.hscredit) return
-    const [{Widget}, {LabIcon}, {createSidebar, setupPanel}] = await Promise.all([
-      dependency('@lumino/widgets'), dependency('@jupyterlab/ui-components'), import(new URL('panel.js', base).href)
+    const [{Widget}, {LabIcon}, {CodeEditor, IEditorServices}, {createSidebar, setupPanel}, logo] = await Promise.all([
+      dependency('@lumino/widgets'), dependency('@jupyterlab/ui-components'),
+      dependency('@jupyterlab/codeeditor'), import(new URL('panel.js', base).href),
+      fetch(new URL('hscredit-logo.svg', base)).then(response => response.ok ? response.text() : '').catch(() => '')
     ])
+    const services = await app.resolveRequiredService(IEditorServices)
     const css = document.createElement('link')
     css.rel = 'stylesheet'
     css.href = new URL('panel.css', base).href
@@ -27,9 +30,10 @@
     panel.title.caption = '代码片段'
     panel.title.icon = new LabIcon({
       name: 'hscredit:snippets',
-      svgstr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path class="jp-icon3" fill="#616161" d="M8 5h13v14H8v2h13a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H8zM6 7l-5 5 5 5 1.4-1.4L3.8 12l3.6-3.6zm8 0-1.4 1.4 3.6 3.6-3.6 3.6L14 17l5-5zM8 17h2l2-10h-2z"/></svg>'
+      // LabIcon 会调用 decodeURIComponent，必须先转义渐变定义中的百分号。
+      svgstr: logo ? 'data:image/svg+xml,' + encodeURIComponent(logo) : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><text x="1" y="18" fill="currentColor">HS</text></svg>'
     })
-    panel.controls = setupPanel(panel, app, frame)
+    panel.controls = setupPanel(panel, app, frame, services, CodeEditor)
     panel.disposed.connect(() => {
       panel.controls.dispose()
       css.remove()
