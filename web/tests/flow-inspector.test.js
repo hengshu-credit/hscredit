@@ -26,6 +26,15 @@ test('只编排当前启用的字段，模型训练、回归、分区和搜索�
     [['sampler'], ['metric','metric_code','metric_direction'], ['sampler_kwargs']])
 })
 
+test('时序构图常用设置区分必填字段、可选逐笔回溯和全局快照', () => {
+  const op='temporal_graph'
+  const fields=['time_col','cutoff_col','target','user_col','features','freq','cutoff','max_neighbors','report_fields']
+  assert.deepEqual(inspectorSections(op,fields).map(g=>g.keys),[
+    ['target','user_col','features'],['time_col','cutoff_col','cutoff','freq','max_neighbors'],['report_fields'],
+  ])
+  assert.deepEqual(fields.filter(key=>requiredField(key,op,{},{})),['time_col','target','features','freq'])
+})
+
 test('图报告沿用评估分箱目录并识别可空的整数与范围，原始目录不变', () => {
   const spec = {output:'report', params:{
     method:{type:'string',default:'quantile'}, report_class:{anyOf:[{type:'integer',minimum:0},{type:'null'}],default:null},

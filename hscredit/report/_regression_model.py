@@ -281,6 +281,9 @@ def export_excel(report, filepath, options):
         "预测口径、训练记录、曲线、参数搜索及最终重训",
     ]
     contents = pd.DataFrame([{"序号": 1 if name == basic_sheet.title else int(name.split("-")[0]), "内容": name, "备注": description} for name, description in zip(sheet_names, descriptions)])
+    supplements = report._supplementary_chapters(training_name, include_sample_records=options["include_sample_records"])
+    for title, (description, _) in supplements.items():
+        contents.loc[len(contents)] = [int(title.split("-")[0]), title, description]
     write_model_contents(
         writer,
         contents,

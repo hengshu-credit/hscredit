@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
-from hscredit.core.models.graph.data import GraphData, HeteroGraphData
+from hscredit.core.models.graph import GraphData, HeteroGraphData, TemporalGraphBuilder, TemporalGraphData
 from .graph_datasets import GraphDataset
 
 GRAPH_LEARNERS = ("GCN", "GraphSAGE", "GAT", "GATv2", "GIN", "GINE", "PNA", "SGC", "GravNet", "GraphTransformer", "GPS", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN")
@@ -20,6 +20,144 @@ GRAPH_LEARNER_INPUTS = {
     }
     for name in GRAPH_LEARNERS
 }
+
+
+def temporal_builder(columns, context, *, objective, report_fields, **options):
+    """规划和执行共用字段校验，避免回溯字段、标签及其来源进入节点特征。
+
+    **参数**
+
+    :param columns: 上游字段名。
+    :param context: 标签定义和报告字段元数据。
+    :param objective: 分类或回归。
+    :param report_fields: 随目标订单传给报告的业务字段。
+    :param options: 构图字段和时间参数。
+
+    **输出结果**
+
+    通过字段检查的时序图转换器。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        builder = temporal_builder(data.columns, {}, objective="classification", report_fields=[], **options)
+    """
+    from .flow_fields import protected_fields
+
+    if objective not in {"classification", "regression"}:
+        raise ValueError("时序图任务须为分类或回归")
+    if context.get("labels") and context.get("task_type") != objective:
+        raise ValueError("时序图任务与上游标签定义不一致")
+    if context.get("labels") and options["target"] not in context["labels"]:
+        raise ValueError("请选择上游已定义的目标字段")
+    if protected_fields(context).intersection(options["features"]):
+        raise ValueError("节点特征不能包含标签、标签来源或报告专用字段")
+    builder = TemporalGraphBuilder(**options).validate_options()
+    fields = {builder.target, builder.time_col, builder.cutoff_col, builder.user_col} - {None}
+    missing = fields.union(options["features"], report_fields) - set(columns)
+    if missing:
+        raise ValueError("时序图缺少字段 " + "、".join(sorted(missing)))
+    reserved = {"源数据目标编号", "源行号", "用户标识", "回溯时间", "目标时间", "目标位置"}
+    if len(set(report_fields)) != len(report_fields) or reserved.intersection(report_fields):
+        raise ValueError("附带报告字段须唯一，且不能与时序图定位字段重名")
+    return builder
+
+
+def temporal_graph(
+    frame,
+    *,
+    features,
+    target,
+    time_col="放款时间",
+    cutoff=None,
+    cutoff_col=None,
+    user_col=None,
+    objective="classification",
+    freq="D",
+    max_neighbors=None,
+    report_fields=(),
+):
+    """按放款时间把订单表转为加权有向图，供图目标划分和 GCN 训练。
+
+    **参数**
+
+    :param frame: 订单表，每行一笔。
+    :param features: 可在回溯时点取得的数值特征。
+    :param target: 监督目标列。用户图取该用户最后一笔入图订单的标签。
+    :param time_col: 放款时间字段。
+    :param cutoff: 可选的全局快照时间，仅保留此前放款。
+    :param cutoff_col: 可选的逐笔回溯时间字段。
+    :param user_col: 留空按订单预测，填写后每个用户一个图。
+    :param objective: classification 分类或 regression 回归。
+    :param freq: pandas 时间间隔单位，默认 D。
+    :param max_neighbors: 每个目标最多保留的最近历史邻居数。
+    :param report_fields: 随目标订单传给报告的业务字段。
+
+    **输出结果**
+
+    含时序图和对齐业务字段的 GraphDataset。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        graph = temporal_graph(data, features=["评分"], target="FPD", user_col="客户编号")
+    """
+    from .flow_fields import META
+
+    builder = temporal_builder(
+        frame.columns,
+        frame.attrs.get(META, {}),
+        objective=objective,
+        features=features,
+        target=target,
+        time_col=time_col,
+        cutoff=cutoff or None,
+        cutoff_col=cutoff_col or None,
+        user_col=user_col or None,
+        freq=freq,
+        max_neighbors=max_neighbors,
+        report_fields=report_fields,
+    )
+    graph = builder.fit_transform(frame)
+    labels = np.asarray(graph.y)
+    if objective == "classification":
+        classes = np.unique(labels)
+        if len(classes) < 2 or not np.array_equal(classes, np.arange(len(classes))):
+            raise ValueError("时序图分类需要至少两个从 0 开始连续编号的类别，连续目标请选择回归")
+    metadata = graph.target_frame.copy()
+    if report_fields:
+        rows = metadata["源行号"].to_numpy()
+        for field in report_fields:
+            metadata[field] = frame[field].iloc[rows].to_numpy()
+    return GraphDataset(graph, graph.task, None, None, labels, metadata, objective)
+
+
+def validate_temporal_model(learner, options, tuning):
+    """时序图须由支持时间边权的学习器处理，禁止用整图统计量跨时间归一化。
+
+    **参数**
+
+    :param learner: 学习器名称。
+    :param options: 固定模型参数。
+    :param tuning: 可选验证搜索配置。
+
+    **输出结果**
+
+    配置不兼容时抛出 ValueError。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        validate_temporal_model("GCN", {"normalization": "layer"}, None)
+    """
+    if learner != "GCN":
+        raise ValueError("时序图请连接 GCN，使时间边权参与消息传递")
+    norms = ((tuning or {}).get("candidates") or {}).get("normalization", [])
+    if options.get("normalization") == "batch" or "batch" in norms:
+        raise ValueError("时序图不能用批量归一化，请使用 none 或 layer")
 
 
 def graph_learners_for(graph_type, task):
@@ -290,7 +428,7 @@ def split_graph(asset, *, validation_ratio=0.2, test_ratio=0.2, seed=42, mode="a
     **参数**
 
     :param asset: 图快照解析出的 GraphDataset。
-    :param mode: auto 对节点、边使用同图掩码，对子图、整图使用独立诱导图；也可显式指定 inductive 或 transductive。
+    :param mode: 时序图使用按时间留出的同图掩码。普通图 auto 对节点、边使用同图掩码，对子图、整图使用独立诱导图。
     :param validation_ratio: 验证目标比例，默认 0.2。
     :param test_ratio: 测试目标比例，默认 0.2。
     :param seed: 随机种子，默认 42。
@@ -311,6 +449,13 @@ def split_graph(asset, *, validation_ratio=0.2, test_ratio=0.2, seed=42, mode="a
     """
     if not (0 < validation_ratio < 1 and 0 < test_ratio < 1 and validation_ratio + test_ratio < 1):
         raise ValueError("验证和测试比例须大于 0，合计须小于 1")
+    if isinstance(asset.graph, TemporalGraphData):
+        if mode not in {"auto", "transductive"}:
+            raise ValueError("时序图按时间同图留出，请选择自动或直推模式")
+        selected = asset.graph.time_masks(validation_ratio=validation_ratio, test_ratio=test_ratio)
+        masks = dict(zip(("训练", "验证", "测试"), selected))
+        positions = {name: np.flatnonzero(mask) for name, mask in masks.items()}
+        return GraphSplit(asset, dict.fromkeys(masks, asset.graph), positions, masks, seed, "transductive")
     if mode == "auto":
         shared = getattr(asset.graph, "subgraph_index", None) is not None and asset.graph.batch is None
         mode = "inductive" if asset.task in {"graph", "subgraph"} and not shared else "transductive"
@@ -333,14 +478,15 @@ def split_graph(asset, *, validation_ratio=0.2, test_ratio=0.2, seed=42, mode="a
     return GraphSplit(asset, graphs, positions, masks, seed, mode)
 
 
-def graph_search(*, candidates=None, metric="log_loss", search_method="grid", n_trials=None):
+def graph_search(*, candidates=None, metric="auto", search_method="grid", n_trials=None):
     """定义在固定验证集上运行的网格搜索或 Optuna 搜索。
 
     **参数**
 
     :param candidates: 各参数的候选列表。Optuna 也接受含 type、low、high 的 int 或 float 区间，
         可选 log 或 step。
-    :param metric: log_loss、brier 取最小值，accuracy、f1、macro_f1、auc、ks 取最大值。
+    :param metric: auto 按分类或回归使用 log_loss 或 rmse。回归还可选择 mae、mse 及 r2。
+        log_loss、brier 取最小值，accuracy、f1、macro_f1、auc、ks 取最大值。
         auc 和 ks 仅用于二分类。
     :param search_method: grid 穷举最多 64 组组合，optuna 在给定空间采样。
     :param n_trials: Optuna 试验次数，默认 20，最多 64。
@@ -365,7 +511,8 @@ def graph_search(*, candidates=None, metric="log_loss", search_method="grid", n_
     candidates = default_graph_search_space(search_method) if candidates is None else candidates
     if not candidates:
         raise ValueError("图搜索需要至少一个搜索参数")
-    metric = normalize_graph_metric(metric)
+    if metric != "auto":
+        metric = normalize_graph_metric(metric)
     validate_graph_search(candidates, search_method, n_trials)
     if search_method == "grid" and prod(len(v) for v in candidates.values()) > 64:
         raise ValueError("一次图搜索最多支持 64 组候选")
@@ -437,6 +584,8 @@ def train_graph(samples, *, learner="GraphSAGE", params=None, tuning=None):
     if learner not in GRAPH_LEARNERS:
         raise ValueError("未知图学习器")
     asset = samples.data
+    if isinstance(asset.graph, TemporalGraphData):
+        validate_temporal_model(learner, params or {}, tuning)
     kind = "heterogeneous" if asset.heterogeneous else "homogeneous"
     if learner not in graph_learners_for(kind, asset.task):
         raise ValueError("请选择与图类型和分类任务匹配的学习器")
@@ -444,7 +593,9 @@ def train_graph(samples, *, learner="GraphSAGE", params=None, tuning=None):
     options = {"max_epochs": 12, "early_stopping_rounds": None, "hidden_dim": 32, "device": "cpu", **(params or {})}
     search = graph_search(**tuning) if tuning is not None else {"candidates": {}}
     choices = search.pop("candidates")
-    controlled = set(settings) | {"architecture", "graph_type"}
+    if search.get("metric", "auto") == "auto":
+        search["metric"] = "rmse" if asset.objective == "regression" else "log_loss"
+    controlled = set(settings) | {"architecture", "graph_type", "objective", "num_classes"}
     if controlled.intersection(options) or controlled.intersection(choices):
         raise ValueError("数据集与划分节点决定图任务、划分及随机种子")
     model = getattr(models, learner)(**options, **settings)
@@ -467,7 +618,7 @@ def graph_report(trained, *, directory, name, with_plots=True, bins=10, method="
     :param bins: 评分及变量分箱数上限。
     :param method: 与表格报告相同的分箱方法。
     :param report_class: 标准章节的正类编号；多分类默认 0。
-    :param include_sample_records: 是否输出部署样例和难样本。各分区的漏判、误报分别按错误方向的概率取前 5 个。
+    :param include_sample_records: 是否输出部署样例和难样本。时序图还会保存逐目标预测明细 CSV。
     :param feature_view: auto 使用任务默认的变量，embedding 使用分类头的输入。
     :param features: 可选的变量分析字段列表，默认分析该视图的全部变量。
     :param amount: 金额口径的目标级字段。
@@ -500,17 +651,59 @@ def graph_report(trained, *, directory, name, with_plots=True, bins=10, method="
         metadata = pd.DataFrame(index=range(len(split.data.labels)))
     metadata = metadata.assign(源数据目标编号=np.arange(len(metadata)))
     identifiers = {key: metadata.iloc[split.positions[key]].reset_index(drop=True) if split.mode == "inductive" else metadata for key in split.graphs}
-    report = auto_model_report(model, datasets=split.graphs, target_masks=split.masks, target_frames=identifiers, report_class=report_class, feature_view=feature_view, features=features, sample_weight=weight_col or None, show_weighted_metrics=bool(weight_col), metrics=["accuracy", "f1", "logloss"], verbose=False, n_jobs=1)
+    regression = split.data.objective == "regression"
+    temporal = isinstance(split.data.graph, TemporalGraphData)
+    loc_cols = None if temporal else ["源数据目标编号", "目标位置"]
+    report = auto_model_report(
+        model,
+        datasets=split.graphs,
+        target_masks=split.masks,
+        target_frames=identifiers,
+        report_class=report_class,
+        feature_view=feature_view,
+        features=features,
+        sample_weight=weight_col or None,
+        show_weighted_metrics=bool(weight_col),
+        metrics=None if regression else ["accuracy", "f1", "logloss"],
+        verbose=False,
+        n_jobs=1,
+    )
     book = directory / f"report_{name}.xlsx"
-    result = report.to_excel(book, mode="strict", with_plots=with_plots, max_n_bins=bins, method=method, include_sample_records=include_sample_records, loc_cols=["源数据目标编号", "目标位置"], return_result=True, amount=amount or None, date=date or None, group=group or None)
+    result = report.to_excel(
+        book,
+        mode="strict",
+        with_plots=with_plots,
+        max_n_bins=bins,
+        method=method,
+        include_sample_records=include_sample_records,
+        loc_cols=loc_cols,
+        return_result=True,
+        amount=amount or None,
+        date=date or None,
+        group=group or None,
+    )
     process = report.get_training_process()
+    extra = {}
+    if temporal:
+        extra["时序构图摘要"] = display_table(report.get_temporal_summary())
+        if include_sample_records:
+            details = report.get_prediction_details()
+            details.to_csv(directory / f"predictions_{name}.csv", index=False, encoding="utf-8-sig")
+            extra["预测明细"] = display_table(details)
+    if not regression:
+        extra["逐类效果"] = display_table(report.get_class_metrics())
+    if include_sample_records:
+        extra["难样本"] = display_table(report.get_hard_samples(loc_cols=loc_cols))
+    bins_table = pd.concat(
+        [report.get_bin_table(key, max_n_bins=bins, method=method).assign(数据集=key) for key in split.graphs],
+        ignore_index=True,
+    )
     return {
         "模型性能": display_table(report.get_metrics()),
         "图任务整体效果": display_table(report.get_graph_metrics()),
-        "逐类效果": display_table(report.get_class_metrics()),
         "预测结果汇总": display_table(report.get_prediction_summary()),
-        **({"难样本": display_table(report.get_hard_samples(loc_cols=["源数据目标编号", "目标位置"]))} if include_sample_records else {}),
-        "评分分箱": display_table(pd.concat([report.get_bin_table(key, max_n_bins=bins, method=method).assign(数据集=key) for key in split.graphs], ignore_index=True)),
+        **extra,
+        "预测值分箱" if regression else "评分分箱": display_table(bins_table),
         "验证搜索": trained.trials,
         "最佳参数": [trained.best] if trained.best else [],
         "训练过程": display_table(process.get("训练曲线", pd.DataFrame())),

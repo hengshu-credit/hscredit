@@ -132,6 +132,23 @@ def plan_inputs(steps, workspace, sources):
         return
     bindings, projections = {}, {}
     definitions = {node.id: params for node, params, _, _ in steps if node.op == "label_definition"}
+    temporal_fields = {
+        node.id: [
+            *params["features"],
+            params["target"],
+            params["time_col"],
+            params["cutoff_col"],
+            params["user_col"],
+            *params["report_fields"],
+        ]
+        for node, params, _, _ in steps
+        if node.op == "temporal_graph"
+    }
+    consumers = {}
+    if temporal_fields:
+        for node, _, edges, _ in steps:
+            for edge in edges:
+                consumers.setdefault(edge.source, []).append(node.id)
     for node, params, edges, _ in steps:
         if node.op in sources and node.op != "graph_dataset":
             bindings[node.id] = workspace.dataset_version(params["dataset_id"], params["revision"], include_examples=False)
@@ -150,7 +167,12 @@ def plan_inputs(steps, workspace, sources):
         for edge in edges:
             if edge.source not in bindings:
                 continue
-            required = None
+            required = temporal_fields.get(node.id)
+            # 起步流程先定义标签。仅当标签表的所有消费者都明确选择了构图字段时才向上投影。
+            children = consumers.get(node.id)
+            if node.op == "label_definition" and params.get("label_mode") != "python" and children:
+                if all(child in temporal_fields for child in children):
+                    required = source_columns(params) + [field for child in children for field in temporal_fields[child]]
             if node.op == "field_set" and params["mode"] == "keep":
                 required = [*params["fields"], params["date"], params["amount"], *params["group"], *params["report_fields"]]
                 for link in edges:

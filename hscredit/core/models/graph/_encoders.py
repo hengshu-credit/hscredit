@@ -149,7 +149,9 @@ class _HomogeneousEncoder(nn.Module):
         x = self.input_dropout(self.input_projection(x))
         for index, layer in enumerate(self.layers):
             previous = x
-            if architecture == "gine":
+            if architecture == "gcn" and hasattr(self, "temporal_features"):
+                x = layer(x, edge_index, edge_weight=edge_attr.reshape(-1))
+            elif architecture == "gine":
                 if edge_attr is None:
                     edge_attr = torch.zeros((edge_index.shape[1], self.edge_dim), dtype=x.dtype, device=x.device)
                 x = layer(x, edge_index, edge_attr)

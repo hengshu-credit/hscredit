@@ -171,6 +171,7 @@ PUBLIC_PARALLEL_ENTRIES = {
         "RuleMetrics",
         "ModelReport",
         "GraphModelReport",
+        "GraphRegressionReport",
         "QuickModelReport",
         "MultiwayTreeExtractor",
         "auto_model_report",

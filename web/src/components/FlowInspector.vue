@@ -15,7 +15,7 @@ import FlowObjectEditor from './FlowObjectEditor.vue'
 import FlowLabelDefinition from './FlowLabelDefinition.vue'
 import {modelParameterSpecs} from '../model-options'
 import {parseParameterJson} from '../parameter-overrides'
-import {optionLabels,inputPorts,outputPorts,selectorInputType} from '../flow-graph'
+import {optionLabels,inputPorts,outputPorts,selectorInputType,labelTask} from '../flow-graph'
 import {inspectorSchema,inspectorSections,requiredField,emptyField,parameterHint,quickSettings} from '../flow-inspector'
 import {windowMessageBox} from '../window-message-box'
 import SplitCondition from './SplitCondition.vue'
@@ -45,31 +45,49 @@ const joinFields=computed(()=>{
 })
 const joinLabels={inner:'inner · 匹配行',left:'left · 保留左表',right:'right · 保留右表',outer:'outer · 保留两表'}
 const graphSplitLabels={auto:'按任务选择',inductive:'归纳 · 独立图',transductive:'直推 · 同图留出'}
+function parent(id){
+  const edge=props.graph.edges.find(item=>item.target===id && (item.target_port||'in')==='in')
+  return props.graph.nodes.find(item=>item.id===edge?.source)
+}
+const graphLearner=computed(()=>props.node.op==='graph_report'?parent(props.node.id):props.node)
+const graphSource=computed(()=>{
+  if(props.node.op==='split_graph')return parent(props.node.id)
+  if(props.catalog[graphLearner.value?.op]?.output==='graph_model')return parent(parent(graphLearner.value.id)?.id)
+  return null
+})
+const temporal=computed(()=>graphSource.value?.op==='temporal_graph'?graphSource.value.params:null)
+const temporalRegression=computed(()=>temporal.value&&(labelTask(graphSource.value,props.graph)||temporal.value.objective)==='regression')
 const graphAsset=computed(()=>{
-  const parent=id=>{
-    const edge=props.graph.edges.find(item=>item.target===id && (item.target_port||'in')==='in')
-    return props.graph.nodes.find(item=>item.id===edge?.source)
-  }
-  const learner=props.node.op==='graph_report'?parent(props.node.id):props.node
-  if(props.catalog[learner?.op]?.output!=='graph_model')return null
-  const binding=parent(parent(learner.id)?.id)?.params
+  const binding=graphSource.value?.params
   if(!binding?.dataset_id)return null
   return props.snapshots?.get(binding.dataset_id+'/'+binding.revision)
     || props.datasets?.find(item=>item.id===binding.dataset_id && item.revision===binding.revision)
 })
 const graphMismatch=computed(()=>{
   const input=spec.value.graph_input,meta=graphAsset.value?.graph
+  if(temporal.value&&input)return props.node.op!=='GCN'
   return input && meta && (input.graph_type!==meta.graph_type || !input.tasks.includes(meta.task))
 })
-const graphTargetFields=computed(()=>(graphAsset.value?.graph?.target_fields || []).map(name=>({name})))
+const graphTargetFields=computed(()=>{
+  const p=temporal.value
+  const names=p?['目标时间',...(p.cutoff_col?['回溯时间']:[]),...(p.user_col?['用户标识']:[]),...(p.report_fields||[])]
+    :graphAsset.value?.graph?.target_fields||[]
+  return names.map(name=>({name}))
+})
 function fieldChoices(key,field){
+  if(temporal.value&&key==='learner')return ['GCN']
+  if(temporal.value&&key==='mode')return ['auto','transductive']
+  if(temporalRegression.value&&key==='method')return ['quantile']
   if(key!=='learner' || !field.compatible)return field.enum
   const meta=graphAsset.value?.graph
   return field.compatible[meta?.graph_type]?.[meta?.task] || field.enum
 }
 function enumLabel(key,value){
+  if(key==='objective')return value==='regression'?'回归':'分类'
+  if(props.node.op==='graph_search'&&key==='metric'&&value==='auto')return '自动（分类对数损失 / 回归 RMSE）'
+  if(temporal.value&&key==='mode')return value==='auto'?'自动 · 按时间留出':value==='transductive'?'直推 · 按时间留出':graphSplitLabels[value]
   if(props.node?.op==='split_graph' && key==='mode')return graphSplitLabels[value] || value
-  if(props.node?.op==='graph_report' && key==='feature_view')return {auto:'按任务选择',embedding:'分类头输入表示'}[value] || value
+  if(props.node?.op==='graph_report' && key==='feature_view')return {auto:'按任务选择',embedding:'预测头输入表示'}[value] || value
   if(key==='metric_direction')return {maximize:'最大化',minimize:'最小化'}[value] || value
   if(key==='freq')return {D:'按日',W:'按周',M:'按月',Q:'按季'}[value] || value
   if(key==='method'&&methodLabels[value])return methodLabels[value]
@@ -94,6 +112,16 @@ const candidates=computed(()=>props.graph.nodes.filter(n=>n.id!==props.node.id).
 const pairedSelector=computed(()=>!!spec.value.selector_options&&['pipeline','samples'].includes(selectorInputType(props.node,props.catalog,props.graph)))
 const columns=computed(()=>props.dataset.columns||[])
 const primaryLabel=computed(()=>columns.value.find(c=>c.primaryLabel)?.name||columns.value.find(c=>c.labelField)?.name)
+const featureFields=computed(()=>{
+  const p=params.value
+  if(props.node.op==='graph_report'&&temporal.value){
+    if(!temporal.value.user_col&&p.feature_view!=='embedding')return (temporal.value.features||[]).map(name=>({name}))
+    // 隐藏层宽度可能由搜索选定，预测头变量可直接输入，留空时自动分析全部。
+    return []
+  }
+  const excluded=props.node.op==='temporal_graph'?[p.target,p.time_col,p.user_col,p.cutoff_col]:[p.target]
+  return columns.value.filter(c=>!excluded.includes(c.name)&&!c.labelField&&!c.labelSource&&!c.reportOnly)
+})
 function bindCustomSnapshot(id){
   const d=props.datasets.find(item=>item.id===id)
   emit('update',{...params.value,dataset_id:d?.id||'',revision:d?.revision||1})
@@ -140,6 +168,10 @@ function applyModel(values,extra){
 }
 function change(key,value){
   const next={...params.value,[key]:value}
+  if(props.node.op==='temporal_graph'&&['time_col','target','user_col','cutoff_col'].includes(key)){
+    next.features=(next.features||[]).filter(name=>name!==value)
+  }
+  if(props.node.op==='graph_report'&&key==='feature_view')next.features=null
   if(props.node.op==='graph_search'&&key==='search_method'&&value==='grid')next.n_trials=null
   if(props.node.op==='field_set'&&['date','group','amount','report_fields'].includes(key)){
     const roles=[next.date,...[next.group||[]].flat(),next.amount]
@@ -157,6 +189,11 @@ function changeJson(text){
 }
 function show(key){
   if(key==='train_roles')return false
+  if(props.node.op==='temporal_graph'){
+    if(primaryLabel.value&&!params.value.target&&['objective','target'].includes(key))return false
+    return true
+  }
+  if(temporalRegression.value&&key==='report_class'&&params.value.report_class==null)return false
   if(['target','positive_label'].includes(key))return false
   if(props.node.op==='label_definition')return false
   if(props.node.op==='define_labels')return false
@@ -287,7 +324,10 @@ function applyCondition(){
       <el-button size="small" :disabled="!(node.rule_inputs>1)||upstream('group_'+node.rule_inputs).length>0" @click="emit('rule-inputs',node.rule_inputs-1)">移除末项</el-button>
     </div>
     <p v-if="pairedSelector" class="muted">沿用上游目标和候选字段，仅在训练集拟合，对评估集复用筛选结果。</p>
-    <el-alert v-if="graphMismatch" type="warning" :closable="false" :title="spec.label+' 与上游图类型或分类任务不匹配'" :description="spec.guide.usage"/>
+    <el-alert v-if="graphMismatch" type="warning" :closable="false" :title="spec.label+' 与上游图任务不匹配'" :description="temporal?'请连接 GCN 以使用时间边权。':spec.guide.usage"/>
+    <p v-if="node.op==='temporal_graph'&&primaryLabel&&!params.target" class="muted">沿用上游{{labelTask(node,graph)==='regression'?'回归':'分类'}}目标 · {{columnLabel(primaryLabel)}}</p>
+    <p v-if="node.op==='split_graph'&&temporal" class="muted">按目标放款时间依次划分训练、验证和测试集。同一时点整体划入同一分区。</p>
+    <p v-if="node.op==='graph_report'&&temporal" class="muted">附带报告字段可在「表格转时序图」中选择。开启样本记录会保存逐目标预测明细。</p>
     <section v-if="spec.custom" class="custom-function">
       <div v-if="node.op==='custom_source'" class="flow-param"><label>输入快照</label>
         <el-select :model-value="params.dataset_id" filterable aria-label="自定义取数输入快照" @change="bindCustomSnapshot">
@@ -413,7 +453,12 @@ function applyCondition(){
         </template>
       </template>
       <template v-else-if="key==='suffixes'"><el-input v-for="(side,i) in ['左表后缀','右表后缀']" :key="side" :aria-label="side" :model-value="suffixes[i]" @update:model-value="v=>change(key,suffixes.map((s,j)=>i===j?v:s))"/></template>
-      <FieldSelect allow-manual v-else-if="key==='features'" :model-value="params[key]" :fields="columns.filter(c=>c.name!==params.target&&!c.labelField&&!c.labelSource&&!c.reportOnly)" multiple :limit="field.maxItems" :label="field.title" @update:model-value="v=>change(key,v)"/>
+      <FieldSelect allow-manual v-else-if="node.op==='temporal_graph'&&['target','user_col','cutoff_col','report_fields'].includes(key)"
+        :model-value="params[key]" :fields="key==='target'&&primaryLabel?columns.filter(c=>c.labelField):columns"
+        :multiple="key==='report_fields'" :clearable="key!=='target'||!!primaryLabel" :label="field.title"
+        :placeholder="key==='user_col'?'留空按订单预测':key==='cutoff_col'?'默认按放款时间':'选择字段'"
+        @update:model-value="v=>change(key,v||(key==='target'?'':null))"/>
+      <FieldSelect allow-manual v-else-if="key==='features'" :model-value="params[key]" :fields="featureFields" multiple :limit="field.maxItems" :label="field.title" @update:model-value="v=>change(key,v)"/>
       <FieldSelect allow-manual v-else-if="['time_col','group_col','stratify'].includes(key)" :model-value="params[key]" :fields="columns" :label="field.title" :clearable="key==='stratify'||['feature_batch_report','exploration_report'].includes(node.op)||!!spec.selector_options" @update:model-value="v=>change(key,v||'')"/>
       <FieldSelect v-else-if="node.op==='graph_report'&&['amount','date','group','weight_col'].includes(key)" allow-manual clearable
         :model-value="params[key]" :fields="graphTargetFields" :label="field.title" @update:model-value="v=>change(key,v||null)"/>

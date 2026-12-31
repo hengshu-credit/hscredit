@@ -155,6 +155,8 @@ def _wiring(op, entry):
         notes.append("unlabeled 必须独立于评估样本。")
     if family == "train_graph":
         notes.append("split_graph.out 接 in，graph_search.out 可接 tuning。训练输出可接 graph_report.in。")
+    if op == "temporal_graph":
+        notes.append("表格接 temporal_graph，依次连接 split_graph、GCN、graph_report。user_col 留空逐笔预测，填写时按用户预测。")
     if op == "configure_search":
         notes.append("out 接模型 tuning。模型构造参数、搜索空间和指标需与下游任务匹配。")
     if op == "combine_rules":
@@ -273,7 +275,7 @@ def _graph_options():
     from hscredit.core.models.graph.base import BaseGraphModel
 
     # train_graph 在构造学习器之前覆盖了这些缺省值；图类型、目标和随机种子由数据及划分节点决定。
-    controlled = {"architecture", "graph_type", "task", "num_classes", "target_type", "target_edge_type", "mode", "validation_fraction", "random_state"}
+    controlled = {"architecture", "graph_type", "task", "objective", "num_classes", "target_type", "target_edge_type", "mode", "validation_fraction", "random_state"}
     options = parameter_specs(BaseGraphModel, exclude=controlled)
     for key, value in {"max_epochs": 12, "hidden_dim": 32, "early_stopping_rounds": None, "device": "cpu"}.items():
         options[key]["default"] = value
@@ -351,6 +353,7 @@ def _example(op, entry):
         "derive_feature": {"field_name": "金额千元", "expression": "金额 / 1000"},
         "configure_search": {"search_space": {"C": [0.1, 1.0, 10.0]}, "n_trials": 3, "cv": 3},
         "graph_search": {"search_method": "grid", "candidates": {"hidden_dim": [16, 32]}},
+        "temporal_graph": {"time_col": "放款时间", "target": "FPD", "features": ["评分"], "freq": "D"},
         "exploration_report": {"features": ["评分"]},
         "feature_batch_report": {"features": ["年龄", "评分"]},
         "IVSelector": {"options": {"threshold": 0.02}},

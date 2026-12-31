@@ -2,6 +2,45 @@
 
 `hscredit.core.models.graph` 沿用 `net` 的模型生命周期，将图数据、PyG 消息传递编码器、任务头和训练目标分开。基础安装不导入 PyTorch 或 PyG。安装 `hscredit[graph]` 后，PyTorch Geometric 是唯一的图神经网络内核。
 
+## 从订单表构造时序图
+
+Web 工作台打开「流程画布」，新建画布后选择「订单节点预测」或「用户图预测」。选择分类或回归、时间字段、标签和特征。用户图还需指定用户标识。生成画布后可调整「表格转时序图」参数，再运行图目标划分、GCN 和图模型报告。已有的表格数据源也能直接连接[表格转时序图](../flow-operators/features.md)。
+
+| 设置 | 实际选择 |
+| --- | --- |
+| `cutoff` | 只保留放款时间严格早于这个全局时点的订单。可对不同回溯订单分别调用 `builder.transform(orders, cutoff=t)`，独立重建当时的快照。 |
+| `cutoff_col` | 目标订单自身用于预测。历史订单必须同时早于目标的放款时间和逐笔回溯时间。省略该列时，历史上界为目标放款时间。 |
+| `freq` | 按日历周期序号计算差值，除以频率倍数取整，最小间隔为 1。权重等于间隔的倒数。默认 `D`，也可用 `6h`、`30min`、`W`、`M`。同日不同时间按天权重为 1，相隔三日为 1/3。相同时间戳没有先后关系，互不连边。 |
+| `max_neighbors` | 默认使用全部可见历史。每层超过 500 万条边时，构图器在分配边数组前提示缩小快照或显式限制每个目标最近的邻居数。设上限不会抽掉目标节点。 |
+
+**订单节点**按放款时间稳定排序。`edge_index` 从较早放款指向较晚放款，`edge_weight` 是逐边权重。`node_positions` 是原表的零起始行位置。
+
+**用户图**按用户分组，以快照中该用户最后一笔放款的时间和标签为准，同一时刻并列时取原表最后一行。指定逐笔回溯时，用户池化仅纳入目标本身和该目标可见的历史。第一层在每位用户的订单之间传递消息，再按 `batch` 池化。第二层按各用户的目标放款时间构造 `user_edge_index` 和 `user_edge_weight`，对用户表示做带残差的加权图卷积。每个用户只输出一个结果。这个定义以当前快照为准，复贷可能改变用户的末笔订单。历史重放请逐个截止时点重新构图。
+
+```python
+from hscredit import GCN, TemporalGraphBuilder, auto_model_report
+
+builder = TemporalGraphBuilder(
+    features=["评分", "近半年申请次数"], target="首期逾期",
+    time_col="放款时间", cutoff="2026-03-01", cutoff_col="回溯时间",
+    user_col="客户编号", freq="D", max_neighbors=16,
+)
+graph = builder.fit_transform(orders)
+train, valid, test = graph.time_masks()
+model = GCN(task=graph.task, mode="transductive", max_epochs=20, random_state=42)
+model.fit(graph, train_mask=train, val_mask=valid)
+result = graph.target_frame.assign(逾期概率=model.predict_proba(graph)[:, 1])
+masks = {"训练": train, "验证": valid, "测试": test}
+report = auto_model_report(model, datasets=dict.fromkeys(masks, graph), target_masks=masks)
+report.to_excel("用户图分类.xlsx", mode="strict")
+```
+
+移除 `user_col` 即预测订单节点。将目标改为连续值，设置 `GCN(task=graph.task, objective="regression")`，再用 `predict(graph)` 取预测值。回归验证搜索默认最小化 RMSE，也可指定 MSE、MAE 或最大化 R²。报告由 `auto_model_report` 自动分派。用 `get_temporal_summary()` 查看两层边数和分区规模，`get_prediction_details()` 可按源行号回查。
+
+时序图使用 GCN，训练与预测均传入时间权重，禁止反向传递、缓存拓扑或跨目标批归一化。特征只选回溯时已知的数值，缺失填 0，类别须事先编码。训练、验证、测试按目标放款时间顺序划分，同一时刻不拆分。时间掩码无法推断贷后标签何时成熟，业务回测还须按表现期和可见日期排除未成熟标签。
+
+完整四种任务及逐边校验见[时序图 Notebook](../../examples/06_temporal_graph.ipynb)。
+
 ## 自定义损失如何进入训练
 
 传统模型的 `BaseLoss` 在概率空间实现 `gradient` 和 `hessian`。XGBoost、LightGBM、CatBoost 适配器负责把概率导数转换成各框架所需的原始分数梯度、曲率或负导数。

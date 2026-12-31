@@ -1,7 +1,7 @@
-"""图模型在同一组监督目标上评估和选模时使用的分类指标。"""
+"""图模型在同一组监督目标上评估和选模时使用的分类和回归指标。"""
 
 import numpy as np
-from sklearn.metrics import accuracy_score, f1_score, log_loss
+from sklearn.metrics import accuracy_score, f1_score, log_loss, mean_absolute_error, mean_squared_error, r2_score
 
 from ....exceptions import ValidationError
 from ...metrics.classification import auc, ks
@@ -16,25 +16,46 @@ GRAPH_METRIC_NAMES = {
     "log_loss": "对数损失",
     "brier": "Brier分数",
 }
+GRAPH_REGRESSION_METRIC_NAMES = {"mse": "均方误差", "rmse": "均方根误差", "mae": "平均绝对误差", "r2": "决定系数"}
 
 
-def normalize_graph_metric(metric):
-    """规范化图指标名称，logloss 是 log_loss 的兼容写法。"""
+def normalize_graph_metric(metric, *, objective=None):
+    """规范化图指标名称；工作台独立配置搜索节点时允许暂不指定任务。"""
     name = str(metric).strip().lower()
     if name == "logloss":
         return "log_loss"
-    if name not in GRAPH_METRIC_NAMES:
-        raise ValidationError(f"不支持的图模型指标 {metric!r}，可选 {', '.join(GRAPH_METRIC_NAMES)}")
+    if objective is None:
+        choices = {**GRAPH_METRIC_NAMES, **GRAPH_REGRESSION_METRIC_NAMES}
+    else:
+        choices = GRAPH_REGRESSION_METRIC_NAMES if objective == "regression" else GRAPH_METRIC_NAMES
+    if name not in choices:
+        kind = "" if objective is None else "回归" if objective == "regression" else "分类"
+        raise ValidationError(f"不支持的图模型{kind}指标 {metric!r}，可选 {', '.join(choices)}")
     return name
 
 
 def graph_metric_direction(metric):
-    """返回选优方向，对数损失和 Brier 分数越小越好。"""
-    return "minimize" if normalize_graph_metric(metric) in {"log_loss", "brier"} else "maximize"
+    """对数损失、Brier 分数和回归误差越小越好，决定系数越大越好。"""
+    return "minimize" if normalize_graph_metric(metric) in {"log_loss", "brier", "mse", "rmse", "mae"} else "maximize"
+
+
+def _regression_value(name, labels, prediction, weights):
+    """使用连续目标及原始预测，按回归模型报告口径对单样本 R² 返回 NaN。"""
+    if labels.ndim != 1 or not labels.size or labels.shape != prediction.shape:
+        raise ValidationError("图回归评估需要一维非空标签和与标签等长的一维预测值")
+    if labels.dtype.kind not in "biuf" or not np.isfinite(labels).all() or not np.isfinite(prediction).all():
+        raise ValidationError("图回归标签和预测值必须是有限数值")
+    weights = validate_sample_weight(weights, len(labels))
+    if name == "r2":
+        return float(r2_score(labels, prediction, sample_weight=weights)) if len(labels) > 1 else np.nan
+    if name == "mae":
+        return float(mean_absolute_error(labels, prediction, sample_weight=weights))
+    mse = float(mean_squared_error(labels, prediction, sample_weight=weights))
+    return float(np.sqrt(mse)) if name == "rmse" else mse
 
 
 def graph_metric_value(metric, labels, probabilities, weights=None):
-    """按目标顺序评分，概率列依次对应类别 0 到 C-1。
+    """按目标顺序评分，分类传入类别 0 到 C-1 的概率矩阵，回归传入一维预测值。
 
     二分类 f1 取类别 1 的 F1。多分类 f1 与 macro_f1 均对实际或预测出现的类别取宏平均。
     二分类 Brier 是正类概率的均方误差，多分类 Brier 对每行的所有类别平方误差求和再取均值。
@@ -43,6 +64,8 @@ def graph_metric_value(metric, labels, probabilities, weights=None):
     name = normalize_graph_metric(metric)
     labels = np.asarray(labels)
     p = np.asarray(probabilities, dtype=float)
+    if name in GRAPH_REGRESSION_METRIC_NAMES:
+        return _regression_value(name, labels, p, weights)
     if labels.ndim != 1 or not labels.size or p.ndim != 2 or p.shape[0] != len(labels) or p.shape[1] < 2:
         raise ValidationError("图模型评估需要一维非空标签和与标签等长、至少两列的类别概率矩阵")
     if labels.dtype.kind not in "biuf" or not np.all((labels >= 0) & (labels < p.shape[1]) & (labels == np.floor(labels))):

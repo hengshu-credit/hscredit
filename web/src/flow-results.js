@@ -22,7 +22,8 @@ export function nodeName(node,catalog){
 }
 
 const nextByType={
-  frame:['exploration_report','feature_batch_report'],
+  frame:['exploration_report','feature_batch_report','temporal_graph'],
+  graph_data:['split_graph'],
   artifact:['evaluate_report','comparison_report','custom_report'],
   regression_artifact:['regression_report','custom_report'],
   graph_model:['graph_report'],
@@ -37,7 +38,8 @@ export function outputPaths(node,graph,catalog){
     const linked=outgoing.filter(e=>(e.source_port||'out')===port.id)
       .map(e=>byId.get(e.target)).filter(Boolean)
     const suggestions=[]
-    for(const op of nextByType[port.type]||[]){
+    const temporalSplit=node.op==='split_graph'&&graph.edges.some(e=>e.target===node.id&&byId.get(e.source)?.op==='temporal_graph')
+    for(const op of temporalSplit?['GCN']:nextByType[port.type]||[]){
       const spec=catalog[op]
       if(!spec||spec.unavailable||spec.legacy||linked.some(n=>n.op===op))continue
       const slot=inputPorts(op,catalog).find(p=>(p.types||spec.inputs).includes(port.type))
@@ -55,6 +57,7 @@ export function expectedOutput(node,spec){
     return 'Excel 分析报告'
   }
   if(spec.output==='graph_model')return '可下载的图模型'
+  if(node.op==='temporal_graph')return '带时间权重的图数据集，接图目标划分、GCN 和图模型报告'
   if(['artifact','regression_artifact'].includes(spec.output))return '可下载、发布的模型或策略'
   if(spec.output==='selected')return '筛选汇总、字段明细和筛选结果'
   if(spec.data_source)return spec.output==='graph_data'?'图快照与规模摘要':'数据表与行列数'

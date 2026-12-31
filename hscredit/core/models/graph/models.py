@@ -4,15 +4,16 @@ from .base import BaseGraphModel
 
 
 class GraphModel(BaseGraphModel):
-    """通过 architecture 选择同构或异构编码器，训练所选任务的分类头。
+    """通过 architecture 选择同构或异构编码器，训练所选任务的分类或回归头。
 
     **参数**
 
     完整输入参数继承自 :class:`~hscredit.core.models.graph.BaseGraphModel`。architecture 默认为 graphsage，task 默认为 node。
+    默认分类，设置 objective="regression" 预测连续目标。
 
     **属性**
 
-    :ivar classes_: 从 0 开始的类别列表。
+    :ivar classes_: 分类时从 0 开始的类别列表。
     :ivar embedding_dim_: 图编码器的输出维数。
 
     **输出结果**
@@ -43,16 +44,17 @@ class GCN(BaseGraphModel):
 
     **参数**
 
-    :param kwargs: 转给 :class:`~hscredit.core.models.graph.BaseGraphModel` 的构造参数，包括 task、hidden_dim、num_layers、loss 和 operator_kwargs。
+    :param kwargs: 转给 :class:`~hscredit.core.models.graph.BaseGraphModel` 的构造参数，包括 task、objective、hidden_dim、num_layers、loss 和 operator_kwargs。
 
     **属性**
 
     :ivar embedding_dim_: 编码器输出宽度。
-    :ivar classes_: 概率列对应的整数类别。
+    :ivar classes_: 分类时概率列对应的整数类别。
 
     **输出结果**
 
-    构造返回 GCN 估计器。fit 返回已训练的当前实例，predict_proba 返回 (目标数, 类别数) 的 NumPy 数组。
+    fit 返回已训练的 GCN 实例。分类时 predict_proba 返回 (目标数, 类别数) 的概率矩阵。
+    使用 objective="regression" 时 predict 返回长度等于目标数的一维回归预测。
 
     **参考引用**
 
@@ -68,6 +70,9 @@ class GCN(BaseGraphModel):
     >>> probabilities = model.fit(graph).predict_proba(graph)
     >>> probabilities.shape
     (4, 2)
+    >>> model = GCN(task="node", objective="regression", hidden_dim=8, max_epochs=1)
+    >>> model.fit(graph, y=[-0.2, 0.9, 2.4, 1.1]).predict(graph).shape
+    (4,)
     """
 
     def __init__(self, **kwargs):

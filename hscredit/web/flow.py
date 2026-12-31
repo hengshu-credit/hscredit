@@ -16,7 +16,14 @@ from . import flow_operators as ops
 from .downloads import DownloadOptions
 from .job_output import preview_table
 from .flow_algorithms import TRANSFORM_FAMILIES, algorithm_catalog, mining_options, native_transform, pretrain_options
-from .flow_graph_learning import GRAPH_LEARNERS, GRAPH_LEARNER_INPUTS, GRAPH_TASKS, graph_learners_for
+from .flow_graph_learning import (
+    GRAPH_LEARNERS,
+    GRAPH_LEARNER_INPUTS,
+    GRAPH_TASKS,
+    graph_learners_for,
+    temporal_builder,
+    validate_temporal_model,
+)
 from .flow_regressors import regressor_catalog
 from . import flow_selectors as selection
 from . import custom_operators as custom
@@ -234,6 +241,45 @@ class SnapshotParams(ConfigModel):
 DATA_SOURCES = {"pandas_frame": "pandas 数据表", "load_pickle": "Pickle 数据表", "load_datasets": "衡枢内置数据集", "download_table": "链接下载", "query_database": "数据库直连", "graph_dataset": "图数据集"}
 
 
+class TemporalGraphParams(ConfigModel):
+    """配置订单到节点或用户图的转换。
+
+    **参数**
+
+    :param features: 数值特征列。
+    :param target: 目标列。连接标签表时可直接沿用主标签。
+    :param objective: 分类或回归。
+    :param time_col: 放款时间列。
+    :param cutoff: 全局快照时间。
+    :param cutoff_col: 逐笔回溯时间列。
+    :param user_col: 用户标识字段。
+    :param freq: 计算时间间隔的 pandas 频率。
+    :param max_neighbors: 邻居数量上限。
+    :param report_fields: 需额外带入报告的目标级字段。
+
+    **输出结果**
+
+    时序图的建图和监督配置。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        TemporalGraphParams(features=["评分"], target="FPD")
+    """
+
+    objective: Literal["classification", "regression"] = Field("classification", title="预测任务")
+    target: str = Field("", title="目标字段", description="分类标签从 0 连续编号，回归使用连续数值。")
+    features: List[str] = Field(default_factory=list, title="节点特征", description="只选回溯时已知的数值字段。")
+    user_col: Optional[str] = Field(None, title="用户标识字段", description="留空逐笔预测。选定后每人一图，目标取最后一笔可见订单的标签。")
+    time_col: str = Field("放款时间", title="放款时间字段")
+    cutoff: Optional[str] = Field(None, title="全局快照时间", description="只保留在此之前放款的订单。留空使用整张表。")
+    cutoff_col: Optional[str] = Field(None, title="逐笔回溯时间字段", description="仅连接早于目标放款和回溯时点的历史订单。")
+    freq: str = Field("D", title="时间间隔单位", description="按 pandas 频率计算，如 D、6h、W、M。间隔最低为 1，边权为间隔的倒数。")
+    max_neighbors: Optional[conint(strict=True, ge=1)] = Field(None, title="最多历史邻居数", description="留空保留全部历史。大表可只连接最近的若干邻居。")
+    report_fields: List[str] = Field(default_factory=list, title="附带报告字段", description="按目标订单对齐金额、分群、权重等字段，供报告选用。")
+
+
 class GraphSplitParams(ConfigModel):
     """一次分层留出，验证与测试目标互斥。
 
@@ -273,7 +319,7 @@ class GraphSearchParams(ConfigModel):
     :param search_method: grid 穷举候选组合，optuna 按指定空间采样。
     :param candidates: 参数名称到候选列表或 Optuna 数值区间的字典。
     :param n_trials: Optuna 试验次数，默认 20，最多 64。
-    :param metric: 验证指标，默认 log_loss。
+    :param metric: 验证指标，默认分类 log_loss、回归 rmse。
 
     **输出结果**
 
@@ -293,7 +339,7 @@ class GraphSearchParams(ConfigModel):
     search_method: Literal["grid", "optuna"] = Field("grid", title="搜索方法")
     candidates: Optional[Dict[str, Any]] = Field(None, title="参数搜索空间", description="未填写时按搜索方法选择默认学习率空间。")
     n_trials: Optional[conint(strict=True, ge=1, le=64)] = Field(None, title="Optuna 试验次数")
-    metric: Literal["accuracy", "macro_f1", "f1", "log_loss", "brier", "auc", "ks"] = Field("log_loss", title="验证指标")
+    metric: Literal["auto", "accuracy", "macro_f1", "f1", "log_loss", "brier", "auc", "ks", "rmse", "mae", "mse", "r2"] = Field("auto", title="验证指标")
 
 
 class GraphModelParams(ConfigModel):
@@ -1469,6 +1515,7 @@ OPERATORS.update(BUSINESS_OPERATORS)
 OPERATORS.update(
     {
         "graph_dataset": ("图数据集", "数据获取", (), "graph_data", SnapshotParams),
+        "temporal_graph": ("表格转时序图", "特征工程", ("frame",), "graph_data", TemporalGraphParams),
         "split_graph": ("图目标划分", "样本划分", ("graph_data",), "graph_split", GraphSplitParams),
         "graph_search": ("图超参数搜索", "模型调参", (), "graph_search", GraphSearchParams),
         "train_graph": ("图模型训练", "分类模型", ("graph_split", "graph_search"), "graph_model", GraphTrainParams),
@@ -1819,6 +1866,7 @@ def implementation_api(key):
     if key in SPLITTERS:
         return () if key == "split_condition" else ("hscredit.core.model_selection.partition_frame",)
     apis = {
+        "temporal_graph": ("hscredit.core.models.TemporalGraphBuilder",),
         "mine_tree_rules": ("hscredit.report.mining.ManualTreeExtractor", "hscredit.report.mining.MultiwayTreeExtractor"),
         "feature_batch_report": ("hscredit.report.auto_feature_analysis",),
         "comparison_report": ("hscredit.core.metrics.classification.auc", "hscredit.core.metrics.classification.ks"),
@@ -1875,8 +1923,8 @@ def operator_catalog():
     catalog = {}
     for key, (label, group, inputs, output, schema) in OPERATORS.items():
         entry = {"label": label, "group": group, "inputs": inputs, "output": output, "params": dict(schema.schema()["properties"]), "defaults": schema().dict()}
-        # 当前编辑器只在标签定义节点维护标签口径。旧参数仍可由历史任务回放。
-        if key not in {"label_definition", "define_labels", "read_source", "pair_samples"}:
+        # 时序图也可直接读取原表的数值目标。复杂口径仍由上游标签定义节点处理。
+        if key not in {"label_definition", "define_labels", "read_source", "pair_samples", "temporal_graph"}:
             for field in ("target", "positive_label"):
                 entry["params"].pop(field, None)
                 entry["defaults"].pop(field, None)
@@ -2328,7 +2376,7 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             raise ValueError("不支持的算子：" + node.op)
         label, _, inputs, _, schema = OPERATORS[node.op]
         family = operator_family(node.op)
-        if graph.version == 2 and node.op != "label_definition" and (node.op in {"define_labels", "read_source", "pair_samples"} or node.params.get("target") or "positive_label" in node.params):
+        if graph.version == 2 and node.op not in {"label_definition", "temporal_graph"} and (node.op in {"define_labels", "read_source", "pair_samples"} or node.params.get("target") or "positive_label" in node.params):
             raise ValueError(label + "：请在「标签定义」节点配置标签")
         edges = incoming(graph, node)
         dependencies = [e.source for e in edges]
@@ -2429,6 +2477,13 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
             if params["learner"] not in GRAPH_LEARNERS:
                 raise ValueError("请选择已登记的图学习器")
             sample_context = next((contexts[e.source] for e in edges if e.target_port == "in"), {})
+            tuning = next((nodes[e.source].params for e in edges if e.target_port == "tuning"), {})
+            if sample_context.get("temporal"):
+                validate_temporal_model(params["learner"], params["params"], tuning)
+            if tuning.get("metric", "auto") != "auto":
+                from hscredit.core.models.graph._metrics import normalize_graph_metric
+
+                normalize_graph_metric(tuning["metric"], objective=sample_context.get("objective", "classification"))
             if sample_context.get("graph_type") and params["learner"] not in graph_learners_for(sample_context["graph_type"], sample_context["graph_task"]):
                 raise ValueError("请选择与图类型和分类任务匹配的学习器")
         if node.op == "mine_rules" and params["options"].keys() - mining_options().keys():
@@ -2461,6 +2516,20 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
                 raise ValueError(f"{label}：最少分箱数不能超过最大分箱数")
         columns = schemas[dependencies[0]] if dependencies else base_columns
         meta = dict(contexts[dependencies[0]]) if dependencies else {}
+        if node.op == "temporal_graph":
+            if meta.get("labels") and not params["target"]:
+                params.update(target=meta["labels"][0], objective=meta["task_type"])
+            if not params["target"] or not params["features"]:
+                raise ValueError("表格转时序图：请选择目标字段和节点特征")
+            for field in ("cutoff", "cutoff_col", "user_col"):
+                params[field] = params[field] or None
+            temporal_builder(columns, meta, **params)
+            meta = dict(temporal=True, graph_type="homogeneous", graph_task="graph" if params["user_col"] else "node", objective=params["objective"])
+        if node.op == "split_graph" and meta.get("temporal") and params["mode"] == "inductive":
+            raise ValueError("时序图按时间同图留出，请选择自动或直推模式")
+        if node.op == "graph_report" and meta.get("objective") == "regression":
+            if params["method"] != "quantile" or params["report_class"] is not None:
+                raise ValueError("图回归报告请使用等频分箱，并将正类编号留空")
         if node.op == "label_definition":
             flow_fields.label_definition(**params)
             if dependencies:
@@ -2728,6 +2797,7 @@ _CODE_NAMES = {
     "define_labels": "labeled_data",
     "field_set": "model_data",
     "derive_feature": "derived_data",
+    "temporal_graph": "temporal_data",
     "concat_frames": "stacked_data",
     "merge_frames": "joined_data",
     "split_dataset": "partitions",
@@ -2916,6 +2986,8 @@ def _step_caption(node, params, parents):
         _step_caption(node, node.params, incoming(graph, node))
     """
     label, group = OPERATORS[node.op][:2]
+    if operator_family(node.op) == "train_graph":
+        group = "图模型"
     title = " ".join(node.title.split())
     caption = f"{title}（{label}）" if title and title != label else label
     if node.op == "field_set":
@@ -3350,6 +3422,8 @@ def _node_summary(op, value):
     if kind == "report":
         return {"结果表数": len(value)}
     if kind == "graph_data":
+        if op == "temporal_graph":
+            return {**value.graph.temporal_summary, "预测任务": "回归" if value.objective == "regression" else "分类"}
         return {"图类型": "异构图" if value.heterogeneous else "同构图", "目标数": len(value.labels)}
     if kind in {"graph_split", "graph_model"}:
         split = value.split if kind == "graph_model" else value
@@ -3560,7 +3634,7 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
                     artifacts.extend(row["文件"] for row in value["交互图"])
                 if node.op == "evaluate_report":
                     artifacts.extend(row["工作簿"] for row in value.get("报告目录", [])[1:] if "工作簿" in row)
-                if node.op in PREDICTION_REPORTS:
+                if node.op in PREDICTION_REPORTS or (node.op == "graph_report" and "预测明细" in value):
                     artifacts.append(f"predictions_{variable}.csv")
             elif node.op in FRAME_TERMINALS or node.op == "label_definition" and parents:
                 frames = ops.output_frames(value)

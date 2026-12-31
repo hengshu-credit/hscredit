@@ -1099,10 +1099,12 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
     @wraps(__init__)
     def __new__(cls, model=None, *args, **kwargs):
-        if cls is ModelReport and getattr(model, "is_graph_model", False):
-            from .graph_model_report import GraphModelReport
+        if getattr(model, "is_graph_model", False):
+            from ._regression_model import is_regression
+            from .graph_model_report import GraphModelReport, GraphRegressionReport
 
-            return object.__new__(GraphModelReport)
+            if cls in (ModelReport, GraphModelReport):
+                return object.__new__(GraphRegressionReport if is_regression(model) else GraphModelReport)
         return object.__new__(cls)
 
     def _report_feature_names(self):

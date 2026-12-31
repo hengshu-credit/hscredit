@@ -335,7 +335,8 @@ export function nodeSummary({op,params:p={}},spec,sourceCaption,models){
   if(op==='exploration_report')return p.features?.join('、')||'沿用上游字段'
   if(op==='field_set')return optionLabels[p.mode]+' · '+(p.fields||[]).length+' 个字段'
   if(op==='configure_search')return Object.keys(typeof p.search_space==='object'&&p.search_space||{}).length+' 个参数 · '+(p.cv===null?'单次留出':(p.cv??3)+' 折')+' · '+p.n_trials+' 次试验'
-  if(op==='graph_search')return (p.search_method==='optuna'?'Optuna · '+(p.n_trials??20)+' 次试验':'网格搜索')+' · '+optionLabels[p.metric||'log_loss']
+  if(op==='temporal_graph')return (p.user_col?'用户图':'订单节点')+(p.objective==='regression'?'回归':'分类')+' · '+(p.freq||'D')
+  if(op==='graph_search')return (p.search_method==='optuna'?'Optuna · '+(p.n_trials??20)+' 次试验':'网格搜索')+' · '+(p.metric==='auto'?'自动选指标':optionLabels[p.metric||'log_loss'])
   if(spec.graph_input){
     const kind=spec.graph_input.graph_type==='heterogeneous'?'异构图':'同构图'
     return p.params?.max_epochs?kind+' · 最多 '+p.params.max_epochs+' 轮':kind

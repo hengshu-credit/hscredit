@@ -44,14 +44,14 @@ classifier = flow.train_model(samples, model='logistic', tuning=search)
 - 输入　无上游端口
 - 输出　固定验证集搜索配置
 
-接到「图分类模型」下任一算子的 tuning 端口。网格搜索穷举候选列表，最多 64 组组合。Optuna 可从列表或 int、float 区间采样，默认 20 次，最多 64 次。log_loss、brier 越小越好，其余指标越大越好。auc、ks 适用于二分类。
+接到图学习器的 tuning 端口。网格搜索最多 64 组。Optuna 可从列表或 int、float 区间采样，默认 20 次，最多 64 次。自动选模默认分类用 log_loss，回归用 rmse。误差、log_loss 和 brier 越小越好，其他指标越大越好。auc、ks 适用于二分类。
 
 | 配置项 | 初始值 | 作用 |
 | --- | --- | --- |
 | `search_method` | `'grid'` | 搜索方法 可选 grid、optuna。 |
 | `candidates` | `None` | 未填写时按搜索方法选择默认学习率空间。 |
 | `n_trials` | `None` | 最多尝试的参数组合数。 |
-| `metric` | `'log_loss'` | 验证指标 可选 accuracy、macro_f1、f1、log_loss、brier、auc、ks。 |
+| `metric` | `'auto'` | 验证指标 可选 auto、accuracy、macro_f1、f1、log_loss、brier、auc、ks、rmse、mae、mse、r2。 |
 
 **调用示例**
 

@@ -8,6 +8,9 @@ import pandas as pd
 from ..core.models.graph.data import HeteroGraphData, _numpy_metadata
 from ..exceptions import ValidationError
 
+TEMPORAL_FIELDS = ("源行号", "用户标识", "目标时间", "回溯时间")
+USER_RELATION = ("用户", "时序", "用户")
+
 
 @dataclass
 class GraphTargets:
@@ -102,8 +105,15 @@ def _columns(values, ids, prefix):
 
 def target_features(model, graph, positions, index, embeddings):
     """提供目标级变量及样本定位字段，关系属性只用于与消息边逐行对应的候选。"""
-    kind, relation, query, _ = index
+    kind, relation, query, count = index
     ids = pd.DataFrame({"目标位置": positions})
+    if getattr(graph, "temporal_summary", None):
+        metadata = graph.target_frame
+        if len(metadata) != count or not metadata.columns.is_unique:
+            raise ValidationError("时序图定位表须与原图目标等长且字段唯一")
+        for name in TEMPORAL_FIELDS:
+            if name in metadata:
+                ids[name] = metadata[name].iloc[positions].reset_index(drop=True)
     if query is not None:
         ids["源节点编号"], ids["目的节点编号"] = query[:, positions]
         if relation is not None:
@@ -111,10 +121,13 @@ def target_features(model, graph, positions, index, embeddings):
     if kind is not None:
         ids["目标节点类型"] = kind
     if embeddings is not None:
-        fields = _columns(embeddings, positions, "分类头输入")
+        prefix = "回归头输入" if getattr(model, "objective_", None) == "regression" else "分类头输入"
+        fields = _columns(embeddings, positions, prefix)
     elif model.task == "node":
         x = graph.x if kind is None else graph.x_dict[kind]
         fields = _columns(x, positions, "" if isinstance(x, pd.DataFrame) else "节点")
+        if getattr(graph, "temporal_summary", None):
+            fields.columns = graph.feature_names
     else:
         src, dst = query[:, positions]
         if relation is None:
@@ -140,8 +153,12 @@ def topology_table(graph):
     """记录原始图输入的节点、关系和字段宽度，用于部署与图结构说明。"""
     hetero = isinstance(graph, HeteroGraphData)
     nodes = graph.x_dict if hetero else {"节点": graph.x}
-    edges = graph.edge_index_dict if hetero else {("节点", "连接", "节点"): graph.edge_index}
-    attrs = graph.edge_attr_dict if hetero else {("节点", "连接", "节点"): graph.edge_attr}
+    relation = ("订单", "时序", "订单") if getattr(graph, "temporal_summary", None) else ("节点", "连接", "节点")
+    edges = graph.edge_index_dict if hetero else {relation: graph.edge_index}
+    attrs = graph.edge_attr_dict if hetero else {relation: graph.edge_attr}
+    if not hetero and getattr(graph, "user_edge_index", None) is not None:
+        edges[USER_RELATION] = graph.user_edge_index
+        attrs[USER_RELATION] = graph.user_edge_weight
     rows = [{"对象": "节点", "类型或关系": k, "数量": len(x), "特征数": x.shape[1]} for k, x in nodes.items()]
     for k, edges_of_type in edges.items():
         attr = attrs.get(k)
@@ -149,3 +166,47 @@ def topology_table(graph):
         width = 0 if not shape else (1 if len(shape) == 1 else shape[1])
         rows.append({"对象": "消息边", "类型或关系": " / ".join(k), "数量": edges_of_type.shape[1], "特征数": width})
     return pd.DataFrame(rows)
+
+
+def temporal_chart(item, *, users):
+    """选取分区内最多 16 个目标及其最近前驱，以图内编号展示时间方向和边权。"""
+    from ..core.viz.graph_plots import _plot_graph_pyecharts
+    from ..core.viz.style import get_palette
+    from ..core.viz.utils import NEUTRAL_COLOR
+
+    graph = item.graph
+    if users:
+        edges, weights, count = graph.user_edge_index, graph.user_edge_weight, graph.num_targets
+    else:
+        edges, weights, count = graph.edge_index, graph.edge_attr, graph.num_nodes
+    edges, weights = _numpy_metadata(edges), _numpy_metadata(weights)
+    indices = np.linspace(0, len(item.positions) - 1, min(16, len(item.positions)), dtype=int)
+    targets = item.positions[indices]
+    if not users and graph.batch is not None:
+        anchors = np.full(graph.num_targets, -1, dtype=int)
+        np.maximum.at(anchors, graph.batch, np.arange(count))
+        targets = anchors[targets]
+    previous = np.full(count, -1, dtype=int)
+    np.maximum.at(previous, edges[1], edges[0])
+    neighbors = previous[targets]
+    selected = np.union1d(targets, neighbors[neighbors >= 0])
+    visible = np.zeros(count, dtype=bool)
+    visible[selected] = True
+    keep = visible[edges[0]] & visible[edges[1]]
+    links = [{"source": str(a), "target": str(b), "value": f"权重 {w:.6g}"} for (a, b), w in zip(edges[:, keep].T, weights[keep])]
+    degree = np.bincount(edges.ravel(), minlength=count)
+    label = "用户图" if users else "订单"
+    base = get_palette()[0]
+    nodes = [
+        {
+            "name": str(i),
+            "degree": int(degree[i]),
+            "color": base if i in targets else NEUTRAL_COLOR,
+            "tooltip": f"{label}编号 {i}<br/>完整图度数 {degree[i]}",
+        }
+        for i in selected
+    ]
+    title = f"{label}时序关系 · 抽取 {len(targets)} 个目标及最近前驱"
+    chart = _plot_graph_pyecharts(nodes, links, (12, 8), None, None, title)
+    chart.options["series"][0].update(layout="circular", edgeSymbol=["none", "arrow"], edgeSymbolSize=[0, 6])
+    return chart

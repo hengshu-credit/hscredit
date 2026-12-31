@@ -11,7 +11,7 @@ from hscredit.core.models.graph.data import GraphData, HeteroGraphData
 
 @dataclass
 class GraphDataset:
-    """绑定一个可在 Web 工作空间复用的图快照及其分类任务。
+    """绑定一个可在 Web 工作空间复用的图快照及其监督任务。
 
     **参数**
 
@@ -19,8 +19,9 @@ class GraphDataset:
     :param task: node、edge、subgraph 或 graph。
     :param target_type: 异构节点任务的节点类型。
     :param target_edge_type: 异构边任务的规范关系。
-    :param labels: 完整目标序列，类别从 0 连续编号。
+    :param labels: 完整目标序列，分类时类别从 0 连续编号。
     :param target_frame: 可选的目标级业务字段，每行对应一个原始监督目标，供报告按金额、日期或分组分析。
+    :param objective: classification 分类或 regression 回归。
 
     **输出结果**
 
@@ -44,6 +45,7 @@ class GraphDataset:
     target_edge_type: object
     labels: np.ndarray
     target_frame: Optional[pd.DataFrame] = None
+    objective: str = "classification"
 
     @property
     def heterogeneous(self):
@@ -51,13 +53,16 @@ class GraphDataset:
 
     @property
     def settings(self):
-        return dict(task=self.task, target_type=self.target_type, target_edge_type=self.target_edge_type, num_classes=int(self.labels.max()) + 1)
+        task = dict(task=self.task, target_type=self.target_type, target_edge_type=self.target_edge_type)
+        if self.objective == "regression":
+            return dict(task, objective="regression")
+        return dict(task, num_classes=int(self.labels.max()) + 1)
 
     def summary(self):
         g = self.graph
         counts = g.num_nodes_dict if self.heterogeneous else {"节点": g.num_nodes}
         edges = g.edge_index_dict.values() if self.heterogeneous else [g.edge_index]
-        return {"task": self.task, "graph_type": "heterogeneous" if self.heterogeneous else "homogeneous", "nodes": sum(counts.values()), "edges": sum(e.shape[1] for e in edges), "targets": len(self.labels), "node_counts": counts, "classes": self.settings["num_classes"], "target_fields": [] if self.target_frame is None else self.target_frame.columns.tolist()}
+        return {"task": self.task, "graph_type": "heterogeneous" if self.heterogeneous else "homogeneous", "nodes": sum(counts.values()), "edges": sum(e.shape[1] for e in edges), "targets": len(self.labels), "node_counts": counts, "classes": self.settings.get("num_classes"), "target_fields": [] if self.target_frame is None else self.target_frame.columns.tolist()}
 
 
 def _features(value):

@@ -3,14 +3,19 @@
 # 独立节点分别说明适用场景、接线时需要做的选择，以及对应的 Python 调用。
 _BASIC = {
     "graph_dataset": ("读取已登记的图快照。", "选择图数据资产，也可以在数据管理导入图 JSON。", "graph = sources.read_snapshot(workspace, asset['id'], asset['revision'], source='graph_dataset')"),
-    "split_graph": ("按监督目标固定划分训练、验证和测试集。", "直推模式保留母图，归纳模式按独立图重排拓扑。子图可按父图留出，数据自带掩码优先。", "parts = flow.split_graph(graph, validation_ratio=0.2, test_ratio=0.2, seed=42)"),
+    "temporal_graph": (
+        "将订单表转为带时间权重的样本图或用户图，支持分类与回归。",
+        "放款时间须早于全局快照。每笔仅接收早于其放款时间及回溯时点的历史消息，权重为时间间隔的倒数。" "留空用户字段时逐订单预测。选择用户字段时，每人一图，取最后一笔可见订单的标签，按目标订单时间连接用户。" "依次连接「图目标划分」→ GCN →「图模型报告」。",
+        "graph = flow.temporal_graph(data, features=['age_year'], target='坏样本',\n" "                            time_col='授信时间', user_col='用户编码', freq='D')",
+    ),
+    "split_graph": ("按监督目标固定划分训练、验证和测试集。", "时序图按目标时间先后留出，同一时点归入同一分区，保留历史消息边。普通图直推模式保留母图，归纳模式按独立图重排拓扑，数据自带掩码优先。", "parts = flow.split_graph(graph, validation_ratio=0.2, test_ratio=0.2, seed=42)"),
     "graph_search": (
         "在同一验证集比较图模型超参数。",
-        "接到「图分类模型」下任一算子的 tuning 端口。网格搜索穷举候选列表，最多 64 组组合。Optuna 可从列表或 int、float 区间采样，默认 20 次，最多 64 次。" "log_loss、brier 越小越好，其余指标越大越好。auc、ks 适用于二分类。",
+        "接到图学习器的 tuning 端口。网格搜索最多 64 组。Optuna 可从列表或 int、float 区间采样，默认 20 次，最多 64 次。" "自动选模默认分类用 log_loss，回归用 rmse。误差、log_loss 和 brier 越小越好，其他指标越大越好。auc、ks 适用于二分类。",
         "search = flow.graph_search(search_method='optuna', n_trials=12, metric='brier',\n" "    candidates={'hidden_dim': [16, 32], 'learning_rate': {'type': 'float', 'low': 0.001, 'high': 0.02, 'log': True}})",
     ),
     "train_graph": ("拟合指定的 PyG 学习器。", "连接图划分和可选搜索配置。模型参数可设置 loss、residual 和 normalization。", "trained = flow.train_graph(parts, learner='GraphSAGE', params={'max_epochs': 12}, tuning=search)"),
-    "graph_report": ("使用与 ML 和 net 相同的模型报告。", "对比各分区的 KS、AUC、分箱、Lift 和稳定性。图任务附页提供分类效果与交互图，每个分区可查看负类概率最高的 5 个漏判和正类概率最高的 5 个误报。", "result = flow.graph_report(trained, directory=output, name='model', bins=5, with_plots=True)"),
+    "graph_report": ("对比各分区的图模型预测表现。", "分类查看 KS、AUC、分箱和误判，回归查看连续值误差和等频分箱。时序图包含构图摘要，开启样本记录后还可下载按目标订单对齐的预测明细。", "result = flow.graph_report(trained, directory=output, name='model', bins=5, with_plots=True)"),
     "exploration_report": ("汇总字段概况、分布与交叉统计。", "连接数据，可先定义标签，再选一至三个探索字段。", "result = flow.exploration_report(labeled_data, directory=output, name='explore', features=['age_year'])"),
     "feature_batch_report": ("每份数据和每个客群分别分析，在同一工作簿中分别成页。", "同一分析样本锚点可接多张带分类标签的数据表。设置客群字段可逐组独立分箱。", "result = flow.feature_batch_report(train, test, directory=output, name='features', features=['age_year'])"),
     "comparison_report": ("对已拟合制品和树规则在多份样本上逐标签评估。", "评估对象和评估样本分别使用一个可多接的锚点。各表沿用自己的标签定义，有效样本数逐标签计算。", "result = flow.comparison_report(classifier, train, test, directory=output, name='comparison')"),
@@ -360,6 +365,8 @@ def operator_guide(key, entry):
         tasks = "、".join(labels[task] for task in graph_input["tasks"])
         purpose = (getattr(graph_models, learner).__doc__ or f"用 {learner} 训练图分类模型。").splitlines()[0]
         usage = f"适用于{kind}的{tasks}分类。将「图目标划分」接到 in，可将「图超参数搜索」接到 tuning。输出可接「图模型报告」。"
+        if learner == "GCN":
+            usage += "支持由订单表构建的加权时序图，根据构图节点配置进行订单节点或用户图分类及回归。"
         example = f"trained = flow.train_graph(parts, learner={learner!r}, params={{'max_epochs': 12}}, tuning=search)"
     elif family in {"train_model", "train_regression"}:
         regression = family == "train_regression"

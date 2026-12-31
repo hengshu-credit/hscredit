@@ -1,4 +1,4 @@
-"""同构与异构图分类模型的统一训练、任务头和生命周期。"""
+"""同构与异构图分类及回归模型的统一训练、任务头和生命周期。"""
 
 from copy import deepcopy
 from numbers import Integral, Real
@@ -12,12 +12,13 @@ from .._contracts import validate_sample_weight
 from .._lifecycle import record_training
 from ..base import BaseRiskModel
 from .data import GraphData, HeteroGraphData, _normalise_mask, _numpy_metadata, as_graph_data
+from .temporal import TemporalGraphData
 from ._layers import build_heterogeneous_encoder, build_homogeneous_encoder
-from ._metrics import GRAPH_METRIC_NAMES, graph_metric_value, normalize_graph_metric
+from ._metrics import GRAPH_METRIC_NAMES, GRAPH_REGRESSION_METRIC_NAMES, graph_metric_value, normalize_graph_metric
 
 
 class BaseGraphModel(BaseRiskModel):
-    """全批训练一个 PyG 编码器和一个线性分类头。图结构决定节点之间如何传播信息，task 决定哪些对象各贡献一行损失。
+    """全批训练一个 PyG 编码器和一个线性预测头。task 选择监督对象，objective 选择分类或回归。
 
     **参数**
 
@@ -32,7 +33,8 @@ class BaseGraphModel(BaseRiskModel):
     :param normalization: none（默认）、batch 或 layer。异构图按节点类型归一化。
     :param input_dropout: 输入特征或投影表示的丢弃概率，默认 0。
     :param heads: 注意力头数，默认 1。仅注意力架构使用。
-    :param num_classes: 类别数量 C，默认 2，合法标签为 0 到 C-1。
+    :param objective: 默认按 num_classes 选择 binary 或 multiclass；regression 预测连续目标。
+    :param num_classes: 分类类别数量 C，默认 2，合法标签为 0 到 C-1。回归输出始终为一维。
     :param target_type: 异构节点分类的目标类型；只有一个带标签类型时可自动识别。无标签推理时可在构造器中固定。
     :param target_edge_type: 异构边分类的关系三元组。只有一种监督关系时可自动识别。
     :param learning_rate: 优化器学习率，须大于 0，默认 0.001。
@@ -40,15 +42,18 @@ class BaseGraphModel(BaseRiskModel):
     :param max_epochs: 最多训练轮数，默认 100。
     :param early_stopping_rounds: 验证损失连续未改善多少轮后早停，默认 20，None 关闭。
     :param early_stopping_min_delta: 重置早停计数所需的验证损失降幅，默认 0。最终恢复实际验证损失最低的轮次。
-    :param validation_fraction: 缺少显式划分时，从至少五个目标中随机留出验证目标的比例，默认 0.2。0 表示全部用于训练。
+    :param validation_fraction: 缺少显式划分时，从至少五个目标中留出验证目标的比例，默认 0.2。0 表示全部用于训练。
+        时序图选取末段时间且不拆分同一时点，普通图随机留出。
     :param device: auto 优先使用 CUDA，也可指定 cpu 或 cuda:0。
     :param target: 兼容基础模型的目标名称配置。图训练读取图标签字段或 fit 的 y。
-    :param eval_metric: 外部评估集的最终指标，支持 accuracy、f1、macro_f1、log_loss、brier，二分类另支持 auc 和 ks。默认记录准确率，早停依据验证损失。
+    :param eval_metric: 外部评估集指标。分类支持 accuracy（默认）、f1、macro_f1、log_loss、brier，二分类另支持 auc 和 ks。
+        回归支持 rmse（默认）、mse、mae 和 r2。早停依据验证损失。
     :param random_state: 固定留出、网络初始化和训练 dropout 的随机种子。
     :param verbose: 是否逐轮输出中文损失，默认 False。
     :param history_policy: 训练历史保留策略，取 summary（默认）、diagnostics 或 full。
     :param max_history: 最多保留的训练修订数，默认 20。
-    :param loss: None 使用二分类 BCE 或多分类交叉熵。也可指定损失名称、可分解的二分类 BaseLoss、PyTorch 损失模块或可微张量函数。
+    :param loss: 默认使用二分类 BCE、多分类交叉熵或回归均方误差。回归可选 mse、mae、huber。
+        也可指定损失名称、可分解的二分类 BaseLoss、PyTorch 损失模块或可微张量函数。
     :param loss_params: 传给损失名称、模块类或函数的参数。使用样本权重时须返回逐目标损失。
     :param label_smoothing: 内置多分类交叉熵的标签平滑系数，范围 [0, 1)，默认 0。
     :param class_weight: 长度 C 的正权重。内置 BCE 使用正负类权重比，内置多分类交叉熵使用逐类权重。
@@ -60,7 +65,8 @@ class BaseGraphModel(BaseRiskModel):
 
     **属性**
 
-    :ivar classes_: 概率的列顺序，从 0 到 num_classes-1。
+    :ivar objective_: 拟合使用的 binary、multiclass 或 regression。
+    :ivar classes_: 分类概率的列顺序，从 0 到 num_classes-1。回归模型没有此属性。
     :ivar graph_type_: 拟合时实际使用的图类型。
     :ivar learning_mode_: 规范化后的学习模式。
     :ivar embedding_dim_: 节点或池化表示的宽度。
@@ -70,7 +76,7 @@ class BaseGraphModel(BaseRiskModel):
 
     **输出结果**
 
-    实例提供 fit、predict、predict_proba、get_embeddings 和 model_report。
+    实例提供 fit、predict、get_embeddings 和 model_report。分类任务另可调用 predict_proba。
 
     **参考引用**
 
@@ -131,9 +137,10 @@ class BaseGraphModel(BaseRiskModel):
         gradient_clip_norm=None,
         pooling="mean",
         early_stopping_min_delta=0.0,
+        objective=None,
     ):
         super().__init__(
-            objective="binary" if int(num_classes) == 2 else "multiclass",
+            objective=objective if objective is not None else ("binary" if num_classes == 2 else "multiclass"),
             eval_metric=eval_metric,
             target=target,
             early_stopping_rounds=early_stopping_rounds,
@@ -175,16 +182,22 @@ class BaseGraphModel(BaseRiskModel):
 
     @property
     def _estimator_type(self):
-        return "classifier"
+        return "regressor" if self.objective == "regression" else "classifier"
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
-        tags.estimator_type = "classifier"
+        tags.estimator_type = self._estimator_type
+        if tags.estimator_type == "regressor":
+            from sklearn.utils import RegressorTags
+
+            tags.classifier_tags = None
+            tags.regressor_tags = RegressorTags()
         return tags
 
     _graph_parameters = (
         "architecture",
         "task",
+        "objective",
         "graph_type",
         "mode",
         "hidden_dim",
@@ -283,6 +296,10 @@ class BaseGraphModel(BaseRiskModel):
                 nested.setdefault(root, {})[key] = value
             else:
                 setattr(self, root, value)
+        # 保留旧接口仅更新 num_classes 即可切换二分类与多分类的行为。
+        infer_objective = "num_classes" in params and "objective" not in params and self.objective != "regression"
+        if self.objective is None or infer_objective:
+            self.objective = "binary" if self.num_classes == 2 else "multiclass"
         # 与 sklearn 的顺序一致，先替换整组配置，再覆盖其中的子参数。
         for root, updates in nested.items():
             current = getattr(self, root)
@@ -305,8 +322,16 @@ class BaseGraphModel(BaseRiskModel):
             raise ValidationError("hidden_dim 必须为正整数")
         if isinstance(self.num_layers, bool) or not isinstance(self.num_layers, Integral) or self.num_layers < 1:
             raise ValidationError("num_layers 必须为正整数")
-        if isinstance(self.num_classes, bool) or not isinstance(self.num_classes, Integral) or self.num_classes < 2:
-            raise ValidationError("num_classes 必须为不小于2的整数")
+        if self.objective not in {"binary", "multiclass", "regression"}:
+            raise ValidationError("objective 必须为 binary、multiclass 或 regression")
+        if isinstance(self.num_classes, bool) or not isinstance(self.num_classes, Integral) or self.num_classes < 1:
+            raise ValidationError("num_classes 必须为正整数")
+        if self.objective == "binary" and self.num_classes != 2:
+            raise ValidationError("二分类的 num_classes 必须为 2")
+        if self.objective == "multiclass" and self.num_classes < 3:
+            raise ValidationError("多分类的 num_classes 必须为不小于 3 的整数")
+        if self.objective == "regression" and (self.class_weight is not None or self.label_smoothing):
+            raise ValidationError("图回归不支持 class_weight 或 label_smoothing")
         if isinstance(self.heads, bool) or not isinstance(self.heads, Integral) or self.heads < 1:
             raise ValidationError("heads 必须为正整数")
         if not isinstance(self.dropout, Real) or not 0 <= self.dropout < 1:
@@ -348,8 +373,11 @@ class BaseGraphModel(BaseRiskModel):
             self.learning_mode_ = "transductive"
         else:
             self.learning_mode_ = self.mode
-        self.objective_ = "binary" if self.num_classes == 2 else "multiclass"
-        self.classes_ = np.arange(self.num_classes)
+        self.objective_ = self.objective
+        if self.objective_ == "regression":
+            self.__dict__.pop("classes_", None)
+        else:
+            self.classes_ = np.arange(self.num_classes)
 
     @staticmethod
     def _to_tensor(value, *, dtype=None, device=None):
@@ -389,7 +417,17 @@ class BaseGraphModel(BaseRiskModel):
             edge_attr = None if graph.edge_attr is None else self._to_tensor(graph.edge_attr, dtype=torch.float32)
             if edge_attr is not None and edge_attr.ndim == 1:
                 edge_attr = edge_attr.unsqueeze(-1)
-            return graph, {"x": x, "edge_index": edge_index, "edge_attr": edge_attr}
+            tensors = {"x": x, "edge_index": edge_index, "edge_attr": edge_attr}
+            if isinstance(graph, TemporalGraphData):
+                if self.architecture.lower() != "gcn" or self.task != graph.task:
+                    raise ValidationError(f"时序图请使用 GCN(task='{graph.task}')，以保留有向时间权重")
+                options = self.operator_kwargs or {}
+                if self.normalization == "batch" or options.get("cached") or options.get("flow", "source_to_target") != "source_to_target":
+                    raise ValidationError("时序图不能使用批归一化、缓存拓扑或反向消息传递")
+                if graph.task == "graph":
+                    tensors["user_edges"] = self._to_tensor(graph.user_edge_index, dtype=torch.long)
+                    tensors["user_weights"] = self._to_tensor(graph.user_edge_weight, dtype=torch.float32)
+            return graph, tensors
         x_dict = {name: self._to_tensor(value, dtype=torch.float32) for name, value in graph.x_dict.items()}
         if not any(value.size(0) for value in x_dict.values()) or any(value.ndim != 2 or value.shape[1] == 0 or not torch.isfinite(value).all() for value in x_dict.values()):
             raise ValidationError("异构图需要至少一个节点，每种类型须有有限的二维特征")
@@ -461,11 +499,21 @@ class BaseGraphModel(BaseRiskModel):
     def _labels(self, graph, y, mask=None):
         labels = self._raw_target_labels(graph, y)
         selected = labels if mask is None else labels[mask]
-        if selected.dtype.kind not in "biuf" or not np.isfinite(selected).all() or not np.equal(selected, np.floor(selected)).all() or np.any(selected < 0) or np.any(selected >= self.num_classes):
+        dtype = np.float64 if self.objective == "regression" else np.int64
+        if self.objective == "regression":
+            if selected.dtype.kind == "O":
+                # 只转换已选标签，留出位置含 None 或 pd.NA 时整列可能是 object。
+                try:
+                    selected = selected.astype(dtype)
+                except (ValueError, TypeError) as exc:
+                    raise ValidationError("选中目标的回归标签必须是有限数值") from exc
+            if selected.dtype.kind not in "biuf" or not np.isfinite(selected).all():
+                raise ValidationError("选中目标的回归标签必须是有限数值")
+        elif selected.dtype.kind not in "biuf" or not np.isfinite(selected).all() or not np.equal(selected, np.floor(selected)).all() or np.any(selected < 0) or np.any(selected >= self.num_classes):
             raise ValidationError("选中目标的分类标签必须是 [0, num_classes) 范围内的有限整数")
         if mask is None:
-            return selected.astype(np.int64)
-        result = np.zeros(len(labels), dtype=np.int64)
+            return selected.astype(dtype)
+        result = np.zeros(len(labels), dtype=dtype)
         result[mask] = selected
         return result
 
@@ -523,7 +571,13 @@ class BaseGraphModel(BaseRiskModel):
             indices = np.flatnonzero(train)
             if valid is None and not external and self.validation_fraction > 0 and len(indices) >= 5:
                 size = min(len(indices) - 1, max(1, round(len(indices) * self.validation_fraction)))
-                chosen = np.random.default_rng(seed).choice(indices, size, replace=False)
+                if isinstance(graph, TemporalGraphData):
+                    times = graph.target_frame["目标时间"].iloc[indices]
+                    chosen = indices[(times >= times.iloc[-size]).to_numpy()]
+                    if len(chosen) == len(indices):
+                        raise ValidationError("时序图自动验证需要不同的目标时间，请显式指定掩码或关闭自动验证")
+                else:
+                    chosen = np.random.default_rng(seed).choice(indices, size, replace=False)
                 valid = np.zeros(count, dtype=bool)
                 valid[chosen] = True
                 train[chosen] = False
@@ -588,7 +642,11 @@ class BaseGraphModel(BaseRiskModel):
             nodes, groups = self._to_tensor(graph.subgraph_index, dtype=torch.long, device=self.device_)
             return self._pool(embeddings[nodes], groups)
         group = graph.subgraph_batch if self.task == "subgraph" else graph.batch
-        return self._pool(embeddings, group)
+        pooled = self._pool(embeddings, group)
+        if isinstance(graph, TemporalGraphData):
+            # 用户内订单先池化，再沿独立的用户级时序边传播。残差保留用户自身表示。
+            return pooled + self._model.user_conv(pooled, tensors["user_edges"], tensors["user_weights"])
+        return pooled
 
     def _pool(self, embeddings, group):
         from torch_geometric.utils import scatter
@@ -603,6 +661,8 @@ class BaseGraphModel(BaseRiskModel):
         return self._pool(torch.cat(list(embeddings.values())), group)
 
     def _forward_logits(self, graph, tensors, *, target_embeddings=False):
+        if getattr(self._model, "temporal_features", None) != getattr(graph, "feature_names", None):
+            raise ValidationError("时序图类型或特征顺序与训练时不一致")
         if self.architecture.lower() == "wlks":
             if "wl_features" not in tensors:
                 tensors["wl_features"] = self._model.features(graph).to(self.device_)
@@ -633,7 +693,7 @@ class BaseGraphModel(BaseRiskModel):
     def _loss_value(self, criterion, logits, labels, weight=None):
         import torch
 
-        if self.num_classes == 2:
+        if self.objective_ != "multiclass":
             expected = labels.float()
             values = criterion(logits.reshape(-1), expected.reshape(-1))
         else:
@@ -664,7 +724,7 @@ class BaseGraphModel(BaseRiskModel):
             raise ValidationError(f"无法使用训练设备 {device!r}") from exc
         if self.architecture.lower() == "wlks":
             if not isinstance(graph, GraphData) or self.task not in {"subgraph", "graph"}:
-                raise ValidationError("WLKS 适用于同构图的子图或整图分类")
+                raise ValidationError("WLKS 适用于同构图的子图或整图任务")
             from ._wlks import WLKernelEncoder
 
             self._model = WLKernelEncoder(graph, self.task, self.hidden_dim, self.num_layers, self.dropout, self.normalization, **(self.operator_kwargs or {})).to(self.device_)
@@ -693,6 +753,12 @@ class BaseGraphModel(BaseRiskModel):
                 normalization=self.normalization,
                 input_dropout=self.input_dropout,
             ).to(self.device_)
+            if isinstance(graph, TemporalGraphData):
+                self._model.temporal_features = graph.feature_names
+                if graph.task == "graph":
+                    from torch_geometric.nn import GCNConv
+
+                    self._model.user_conv = GCNConv(self.hidden_dim, self.hidden_dim).to(self.device_)
             head_dim = self.hidden_dim
         else:
             if self.architecture.lower() not in {"hgt", "han", "relgnn"}:
@@ -717,7 +783,7 @@ class BaseGraphModel(BaseRiskModel):
             edge_attr = self._edge_head_attributes(graph, tensors, self._target_edge_type_for(graph))
             self.edge_attr_dim_ = 0 if edge_attr is None else int(edge_attr.shape[-1])
             head_dim = self.hidden_dim * 2 + self.edge_attr_dim_
-        output_dim = 1 if self.num_classes == 2 else self.num_classes
+        output_dim = self.num_classes if self.objective_ == "multiclass" else 1
         try:
             self._head = torch.nn.Linear(head_dim, output_dim).to(self.device_)
             self.optimizer_ = self._make_optimizer()
@@ -730,7 +796,9 @@ class BaseGraphModel(BaseRiskModel):
             "input_dim": head_dim,
             "hidden_dim": self.hidden_dim,
             "num_layers": self.num_layers,
-            "num_classes": self.num_classes,
+            "objective": self.objective_,
+            "output_dim": output_dim,
+            **({"num_classes": self.num_classes} if self.objective_ != "regression" else {}),
         }
 
     def _make_optimizer(self):
@@ -740,12 +808,12 @@ class BaseGraphModel(BaseRiskModel):
 
     @record_training
     def fit(self, graph, y=None, sample_weight=None, eval_set=None, train_mask=None, val_mask=None, *, eval_mask=None):
-        """按任务目标训练分类器，为每个监督目标计算损失并按训练掩码归约。
+        """按任务训练图模型，为每个监督目标计算损失并按训练掩码归约。
 
         **参数**
 
         :param graph: :class:`~hscredit.core.models.graph.GraphData` 或 :class:`~hscredit.core.models.graph.HeteroGraphData`，也可传入 PyG 图。
-        :param y: 可选，完整目标序列的一维整数标签。显式给出时优先于图内标签，包含掩码外的位置。
+        :param y: 可选，一维整数类别或连续回归标签。显式给出时优先于图内标签，包含掩码外的位置。
         :param sample_weight: 可选，按完整目标序列排列的非负有限权重，训练掩码内的权重之和须大于 0。
         :param eval_set: 可选的独立图、(图, y)、列表或具名字典。逐轮计算损失，并在恢复最优轮次后计算最终指标。
         :param train_mask: 可选，长度为目标数的训练掩码，覆盖图对象的训练掩码。
@@ -803,7 +871,8 @@ class BaseGraphModel(BaseRiskModel):
         criterion = self._make_loss()
         if hasattr(criterion, "to"):
             criterion = criterion.to(self.device_)
-        label_tensor = self._to_tensor(labels, dtype=self._torch_long(), device=self.device_)
+        label_dtype = self._torch_float() if self.objective_ == "regression" else self._torch_long()
+        label_tensor = self._to_tensor(labels, dtype=label_dtype, device=self.device_)
         weight_tensor = None if weights is None else self._to_tensor(weights, dtype=self._torch_float(), device=self.device_)
         train_indices = self._to_tensor(np.flatnonzero(train_mask), dtype=self._torch_long(), device=self.device_)
         val_indices = None if val_mask is None or not val_mask.any() else self._to_tensor(np.flatnonzero(val_mask), dtype=self._torch_long(), device=self.device_)
@@ -815,7 +884,7 @@ class BaseGraphModel(BaseRiskModel):
             override = eval_mask[name] if isinstance(eval_mask, dict) else eval_mask
             mask = self._validation_targets(data, override)
             validation_targets[name] = mask
-            actual = self._to_tensor(self._labels(data, target, mask)[mask], dtype=self._torch_long(), device=self.device_)
+            actual = self._to_tensor(self._labels(data, target, mask)[mask], dtype=label_dtype, device=self.device_)
             selected = self._to_tensor(np.flatnonzero(mask), dtype=self._torch_long(), device=self.device_)
             key = f"validation_{index}"
             validation.append((key, data, self._move_tensor(values), selected, actual))
@@ -880,8 +949,14 @@ class BaseGraphModel(BaseRiskModel):
         self._fit_graph_schema(graph)
         self._is_fitted = True
         rows = []
+        default_metric = "rmse" if self.objective_ == "regression" else "accuracy"
         for name, (eval_graph, eval_y) in external:
-            values = self.evaluate(eval_graph, eval_y, metrics=self.eval_metric or ["accuracy"], target_mask=validation_targets[name])
+            values = self.evaluate(
+                eval_graph,
+                eval_y,
+                metrics=self.eval_metric or default_metric,
+                target_mask=validation_targets[name],
+            )
             rows.extend({"数据集": name, "指标": metric, "数值": value} for metric, value in values.items())
         self.eval_results_ = pd.DataFrame(rows, columns=["数据集", "指标", "数值"])
         return self
@@ -896,7 +971,22 @@ class BaseGraphModel(BaseRiskModel):
             raise ValidationError("外部验证集须有可用目标，并与 test_mask 互斥")
         return mask
 
-    def tune(self, graph, y=None, *, search_space=None, search_method="grid", n_trials=None, metric="log_loss", train_mask=None, val_mask=None, eval_set=None, eval_mask=None, sample_weight=None, validation_weight=None):
+    def tune(
+        self,
+        graph,
+        y=None,
+        *,
+        search_space=None,
+        search_method="grid",
+        n_trials=None,
+        metric=None,
+        train_mask=None,
+        val_mask=None,
+        eval_set=None,
+        eval_mask=None,
+        sample_weight=None,
+        validation_weight=None,
+    ):
         """在同一份验证目标上比较参数组合，返回已拟合的最佳模型。
 
         **参数**
@@ -906,7 +996,8 @@ class BaseGraphModel(BaseRiskModel):
         :param search_space: 网格使用候选序列，Optuna 复用 ModelTuner 的搜索空间格式。空字典只训练当前配置一次。
         :param search_method: grid（默认）遍历网格，optuna 通过 TPE 采样；两者共享同一验证分区。
         :param n_trials: Optuna 试验预算，默认 20。网格搜索由参数组合数决定。
-        :param metric: log_loss、brier 取最小值。accuracy、f1、macro_f1 以及二分类的 auc、ks 取最大值。
+        :param metric: 默认或 auto 时分类使用 log_loss，回归使用 rmse。log_loss、brier、mse、rmse、mae 取最小值。
+            accuracy、f1、macro_f1、二分类的 auc、ks 以及回归的 r2 取最大值。
         :param train_mask: 只用这些位置计算梯度。数据自带的 test_mask 始终留给测试。
         :param val_mask: 同图验证目标。如果已有训练掩码，请同时指定验证目标或传入独立图。
         :param eval_set: 单份独立验证图或 (图, 标签)。与同图验证二选一。
@@ -964,7 +1055,8 @@ class BaseGraphModel(BaseRiskModel):
 
     def _fit_graph_schema(self, graph):
         self.n_features_in_ = sum(value.shape[1] for value in graph.x_dict.values()) if isinstance(graph, HeteroGraphData) else graph.x.shape[1]
-        self.feature_names_in_ = np.asarray([f"节点特征_{index}" for index in range(self.n_features_in_)], dtype=object)
+        names = graph.feature_names if isinstance(graph, TemporalGraphData) else None
+        self.feature_names_in_ = np.asarray(names or [f"节点特征_{i}" for i in range(self.n_features_in_)], dtype=object)
         self._prediction_config_ = self._prediction_config()
 
     def _prediction_config(self):
@@ -972,6 +1064,8 @@ class BaseGraphModel(BaseRiskModel):
 
     def _require_fitted(self):
         super()._require_fitted()
+        if self.objective != self.objective_:
+            raise ValidationError("图模型 objective 已改变，请重新训练模型")
         if getattr(self, "_prediction_config_", None) is not None and self._prediction_config_ != self._prediction_config():
             raise ValidationError("图模型的架构、任务、类别数、池化方式或目标类型已改变，请重新训练模型")
 
@@ -1038,6 +1132,9 @@ class BaseGraphModel(BaseRiskModel):
         >>> model = GraphSAGE(max_epochs=1, hidden_dim=8, validation_fraction=0).fit(graph)
         >>> np.testing.assert_allclose(model.predict_proba(graph).sum(axis=1), 1)
         """
+        if self.objective == "regression":
+            self._require_fitted()
+            raise ValidationError("图回归不提供分类概率，请使用 predict 获取预测值")
         _, logits, _ = self._inference(graph)
         raw = logits.detach().cpu().numpy().astype(np.float64, copy=False)
         if self.num_classes == 2:
@@ -1046,7 +1143,7 @@ class BaseGraphModel(BaseRiskModel):
         return softmax(raw, axis=1)
 
     def predict(self, graph):
-        """取每个目标概率最大的类别。
+        """分类取每个目标概率最大的类别，回归返回线性预测头输出的连续值。
 
         **参数**
 
@@ -1054,7 +1151,7 @@ class BaseGraphModel(BaseRiskModel):
 
         **输出结果**
 
-        :return: 形状 (目标数,) 的类别编号数组。
+        :return: 形状 (目标数,) 的类别编号或连续预测值数组。
 
         **参考引用**
 
@@ -1069,7 +1166,11 @@ class BaseGraphModel(BaseRiskModel):
         >>> model = GraphSAGE(max_epochs=1, hidden_dim=8, validation_fraction=0).fit(graph)
         >>> np.testing.assert_array_equal(model.predict(graph), model.predict_proba(graph).argmax(axis=1))
         """
-        return self.classes_[np.argmax(self.predict_proba(graph), axis=1)]
+        if self.objective == "regression":
+            _, values, _ = self._inference(graph)
+            return values.detach().cpu().numpy().reshape(-1).astype(np.float64, copy=False)
+        probabilities = self.predict_proba(graph)
+        return self.classes_[np.argmax(probabilities, axis=1)]
 
     def transform(self, graph):
         """提取图编码器表示，供嵌入可视化或下游模型使用，get_embeddings 是同一入口。
@@ -1104,7 +1205,7 @@ class BaseGraphModel(BaseRiskModel):
     get_embeddings = transform
 
     def get_target_embeddings(self, graph):
-        """提取分类头实际使用的输入，顺序与 predict_proba 一致。
+        """提取预测头实际使用的输入，顺序与 predict 一致。
 
         **参数**
 
@@ -1131,7 +1232,7 @@ class BaseGraphModel(BaseRiskModel):
         return values.detach().cpu().numpy()
 
     def evaluate(self, graph, y=None, sample_weight=None, metrics=None, *, target_mask=None):
-        """计算给定图全部监督目标的分类表现。
+        """计算给定图监督目标的分类或回归表现。
 
         **参数**
 
@@ -1142,6 +1243,7 @@ class BaseGraphModel(BaseRiskModel):
             二分类另支持 auc 和 ks，默认计算 accuracy 和 auc。AUC 固定按类别 1 的概率排序，需两个类别均有正权重；
             单类 KS 为 0。多分类默认计算 accuracy 和 f1。f1 在二分类取正类 F1，多分类取宏平均。
             macro_f1 始终取宏平均。二分类 Brier 为正类概率均方误差，多分类按行累加各类别平方误差后求均值。
+            回归默认计算 mse、rmse、mae 和 r2。
         :param target_mask: 可选，只评估掩码选中的监督目标。
 
         **输出结果**
@@ -1169,21 +1271,23 @@ class BaseGraphModel(BaseRiskModel):
         if not mask.any():
             raise ValidationError("评估至少需要一个目标")
         labels = self._labels(data, y, mask)[mask]
-        probabilities = self.predict_proba(data)[mask]
+        regression = self.objective == "regression"
+        names = GRAPH_REGRESSION_METRIC_NAMES if regression else GRAPH_METRIC_NAMES
+        prediction = self.predict(data)[mask] if regression else self.predict_proba(data)[mask]
         weights = validate_sample_weight(sample_weight, len(mask))
         if weights is not None:
             weights = weights[mask]
         if metrics is None:
-            metrics = ["accuracy", "auc" if self.num_classes == 2 else "f1"]
+            metrics = list(names) if regression else ["accuracy", "auc" if self.num_classes == 2 else "f1"]
         requested = [metrics] if isinstance(metrics, str) else list(metrics)
         result = {}
         for metric in requested:
-            name = normalize_graph_metric(metric)
-            result[GRAPH_METRIC_NAMES[name]] = graph_metric_value(name, labels, probabilities, weights)
+            name = normalize_graph_metric(metric, objective=self.objective)
+            result[names[name]] = graph_metric_value(name, labels, prediction, weights)
         return result
 
     def score(self, graph, y=None, sample_weight=None):
-        """按 sklearn 分类评分惯例计算准确率。
+        """按 sklearn 约定计算分类准确率或回归决定系数。
 
         **参数**
 
@@ -1193,7 +1297,7 @@ class BaseGraphModel(BaseRiskModel):
 
         **输出结果**
 
-        :return: float，预测正确的目标比例。
+        :return: float，分类准确率或回归 R²。
 
         **参考引用**
 
@@ -1208,6 +1312,8 @@ class BaseGraphModel(BaseRiskModel):
         >>> model = GraphSAGE(max_epochs=1, hidden_dim=8, validation_fraction=0).fit(graph)
         >>> assert model.score(graph) == model.evaluate(graph)["准确率"]
         """
+        if self.objective == "regression":
+            return self.evaluate(graph, y, sample_weight, metrics="r2")["决定系数"]
         return self.evaluate(graph, y, sample_weight, metrics="accuracy")["准确率"]
 
     def predict_score(self, graph):
@@ -1219,7 +1325,7 @@ class BaseGraphModel(BaseRiskModel):
 
         **输出结果**
 
-        :return: 一维浮点数组，计算式为 1000 × (1 − P(y=1))。多分类模型调用时抛出 ValidationError。
+        :return: 一维浮点数组，计算式为 1000 × (1 − P(y=1))。多分类和回归模型调用时抛出 ValidationError。
 
         **参考引用**
 
@@ -1234,6 +1340,8 @@ class BaseGraphModel(BaseRiskModel):
         >>> model = GraphSAGE(max_epochs=1, hidden_dim=8, validation_fraction=0).fit(graph)
         >>> np.testing.assert_allclose(model.predict_score(graph), 1000 * (1 - model.predict_proba(graph)[:, 1]))
         """
+        if self.objective == "regression":
+            raise ValidationError("图回归不提供风险评分，请使用 predict 获取预测值")
         if self.num_classes != 2:
             raise ValidationError("多分类图模型不提供风险评分")
         return 1000.0 * (1.0 - self.predict_proba(graph)[:, 1])
@@ -1247,7 +1355,7 @@ class BaseGraphModel(BaseRiskModel):
 
         **输出结果**
 
-        :return: 已训练的 torch.nn.Module。分类头通过 get_task_head 获取。
+        :return: 已训练的 torch.nn.Module。预测头通过 get_task_head 获取。
 
         **参考引用**
 
@@ -1266,7 +1374,7 @@ class BaseGraphModel(BaseRiskModel):
         return self._model
 
     def get_task_head(self):
-        """读取节点、候选边或池化表示后的线性分类层。
+        """读取节点、候选边或池化表示后的线性预测层。
 
         **参数**
 
@@ -1274,7 +1382,7 @@ class BaseGraphModel(BaseRiskModel):
 
         **输出结果**
 
-        :return: torch.nn.Linear；二分类输出一个 logit，多分类输出 C 个 logits。
+        :return: torch.nn.Linear。二分类输出一个 logit，多分类输出 C 个 logits，回归输出一个连续值。
 
         **参考引用**
 
@@ -1420,6 +1528,7 @@ class BaseGraphModel(BaseRiskModel):
             "模型类型": type(self).__name__,
             "图类型": self.graph_type_,
             "任务类型": self.task,
+            "预测类型": {"regression": "回归", "binary": "二分类", "multiclass": "多分类"}[self.objective_],
             "学习模式": self.learning_mode_,
             "目标节点类型": self.target_type_,
             "节点特征数": self.n_features_in_,

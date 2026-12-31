@@ -12,7 +12,17 @@ from .._contracts import validate_sample_weight
 from .data import HeteroGraphData, as_graph_data
 from ._metrics import graph_metric_direction, graph_metric_value, normalize_graph_metric
 
-_FIXED_PARAMETERS = {"task", "num_classes", "target_type", "target_edge_type", "mode", "graph_type", "random_state", "validation_fraction"}
+_FIXED_PARAMETERS = {
+    "task",
+    "objective",
+    "num_classes",
+    "target_type",
+    "target_edge_type",
+    "mode",
+    "graph_type",
+    "random_state",
+    "validation_fraction",
+}
 
 
 def default_graph_search_space(search_method):
@@ -69,7 +79,10 @@ def _validation_split(model, graph, y, train_mask, val_mask, eval_set, eval_mask
 
 
 def tune_graph(estimator, graph, y, *, search_space, search_method, n_trials, metric, train_mask, val_mask, eval_set, eval_mask, sample_weight, validation_weight):
-    metric = normalize_graph_metric(metric)
+    regression = estimator.objective == "regression"
+    if metric in (None, "auto"):
+        metric = "rmse" if regression else "log_loss"
+    metric = normalize_graph_metric(metric, objective=estimator.objective)
     direction = graph_metric_direction(metric)
     if search_space is None:
         search_space = default_graph_search_space(search_method)
@@ -91,10 +104,10 @@ def tune_graph(estimator, graph, y, *, search_space, search_method, n_trials, me
         nonlocal best
         model = clone(estimator).set_params(**params)
         model.fit(training, y, sample_weight=sample_weight, train_mask=train, val_mask=valid, eval_set=eval_set, eval_mask=eval_mask)
-        probabilities = model.predict_proba(validation)[selected]
-        score = float(graph_metric_value(metric, truth, probabilities, weights))
+        prediction = model.predict(validation) if regression else model.predict_proba(validation)
+        score = float(graph_metric_value(metric, truth, prediction[selected], weights))
         if not np.isfinite(score):
-            raise ValidationError(f"图模型选模指标 {metric} 必须为有限数，请检查验证集类别与权重")
+            raise ValidationError(f"图模型选模指标 {metric} 必须为有限数，请检查验证集标签与权重")
         # 严格比较使并列时保留最早的候选，与 Optuna 单目标 Study 一致。
         if best is None or (score < best.search_score_ if direction == "minimize" else score > best.search_score_):
             best = model

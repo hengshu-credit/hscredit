@@ -4,6 +4,11 @@ const advancedKeys = new Set([
   'tree_edits', 'freq', 'min_n_bins', 'min_bin_size', 'dropna', 'report_class', 'weight_col',
 ])
 const sections = {
+  temporal_graph: [
+    ['预测对象', 'objective', 'target', 'user_col', 'features'],
+    ['时间及边权', 'time_col', 'cutoff_col', 'cutoff', 'freq', 'max_neighbors'],
+    ['报告字段', 'report_fields'],
+  ],
   field_set: [['训练字段', 'mode', 'fields'], ['报告字段', 'date', 'group', 'amount', 'report_fields']],
   feature_batch_report: [
     ['分析范围', 'features', 'group_col'], ['分箱设置', 'method', 'bins'],
@@ -53,6 +58,7 @@ export function inspectorSchema(spec, catalog) {
 
 export function requiredField(key, op, field, params, method) {
   if (field.minLength > 0 || field.minItems > 0) return true
+  if (op === 'temporal_graph') return ['features', 'target', 'time_col', 'freq'].includes(key)
   if (key === 'fields') return params.mode === 'keep'
   if (key === 'stratify') return method === 'stratified'
   if (key === 'group_col') return method === 'group'

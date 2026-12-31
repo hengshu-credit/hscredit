@@ -41,7 +41,7 @@ from .swap_analysis import (
 
 from .overdue_predictor import OverduePredictor, overdue_prediction_report
 from .model_report import ModelReport, QuickModelReport, auto_model_report, compare_models
-from .graph_model_report import GraphModelReport
+from .graph_model_report import GraphModelReport, GraphRegressionReport
 from .selection_report import selection_report, save_selection_report, load_selection_report
 from .mining import (
     SingleFeatureRuleMiner,
@@ -105,6 +105,7 @@ __all__ = [
     # 模型报告
     "ModelReport",
     "GraphModelReport",
+    "GraphRegressionReport",
     "QuickModelReport",
     "auto_model_report",
     "compare_models",

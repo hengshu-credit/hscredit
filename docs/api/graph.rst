@@ -1,7 +1,8 @@
-图分类模型
-==========
+图分类与回归模型
+================
 
-图模型接收节点特征与有向边索引，预测对象由任务决定。所有任务都支持二分类或多分类，整数类别按零起始连续编号排列。
+图模型接收节点特征与有向边索引，预测对象由任务决定。分类标签按零起始连续编号排列。
+连续目标使用 ``objective="regression"``，由 ``predict`` 返回每个目标的预测值。
 
 .. list-table::
    :header-rows: 1
@@ -31,6 +32,15 @@
 :download:`PyG 独立实验 Notebook <../../examples/06_graph_models.ipynb>`。
 
 .. rubric:: 数据和类型转换
+
+从订单表生成带时间权重的有向图见
+:download:`订单节点与用户图 Notebook <../../examples/06_temporal_graph.ipynb>`。
+
+.. autoclass:: hscredit.core.models.graph.TemporalGraphBuilder
+   :members: fit, transform, fit_transform, validate_options
+
+.. autoclass:: hscredit.core.models.graph.TemporalGraphData
+   :members: time_masks
 
 .. autoclass:: hscredit.core.models.graph.GraphData
    :members: num_nodes, num_edges, target_index, num_targets
@@ -127,4 +137,7 @@
 难样本工作表可按业务编号或图内索引定位节点、候选边、子图和整图。
 
 .. autoclass:: hscredit.report.GraphModelReport
-   :members: add_dataset, get_graph_metrics, get_class_metrics, get_prediction_summary, get_hard_samples, get_prediction_details, get_eval_results, release_data
+   :members: add_dataset, get_graph_metrics, get_class_metrics, get_temporal_summary, get_prediction_summary, get_hard_samples, get_prediction_details, get_eval_results, release_data
+
+.. autoclass:: hscredit.report.GraphRegressionReport
+   :members: get_graph_metrics, get_prediction_summary, get_hard_samples, get_prediction_details

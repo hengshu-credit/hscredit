@@ -169,6 +169,37 @@ field_name 使用新的字段名，expression 使用当前输入表已有列。�
 derived_data = flow.derive_feature(data, field_name='金额平方', expression='loan_amt * loan_amt')
 ```
 
+## 表格转时序图 `temporal_graph`
+
+将订单表转为带时间权重的样本图或用户图，支持分类与回归。
+
+- 输入　`in` 上游节点（数据表）
+- 输出　带任务的图数据集
+
+放款时间须早于全局快照。每笔仅接收早于其放款时间及回溯时点的历史消息，权重为时间间隔的倒数。留空用户字段时逐订单预测。选择用户字段时，每人一图，取最后一笔可见订单的标签，按目标订单时间连接用户。依次连接「图目标划分」→ GCN →「图模型报告」。
+
+底层 API　`hscredit.core.models.TemporalGraphBuilder`
+
+| 配置项 | 初始值 | 作用 |
+| --- | --- | --- |
+| `objective` | `'classification'` | 预测任务 可选 classification、regression。 |
+| `target` | `''` | 分类标签从 0 连续编号，回归使用连续数值。 |
+| `features` | `[]` | 显式选择本步骤使用的候选列。 |
+| `user_col` | `None` | 留空逐笔预测。选定后每人一图，目标取最后一笔可见订单的标签。 |
+| `time_col` | `'放款时间'` | 用于排序及判断窗口归属的日期列。 |
+| `cutoff` | `None` | 只保留在此之前放款的订单。留空使用整张表。 |
+| `cutoff_col` | `None` | 仅连接早于目标放款和回溯时点的历史订单。 |
+| `freq` | `'D'` | 按 pandas 频率计算，如 D、6h、W、M。间隔最低为 1，边权为间隔的倒数。 |
+| `max_neighbors` | `None` | 留空保留全部历史。大表可只连接最近的若干邻居。 |
+| `report_fields` | `[]` | 按目标订单对齐金额、分群、权重等字段，供报告选用。 |
+
+**调用示例**
+
+```python
+graph = flow.temporal_graph(data, features=['age_year'], target='坏样本',
+                            time_col='授信时间', user_col='用户编码', freq='D')
+```
+
 ## 自定义特征工程 `custom_feature`
 
 可接在数据获取或数据集拆分之后，输出可继续连接字段选择、拆分或筛选。

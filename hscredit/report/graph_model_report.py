@@ -1,4 +1,4 @@
-"""将图监督目标接入 hscredit 的标准模型报告，补充图结构和多分类分析。"""
+"""将图监督目标接入标准模型报告，补充图结构、时序构图、分类和回归分析。"""
 
 from pathlib import Path
 
@@ -13,9 +13,20 @@ from ..core.models.losses._sample_params import has_bound_sample_params, slice_s
 from ..core.models.graph.data import HeteroGraphData, _numpy_metadata, as_graph_data
 from ..exceptions import ValidationError
 from ..utils.targets import bind_targets
-from ._graph_targets import GraphTargets, normalize_graph_prediction, selected_target, target_features, target_index, target_positions, topology_table
+from ._graph_targets import (
+    TEMPORAL_FIELDS,
+    USER_RELATION,
+    GraphTargets,
+    normalize_graph_prediction,
+    selected_target,
+    target_features,
+    target_index,
+    target_positions,
+    temporal_chart,
+    topology_table,
+)
 from ._model_context import report_model_current
-from .model_report import ModelReport, ReportDataset
+from .model_report import ModelReport, ReportDataset, _normalize_prediction
 
 _METRIC_NAMES = {"accuracy": "准确率", "precision": "精确率", "recall": "召回率", "f1": "F1", "macro_f1": "宏平均F1（出现类别）", "logloss": "LogLoss", "auc": "AUC", "brier": "Brier"}
 _TARGET_NAMES = {"node": "节点", "edge": "候选边", "subgraph": "子图", "graph": "整图"}
@@ -49,7 +60,7 @@ class GraphModelReport(ModelReport):
 
     **参数**
 
-    :param model: 已训练的图分类器。
+    :param model: 已训练的图分类器。传入图回归模型时自动使用 GraphRegressionReport。
     :param X_train: 训练图，也可传入命名图列表。
     :param y_train: 训练目标，可覆盖图内标签。
     :param X_test: 测试图。
@@ -149,12 +160,7 @@ class GraphModelReport(ModelReport):
             datasets = dict(entries)
         self.graph_task = model.task
         self.graph_type = getattr(model, "graph_type_", getattr(model, "graph_type", "auto"))
-        self.num_classes = int(model.num_classes)
-        self.report_class_ = (1 if self.num_classes == 2 else 0) if report_class is None else report_class
-        if isinstance(self.report_class_, (bool, np.bool_)) or not isinstance(self.report_class_, (int, np.integer)) or not 0 <= self.report_class_ < self.num_classes:
-            raise ValidationError("report_class 必须是图分类模型的有效类别编号")
-        if self.num_classes > 2 or self.report_class_ != 1:
-            self._performance_title = f"模型性能验证指标（风控指标的正类为类别 {self.report_class_}）"
+        self._configure_graph_task(model, report_class)
         if feature_view not in ("auto", "embedding"):
             raise ValidationError("feature_view 可选 auto 或 embedding")
         self.feature_view = feature_view
@@ -189,9 +195,19 @@ class GraphModelReport(ModelReport):
         )
         self._initial_masks = self._initial_frames = None
 
+    def _configure_graph_task(self, model, report_class):
+        self.num_classes = int(model.num_classes)
+        self.report_class_ = (1 if self.num_classes == 2 else 0) if report_class is None else report_class
+        if isinstance(self.report_class_, (bool, np.bool_)) or not isinstance(self.report_class_, (int, np.integer)) or not 0 <= self.report_class_ < self.num_classes:
+            raise ValidationError("report_class 必须是图分类模型的有效类别编号")
+        if self.num_classes > 2 or self.report_class_ != 1:
+            self._performance_title = f"模型性能验证指标（风控指标的正类为类别 {self.report_class_}）"
+
     def _init_model_context(self, score_direction, metrics, sample_weight):
         if self.explain_config["enabled"]:
             raise ValidationError("图模型的消息传递需要完整拓扑，表格 SHAP 不能对目标行独立预测")
+        if self.task_type_ == "regression":
+            return super()._init_model_context(score_direction, metrics, sample_weight)
         requested = [] if metrics is None else list(metrics) if isinstance(metrics, (list, tuple)) else [metrics]
         aliases = {"acc": "accuracy", "log_loss": "logloss"}
         requested = [aliases.get(m.lower(), m.lower()) if isinstance(m, str) else m for m in requested]
@@ -218,7 +234,7 @@ class GraphModelReport(ModelReport):
         self.label_metrics_.extend(decision_metrics)
 
     def _resolve_target_name(self, target):
-        if self.num_classes > 2 or self.report_class_ != 1:
+        if self.task_type_ != "regression" and (self.num_classes > 2 or self.report_class_ != 1):
             return f"类别{self.report_class_}（对其余类别）"
         return super()._resolve_target_name(target)
 
@@ -230,6 +246,13 @@ class GraphModelReport(ModelReport):
         raw = _numpy_metadata(reader(data, explicit_y))
         if raw.shape != (count,):
             raise ValidationError(f"{key} 的图监督标签须与目标等长")
+        if self.task_type_ == "regression":
+            from ._regression_model import target_values
+
+            # -1 和小数均为有效连续标签，只对掩码选中的目标执行缺失值策略。
+            selected = pd.DataFrame(index=range(len(positions)))
+            truth = target_values(selected, raw[positions], self._target_name, self.handle_missing_target).to_numpy()
+            return truth, truth
         selected = pd.Series(raw[positions]).replace(-1, np.nan)
         if self.num_classes == 2:
             policy = self.handle_missing_target
@@ -260,7 +283,11 @@ class GraphModelReport(ModelReport):
             else:
                 method = "predict_proba" if self.prediction_method == "predict_prob" else self.prediction_method
                 predicted = getattr(self.model, method)(graph, **self.prediction_kwargs)
-            probability, decisions, raw_score = normalize_graph_prediction(self.model, predicted, index[-1], self.prediction_method)
+            if self.task_type_ == "regression":
+                probability = decisions = None
+                raw_score = _normalize_prediction(self.model, _numpy_metadata(predicted), index[-1], probability=False)
+            else:
+                probability, decisions, raw_score = normalize_graph_prediction(self.model, predicted, index[-1], self.prediction_method)
             embeddings = self.model.get_target_embeddings(graph) if self._use_embeddings else None
             cache[id(graph)] = data, index, probability, decisions, raw_score, embeddings
         data, index, probability, decisions, raw_score, embeddings = cache[id(graph)]
@@ -279,20 +306,22 @@ class GraphModelReport(ModelReport):
                     raise ValidationError(f"{label} 的业务列 {name!r} 与原图变量或目标编号的值不同，请区分字段名")
             frame = pd.concat([frame, extra.drop(columns=common)], axis=1)
         # 模型保存的目标名称可为内嵌图标签命名；另给的业务列仍按标准报告解析。
-        embedded_name = isinstance(self._target_cfg, str) and self._target_cfg not in frame and self._target_cfg in (getattr(self.model, "target_", None), getattr(self.model, "target", None))
+        temporal = getattr(data, "temporal_summary", None) or {}
+        graph_names = (getattr(self.model, "target_", None), getattr(self.model, "target", None), temporal.get("目标列"))
+        embedded_name = isinstance(self._target_cfg, str) and self._target_cfg not in frame and self._target_cfg in graph_names
         alt_target = explicit_y is None and (self.overdue is not None or (self._target_cfg is not None and not embedded_name))
         y_dict = None
         if alt_target:
-            if self.num_classes != 2 or self.report_class_ != 1:
+            if self.task_type_ != "regression" and (self.num_classes != 2 or self.report_class_ != 1):
                 raise ValidationError("替代业务标签或逾期口径适用于正类为 1 的二分类图")
             original_index = auxiliary.index if auxiliary is not None else pd.RangeIndex(count)
             cfg = selected_target(self._target_cfg, original_index, pos)
             business_y, y_dict = self._build_y(frame.set_axis(original_index[pos]), cfg, dataset_name=key)
             truth = business_y.to_numpy()
-            binary = truth
+            report_y = truth
             source = "overdue" if self.overdue is not None else "target"
         else:
-            truth, binary = self._embedded_labels(data, explicit_y, pos, count, key)
+            truth, report_y = self._embedded_labels(data, explicit_y, pos, count, key)
             source = "explicit_y"
         p = None if probability is None else probability[pos]
         d = None if decisions is None else decisions[pos]
@@ -305,7 +334,7 @@ class GraphModelReport(ModelReport):
         weight = None if raw_weight is None else validate_sample_weight(raw_weight, count)[pos]
         if weight is not None:
             validate_sample_weight(weight, len(pos))
-        dataset = ReportDataset(key, label, frame, pd.Series(binary, name=self._target_name), score.copy(), y_dict)
+        dataset = ReportDataset(key, label, frame, pd.Series(report_y, name=self._target_name), score.copy(), y_dict)
         return dataset, GraphTargets(data, pos, truth, p, d), list(variables), source, weight
 
     def _init_from_normalized(self, normalized):
@@ -325,6 +354,10 @@ class GraphModelReport(ModelReport):
             else:
                 raise ValidationError("多份图数据集的权重请按数据集名称提供")
         selected_weights, cache = {}, {}
+        if self._target_cfg is None and self._target_name == "target":
+            names = {(getattr(graph, "temporal_summary", None) or {}).get("目标列") for graph, _ in normalized.values()}
+            if len(names) == 1 and None not in names:
+                self._target_name = names.pop()
         for key, (graph, y) in normalized.items():
             prepared = self._prepare_graph_dataset(key, key, graph, y, None if masks is None else masks[key], None if frames is None else frames[key], raw_weights.get(key) if isinstance(raw_weights, dict) else None, cache)
             dataset, targets, fields, source, weight = prepared
@@ -351,7 +384,7 @@ class GraphModelReport(ModelReport):
         if missing:
             raise ValidationError(f"{dataset.label} 缺少图报告变量 {sorted(missing)}")
         if not selected:
-            raise ValidationError("报告的 features 须包含节点、端点或分类头的输入变量，定位及辅助字段可通过 target_frames 提供")
+            raise ValidationError("报告的 features 须包含节点、端点或预测头的输入变量，定位及辅助字段可通过 target_frames 提供")
 
     @report_model_current
     def add_dataset(self, key, label, X, y=None, features=None, *, target_mask=None, target_frame=None, sample_weight=None):
@@ -409,9 +442,11 @@ class GraphModelReport(ModelReport):
         self._invalidate_caches()
 
     def _collect_training_process(self):
-        self.model_context_.update(图任务=self.graph_task, 图类型=self.graph_type, 报告正类=int(self.report_class_), 分数口径=self._score_definition(), 变量口径=self._feature_definition(), 报告分析字段数=len(self.feature_names), 可用图变量数=len(self._graph_fields))
-        if self.num_classes > 2:
-            self.model_context_["任务类型"] = "多分类（标准章节按指定类别对其余类别评估）"
+        self.model_context_.update(图任务=self.graph_task, 图类型=self.graph_type, 分数口径=self._score_definition(), 变量口径=self._feature_definition(), 报告分析字段数=len(self.feature_names), 可用图变量数=len(self._graph_fields))
+        if self.task_type_ != "regression":
+            self.model_context_["报告正类"] = int(self.report_class_)
+            if self.num_classes > 2:
+                self.model_context_["任务类型"] = "多分类（标准章节按指定类别对其余类别评估）"
         raw = super()._collect_training_process()
         trials = getattr(self.model, "search_results_", None)
         if isinstance(trials, pd.DataFrame) and not trials.empty:
@@ -458,7 +493,8 @@ class GraphModelReport(ModelReport):
 
     def _feature_definition(self):
         if self._use_embeddings:
-            return "分类头实际输入的目标表示，每列为一个表示维度"
+            head = "回归头" if self.task_type_ == "regression" else "分类头"
+            return f"{head}实际输入的目标表示，每列为一个表示维度"
         return "目标类型节点的原始输入特征" if self.graph_task == "node" else "候选边的源、目的节点特征及与消息边对齐的边属性"
 
     def _positive_definition(self):
@@ -472,6 +508,8 @@ class GraphModelReport(ModelReport):
         return positive
 
     def _score_definition(self):
+        if self.task_type_ == "regression":
+            return "连续预测值，残差为预测值减实际值"
         if self.prediction_method in ("predict_proba", "predict_prob"):
             return f"报告正类为{self._positive_definition()}，分数取该类预测概率"
         if self.prediction_method == "predict":
@@ -508,6 +546,38 @@ class GraphModelReport(ModelReport):
         return rows
 
     @report_model_current
+    def get_temporal_summary(self):
+        """列出每份时序图的构图规则与完整拓扑规模，报告掩码仅控制监督目标。"""
+        rows = []
+        for key, item in self._graph_targets.items():
+            summary = getattr(item.graph, "temporal_summary", None)
+            if summary:
+                rows.append({"数据集": self._datasets[key].label, **summary, "本分区目标数": len(item.positions)})
+        return pd.DataFrame(rows)
+
+    def _to_dict_impl(self):
+        from ..utils.json import json_safe
+
+        result = super()._to_dict_impl()
+        result["图任务整体效果"] = json_safe(self.get_graph_metrics().to_dict("records"))
+        temporal = self.get_temporal_summary()
+        if not temporal.empty:
+            result["时序构图"] = json_safe(temporal.to_dict("records"))
+        return result
+
+    def _graph_overview(self, key, item):
+        schema = topology_table(item.graph)
+        return {
+            "数据集": self._datasets[key].label,
+            "图类型": self.graph_type,
+            "任务": self.graph_task,
+            "节点数": int(schema.loc[schema["对象"] == "节点", "数量"].sum()),
+            "边数": int(schema.loc[schema["对象"] == "消息边", "数量"].sum()),
+            "目标数": len(item.labels),
+            "有效标签数": int(np.isfinite(item.labels).sum()),
+        }
+
+    @report_model_current
     def get_graph_metrics(self):
         """按数据集返回图规模及全类别效果。
 
@@ -536,8 +606,7 @@ class GraphModelReport(ModelReport):
         """
         rows = []
         for key, item in self._graph_targets.items():
-            schema = topology_table(item.graph)
-            row = {"数据集": self._datasets[key].label, "图类型": self.graph_type, "任务": self.graph_task, "节点数": int(schema.loc[schema["对象"] == "节点", "数量"].sum()), "边数": int(schema.loc[schema["对象"] == "消息边", "数量"].sum()), "目标数": len(item.labels), "有效标签数": int(np.isfinite(item.labels).sum()), "类别数": self.num_classes}
+            row = {**self._graph_overview(key, item), "类别数": self.num_classes}
             for weighted in ([False, True] if self.show_weighted_metrics else [False]):
                 for metric, value in self._task_values(key, weighted).items():
                     name = "KS" if metric == "ks" else _METRIC_NAMES[metric]
@@ -658,11 +727,16 @@ class GraphModelReport(ModelReport):
 
         ds = self._datasets[key]
         graph_fields = ("目标节点类型", "候选关系", "源节点编号", "目的节点编号")
+        if getattr(self._graph_targets[key].graph, "temporal_summary", None):
+            graph_fields += TEMPORAL_FIELDS
         index_name = f"{_TARGET_NAMES[self.graph_task]}索引"
         requested = [loc_cols] if isinstance(loc_cols, str) else list(dict.fromkeys(loc_cols or []))
         requested_ids = [name for name in requested if name != "目标位置" and name not in graph_fields]
         reserved = {"数据集", index_name, "实际类别", "预测类别", "判定结果", "模型分数", "组内排名", "正类概率", "负类概率"}
-        reserved.update(f"类别{i}概率" for i in range(self.num_classes))
+        if self.task_type_ == "regression":
+            reserved.update({"实际值", "预测值", "残差", "绝对误差"})
+        else:
+            reserved.update(f"类别{i}概率" for i in range(self.num_classes))
         # 显式保留图内索引时已能唯一定位，只需格式化实际输出的业务编号。
         explicit_index = "目标位置" in requested
         source = ds.X.iloc[rows] if explicit_index else ds.X
@@ -679,7 +753,8 @@ class GraphModelReport(ModelReport):
         frame[index_name] = self._graph_targets[key].positions[rows]
         for name in graph_fields:
             if name in ds.X:
-                frame[name] = ds.X[name].iloc[rows].to_numpy()
+                values = ds.X[name].iloc[rows]
+                frame[name] = values.map(record_identifier).to_numpy() if name == "用户标识" else values.to_numpy()
         return frame, keep_index
 
     @report_model_current
@@ -850,13 +925,27 @@ class GraphModelReport(ModelReport):
         if kwargs.get("_writer") is not None:
             self._reset_previous_graph_report(kwargs["_writer"], kwargs["_sheet"])
         if not kwargs.get("project_desc"):
-            kwargs["project_desc"] = f"{kwargs.get('model_name') or type(self.model).__name__} 图分类模型。标准报告按以下口径评估：{self._score_definition()}。"
-        if kwargs.get("loc_cols") is None:
-            kwargs["loc_cols"] = ["目标位置"]
+            task = "回归" if self.task_type_ == "regression" else "分类"
+            kwargs["project_desc"] = f"{kwargs.get('model_name') or type(self.model).__name__} 图{task}模型。{self._score_definition()}。"
+        loc_cols = kwargs.get("loc_cols")
+        if loc_cols is None:
+            loc_cols = ["目标位置"]
+        if getattr(self._graph_targets[self._train_key].graph, "temporal_summary", None):
+            loc_cols = [loc_cols] if isinstance(loc_cols, str) else list(loc_cols)
+            loc_cols.extend(c for c in TEMPORAL_FIELDS if c not in loc_cols and all(c in d.X for d in self._datasets.values()))
+        kwargs["loc_cols"] = loc_cols
         if kwargs.get("feature_info") is None:
             graph = self._graph_targets[self._train_key].graph
             inputs = []
             for item in topology_table(graph).to_dict("records"):
+                if getattr(graph, "user_edge_index", None) is not None and item["类型或关系"] == " / ".join(USER_RELATION):
+                    inputs.extend(
+                        [
+                            {"输入字段": "user_edge_index", "类型或关系": item["类型或关系"], "形状": "(2, 用户间边数)", "输入说明": "按用户图编号连接较早和较晚用户"},
+                            {"输入字段": "user_edge_weight", "类型或关系": item["类型或关系"], "形状": "(用户间边数,)", "输入说明": "用户间边对应的时间间隔倒数"},
+                        ]
+                    )
+                    continue
                 node = item["对象"] == "节点"
                 name = "x" if node else "edge_index"
                 shape = f"(节点数, {item['特征数']})" if node else "(2, 消息边数)"
@@ -864,7 +953,10 @@ class GraphModelReport(ModelReport):
                     name += "_dict"
                 inputs.append({"输入字段": name, "类型或关系": item["类型或关系"], "形状": shape, "输入说明": "特征列顺序与训练时一致" if node else "源节点和目的节点在对应类型内的局部编号"})
                 if not node and item["特征数"]:
-                    inputs.append({"输入字段": "edge_attr_dict" if isinstance(graph, HeteroGraphData) else "edge_attr", "类型或关系": item["类型或关系"], "形状": f"(消息边数, {item['特征数']})", "输入说明": "按消息边顺序提供属性"})
+                    if getattr(graph, "temporal_summary", None):
+                        inputs.append({"输入字段": "edge_attr", "类型或关系": item["类型或关系"], "形状": "(订单边数,)", "输入说明": "订单边对应的时间间隔倒数"})
+                    else:
+                        inputs.append({"输入字段": "edge_attr_dict" if isinstance(graph, HeteroGraphData) else "edge_attr", "类型或关系": item["类型或关系"], "形状": f"(消息边数, {item['特征数']})", "输入说明": "按消息边顺序提供属性"})
             if self.graph_task != "node":
                 fields = {"edge": "edge_label_index", "graph": "batch", "subgraph": "subgraph_batch"}
                 name = fields[self.graph_task]
@@ -885,15 +977,24 @@ class GraphModelReport(ModelReport):
         writer.insert_hyperlink2sheet(sheet, "B2", hyperlink="#'目录'!B2")
         sheet.sheet_view.showGridLines = False
         schemas = [topology_table(item.graph).assign(数据集=self._datasets[k].label) for k, item in self._graph_targets.items()]
-        task = _TARGET_NAMES[self.graph_task] + "分类"
+        regression = self.task_type_ == "regression"
+        task = _TARGET_NAMES[self.graph_task] + ("回归" if regression else "分类")
         metrics = self.get_graph_metrics().replace({"任务": {self.graph_task: task}, "图类型": {"homogeneous": "同构图", "heterogeneous": "异构图"}})
-        settings = pd.DataFrame([("学习器", type(self.model).__name__), ("任务", task), ("报告分数", self._score_definition()), ("类别判定", self._decision_definition()), ("分析变量", self._feature_definition())], columns=["项目", "说明"])
+        definitions = [("学习器", type(self.model).__name__), ("任务", task), ("报告分数", self._score_definition())]
+        if not regression:
+            definitions.append(("类别判定", self._decision_definition()))
+        settings = pd.DataFrame([*definitions, ("分析变量", self._feature_definition())], columns=["项目", "说明"])
         sections = [("图模型与统计口径", settings), ("图输入与关系模式", pd.concat(schemas, ignore_index=True)), ("图任务整体效果", metrics)]
-        if self.num_classes > 2:
+        temporal = self.get_temporal_summary()
+        if not temporal.empty:
+            sections.insert(2, ("时序构图", temporal))
+        if not regression and self.num_classes > 2:
             sections.append(("逐类效果（该类对其余类别）", self.get_class_metrics()))
         summary = self.get_prediction_summary()
         if not summary.empty:
-            if self.prediction_method not in ("predict_proba", "predict_prob", "predict"):
+            if regression:
+                title = "连续目标与预测值"
+            elif self.prediction_method not in ("predict_proba", "predict_prob", "predict"):
                 title = "报告分数分布"
             elif self.num_classes == 2:
                 title = f"二分类判定结果（正类为类别 {self.report_class_}）"
@@ -901,6 +1002,10 @@ class GraphModelReport(ModelReport):
             else:
                 title = "实际与预测类别分布"
             sections.append((title, summary))
+        if regression and include_sample_records:
+            records = self.get_hard_samples(loc_cols=loc_cols)
+            if not records.empty:
+                sections.append((f"各分区绝对误差前 {_HARD_SAMPLE_LIMIT} 个样本", records))
         if with_plots and destination is not None:
             artifacts = self._export_graph_html(Path(destination), result)
             if artifacts:
@@ -919,7 +1024,7 @@ class GraphModelReport(ModelReport):
                 for line, entry in enumerate(artifacts, row - len(artifacts)):
                     sheet.cell(line, 4).hyperlink = entry["文件"]
             row += 2
-        if include_sample_records:
+        if include_sample_records and not regression:
             if self.prediction_method in ("predict_proba", "predict_prob"):
                 detail = f"{index + 1}-{_TARGET_NAMES[self.graph_task]}难样本"
                 writer.insert_value2sheet(sheet, (row, 2), f"查看{_TARGET_NAMES[self.graph_task]}难样本", style="middle")
@@ -960,12 +1065,18 @@ class GraphModelReport(ModelReport):
             kind, _, _, count = target_index(self.model, item.graph)
             mask = np.zeros(count, dtype=bool)
             mask[item.positions] = True
-            for plot in ("图结构", "嵌入"):
+            temporal = getattr(item.graph, "temporal_summary", None)
+            plots = ["图结构", "嵌入"]
+            if temporal and self.graph_task == "graph":
+                plots.insert(1, "用户间关系")
+            for plot in plots:
                 section = f"{name} {plot}"
                 result.plan(section)
                 path = output.with_name(f"{output.stem}_图{index}.{plot}.html")
                 try:
-                    if plot == "图结构":
+                    if temporal and plot in ("图结构", "用户间关系"):
+                        temporal_chart(item, users=plot == "用户间关系").render(str(path))
+                    elif plot == "图结构":
                         if self.graph_task == "node":
                             labels = np.full(count, None, dtype=object)
                             labels[item.positions] = item.labels
@@ -994,6 +1105,112 @@ class GraphModelReport(ModelReport):
         self._graph_targets.clear()
 
 
+class GraphRegressionReport(GraphModelReport):
+    """按原图目标计算连续值预测误差及分箱统计。
+
+    **参数**
+
+    :param model: 已训练的图回归模型。
+    :param datasets: 名称到图或 (图, 连续目标) 的映射。未单独提供目标时使用图内标签。
+    :param target_masks: 与每份原图监督目标等长的布尔掩码，多个分区可复用同一次推理。
+    :param target_frames: 每个原图目标对应一行的业务字段，可包含金额、日期及权重。
+
+    **属性**
+
+    :ivar graph_task: 图回归的监督层级。
+    :ivar feature_names: 节点输入字段或池化后的回归头输入字段。
+
+    **输出结果**
+
+    get_graph_metrics 汇总完整图规模及每个分区的误差，get_prediction_details 按目标返回连续预测值及残差。
+    时序图的 get_temporal_summary 另列构图范围、时间单位和两层边数。
+
+    **参考引用**
+
+    :class:`hscredit.report.ModelReport`、:func:`hscredit.report.auto_model_report`。
+
+    **参考样例**
+
+    >>> import numpy as np
+    >>> from hscredit import GCN, GraphData, auto_model_report
+    >>> graph = GraphData(np.eye(3), [[0, 1], [1, 2]], y=[-1.0, 0.25, 1.5])
+    >>> model = GCN(objective="regression", max_epochs=1).fit(graph)
+    >>> report = auto_model_report(model, datasets={"训练": graph}, verbose=False)
+    >>> report.get_prediction_details()["实际值"].tolist()
+    [-1.0, 0.25, 1.5]
+    """
+
+    def _configure_graph_task(self, model, report_class):
+        from ._regression_model import is_regression
+
+        if not is_regression(model):
+            raise ValidationError("图回归报告需要已训练的回归模型")
+        if report_class is not None:
+            raise ValidationError("图回归报告不使用 report_class，请省略类别编号")
+
+    @report_model_current
+    def get_graph_metrics(self):
+        """按分区列出完整图规模、有效目标数和连续预测误差。"""
+        from ._regression_model import METRICS
+
+        metrics = self.get_metrics().set_index("统计项").loc[list(METRICS.values())]
+        rows = []
+        for key, item in self._graph_targets.items():
+            row = self._graph_overview(key, item)
+            label = row["数据集"]
+            row.update(metrics[label].to_dict())
+            if self.show_weighted_metrics:
+                row.update({f"{k}（加权）": v for k, v in metrics[f"{label}（加权）"].items()})
+            rows.append(row)
+        return pd.DataFrame(rows)
+
+    def get_class_metrics(self):
+        """图回归不按类别统计，使用 get_graph_metrics 查看误差。"""
+        raise ValidationError("图回归没有类别，请使用 get_graph_metrics 查看预测误差")
+
+    @report_model_current
+    def get_prediction_summary(self):
+        """返回有效目标的均值、预测均值及平均残差。"""
+        table = self.get_metrics().set_index("统计项")
+        labels = [dataset.label for dataset in self._datasets.values()]
+        result = table.loc[["样本数", "目标均值", "预测均值", "平均残差"], labels].T
+        result["样本数"] = result["样本数"].astype(int)
+        return result.rename_axis(index="数据集", columns=None).reset_index()
+
+    def _residuals(self, dataset, loc_cols, *, hard_only):
+        keys = self._graph_targets if dataset is None else [self._resolve_dataset_key(dataset)]
+        parts = []
+        keep_index = False
+        for key in keys:
+            truth = self._graph_targets[key].labels
+            prediction = self._datasets[key].prediction
+            error = prediction - truth
+            rows = slice(None)
+            if hard_only:
+                rows = pd.Series(abs(error)).dropna().nlargest(_HARD_SAMPLE_LIMIT).index.to_numpy()
+            frame, needs_index = self._record_identifiers(key, loc_cols, rows)
+            keep_index |= needs_index
+            frame["实际值"], frame["预测值"] = truth[rows], prediction[rows]
+            frame["残差"], frame["绝对误差"] = error[rows], abs(error[rows])
+            parts.append(frame)
+        details = pd.concat(parts, ignore_index=True)
+        return details if keep_index else details.drop(columns=f"{_TARGET_NAMES[self.graph_task]}索引")
+
+    @report_model_current
+    def get_prediction_details(self, dataset=None, loc_cols=None):
+        """按原图目标顺序返回预测快照，缺失标签对应的残差留空。"""
+        return self._residuals(dataset, loc_cols, hard_only=False)
+
+    @report_model_current
+    def get_hard_samples(self, dataset=None, loc_cols=None):
+        """各分区按绝对误差降序返回前五个有效目标，并列时沿用原图顺序。"""
+        return self._residuals(dataset, loc_cols, hard_only=True)
+
+    def _supplementary_chapters(self, training_name, *, include_sample_records=True):
+        index = int(training_name.split("-")[0]) + 1
+        return {f"{index}-图任务分析": ("图输入、连续目标与预测误差", self._write_graph_chapter)}
+
+
 def graph_auto_model_report(model, **kwargs):
     """兼容旧的图报告快捷入口，使用与 ML、net 相同的报告参数和交付流程。"""
     from .model_report import auto_model_report
@@ -1001,4 +1218,4 @@ def graph_auto_model_report(model, **kwargs):
     return auto_model_report(model, **kwargs)
 
 
-__all__ = ["GraphModelReport", "graph_auto_model_report"]
+__all__ = ["GraphModelReport", "GraphRegressionReport", "graph_auto_model_report"]

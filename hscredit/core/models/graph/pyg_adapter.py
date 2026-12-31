@@ -80,10 +80,29 @@ def from_pyg(data):
             test_mask_dict=test_mask_dict or None,
         )
     if hasattr(data, "x") and hasattr(data, "edge_index"):
-        return GraphData(
+        graph_class = GraphData
+        edge_attr = getattr(data, "edge_attr", None)
+        extra = {}
+        if getattr(data, "temporal_summary", None) is not None:
+            from .temporal import TemporalGraphData
+
+            graph_class = TemporalGraphData
+            edge_attr = getattr(data, "edge_weight", edge_attr)
+            extra = {
+                name: getattr(data, name, None)
+                for name in (
+                    "node_positions",
+                    "target_frame",
+                    "temporal_summary",
+                    "user_edge_index",
+                    "user_edge_weight",
+                )
+            }
+            extra["feature_names"] = tuple(data.feature_names)
+        return graph_class(
             x=data.x,
             edge_index=data.edge_index,
-            edge_attr=getattr(data, "edge_attr", None),
+            edge_attr=edge_attr,
             y=getattr(data, "y", None),
             batch=getattr(data, "batch", None),
             subgraph_batch=getattr(data, "subgraph_batch", None),
@@ -94,6 +113,7 @@ def from_pyg(data):
             train_mask=getattr(data, "train_mask", None),
             val_mask=getattr(data, "val_mask", None),
             test_mask=getattr(data, "test_mask", None),
+            **extra,
         )
     raise TypeError("输入对象不是 PyG Data/HeteroData")
 
@@ -138,7 +158,16 @@ def to_pyg(graph):
                 kwargs[name] = value
         if graph.edge_y is not None:
             kwargs["edge_label"] = graph.edge_y
-        return Data(**{name: torch.as_tensor(value) for name, value in kwargs.items()})
+        result = Data(**{name: torch.as_tensor(value) for name, value in kwargs.items()})
+        if getattr(graph, "temporal_summary", None) is not None:
+            result.edge_weight = result.edge_attr
+            for name in ("node_positions", "user_edge_index", "user_edge_weight"):
+                value = getattr(graph, name)
+                if value is not None:
+                    result[name] = torch.as_tensor(value)
+            for name in ("target_frame", "temporal_summary", "feature_names"):
+                result[name] = getattr(graph, name)
+        return result
     if not isinstance(graph, HeteroGraphData):
         raise TypeError("输入对象必须是 GraphData 或 HeteroGraphData")
     result = HeteroData()

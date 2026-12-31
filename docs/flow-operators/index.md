@@ -7,7 +7,7 @@
 | [数据获取](sources.md) | 7 |
 | [样本划分](splits.md) | 10 |
 | [数据合并](joins.md) | 3 |
-| [特征工程](features.md) | 7 |
+| [特征工程](features.md) | 8 |
 | [数据挖掘](mining.md) | 3 |
 | [特征筛选](selection.md) | 28 |
 | [分箱器](binning.md) | 19 |

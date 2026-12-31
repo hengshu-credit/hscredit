@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {starterGraph} from '../src/flow-starters.js'
+import {categoryName} from '../src/flow-categories.js'
 import {datasetLabelParams,labelSource,nodeParams} from '../src/flow-graph.js'
 import {arrangeNodes,canvasFragment,connectionError,graphLearningCanvas,groupingSelection,groupSelection,inputPorts,labelFields,mergedFields,projectedFields,nodeSize,nodeSummary,normalizeCanvas,outputPorts,portPosition,removeCanvasNodes,selectionPositions,exampleSource,templateGraph} from '../src/flow-graph.js'
 
@@ -15,6 +16,34 @@ test('图建模模板按图类型创建独立算子，保留划分、搜索与�
     assert.equal(nodeSummary(node,spec),kind+' · 最多 12 轮')
     assert.deepEqual(graph.edges.filter(e=>e.source==='train'||e.target==='train').map(e=>[e.source,e.target,e.target_port]),
       [['split','train','in'],['search','train','tuning'],['train','report','in']])
+  }
+})
+
+test('两种时序图起步流程绑定标签表、字段和按时间划分的 GCN 报告',()=>{
+  assert.equal(categoryName({group:'分类模型',output:'graph_model'}),'图模型')
+  assert.equal(categoryName({group:'分类模型',output:'artifact'}),'分类模型')
+  const catalog={...exampleCatalog(),
+    temporal_graph:{inputs:['frame'],output:'graph_data',defaults:{target:'',freq:'D'}},
+    split_graph:{inputs:['graph_data'],output:'graph_split',defaults:{mode:'auto'}},
+    GCN:{inputs:['graph_split'],output:'graph_model',defaults:{params:{max_epochs:2}},family:'train_graph'},
+    graph_report:{inputs:['graph_model'],output:'report',defaults:{}}}
+  const ds={id:'订单',revision:3}
+  for(const kind of ['temporalNode','temporalUser'])for(const objective of ['classification','regression']){
+    const user_col=kind==='temporalUser'?'客户':null
+    const temporal={time_col:'放款',cutoff_col:'申请',user_col,objective,freq:'6h',max_neighbors:10}
+    const graph=starterGraph(kind,catalog,ds,{target:'目标',features:['目标','放款','申请','评分'],positive:0,temporal})
+    assert.deepEqual(graph.nodes.map(n=>n.op),['pandas_frame','label_definition','temporal_graph','split_graph','GCN','graph_report'])
+    const [,label,builder]=graph.nodes
+    assert.equal(label.params.task_type,objective)
+    assert.equal(label.params.target,'目标')
+    assert.equal(label.params.positive_label,0)
+    assert.equal(graph.edges[1].source_port,'data')
+    assert.deepEqual(builder.params,{...temporal,target:'',cutoff:null,features:['评分']})
+    assert.equal(nodeSummary(builder,catalog.temporal_graph),(user_col?'用户图':'订单节点')+(objective==='regression'?'回归':'分类')+' · 6h')
+    for(const edge of graph.edges){
+      const rest={...graph,edges:graph.edges.filter(e=>e!==edge)}
+      assert.equal(connectionError(rest,catalog,edge.source,edge.target,edge.source_port,edge.target_port),'')
+    }
   }
 })
 

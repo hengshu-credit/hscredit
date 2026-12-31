@@ -131,6 +131,8 @@ if _os.environ.get("HSCREDIT_LIGHT_IMPORT") == "1":
         "NGBoostLossAdapter",
         "BaseRiskModel",
         "GraphData",
+        "TemporalGraphBuilder",
+        "TemporalGraphData",
         "HeteroGraphData",
         "BaseGraphModel",
         "GraphModel",
@@ -228,7 +230,7 @@ if _os.environ.get("HSCREDIT_LIGHT_IMPORT") == "1":
     ]
     _LAZY_BOOSTING_MODELS = ("XGBoost", "LightGBM", "CatBoost", "NGBoost")
     _LAZY_NET_MODELS = ("ResNet", "FTTransformer", "TabM", "TabPFN", "TabNet")
-    _GRAPH_MODELS = ("GraphData", "HeteroGraphData", "BaseGraphModel", "GraphModel", "PyGGraphModel", "GCN", "GraphSAGE", "GraphSage", "GAT", "GATv2", "GraphTransformer", "GPS", "GraphGPS", "GIN", "GINE", "PNA", "GravNet", "SGC", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN", "from_pyg", "to_pyg", "plot_graph", "plot_embeddings")
+    _GRAPH_MODELS = ("GraphData", "TemporalGraphBuilder", "TemporalGraphData", "HeteroGraphData", "BaseGraphModel", "GraphModel", "PyGGraphModel", "GCN", "GraphSAGE", "GraphSage", "GAT", "GATv2", "GraphTransformer", "GPS", "GraphGPS", "GIN", "GINE", "PNA", "GravNet", "SGC", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN", "from_pyg", "to_pyg", "plot_graph", "plot_embeddings")
     _LAZY_TUNING_MODELS = ("ModelTuner", "AutoTuner", "TuningObjective", "TuningSampler", "Metric")
 
     def __getattr__(name):
@@ -300,6 +302,8 @@ else:
     from .base import BaseRiskModel
     from .graph import (
         GraphData,
+        TemporalGraphBuilder,
+        TemporalGraphData,
         HeteroGraphData,
         BaseGraphModel,
         GraphModel,
@@ -332,7 +336,7 @@ else:
     # 导入提升树模型 (boosting/, 可选重依赖 xgboost/lightgbm/catboost/ngboost，懒加载)
     _LAZY_BOOSTING_MODELS = ("XGBoost", "LightGBM", "CatBoost", "NGBoost")
     _LAZY_NET_MODELS = ("ResNet", "FTTransformer", "TabM", "TabPFN", "TabNet")
-    _GRAPH_MODELS = ("GraphData", "HeteroGraphData", "BaseGraphModel", "GraphModel", "PyGGraphModel", "GCN", "GraphSAGE", "GraphSage", "GAT", "GATv2", "GraphTransformer", "GPS", "GraphGPS", "GIN", "GINE", "PNA", "GravNet", "SGC", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN", "from_pyg", "to_pyg", "plot_graph", "plot_embeddings")
+    _GRAPH_MODELS = ("GraphData", "TemporalGraphBuilder", "TemporalGraphData", "HeteroGraphData", "BaseGraphModel", "GraphModel", "PyGGraphModel", "GCN", "GraphSAGE", "GraphSage", "GAT", "GATv2", "GraphTransformer", "GPS", "GraphGPS", "GIN", "GINE", "PNA", "GravNet", "SGC", "SGFormer", "DUALFormer", "KAAGAT", "WLKS", "Polynormer", "HGT", "HAN", "RelGNN", "from_pyg", "to_pyg", "plot_graph", "plot_embeddings")
 
     # 导入经典模型 (classical/)
     from .classical import (
@@ -497,6 +501,8 @@ else:
         "BaseRiskModel",
         # PyG 图学习模型
         "GraphData",
+        "TemporalGraphBuilder",
+        "TemporalGraphData",
         "HeteroGraphData",
         "BaseGraphModel",
         "GraphModel",

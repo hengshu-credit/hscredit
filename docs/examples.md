@@ -15,6 +15,7 @@
 | {download}`05_scorecard <../examples/05_scorecard.ipynb>` | 分箱评分卡、超参数搜索、取整评分、报告、JSON 与 Python/SQL/Java 部署代码 |
 | {download}`06_net <../examples/06_net.ipynb>` | 五种表格网络的分类/回归、预训练、微调、优化器、损失、调参、报告与推理制品 |
 | {download}`06_graph_models <../examples/06_graph_models.ipynb>` | 19 个独立 PyG 实验，涵盖固定验证集选参、训练、交互图及训练／验证／测试分区的标准模型报告 |
+| {download}`06_temporal_graph <../examples/06_temporal_graph.ipynb>` | 从放款订单生成时序图，验证回溯边界与权重，分别完成订单节点和用户图分类、回归，输出四份 Excel 报告 |
 | {download}`07_rules <../examples/07_rules.ipynb>` | 规则运算、分类器、规则流程、多标签效果、策略置换、报告与规则制品 |
 | {download}`08_rule_mining <../examples/08_rule_mining.ipynb>` | 单/多特征与多标签挖掘、人工二叉树、多叉树、节点调整、三数据集报告 |
 | {download}`09_excel <../examples/09_excel.ipynb>` | 格式、多级表头、图片、原生透视表、已有工作簿追加与另存 |

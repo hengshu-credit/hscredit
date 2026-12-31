@@ -1,6 +1,7 @@
 """PyG 图学习模型入口，所有重依赖均在训练或转换时懒加载。"""
 
 from .data import GraphData, HeteroGraphData, as_graph_data
+from .temporal import TemporalGraphBuilder, TemporalGraphData
 from .models import (
     BaseGraphModel,
     GAT,
@@ -46,6 +47,8 @@ def __dir__():
 
 __all__ = [
     "GraphData",
+    "TemporalGraphBuilder",
+    "TemporalGraphData",
     "HeteroGraphData",
     "as_graph_data",
     "BaseGraphModel",
