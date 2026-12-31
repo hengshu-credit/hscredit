@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77.0.3"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.24,<2"]
+build-backend = "hatchling.build"
 
 [project]
 name = "hscredit-theme"
@@ -20,9 +20,24 @@ classifiers = [
 [project.urls]
 Repository = "https://github.com/hengshu-credit/hscredit"
 
-[tool.setuptools]
-packages = []
+[tool.hatch.build.targets.sdist]
+include = ["pyproject.toml", "README.md", "package.json", "install.json", "static"]
 
-[tool.setuptools.data-files]
-"share/jupyter/labextensions/hscredit-theme" = ["package.json", "install.json"]
-"share/jupyter/labextensions/hscredit-theme/static" = ["static/*"]
+# 预构建扩展仅含静态文件。直接归档，避免 Windows 下在 pip 的深层临时检出路径再嵌套 bdist 目录。
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.shared-data]
+"package.json" = "share/jupyter/labextensions/hscredit-theme/package.json"
+"install.json" = "share/jupyter/labextensions/hscredit-theme/install.json"
+"static/AlimamaFangYuanTiVF-LICENSE.txt" = "share/jupyter/labextensions/hscredit-theme/static/AlimamaFangYuanTiVF-LICENSE.txt"
+"static/HSCredit-FangYuan.woff2" = "share/jupyter/labextensions/hscredit-theme/static/HSCredit-FangYuan.woff2"
+"static/HSCredit-MIT.txt" = "share/jupyter/labextensions/hscredit-theme/static/HSCredit-MIT.txt"
+"static/MapleMono-OFL.txt" = "share/jupyter/labextensions/hscredit-theme/static/MapleMono-OFL.txt"
+"static/MapleMono-VF.woff2" = "share/jupyter/labextensions/hscredit-theme/static/MapleMono-VF.woff2"
+"static/completion.js" = "share/jupyter/labextensions/hscredit-theme/static/completion.js"
+"static/hscredit-logo.svg" = "share/jupyter/labextensions/hscredit-theme/static/hscredit-logo.svg"
+"static/remoteEntry.js" = "share/jupyter/labextensions/hscredit-theme/static/remoteEntry.js"
+"static/standalone.css" = "share/jupyter/labextensions/hscredit-theme/static/standalone.css"
+"static/standalone.js" = "share/jupyter/labextensions/hscredit-theme/static/standalone.js"
+"static/theme.css" = "share/jupyter/labextensions/hscredit-theme/static/theme.css"
