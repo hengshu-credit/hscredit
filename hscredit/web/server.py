@@ -639,13 +639,18 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/datasets/{identifier}/column-profile")
     def preview_column_profile(identifier: str, column: str, revision: Optional[int] = Query(None, ge=1)):
-        metadata = workspace.dataset_version(identifier, revision)
+        metadata = dataset_detail(workspace, identifier, revision, include_examples=False)
         field = next((item for item in metadata["columns"] if item["name"] == column), None)
         if field is None:
             raise ValueError("请选择数据集中存在的字段")
         version = metadata.get("revision", 1)
-        data = workspace.read_dataset(identifier, version, columns=[column])
-        return {**column_profile(data, column, field["kind"]), "revision": version}
+        definition = dict(metadata.get("target_definition") or {}, kind="explore")
+        fields = list(dict.fromkeys([column, *source_columns(definition)]))
+        data = workspace.read_snapshot_columns(metadata, fields)
+        # 先保留定义顺序，主标签只决定弹窗初始选中项。
+        primary = definition.pop("primary_index", 0)
+        labels = label_map(data, definition, evaluation=True)
+        return {**column_profile(data, column, field["kind"], labels=labels, primary=primary), "revision": version}
 
     @app.post("/api/datasets/{identifier}/explore")
     def configured_exploration(identifier: str, request: ExploreRequest):

@@ -38,7 +38,7 @@ onBeforeUnmount(()=>{observer?.disconnect();cancelAnimationFrame(animation)})
       <colgroup><col v-for="s in slots" :key="s.key" :style="{width:s.width+'px'}"/></colgroup>
       <thead><tr>
         <th v-for="s in slots" :key="s.key" scope="col" :aria-colindex="s.index+1||undefined" :aria-hidden="!s.column" :class="{spacer:!s.column}">
-          <ColumnProfile v-if="s.column" :dataset-id="dataset.id" :revision="dataset.revision||1" :column="s.column.name"
+          <ColumnProfile v-if="s.column" :dataset="dataset" :column="s.column.name"
             :entry="dictionary.get(s.column.name)" :theme-key="themeKey" @pin="active=>active?pinned.add(s.column.name):pinned.delete(s.column.name)"/>
         </th>
       </tr></thead>

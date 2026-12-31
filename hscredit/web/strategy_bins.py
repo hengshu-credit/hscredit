@@ -75,7 +75,7 @@ def _bin_inputs(data, features, binner, options):
     ]
 
 
-def _statistics(indices, layout, clip, valid, target, amount, margins):
+def fixed_bin_statistics(indices, layout, clip, valid, target, amount, margins):
     """保留完整指标精度，零样本箱只显示零计数与零占比。"""
     stats = compute_bin_stats(
         indices[valid],
@@ -117,7 +117,7 @@ def strategy_bin_tables(data, config, labels, binner):
         entry = {"label": label}
         for basis in (("order", "amount") if amount else ("order",)):
             weights = frame.loc[valid, amount].to_numpy() if basis == "amount" else None
-            tables = [_statistics(*item, valid, target, weights, options.get("margins")) for item in inputs]
+            tables = [fixed_bin_statistics(*item, valid, target, weights, options.get("margins")) for item in inputs]
             entry[basis] = {"rows": tables[0]}
             if len(tables) > 1:
                 entry[basis].update(grid=tables[1], marginals=tables[2:])

@@ -102,7 +102,7 @@ watch([binding,projection,retry],async ([key,projected],_,onCleanup)=>{
           :columns="visibleColumns" :rows="preview.rows" :dataset="dataset" :dictionary="dictionary" :theme-key="themeKey" :busy="loading" @window="slice=$event"/>
         <el-table v-else v-bind="tableSize" v-loading="loading" :data="preview.rows" stripe empty-text="无匹配数据">
           <el-table-column v-for="c in visibleColumns" :key="c.name" :prop="c.name" :label="c.name" min-width="124" show-overflow-tooltip>
-            <template #header><ColumnProfile :dataset-id="dataset.id" :revision="revision" :column="c.name" :theme-key="themeKey" :entry="dictionary.get(c.name)"/></template>
+            <template #header><ColumnProfile :dataset="dataset" :column="c.name" :theme-key="themeKey" :entry="dictionary.get(c.name)"/></template>
             <template #default="{row}">
               <span v-if="row[c.name] == null" class="muted" title="缺失值">—</span>
               <span v-else-if="row[c.name] === ''" class="muted">空字符串</span>
