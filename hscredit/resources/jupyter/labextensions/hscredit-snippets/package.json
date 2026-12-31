@@ -1,0 +1,14 @@
+{
+  "name": "hscredit-snippets",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "在 JupyterLab 原生右侧栏生成、复制和插入平台数据集分析代码",
+  "license": "MIT",
+  "jupyterlab": {
+    "extension": true,
+    "_build": {
+      "load": "static/remoteEntry.js",
+      "extension": "./extension"
+    }
+  }
+}

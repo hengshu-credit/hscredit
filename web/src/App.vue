@@ -11,7 +11,7 @@ import {useTargetConfig} from './target-config'
 import {computed,defineAsyncComponent,onMounted,onBeforeUnmount,provide,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {windowMessageBox} from './window-message-box'
-import {Coin,DataLine,Filter,Cpu,DocumentChecked,Share,Cloudy,Calendar,FolderOpened,DataAnalysis,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,Tickets,CircleCheck} from '@element-plus/icons-vue'
+import {Coin,DataLine,Filter,Cpu,DocumentChecked,Share,Cloudy,Calendar,FolderOpened,DataAnalysis,Setting,InfoFilled,Upload,ArrowRight,Refresh,List,Operation,Notebook,CircleCheck} from '@element-plus/icons-vue'
 import TianshuAiLogo from './components/TianshuAiLogo.vue'
 import {api} from './api'
 import {useExploration,useFieldPreview,runningStatuses} from './exploration'
@@ -64,12 +64,7 @@ const flowSection=ref(''), savedFlowId=ref('')
 const libraryRunId=ref(''), reportOrigin=ref('#flow'), reportId=ref(''), resumeCanvas=ref(false)
 const flowJobId=ref(''), serviceSource=ref(null)
 const assistantOpen=ref(false),assistantSpace=ref(0),businessSource=ref(assistantSource(location.hash))
-const labOpened=ref(false),snippetsOpen=ref(false)
-watch(assistantOpen,open=>{if(open)snippetsOpen.value=false})
-function toggleSnippets(){
-  snippetsOpen.value=!snippetsOpen.value
-  if(snippetsOpen.value)assistantOpen.value=false
-}
+const labOpened=ref(false)
 const topbar=ref(null)
 const recentPages=ref([businessSource.value])
 const referenceTarget=ref(null)
@@ -444,8 +439,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         <div class="header-right">
           <el-button v-if="page==='flow'" :icon="FolderOpened" text @click="navigate(flowSection==='library'?'flow/editor':'flow')">{{flowSection==='library'?'继续编辑':'画布管理'}}</el-button>
           <el-button v-if="taskModules[page]" :icon="List" text @click="openCenter(page)">查看历史任务</el-button>
-          <el-button v-if="page==='jupyter'" :icon="Tickets" :type="snippetsOpen?'primary':undefined" text :bg="snippetsOpen" aria-controls="jupyter-snippets" :aria-expanded="snippetsOpen" @click="toggleSnippets">代码片段</el-button>
-          <el-button v-else-if="page!=='datasets'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
+          <el-button v-if="page!=='datasets'&&page!=='jupyter'" :icon="Refresh" text @click="refresh">刷新任务</el-button>
           <el-button v-if="activeCount" :icon="List" text title="查看正在执行的任务" @click="showActiveTask">{{activeCount}} 个任务进行中</el-button>
           <span v-else class="workspace-status" role="status"><el-icon><CircleCheck/></el-icon>工作空间就绪</span>
           <el-button v-if="page!=='ai'" text :aria-expanded="assistantOpen" title="AI 助手 · Ctrl + J" @click="assistantOpen=!assistantOpen">
@@ -599,7 +593,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
         <PlatformFooter/>
       </main>
       <!-- 首次访问才挂载。切换菜单时保留原 iframe 和未保存的单元格。 -->
-      <JupyterLab v-if="labOpened" v-show="page==='jupyter'" v-model:snippets="snippetsOpen" :dataset="selected" @select="selectPrimary" @refresh="refresh"/>
+      <JupyterLab v-if="labOpened" v-show="page==='jupyter'" :dataset="selected" @select="selectPrimary" @refresh="refresh"/>
       <AssistantHost v-model="assistantOpen" :full="page==='ai'" :source="businessSource" :model-tab="modelTab"
         :sidebar-width="theme.layout==='top'?0:sidebarWidth" :menus="menus" :recent="recentPages" @reference-target="referenceTarget=$event"
         @space="assistantSpace=$event"/>

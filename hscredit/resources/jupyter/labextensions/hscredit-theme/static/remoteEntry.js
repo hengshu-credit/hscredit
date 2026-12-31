@@ -13,7 +13,7 @@
     const host = window.parent
     const frame = window.frameElement
     const source = host.document.documentElement
-    if (!source.dataset.theme || !frame.hasAttribute('data-snippets')) return
+    if (!source.dataset.theme || !frame.hscredit) return
     const root = document.documentElement
     const link = document.createElement('link')
     link.rel = 'stylesheet'
@@ -51,28 +51,10 @@
         }
       }).catch(error => console.warn('JupyterLab 未能切换原生主题', error))
     }
-    // 两边同时展开时给编辑器留出空间。用户原先已收起的文件浏览器保持收起。
-    let restoreLeft = false
-    function fitNotebook() {
-      const shell = app.shell
-      if (frame.dataset.snippets === 'true') {
-        if (window.innerWidth < 1050 && shell.leftCollapsed === false) {
-          shell.collapseLeft()
-          restoreLeft = true
-        }
-      } else if (restoreLeft) {
-        if (shell.leftCollapsed) shell.expandLeft()
-        restoreLeft = false
-      }
-    }
-    const panel = new MutationObserver(fitNotebook)
-    panel.observe(frame, {attributes:true, attributeFilter:['data-snippets']})
-    app.restored.then(fitNotebook)
     sync()
     host.addEventListener('hscredit-theme-change', sync)
     window.addEventListener('pagehide', () => {
       host.removeEventListener('hscredit-theme-change', sync)
-      panel.disconnect()
     }, {once:true})
   }
 

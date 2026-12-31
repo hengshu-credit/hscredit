@@ -33,7 +33,10 @@ print(server.url)
 
 本机启动平台时会同时启动 JupyterLab Server。点击一级菜单 **JupyterLab**，在启动页的 **笔记本** 下选择 **Python 3 (HSCredit)**。切换平台菜单会保留当前笔记本。
 
-点击页头的 **代码片段** 打开右侧栏。选择平台数据集或划分子集后，可以切换以下片段，调整选项时会实时更新 Python 代码。点击 **复制代码**，粘贴到单元格，按 **Shift + Enter** 运行。关闭侧栏后再打开会保留已选内容。
+点击 **JupyterLab 右侧活动栏** 的 **代码片段** 图标，打开原生扩展 `hscredit-snippets`。选择平台数据集或划分子集，调整字段、版本或汇总方式后，代码预览会同步更新。再次点击图标即可收起，重新打开会保留已选内容。
+
+- **插入到下方** 会在当前笔记本的活动单元格之后新建并选中一个代码单元格。原单元格和其他选中内容保持不变。插入不会自动执行，确认代码后按 **Shift + Enter** 运行。
+- **复制代码** 可以单独使用。尚未打开笔记本或当前文档只读时，仍可复制代码。
 
 | 片段 | 用法 |
 | --- | --- |
@@ -60,7 +63,11 @@ df.groupby("FPD")["放款金额"].agg(["count", "sum", "mean"])
 
 - `read_dataset` 接受数据集 ID 或唯一名称。重名时请使用 ID。省略 `revision` 读取当前版，指定 `revision=1` 可读取保留的第一版。省略 `columns` 读取全表，宽表建议只选需要的字段。
 - 表格和划分子集返回 DataFrame，修改它不会覆盖平台数据。图数据集返回 GraphDataset，可用 `graph.summary()` 查看规模。
-- 内嵌内核自动使用平台启动时的 Python 和数据目录。在外部 Python 中，两种方法都支持 `data_dir` 指向已有的平台数据目录。
+- 默认内核使用平台启动时的 Python。其他内嵌内核同样继承平台数据目录。在外部 Python 中，两种方法都支持 `data_dir` 指向已有的平台数据目录。
+
+**切换 Conda 环境。** 平台随包提供 `nb_conda` 和 `nb_conda_kernels`，无需在首次启动时联网。JupyterLab 使用 [nb_conda_kernels](https://github.com/anaconda/nb_conda_kernels) 自动发现已安装内核的 Conda 环境；经典 Notebook 的包管理页面不在 Lab 中启用。点击启动页的 **Python [conda env:环境名]**，或在笔记本右上角切换内核。原有 Jupyter 内核和 **Python 3 (HSCredit)** 仍可使用。
+
+如果某个 Python 环境没有出现在列表里，先用 `conda env list` 确认环境可见，再用 `conda install -n 环境名 ipykernel` 安装该环境的内核。要运行取数代码，该环境还需要可导入 `hscredit` 及其依赖。平台不会改写其他环境或全局 Jupyter 配置。没有安装 Conda 时，仍可使用默认内核和已注册的本机内核。
 
 按 **Ctrl + S** 保存笔记本。文件存放在平台数据目录的 `notebooks/` 下。停止平台会关闭 JupyterLab 和内核，重启后可以打开已保存的文件，内存中的变量需要重新运行单元格恢复。
 

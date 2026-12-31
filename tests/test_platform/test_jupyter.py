@@ -33,11 +33,15 @@ def test_platform_starts_lab_before_menu_and_guards_http_and_websocket(tmp_path)
         page = client.get(session.json()["url"], headers={"Origin": ORIGIN})
         assert page.status_code == 200
         assert "jupyter-config-data" in page.text and lab.token not in page.text
-        assert "hscredit-theme" in page.text
-        for resource in ("remoteEntry.js", "theme.css"):
-            asset = client.get("/jupyter/lab/extensions/hscredit-theme/static/" + resource)
-            assert asset.status_code == 200 and asset.content
-            assert lab.token not in asset.text
+        for extension, resources in {
+            "hscredit-theme": ("remoteEntry.js", "theme.css"),
+            "hscredit-snippets": ("remoteEntry.js", "panel.css", "panel.js", "notebook.js", "code.js"),
+        }.items():
+            assert extension in page.text
+            for resource in resources:
+                asset = client.get(f"/jupyter/lab/extensions/{extension}/static/{resource}")
+                assert asset.status_code == 200 and asset.content
+                assert lab.token not in asset.text
         assert "set-cookie" not in page.headers
         assert "frame-ancestors 'self'" in page.headers["content-security-policy"]
         for headers in ({"Origin": "http://127.0.0.1:9999"}, {"Sec-Fetch-Site": "same-site"}, {"Sec-Fetch-Site": "cross-site"}):
@@ -72,3 +76,33 @@ def test_missing_lab_preserves_platform_and_reports_install_command(tmp_path, mo
         assert response.status_code == 503
         assert "hscredit[web]" in response.json()["detail"]
         assert not app.state.jupyter.alive
+
+
+def test_conda_discovery_from_unactivated_named_environment(tmp_path, monkeypatch):
+    prefix = tmp_path / "envs" / "模型验证"
+    (prefix / "conda-meta").mkdir(parents=True)
+    executable = tmp_path / ("Scripts/conda.exe" if jupyter.os.name == "nt" else "bin/conda")
+    executable.parent.mkdir()
+    executable.touch()
+    monkeypatch.delenv("CONDA_EXE", raising=False)
+    monkeypatch.setattr(jupyter.sys, "prefix", str(prefix))
+    monkeypatch.setattr(jupyter.shutil, "which", lambda name: None)
+    assert jupyter._conda_executable() == str(executable)
+
+
+def test_conda_plugins_are_private_and_optional(tmp_path, monkeypatch):
+    import os
+    from zipfile import ZipFile
+
+    monkeypatch.setenv("CONDA_EXE", "不存在的程序")
+    monkeypatch.setattr(jupyter, "_conda_executable", lambda: None)
+    env = jupyter._environment(tmp_path, "test-token")
+    assert "CONDA_EXE" not in env
+    assert os.environ["CONDA_EXE"] == "不存在的程序"
+    with ZipFile(env["PYTHONPATH"].split(os.pathsep)[0]) as plugins:
+        assert plugins.testzip() is None
+        assert {"nb_conda/__init__.py", "nb_conda_kernels/manager.py", "nb_conda_kernels/runner.py"} <= set(plugins.namelist())
+    with TestClient(create_app(tmp_path), **LOCAL) as client:
+        assert client.post("/api/jupyter/session").status_code == 200
+        specs = client.get("/jupyter/api/kernelspecs").json()["kernelspecs"]
+        assert specs["python3"]["spec"]["display_name"] == "Python 3 (HSCredit)"

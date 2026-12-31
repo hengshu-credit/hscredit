@@ -29,6 +29,24 @@ _UNAVAILABLE = "JupyterLab 服务未就绪，请重试"
 _LOCAL = "JupyterLab 仅支持通过本机回环地址访问本机模式的平台"
 
 
+def _conda_executable():
+    """兼容从未激活 Conda 的桌面启动器或虚拟环境启动平台。"""
+    configured = os.environ.get("CONDA_EXE")
+    if configured and Path(configured).is_file():
+        return configured
+    executable = "Scripts/conda.exe" if os.name == "nt" else "bin/conda"
+    for prefix in (Path(sys.prefix), Path(sys.base_prefix)):
+        path = prefix / executable
+        if path.is_file():
+            return str(path)
+        # 从 IDE 直接运行 <base>/envs/<name>/python 时，PATH 未必包含 base。
+        if prefix.parent.name == "envs" and (prefix / "conda-meta").is_dir():
+            path = prefix.parent.parent / executable
+            if path.is_file():
+                return str(path)
+    return shutil.which("conda.exe" if os.name == "nt" else "conda")
+
+
 def _environment(root, token):
     # 单独维护文档、设置及内核定义，不改动用户独立启动的 JupyterLab。
     home = root / "jupyter"
@@ -65,9 +83,21 @@ def _environment(root, token):
             env.setdefault("JUPYTERLAB_DIR", str(shared / "lab"))
         if not (local / "nbconvert").exists() and (shared / "nbconvert").is_dir():
             paths.append(str(shared))
+    # 插件随 Web 包离线分发，仅在平台进程树中可见。切换内核时不能把宿主的全部
+    # site-packages 放到另一个 Python 的搜索路径前面，否则可能混用二进制依赖。
+    python_paths = [str(extensions / "conda-plugins.zip")]
+    source = Path(__file__).resolve().parents[2]
+    if (source / "pyproject.toml").is_file():
+        python_paths.append(str(source))
+    python_paths.append(env.get("PYTHONPATH"))
+    conda = _conda_executable()
+    if conda:
+        env["CONDA_EXE"] = conda
+    else:
+        env.pop("CONDA_EXE", None)
     env.update(
         HSCREDIT_PLATFORM_DIR=str(root),
-        PYTHONPATH=os.pathsep.join(filter(None, (str(Path(__file__).resolve().parents[2]), env.get("PYTHONPATH")))),
+        PYTHONPATH=os.pathsep.join(filter(None, python_paths)),
         JUPYTER_TOKEN=token,
         JUPYTER_CONFIG_DIR=str(home / "config"),
         JUPYTER_RUNTIME_DIR=str(home / "runtime"),
@@ -138,10 +168,13 @@ class JupyterLab:
                 f"--ServerApp.root_dir={documents}",
                 "--ServerApp.allow_root=True",
             ]
+            env = _environment(self.root, self.token)
+            if env.get("CONDA_EXE"):
+                command.append("--ServerApp.kernel_spec_manager_class=nb_conda_kernels.CondaKernelSpecManager")
             self.process = subprocess.Popen(
                 command,
                 cwd=self.root,
-                env=_environment(self.root, self.token),
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

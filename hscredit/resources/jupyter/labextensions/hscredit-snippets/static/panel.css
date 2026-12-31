@@ -1,0 +1,89 @@
+#hscredit-snippets {
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  font:var(--hs-font-body)/1.5 var(--hs-app-font);
+  color:var(--hs-text);
+  background:var(--hs-surface);
+}
+#hscredit-snippets [hidden] {display:none!important}
+#hscredit-snippets * {box-sizing:border-box;min-width:0}
+#hscredit-snippets :is(header,.hs-row,.hs-check,.hs-actions,.hs-pair) {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+#hscredit-snippets header {
+  padding:8px 14px;
+  border-bottom:1px solid var(--hs-border);
+  font-size:var(--hs-font-section);
+}
+#hscredit-snippets .hs-form {
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  overflow:auto;
+  padding:14px;
+}
+#hscredit-snippets .hs-form > * {flex-shrink:0}
+#hscredit-snippets label {display:grid;gap:5px}
+#hscredit-snippets .hs-check {justify-content:flex-start;cursor:pointer;overflow-wrap:anywhere}
+#hscredit-snippets .hs-pair {margin-top:10px}
+#hscredit-snippets .hs-pair label:first-child {flex:1}
+#hscredit-snippets .hs-pair label:last-child {width:35%}
+#hscredit-snippets small {font-size:var(--hs-font-caption);color:var(--hs-muted)}
+#hscredit-snippets :is(select,input,button,textarea) {
+  font:inherit;
+  color:inherit;
+  margin:0;
+  border:1px solid var(--hs-border);
+  border-radius:var(--hs-radius);
+  background:var(--hs-surface);
+  accent-color:var(--hs-accent-text);
+}
+#hscredit-snippets :is(select,input:not([type=checkbox]),button) {padding:4px 8px;min-height:30px}
+#hscredit-snippets select, #hscredit-snippets input[type=search] {width:100%}
+#hscredit-snippets input[type=number] {width:80px}
+#hscredit-snippets input[type=checkbox] {flex:none}
+#hscredit-snippets button {cursor:pointer;white-space:normal}
+#hscredit-snippets button:disabled {opacity:.5;cursor:not-allowed}
+#hscredit-snippets button:not(:disabled):hover {color:var(--hs-accent-text);background:var(--hs-accent-soft)}
+#hscredit-snippets :focus-visible {outline:2px solid var(--hs-accent-text);outline-offset:-2px}
+#hscredit-snippets :is(header,.hs-row) button {
+  padding:2px 0;
+  min-height:24px;
+  font-size:var(--hs-font-caption);
+  color:var(--hs-accent-text);
+  border:0;
+}
+#hscredit-snippets .hs-kinds {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+#hscredit-snippets .hs-kinds button[aria-pressed=true] {
+  color:var(--hs-accent-text);
+  background:var(--hs-accent-soft);
+  border-color:var(--hs-accent-text);
+}
+#hscredit-snippets [data-id=choices] {
+  max-height:120px;
+  overflow:auto;
+  border:1px solid var(--hs-border);
+  border-top:0;
+  padding:4px;
+}
+#hscredit-snippets [data-id=choices] label {padding:3px 5px}
+#hscredit-snippets [data-id=choices] label:hover {background:var(--hs-hover)}
+#hscredit-snippets .hs-preview {flex:1;display:flex;flex-direction:column;min-height:168px}
+#hscredit-snippets textarea {
+  flex:1;
+  width:100%;
+  padding:9px;
+  resize:none;
+  overflow-wrap:anywhere;
+  background:var(--hs-soft);
+  font:var(--hs-font-caption)/var(--hs-code-line-height) var(--hs-code-font);
+}
+#hscredit-snippets footer {padding:12px 14px;border-top:1px solid var(--hs-border)}
+#hscredit-snippets footer small {display:block;margin-top:6px}
+#hscredit-snippets .hs-actions button {flex:1;min-height:32px}
+#hscredit-snippets button[data-id=insert] {background:var(--hs-brand);color:var(--hs-on-brand);border-color:transparent}

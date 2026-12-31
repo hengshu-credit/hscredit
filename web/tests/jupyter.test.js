@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
-import {datasetCode,snippetCode,useJupyterSession} from '../src/jupyter.js'
+import {useJupyterSession} from '../src/jupyter.js'
+import {datasetCode,snippetCode} from '../../hscredit/resources/jupyter/labextensions/hscredit-snippets/static/code.js'
+import {createSidebar} from '../../hscredit/resources/jupyter/labextensions/hscredit-snippets/static/panel.js'
 import vite from '../vite.config.js'
 
-test('预构建扩展仅在平台嵌入时启用，同步字体和主题，保留原本折叠的文件栏',async()=>{
+test('预构建扩展仅在平台嵌入时启用，同步字体和主题',async()=>{
   const base=new URL('../../hscredit/resources/jupyter/labextensions/hscredit-theme/',import.meta.url)
   const {name,jupyterlab:{_build}}=JSON.parse(readFileSync(new URL('package.json',base),'utf8'))
   const src=new URL(_build.load,base)
@@ -18,14 +20,13 @@ test('预构建扩展仅在平台嵌入时启用，同步字体和主题，保�
   class MutationObserver{constructor(cb){this.cb=cb}observe(){events.set('panel',this.cb)}disconnect(){events.delete('panel')}}
   runInNewContext(readFileSync(src,'utf8'),{URL,window,document,MutationObserver})
   const plugin=(await window._JUPYTERLAB[name].get(_build.extension))()
-  const shell={leftCollapsed:false,collapseLeft(){this.leftCollapsed=true},expandLeft(){this.leftCollapsed=false}}
   const commands=[]
-  const app={shell,restored:Promise.resolve(),commands:{hasCommand:()=>true,execute:(id,{theme})=>{commands.push([id,theme]);document.body.dataset.jpThemeName=theme}}}
+  const app={restored:Promise.resolve(),commands:{hasCommand:()=>true,execute:(id,{theme})=>{commands.push([id,theme]);document.body.dataset.jpThemeName=theme}}}
   window.parent=window
   plugin.activate(app)
   assert.equal(events.size,0)
   window.parent=parent
-  window.frameElement={dataset:{snippets:'false'},hasAttribute:key=>key==='data-snippets'}
+  window.frameElement={hscredit:{}}
   plugin.activate(app)
   assert.equal(values.get('--hs-app-font'),'界面字体')
   assert.equal(values.get('--hs-code-font'),'代码字体')
@@ -34,17 +35,26 @@ test('预构建扩展仅在平台嵌入时启用，同步字体和主题，保�
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(values.get('--hs-surface'),'#151d31')
   assert.deepEqual(commands,[['apputils:change-theme','JupyterLab Dark']])
-  for(const initial of [false,true]){
-    shell.leftCollapsed=initial
-    window.frameElement.dataset.snippets='true'
-    events.get('panel')()
-    assert.equal(shell.leftCollapsed,true)
-    window.frameElement.dataset.snippets='false'
-    events.get('panel')()
-    assert.equal(shell.leftCollapsed,initial)
-  }
   events.get('pagehide')()
   assert.ok(!events.has('hscredit-theme-change')&&!events.has('panel'))
+})
+
+test('原生右栏展开时刷新目录，仅在窄窗口临时收起文件栏并在关闭时恢复',()=>{
+  class Widget {onAfterShow(){} onAfterHide(){}}
+  const shell={leftCollapsed:false,collapseLeft(){this.leftCollapsed=true},expandLeft(){this.leftCollapsed=false}}
+  let refreshed=0
+  for(const innerWidth of [850,1500]){
+    const panel=createSidebar(Widget,shell,{innerWidth})
+    panel.controls={refresh(){refreshed++}}
+    for(const initial of [false,true]){
+      shell.leftCollapsed=initial
+      panel.onAfterShow()
+      assert.equal(shell.leftCollapsed,innerWidth===850||initial)
+      panel.onAfterHide()
+      assert.equal(shell.leftCollapsed,initial)
+    }
+  }
+  assert.equal(refreshed,4)
 })
 
 test('取数代码固定资产标识和版本，不拼入同名数据集名称，图与表分别预览',()=>{
