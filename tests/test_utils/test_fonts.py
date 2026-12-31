@@ -44,6 +44,23 @@ def test_initialize_bundled_font_falls_back_when_install_is_denied(monkeypatch):
     assert fonts.get_default_font_name() == "楷体"
 
 
+@pytest.mark.parametrize("available,expected", [(True, "阿里妈妈方圆体 VF Medium"), (False, "楷体")])
+def test_lazy_excel_font_caches_install_failure_result(monkeypatch, available, expected):
+    """无法安装时只探测一次，已有字体与实际回退结果均可复用。"""
+    attempts = []
+
+    def denied():
+        attempts.append(1)
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(fonts, "_default_font_name", None)
+    monkeypatch.setattr(fonts, "install_bundled_font", denied)
+    monkeypatch.setattr(fonts, "is_font_available", lambda name: available)
+    assert fonts.get_default_excel_font_name() == expected
+    assert fonts.get_default_excel_font_name() == expected
+    assert len(attempts) == 1
+
+
 def test_initialize_bundled_font_uses_existing_brand_after_install_failure(monkeypatch):
     """安装失败但系统已有品牌字体时不应错误回退."""
     monkeypatch.setattr(

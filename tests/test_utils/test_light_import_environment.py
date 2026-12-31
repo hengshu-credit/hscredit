@@ -22,6 +22,43 @@ print(json.dumps(sorted(h.__all__)))
     assert json.loads(output) == sorted(hscredit.__all__)
 
 
+def test_light_excel_initializes_brand_font_on_first_default_write(tmp_path):
+    """轻量导入不预装字体，首次按默认样式导出时解析一次，普通和快速写入均需持久化。"""
+    code = """
+import sys
+from unittest.mock import patch
+import pandas as pd
+from openpyxl import load_workbook
+from hscredit.utils import fonts
+
+with patch.object(fonts, "install_bundled_font") as install:
+    from hscredit.excel import ExcelWriter, dataframe2excel
+    assert ExcelWriter(font="宋体").font == "宋体"
+    install.assert_not_called()
+    with ExcelWriter().set_filename(sys.argv[1]) as writer:
+        for speed in ("normal", "fast"):
+            dataframe2excel(pd.DataFrame({"特征": ["年龄"], "KS": [0.25]}), writer,
+                            sheet_name=speed, title="特征筛选", speed=speed, index=False)
+    assert ExcelWriter().font == "阿里妈妈方圆体 VF Medium"
+    install.assert_called_once_with()
+    assert "matplotlib.pyplot" not in sys.modules
+
+book = load_workbook(sys.argv[1], read_only=True)
+try:
+    for speed in ("normal", "fast"):
+        cells = [c for row in book[speed] for c in row if c.value is not None]
+        assert [c.value for c in cells] == ["特征筛选", "特征", "KS", "年龄", 0.25]
+        assert all(c.font.name == "阿里妈妈方圆体 VF Medium" and c.font.sz == 10 for c in cells)
+finally:
+    book.close()
+"""
+    subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", code, str(tmp_path / "轻量导出.xlsx")],
+        check=True,
+        env=dict(os.environ, HSCREDIT_LIGHT_IMPORT="1"),
+    )
+
+
 def test_environment_reports_loaded_version_mismatch(monkeypatch):
     import numpy
     from hscredit.utils.environment import check_environment, runtime_version

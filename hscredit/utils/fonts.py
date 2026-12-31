@@ -9,13 +9,16 @@ import platform
 import shutil
 import subprocess
 from pathlib import Path
+from threading import Lock
 from typing import Optional, Tuple
 
 FONT_NAME = "Alimama FangYuanTi VF"
 EXCEL_FONT_NAME = "阿里妈妈方圆体 VF Medium"
 FALLBACK_FONT_NAME = "楷体"
 FONT_FILENAME = "hscredit-font.ttf"
-_default_font_name = FALLBACK_FONT_NAME
+# 轻量导入跳过 init_setting，未初始化与安装失败后的楷体回退须分开保存。
+_default_font_name: Optional[str] = None
+_font_init_lock = Lock()
 
 
 def get_bundled_font_path() -> Path:
@@ -53,15 +56,18 @@ def initialize_bundled_font() -> str:
 
 
 def get_default_font_name() -> str:
-    """返回最近一次环境初始化选出的默认字体名称."""
+    """返回默认字体，轻量模式首次用到时仅初始化字体。"""
+    if _default_font_name is None:
+        with _font_init_lock:
+            if _default_font_name is None:
+                return initialize_bundled_font()
     return _default_font_name
 
 
 def get_default_excel_font_name() -> str:
     """返回 Excel 样式应使用的默认字体名称."""
-    if _default_font_name == FONT_NAME:
-        return EXCEL_FONT_NAME
-    return _default_font_name
+    font = get_default_font_name()
+    return EXCEL_FONT_NAME if font == FONT_NAME else font
 
 
 def _same_file_content(source: Path, destination: Path) -> bool:
