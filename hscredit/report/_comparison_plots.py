@@ -5,6 +5,36 @@ from io import BytesIO
 
 import numpy as np
 
+# 主题蓝、橙、黄绿、莓红、淡紫来自品牌色卡，青色补足第六个系列。
+# 黄绿在白底上用同色相的深色线条。形状和线型辅助辨认相近或重合的曲线。
+_COLORS = ("#2639E9", "#FE7715", "#819A3D", "#D4145A", "#C56CF0", "#008B8C")
+_STYLES = ("-", "--", "-.", ":", (0, (6, 2, 1, 2)), (0, (3, 1, 1, 1)))
+_MARKERS = ("o", "s", "^", "D", "P", "X")
+
+
+def _style_axis(ax):
+    """仅设置当前画布，沿用 HSCredit 默认的纯白无网格背景和主题色坐标轴。"""
+    from ..core.viz.utils import setup_axis_style
+
+    setup_axis_style(ax, hide_top_right=True)
+    ax.set_facecolor("white")
+    ax.grid(False, which="both")
+
+
+def _save_panel(fig, *, dpi):
+    """用显式不透明白底保存，避免 Notebook 主题及透明设置渗入工作簿。"""
+    buffer = BytesIO()
+    fig.savefig(buffer, format="png", dpi=dpi, facecolor="white", transparent=False, bbox_inches="tight")
+    fig.clear()
+    buffer.seek(0)
+    return buffer
+
+
+def _series_style(i, count, *, dense=False):
+    stride = max(1, count // (9 if dense else 22))
+    return dict(color=_COLORS[i], linestyle=_STYLES[i], marker=_MARKERS[i], markevery=(i % stride, stride), markersize=4.6, markeredgewidth=1.3, markerfacecolor="white", lw=1.9)
+
+
 # 统计量均取全量评估结果，不从抽点后的图形反算。
 _RANKING = (
     ("ROC", "假阳性率", "真阳性率", "AUC"),
@@ -30,24 +60,21 @@ def _legend(name, metric, row):
 def _panel(lines, axis, specs, threshold):
     """以相同颜色标识同一模型或评估标签，使用独立画布避免修改全局绘图状态。"""
     from matplotlib.ticker import PercentFormatter
-    from ..core.viz.utils import _create_subplots, _threaded_agg_rendering, get_series_colors, setup_axis_style
+    from ..core.viz.utils import _create_subplots, _threaded_agg_rendering
 
     decisions = specs == _DECISIONS
-    colors = get_series_colors(len(lines))
     rows = len(specs) // 2
     height = rows * (3.9 + 0.20 * len(lines))
     with _threaded_agg_rendering():
         fig, axes = _create_subplots(rows, 2, figsize=(12.0, height))
-    reference = dict(color="#8994AD", lw=1.1, ls="--", zorder=1)
+    reference = dict(color="#8A8FA3", lw=1.1, ls="--", zorder=1)
     for ax, (key, xlabel, ylabel, metric) in zip(axes.flat, specs):
-        setup_axis_style(ax, hide_top_right=True)
-        ax.set_axisbelow(True)
-        ax.grid(visible=True, color="#E2E6F2", lw=0.65)
+        _style_axis(ax)
         ax.set_xlim(0, 1)
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
         title = {"增益": "累计增益", "校准": "概率校准"}.get(key, key)
-        ax.set_title(f"{title} 曲线", color=colors[0], fontweight="bold", pad=9)
+        ax.set_title(f"{title} 曲线", color=_COLORS[0], fontweight="bold", pad=9)
         if key != "LIFT":
             ax.set_ylim(0, 1.01)
             ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
@@ -62,7 +89,7 @@ def _panel(lines, axis, specs, threshold):
         elif decisions:
             ax.axvline(threshold, **reference)
         handles = []
-        for (series, row), color in zip(lines, colors):
+        for i, (series, row) in enumerate(lines):
             points = series.get(key)
             if not points:
                 continue
@@ -70,29 +97,22 @@ def _panel(lines, axis, specs, threshold):
             (line,) = ax.plot(
                 x,
                 y,
-                color=color,
                 label=_legend(series[axis], metric, row),
                 drawstyle="steps-pre" if decisions or key == "PR" else "default",
-                marker="o" if key == "校准" or len(points) == 1 else None,
-                markersize=4,
-                lw=1.8,
+                **_series_style(i, len(points), dense=key != "校准"),
             )
             handles.append(line)
             if key == "KS":
                 peak = np.argmax(y)
-                ax.scatter([x[peak]], [y[peak]], s=24, color=color, zorder=3)
+                ax.scatter([x[peak]], [y[peak]], s=31, color=_COLORS[i], marker=_MARKERS[i], zorder=3)
             if decisions and row.get(metric) is not None:
-                ax.scatter([threshold], [row[metric]], s=24, color=color, zorder=3)
+                ax.scatter([threshold], [row[metric]], s=31, color=_COLORS[i], marker=_MARKERS[i], zorder=3)
         if key == "LIFT":
             ax.set_ylim(bottom=0)
         if handles:
             ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.23), borderaxespad=0, frameon=False, fontsize=9)
     fig.tight_layout(pad=1.2, w_pad=2.4, h_pad=1.1)
-    buffer = BytesIO()
-    fig.savefig(buffer, format="png", dpi=124, facecolor="white")
-    fig.clear()
-    buffer.seek(0)
-    return buffer, (980, round(980 * height / 12))
+    return _save_panel(fig, dpi=124), (980, round(980 * height / 12))
 
 
 def write_curve_sections(writer, ws, data, row, *, axis, first_section=1):

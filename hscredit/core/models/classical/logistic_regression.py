@@ -52,6 +52,45 @@ from .._contracts import (
 _SKLEARN_LOGISTIC_PARAMS = inspect.signature(SklearnLogisticRegression).parameters
 
 
+def _wide_design_vif(design, variance_inflation_factor):
+    """含截距的宽表共享一次分解，避免为每一列重新拟合全宽辅助回归。"""
+    # 有截距时斜率的 VIF 不随平移、缩放变化。中心化后每列平方和归一，
+    # 可识别列的 1 / (1 - R²) 是相关矩阵逆（秩亏时为伪逆）的相应对角元。
+    values = design[:, 1:]
+    varying = np.ptp(values, axis=0) > 0
+    result = np.full(design.shape[1], np.nan)
+    standardized = "standardize" in inspect.signature(variance_inflation_factor).parameters
+    # statsmodels 0.15 默认对非常量列中心化；旧版截距仍按原辅助回归计算。
+    if standardized and np.all(np.std(values, axis=0)[varying] > 1e-10) and not np.any(values[0, ~varying]):
+        result[0] = 1.0
+    else:
+        result[0] = variance_inflation_factor(design, 0)
+    if not varying.any():
+        return result
+
+    centered = values[:, varying]
+    centered -= centered.mean(axis=0)
+    centered /= np.linalg.norm(centered, axis=0)
+    # 只对 R 做 SVD，避免生成行数平方的正交矩阵。秩亏时检查各列是否参与
+    # 零空间关系，不能把完全共线列的伪逆对角元直接当作其 VIF。
+    triangular = np.linalg.qr(centered, mode="r")
+    del centered
+    _, singular, right = np.linalg.svd(triangular, full_matrices=True)
+    tol = np.finfo(float).eps * max(design.shape)
+    rank = int(np.count_nonzero(singular > tol * singular[0]))
+    dependent = np.linalg.norm(right[rank:], axis=0) > tol
+    inverse_diagonal = np.sum((right[:rank] / singular[:rank, None]) ** 2, axis=0)
+    residual_ratio = 1 / np.maximum(1.0, inverse_diagonal)
+    residual_ratio[dependent] = 0
+    r2 = 1 - residual_ratio
+    if standardized:
+        # 与新版 statsmodels 的完全共线截断一致。
+        r2 = np.minimum(r2, 1 - 1e-15)
+    with np.errstate(divide="ignore"):
+        result[np.flatnonzero(varying) + 1] = 1 / (1 - r2)
+    return result
+
+
 class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, ArtifactSerializableMixin, SklearnLogisticRegression):
     """扩展逻辑回归模型.
 
@@ -706,7 +745,9 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
             self.cov_matrix_ = np.linalg.pinv(XTWX)
 
         # 计算标准误差
-        std_err = np.sqrt(np.diag(self.cov_matrix_)).reshape(1, -1)
+        variances = np.diag(self.cov_matrix_)
+        # 秩亏设计的伪逆可能出现负的对角元，保留空值，不能将其解释为零标准误。
+        std_err = np.sqrt(variances, where=variances >= 0, out=np.full_like(variances, np.nan)).reshape(1, -1)
 
         # 分离截距和系数的标准误差
         if self.fit_intercept:
@@ -771,6 +812,8 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
         from statsmodels.stats.outliers_influence import variance_inflation_factor
 
         try:
+            if self.fit_intercept and X_design.shape[1] >= 32:
+                return _wide_design_vif(X_design, variance_inflation_factor)
             vif = [variance_inflation_factor(X_design, i) for i in range(X_design.shape[1])]
             return np.array(vif)
         except Exception:

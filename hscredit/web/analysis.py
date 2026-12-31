@@ -451,7 +451,8 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
     if comparison_mode or len(report_labels["训练集"]) > 1:
         from .model_comparison import add_candidate, comparison_context
 
-        comparison_result = comparison_context(report_frames, report_labels, config, source_name, dropped)
+        trend_partitions = {}
+        comparison_result = comparison_context(report_frames, report_labels, config, source_name, dropped, partitions=trend_partitions)
     comparison_cache = {} if model_count > 1 else None
     primary_stats = {}
     for index, key in enumerate(config["models"]):
@@ -482,7 +483,7 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
             importance.insert(0, "中文名称", importance.index.map(names).fillna(""))
         tables[f"{name} / 特征重要性"] = display_table(importance)
         if comparison_result is not None:
-            report._evaluation_comparison = add_candidate(comparison_result, key, catalog[key], config, report_frames, report_labels, report, probabilities, importance, summaries[key], best_key)
+            report._evaluation_comparison = add_candidate(comparison_result, key, catalog[key], config, report_frames, report_labels, report, probabilities, importance, summaries[key], best_key, partitions=trend_partitions)
         for section, table in report.get_training_process().items():
             if isinstance(table, pd.DataFrame) and not table.empty:
                 tables[f"{name} / {section}"] = display_table(table)

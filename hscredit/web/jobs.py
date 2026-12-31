@@ -1,6 +1,7 @@
 """任务队列与可终止的独立计算进程，主进程独占任务状态的发布权。"""
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import threading
 import time
 from collections import deque
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -57,6 +59,16 @@ def stage_result(directory, outcome):
                 write_json(directory / CHART_INDEX, images)
     summary = {key: result[key] for key in ("artifacts", "completion_message") if key in result}
     return {**outcome, "staged": True, "result": summary}
+
+
+def _running(process):
+    """重载后接管的是经身份核对的 psutil 进程，不再持有原 Popen 句柄。"""
+    if isinstance(process, psutil.Process):
+        try:
+            return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+    return process is not None and process.poll() is None
 
 
 def terminate_process_tree(process):
@@ -167,6 +179,47 @@ class JobManager:
         self.closed = False
         self.processes = {}
         self.threads = []
+        self.dev_supervisor = None
+
+    def restore(self, history):
+        """仅在持有工作区独占锁且仍属同一开发重载进程时恢复任务。"""
+        running, queued = [], []
+        for i, job in enumerate(history):
+            status = job["status"]
+            if status not in ACTIVE_STATUSES:
+                continue
+            identifier = job["id"]
+            if self.dev_supervisor and job.get("dev_supervisor") == self.dev_supervisor:
+                if status == "排队中":
+                    queued.append(identifier)
+                else:
+                    running.append(identifier)
+                    if status == "停止中":
+                        self.stop_requested.add(identifier)
+                continue
+            history[i] = self.workspace.update("jobs", identifier, status="失败", message="上次服务退出，任务中断，请重新提交", finished_at=now())
+        # 历史清单按提交时间倒排，先接管已在计算的任务，再按原顺序领取队列。
+        self.queue.extend(reversed(running))
+        self.queue.extend(reversed(queued))
+        self.index.publish(history)
+        self.workspace.job_index = self.index
+
+    def _resume_worker(self, job):
+        """确认原进程仍是当前工作区的同一任务，身份不符时绝不向该 PID 发送信号。"""
+        pid = job.get("worker_pid")
+        if not pid:
+            raise RuntimeError("开发服务重载时计算进程尚未登记，未重复启动任务")
+        try:
+            process = psutil.Process(pid)
+            if not _running(process):
+                return None
+            if process.create_time() != job.get("worker_created") or process.cmdline()[1:] != self._command(job["id"])[1:]:
+                raise RuntimeError("开发服务重载后计算进程身份不符，未接管该进程")
+            process._hscredit_created = process.create_time()
+            return process
+        except psutil.NoSuchProcess:
+            # 已在重载间隙退出，由调度线程核对原子写入的完成清单。
+            return None
 
     def start(self):
         for index in range(self.max_concurrent_jobs):
@@ -199,10 +252,11 @@ class JobManager:
     def close(self):
         with self.condition:
             self.closed = True
-            for identifier in list(self.queue):
-                self.stop(identifier)
-            for identifier in self.processes:
-                self.stop(identifier)
+            if not self.dev_supervisor:
+                for identifier in list(self.queue):
+                    self.stop(identifier)
+                for identifier in self.processes:
+                    self.stop(identifier)
             self.condition.notify_all()
         deadline = time.monotonic() + 20
         for thread in self.threads:
@@ -220,23 +274,37 @@ class JobManager:
                 if self.closed:
                     return
                 identifier = self.queue.popleft()
-                if self.workspace.get("jobs", identifier)["status"] != "排队中":
+                job = self.workspace.get("jobs", identifier)
+                if job["status"] not in ACTIVE_STATUSES:
                     continue
                 self.processes[identifier] = None
             started = time.monotonic()
             try:
-                self._run(identifier, started)
+                if job["status"] == "排队中":
+                    process = self._spawn(identifier)
+                    if process is None:
+                        continue
+                else:
+                    process = self._resume_worker(job)
+                    started -= max(0, time.time() - datetime.fromisoformat(job["started_at"]).timestamp())
+                    with self.condition:
+                        self.processes[identifier] = process
+                    action = "接管原进程" if process is not None else "核对原进程完成清单"
+                    logging.getLogger("uvicorn.error").info("开发服务重载，任务 %s %s（PID %s）", identifier, action, job["worker_pid"])
+                self._monitor(identifier, started, process)
             except Exception as exc:
                 process = self.processes[identifier]
-                if process is not None and process.poll() is None:
+                if _running(process):
                     terminate_process_tree(process)
                 with self.condition:
                     self._finish(identifier, started, status="失败", message=f"任务执行异常：{exc}", artifacts=[])
             finally:
-                for name in (SUMMARY_FILE, PREVIEW_FILE, STAGED_RESULT):
-                    with suppress(OSError):
-                        (self.workspace.path("jobs", identifier) / name).unlink(missing_ok=True)
                 with self.condition:
+                    # 仍在计算的任务由下一实例接管，不能在交接窗口删除预览或待发布结果。
+                    if identifier not in self.index.active:
+                        for name in (SUMMARY_FILE, PREVIEW_FILE, STAGED_RESULT):
+                            with suppress(OSError):
+                                (self.workspace.path("jobs", identifier) / name).unlink(missing_ok=True)
                     del self.processes[identifier]
                     self.stop_requested.discard(identifier)
 
@@ -255,7 +323,7 @@ class JobManager:
                     stream.write(b"\n")
             stream.write(line.encode("utf-8"))
 
-    def _run(self, identifier, started):
+    def _spawn(self, identifier):
         directory = self.workspace.path("jobs", identifier)
         environment = os.environ.copy()
         from hscredit.utils.parallel import get_physical_cpu_count
@@ -269,14 +337,19 @@ class JobManager:
             limit = min(int(configured), cpu_budget) if configured.isdigit() and int(configured) > 0 else cpu_budget
             environment[name] = str(limit)
         environment.update(HSCREDIT_LIGHT_IMPORT="1", MPLBACKEND="Agg", PYTHONIOENCODING="utf-8")
-        environment["HSCREDIT_PLATFORM_PARENT_PID"] = str(os.getpid())
-        environment["HSCREDIT_PLATFORM_PARENT_CREATED"] = str(psutil.Process().create_time())
+        # 开发模式的 API 会被替换，计算进程只随稳定的重载父进程退出。
+        pid, created = self.dev_supervisor or (os.getpid(), psutil.Process().create_time())
+        environment["HSCREDIT_PLATFORM_PARENT_PID"] = str(pid)
+        environment["HSCREDIT_PLATFORM_PARENT_CREATED"] = str(created)
         package_root = str(Path(__file__).resolve().parents[2])
         environment["PYTHONPATH"] = package_root + os.pathsep + environment.get("PYTHONPATH", "")
-        with (directory / "worker.log").open("wb") as log:
-            with self.condition:
-                if identifier in self.stop_requested or self.closed or self.workspace.get("jobs", identifier)["status"] != "排队中":
-                    return
+        with self.condition:
+            if identifier in self.stop_requested or self.closed or self.workspace.get("jobs", identifier)["status"] != "排队中":
+                return
+            if self.dev_supervisor:
+                # 在创建进程前持久化领取状态，异常退出也不能将已领取的任务再次入队。
+                self.workspace.update("jobs", identifier, status="运行中", message="正在启动计算")
+            with (directory / "worker.log").open("wb") as log:
                 options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
                 process = subprocess.Popen(self._command(identifier), cwd=directory, env=environment, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **options)
                 self.processes[identifier] = process
@@ -284,60 +357,74 @@ class JobManager:
                     process._hscredit_created = psutil.Process(process.pid).create_time()
                 except psutil.NoSuchProcess:
                     pass
-                self.workspace.update("jobs", identifier, status="运行中", started_at=now(), worker_pid=process.pid, cpu_budget=cpu_budget, message="正在启动计算")
-            last_progress = None
-            last_stamp = None
-            progress_path = directory / "progress.json"
-            while process.poll() is None:
-                with self.condition:
-                    stopping = identifier in self.stop_requested or self.closed
-                if stopping:
-                    try:
-                        terminate_process_tree(process)
-                    except (psutil.Error, RuntimeError, subprocess.TimeoutExpired) as exc:
-                        self.workspace.update("jobs", identifier, status="停止中", message=f"仍在停止计算：{exc}")
-                        with self.condition:
-                            self.condition.wait(timeout=0.5)
-                        continue
-                    break
-                try:
-                    stamp = progress_path.stat().st_mtime_ns
-                except FileNotFoundError:
-                    stamp = None
-                progress = read_progress(directory) if stamp is not None and stamp != last_stamp else None
-                if progress:
-                    last_stamp = stamp
-                if progress and progress != last_progress:
-                    with self.condition:
-                        if identifier not in self.stop_requested:
-                            node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
-                            self.workspace.update("jobs", identifier, progress=progress["progress"], message=progress["message"], **node_state)
-                    last_progress = progress
-                with self.condition:
-                    self.condition.wait(timeout=0.1)
-            # 兼容仍在信封内嵌完整结果的独立计算脚本。托管进程只传回清单，不再解析和重写大表。
-            outcome_path = directory / "outcome.json"
-            outcome = None
-            if process.returncode == 0 and outcome_path.is_file():
-                outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
-                if outcome.get("result") is not None and not outcome.get("staged"):
-                    write_json(directory / STAGED_RESULT, outcome["result"])
+                identity = {"worker_created": getattr(process, "_hscredit_created", None)} if self.dev_supervisor else {}
+                self.workspace.update("jobs", identifier, status="运行中", started_at=now(), worker_pid=process.pid, cpu_budget=cpu_budget, message="正在启动计算", **identity)
+                return process
+
+    def _monitor(self, identifier, started, process):
+        directory = self.workspace.path("jobs", identifier)
+        last_progress = None
+        last_stamp = None
+        progress_path = directory / "progress.json"
+        while _running(process):
             with self.condition:
-                if identifier in self.stop_requested or self.closed:
-                    # 结果发布与停止共享同一锁；停止后永远不再发布成功状态。
-                    (directory / "outcome.json").unlink(missing_ok=True)
-                    progress = read_progress(directory)
-                    node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
-                    self._finish(identifier, started, status="已停止", message="计算已停止，可按原配置重新执行", artifacts=[], **node_state)
+                if self.closed and self.dev_supervisor and identifier not in self.stop_requested:
                     return
-                if outcome is None:
-                    raise RuntimeError(f"计算进程异常退出（退出码 {process.returncode}），请检查任务日志")
-                if outcome.get("result") is not None:
-                    (directory / STAGED_RESULT).replace(directory / "result.json")
-                # 即使短节点在两次轮询之间结束，也随任务终态发布完整节点快照。
-                node_state = {"flow_execution": outcome["flow_execution"]} if "flow_execution" in outcome else {}
-                if outcome["ok"]:
-                    result = outcome["result"]
-                    self._finish(identifier, started, status="成功", progress=100, message=result.get("completion_message", "任务完成"), artifacts=result["artifacts"], **node_state)
-                else:
-                    self._finish(identifier, started, status="失败", message=outcome["message"], artifacts=[], **node_state)
+                stopping = identifier in self.stop_requested or self.closed
+            if stopping:
+                try:
+                    terminate_process_tree(process)
+                except (psutil.Error, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    self.workspace.update("jobs", identifier, status="停止中", message=f"仍在停止计算：{exc}")
+                    with self.condition:
+                        self.condition.wait(timeout=0.5)
+                    continue
+                break
+            try:
+                stamp = progress_path.stat().st_mtime_ns
+            except FileNotFoundError:
+                stamp = None
+            progress = read_progress(directory) if stamp is not None and stamp != last_stamp else None
+            if progress:
+                last_stamp = stamp
+            if progress and progress != last_progress:
+                with self.condition:
+                    if identifier not in self.stop_requested:
+                        node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
+                        self.workspace.update("jobs", identifier, progress=progress["progress"], message=progress["message"], **node_state)
+                last_progress = progress
+            with self.condition:
+                self.condition.wait(timeout=0.1)
+        # 兼容仍在信封内嵌完整结果的独立计算脚本。托管进程只传回清单，不再解析和重写大表。
+        outcome_path = directory / "outcome.json"
+        outcome = None
+        # 非原父进程无法可靠获得退出码，只接受 worker 最后一步原子写入的完成清单。
+        code = getattr(process, "returncode", None)
+        if code in (0, None) and outcome_path.is_file():
+            outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+            if outcome.get("result") is not None and not outcome.get("staged"):
+                write_json(directory / STAGED_RESULT, outcome["result"])
+        with self.condition:
+            if identifier in self.stop_requested or (self.closed and not self.dev_supervisor):
+                # 结果发布与停止共享同一锁；停止后永远不再发布成功状态。
+                (directory / "outcome.json").unlink(missing_ok=True)
+                progress = read_progress(directory)
+                node_state = {"flow_execution": progress["flow_execution"]} if "flow_execution" in progress else {}
+                self._finish(identifier, started, status="已停止", message="计算已停止，可按原配置重新执行", artifacts=[], **node_state)
+                return
+            if outcome is None:
+                if code is None:
+                    raise RuntimeError("开发服务重载后计算进程已退出，未找到完成清单，请检查任务日志")
+                raise RuntimeError(f"计算进程异常退出（退出码 {code}），请检查任务日志")
+            if outcome.get("result") is not None:
+                staged, published = directory / STAGED_RESULT, directory / "result.json"
+                # 重载可能落在结果原子改名与终态登记之间。
+                if staged.exists() or code is not None or not published.exists():
+                    staged.replace(published)
+            # 即使短节点在两次轮询之间结束，也随任务终态发布完整节点快照。
+            node_state = {"flow_execution": outcome["flow_execution"]} if "flow_execution" in outcome else {}
+            if outcome["ok"]:
+                result = outcome["result"]
+                self._finish(identifier, started, status="成功", progress=100, message=result.get("completion_message", "任务完成"), artifacts=result["artifacts"], **node_state)
+            else:
+                self._finish(identifier, started, status="失败", message=outcome["message"], artifacts=[], **node_state)

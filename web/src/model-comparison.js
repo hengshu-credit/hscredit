@@ -1,5 +1,26 @@
 import {distributionAxes,tooltipText} from './chart-labels.js'
+import {seriesPalette} from './chart-palette.js'
 import {profileValue} from './column-profile.js'
+import {readableAccent} from './theme.js'
+
+// 前五色取自衡枢色卡，补充青色与红紫色系拉开差异。完整目录决定序号，某条曲线缺失也不换色。
+const swatches=['#2639E9','#FE7715','#BADC58','#D4145A','#C56CF0','#008B8C']
+const markers=['circle','diamond','triangle','rect','roundRect','pin']
+const strokes=['solid','dashed',[9,3,2,3],'dotted',[14,4],[7,3,2,3,2,3]]
+export function comparisonPalette(count,surface){
+  const colors=swatches.map(color=>readableAccent(color,surface).toUpperCase())
+  if(count<=colors.length)return colors
+  const extra=seriesPalette(count+colors.length,colors[0],surface,swatches)
+  return [...new Set([...colors,...extra].map(color=>color.toUpperCase()))].slice(0,count)
+}
+const defaults=comparisonPalette(6,'#ffffff')
+function lineStyle(index,colors){
+  const color=colors[index%colors.length]
+  return {
+    symbol:markers[index%markers.length],symbolSize:7,itemStyle:{color},
+    lineStyle:{color,width:2.4,type:strokes[index%strokes.length]},emphasis:{focus:'series'},
+  }
+}
 
 // 数据集和标签使用服务端原名对齐。即使字典把不同字段展示成同一名称，也不能合并。
 export function comparisonSlice(report,axis,label,dataset){
@@ -16,7 +37,7 @@ export function metricValue(metric,value){
   return metric.percent?(100*value).toFixed(2)+'%':value.toFixed(4)
 }
 
-const widths={模型:152,标识:160,数据集:184,标签:156,训练标签:156,来源:184,验证方式:156,分组:152,主要特征:300,模型参数:320,坏样本定义:280}
+const widths={模型:152,标识:160,数据集:184,标签:156,训练标签:156,来源:184,验证方式:156,分组:152,期间:148,主要特征:300,模型参数:320,坏样本定义:280}
 export function comparisonColumns(keys){
   return [...new Set(keys)].map((key,i)=>({
     key,label:key,minWidth:widths[key]||Math.max(100,48+key.length*13),fixed:i===0?'left':undefined,
@@ -43,31 +64,30 @@ export const curveTypes=[
 ]
 
 // 绑定真实的曲线坐标和完整样本上计算的指标。各系列的横坐标独立，不能按点的序号对齐。
-export function curveChart(report,curve,{axis,dataset,label,model},display=String){
+export function curveChart(report,curve,{axis,dataset,label,model},display=String,colors=defaults){
   const byLabel=axis==='标签'
   const selected=row=>row.数据集===dataset&&(byLabel?row.模型===model:row.标签===label)
   const points=new Map((report.curves||[]).filter(selected).map(row=>[row[axis],row[curve.key]]))
   const scores=new Map(report.performance.filter(selected).map(row=>[row[axis],row[curve.metric]]))
   const metric=report.metrics.find(item=>item.name===curve.metric)
   const series=[]
-  for(const item of byLabel?report.labels:report.models){
+  for(const [index,item] of (byLabel?report.labels:report.models).entries()){
     const key=item[axis],data=points.get(key)
     if(!data?.length)continue
     const value=scores.get(key)
     const score=metric&&Number.isFinite(value)?'  '+(curve.short||curve.metric)+' '+metricValue(metric,value):''
     series.push({
       name:display(key)+score,type:'line',data,step:curve.step?'start':false,
-      showSymbol:curve.key==='校准'||data.length===1,symbol:'circle',symbolSize:6,
-      lineStyle:{width:2},emphasis:{focus:'series'},
+      showSymbol:curve.key==='校准'||data.length===1,...lineStyle(index,colors),
     })
   }
   if(!series.length)return null
   const lift=curve.key==='LIFT'
   if(curve.baseline)series.push({
     name:curve.baseline,type:'line',data:[[0,lift?1:0],[1,1]],z:1,silent:true,showSymbol:false,
-    lineStyle:{type:'dashed',width:1.5,opacity:0.65},tooltip:{show:false},
+    itemStyle:{color:'#78869B'},lineStyle:{color:'#78869B',type:'dashed',width:1.5,opacity:0.85},tooltip:{show:false},
   })
-  const axisOptions={type:'value',min:0,max:1,splitLine:{show:true},axisLabel:{formatter:percentTick}}
+  const axisOptions={type:'value',min:0,max:1,splitLine:{show:false},axisLabel:{formatter:percentTick}}
   return {
     animation:false,legend:{type:'scroll',top:0},series,
     xAxis:{...axisOptions,name:curve.x,nameLocation:'middle',...(curve.threshold?{axisLabel:{}}:{})},
@@ -80,31 +100,70 @@ export function curveChart(report,curve,{axis,dataset,label,model},display=Strin
   }
 }
 
-export function metricChart(slice,models,metric,display){
+export function metricChart(slice,models,metric,display,colors=defaults){
   const {axis,categories,rows}=slice
   // 逐模型对齐每个口径。保留单类 KS 的 0，缺失指标在图中留空。
-  const series=models.map(({模型:name})=>{
+  const series=models.map(({模型:name},i)=>{
     const values=new Map(rows.filter(row=>row.模型===name).map(row=>[row[axis],row[metric.name]]))
-    return {name,type:'bar',barMaxWidth:60,data:categories.map(key=>values.get(key)??null),
+    return {name,type:'bar',barMaxWidth:60,itemStyle:{color:colors[i]},data:categories.map(key=>values.get(key)??null),
       tooltip:{valueFormatter:value=>metricValue(metric,value)}}
   })
   return {
     ...axes(categories.map(display)),series,
-    yAxis:{type:'value',name:metric.name,splitLine:{show:true},axisLabel:metric.percent?{formatter:percentTick}:{}},
+    yAxis:{type:'value',name:metric.name,splitLine:{show:false},axisLabel:metric.percent?{formatter:percentTick}:{}},
   }
 }
 
-export function sampleChart(rows,labels){
-  const volume=(name,key)=>({
-    name,type:'bar',barMaxWidth:64,stack:'样本数',data:rows.map(row=>row[key]),
-    ...(key==='排除样本数'?{itemStyle:{opacity:0.35}}:{}),
+// 在同一数据集内先固定模型或评估标签，再选择分组。空期间保留在明细中，不连到时间轴。
+export function trendSlice(report,{axis,dataset,label,model,dimension,group}){
+  const byLabel=axis==='标签'
+  const source=(report.trends||[]).filter(row=>row.数据集===dataset&&(byLabel?row.模型===model:row.标签===label))
+  const available=new Set(source.map(row=>row.维度))
+  const dimensions=['时间','分组','分组时间'].filter(name=>available.has(name))
+  if(!available.has(dimension))dimension=dimensions[0]
+  const selected=source.filter(row=>row.维度===dimension)
+  const groups=dimension==='分组时间'?[...new Set(selected.map(row=>row.分组))]:[]
+  if(!groups.includes(group))group=groups.find(name=>name!=='（缺失）')??groups[0]
+  const rows=dimension==='分组时间'?selected.filter(row=>row.分组===group):selected
+  const time=dimension!=='分组',key=time?'期间':'分组'
+  // 某一分组当期没有样本，也在同一数据集的其他分组已有的期间留出断点。
+  const categories=[...new Set(selected.map(row=>row[key]))]
+  if(time)categories.sort()
+  const ticks=time?categories.filter(name=>name!=null&&name!=='（缺失）'):categories
+  const order=new Map(ticks.map((name,i)=>[name,i]))
+  const series=(byLabel?report.labels:report.models).map(row=>({name:row[axis],values:new Map()}))
+  const lookup=new Map(series.map(item=>[item.name,item.values]))
+  for(const row of rows)lookup.get(row[axis])?.set(row[key],row)
+  rows.sort((a,b)=>(order.get(a[key])??ticks.length)-(order.get(b[key])??ticks.length))
+  return {dimension,dimensions,group,groups,rows,series,ticks,time,hasMissing:time&&rows.some(row=>!order.has(row.期间))}
+}
+
+export function trendChart(slice,metric,display=String,colors=defaults){
+  const {time,ticks}=slice
+  const series=slice.series.map(({name,values},index)=>({
+    name:display(name),data:ticks.map(key=>values.get(key)?.[metric.name]??null),
+    ...(time?{type:'line',showSymbol:true,showAllSymbol:true,connectNulls:false,...lineStyle(index,colors)}
+      :{type:'bar',barMaxWidth:48,itemStyle:{color:colors[index]}}),
+    tooltip:{valueFormatter:value=>metricValue(metric,value)},
+  }))
+  if(!series.some(item=>item.data.some(Number.isFinite)))return null
+  const option=axes(ticks)
+  option.tooltip.axisPointer.type=time?'line':'shadow'
+  return {...option,series,
+    yAxis:{type:'value',splitLine:{show:false},axisLabel:metric.percent?{formatter:percentTick}:{}},
+  }
+}
+
+export function sampleChart(rows,labels,colors=defaults){
+  const volume=(key,color)=>({
+    name:key,type:'bar',barMaxWidth:64,stack:'样本数',data:rows.map(row=>row[key]),itemStyle:{color},
     tooltip:{valueFormatter:value=>profileValue(key,value)},
   })
   return {
     ...axes(labels),
     yAxis:[{type:'value',name:'样本数',minInterval:1},{type:'value',name:'坏样本率',min:0,axisLabel:{formatter:percentTick}}],
-    series:[volume('好样本','好样本数'),volume('坏样本','坏样本数'),volume('排除样本','排除样本数'),{
-      name:'坏样本率',type:'line',semanticRole:'badRate',yAxisIndex:1,symbolSize:7,
+    series:[volume('好样本数',colors[0]),volume('坏样本数',colors[3]),volume('排除样本数','#95A1B2'),{
+      name:'坏样本率（右轴）',type:'line',yAxisIndex:1,...lineStyle(2,colors),
       data:rows.map(row=>row.坏样本率),tooltip:{valueFormatter:value=>profileValue('坏样本率',value)},
     }],
   }

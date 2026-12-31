@@ -1,7 +1,7 @@
 <script setup>
-import {computed,inject,ref,watch} from 'vue'
+import {computed,inject,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {Download} from '@element-plus/icons-vue'
-import {comparisonColumns,comparisonSlice,curveChart,curveTypes,metricChart,metricValue,sampleChart} from '../model-comparison'
+import {comparisonColumns,comparisonPalette,comparisonSlice,curveChart,curveTypes,metricChart,metricValue,sampleChart,trendChart,trendSlice} from '../model-comparison'
 import {profileValue} from '../column-profile'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
@@ -11,6 +11,11 @@ const props=defineProps({report:{type:Object,required:true},downloadable:Boolean
 defineEmits(['download'])
 const {targetLabel,reportLabel}=inject('targetLabels')
 const tab=ref('performance'),sizes=ref({})
+const surface=ref('#ffffff')
+function refreshTheme(){surface.value=getComputedStyle(document.documentElement).getPropertyValue('--surface').trim()||'#ffffff'}
+onMounted(()=>{refreshTheme();window.addEventListener('hscredit-theme-change',refreshTheme)})
+onBeforeUnmount(()=>window.removeEventListener('hscredit-theme-change',refreshTheme))
+const colors=computed(()=>comparisonPalette(Math.max(props.report.models.length,props.report.labels.length),surface.value))
 const multiLabel=props.report.labels.length>1
 const multiModel=props.report.models.length>1
 const title=!multiModel&&multiLabel?'多标签评估':'模型对比'
@@ -22,7 +27,7 @@ const curveName=ref('ROC')
 const curve=computed(()=>curveTypes.find(item=>item.key===curveName.value))
 const overlay=computed(()=>curveChart(props.report,curve.value,{
   axis:curveAxis.value,dataset:dataset.value,label:label.value,model:model.value,
-},curveAxis.value==='标签'?targetLabel:String))
+},curveAxis.value==='标签'?targetLabel:String,colors.value))
 const metricName=ref(props.report.metrics[0].name)
 const metrics=computed(()=>new Map(props.report.metrics.map(item=>[item.name,item])))
 const metric=computed(()=>metrics.value.get(metricName.value))
@@ -35,19 +40,39 @@ watch(curve,value=>{
   if(metrics.value.has(value.metric))metricName.value=value.metric
 })
 const slice=computed(()=>comparisonSlice(props.report,axis.value,label.value,dataset.value))
-const chart=computed(()=>metricChart(slice.value,props.report.models,metric.value,axis.value==='标签'?targetLabel:reportLabel))
+const chart=computed(()=>metricChart(slice.value,props.report.models,metric.value,axis.value==='标签'?targetLabel:reportLabel,colors.value))
 const allRows=ref(false)
 const performanceRows=computed(()=>allRows.value?props.report.performance:slice.value.rows)
 const performanceColumns=computed(()=>comparisonColumns([
   '模型',...(allRows.value?['数据集','标签']:[axis.value]),metricName.value,...metrics.value.keys(),'有效样本数','坏样本率',
 ]))
 const hasValues=computed(()=>slice.value.rows.some(row=>Number.isFinite(row[metricName.value])))
+const trendAxis=ref(curveAxis.value),trendDimension=ref('时间'),trendGroup=ref()
+const standardMetrics=['AUC','KS','PSI'],overview=standardMetrics.join('、')
+const trendMetric=ref(overview),allTrends=ref(false)
+const trendSource=computed(()=>props.report.datasets.find(item=>item.数据集===dataset.value))
+const trend=computed(()=>trendSlice(props.report,{
+  axis:trendAxis.value,dataset:dataset.value,label:label.value,model:model.value,
+  dimension:trendDimension.value,group:trendGroup.value,
+}))
+const trendNames=computed(()=>trendMetric.value===overview?standardMetrics:[trendMetric.value])
+const trendPanels=computed(()=>trendNames.value.map(name=>({
+  name,option:trendChart(trend.value,metrics.value.get(name),trendAxis.value==='标签'?targetLabel:String,colors.value),
+})))
+const trendColumns=computed(()=>{
+  const {dimension,time}=trend.value
+  const scope=allTrends.value?['模型','数据集','标签','维度','分组','期间']:[
+    trendAxis.value,...(time?['期间']:[]),...(dimension!=='时间'?['分组']:[]),
+  ]
+  return comparisonColumns([...scope,...trendNames.value,'样本数','有效样本数','坏样本数','坏样本率',...metrics.value.keys(),'模型','标签','数据集'])
+})
+const frequencies={Y:'年',Q:'季度',M:'月',W:'周',D:'日',h:'小时'}
 const dimensions=computed(()=>[...new Set(props.report.distribution.map(row=>row.维度))])
 const dimension=ref(dimensions.value.includes('总体')?'总体':dimensions.value[0])
 const overall=computed(()=>dimension.value==='总体')
 const sampleRows=computed(()=>props.report.distribution.filter(row=>row.标签===label.value&&row.维度===dimension.value&&(overall.value||row.数据集===dataset.value)))
 const sampleAxis=computed(()=>overall.value?'数据集':'分组')
-const distribution=computed(()=>sampleChart(sampleRows.value,sampleRows.value.map(row=>overall.value?reportLabel(row.数据集):row.分组)))
+const distribution=computed(()=>sampleChart(sampleRows.value,sampleRows.value.map(row=>overall.value?reportLabel(row.数据集):row.分组),colors.value))
 const distributionColumns=computed(()=>comparisonColumns([sampleAxis.value,...Object.keys(sampleRows.value[0]||{}).filter(name=>!['标签','分组','数据集','维度'].includes(name))]))
 const chooseLabel=computed(()=>tab.value==='samples'||axis.value==='数据集')
 const chooseDataset=computed(()=>tab.value==='samples'?!overall.value:axis.value==='标签')
@@ -70,6 +95,7 @@ function format(name,value){
     <p class="training muted">训练主标签 <strong>{{targetLabel(report.primary_label)}}</strong><template v-if="multiLabel"> · 每个模型只用该标签训练。评估不同标签时，复用同一个已拟合模型。</template></p>
     <el-tabs v-model="tab">
       <el-tab-pane label="效果对比" name="performance"/>
+      <el-tab-pane v-if="report.trends" label="分组与时间" name="trends"/>
       <el-tab-pane label="样本分布" name="samples"/>
       <el-tab-pane label="模型摘要" name="models"/>
     </el-tabs>
@@ -110,7 +136,7 @@ function format(name,value){
       <p v-else class="empty muted" role="status">当前范围没有可绘制的{{curve.title||curve.key}}曲线</p>
       <h4>指标对比</h4>
     </section>
-    <div v-if="tab!=='models'" class="filters">
+    <div v-if="tab==='performance'||tab==='samples'" class="filters">
       <template v-if="tab==='performance'">
         <el-radio-group v-if="multipleAxes" v-model="axis" aria-label="对比维度">
           <el-radio-button value="数据集">按数据集</el-radio-button>
@@ -153,6 +179,69 @@ function format(name,value){
       <DataTable :key="axis+metricName+allRows" data-assistant-stats compact :show-tools="performanceRows.length>10" :rows="performanceRows"
         :column-groups="performanceColumns" :format-value="format"/>
     </template>
+    <p v-else-if="tab==='trends'&&!report.trends.length" class="empty muted">在「配置运行参数」的「评估报告」中选择时间字段或分组字段，重新运行后可查看各模型的分组与时间趋势。</p>
+    <section v-else-if="tab==='trends'" class="trends" aria-label="分组与时间表现">
+      <div class="filters">
+        <el-radio-group v-if="multiLabel&&multiModel" v-model="trendAxis" aria-label="趋势对比方式">
+          <el-radio-button value="模型">多模型</el-radio-button>
+          <el-radio-button value="标签">多标签</el-radio-button>
+        </el-radio-group>
+        <label class="scope">数据集
+          <el-select v-if="report.datasets.length>1" v-model="dataset" aria-label="趋势数据集" filterable>
+            <el-option v-for="item in report.datasets" :key="item.数据集" :value="item.数据集" :label="reportLabel(item.数据集)"/>
+          </el-select>
+          <strong v-else>{{reportLabel(dataset)}}</strong>
+        </label>
+        <label v-if="trendAxis==='模型'" class="scope">评估标签
+          <el-select v-if="multiLabel" v-model="label" aria-label="趋势评估标签" filterable>
+            <el-option v-for="item in report.labels" :key="item.标签" :value="item.标签" :label="targetLabel(item.标签)"/>
+          </el-select>
+          <strong v-else>{{targetLabel(label)}}</strong>
+        </label>
+        <label v-else class="scope">模型
+          <el-select v-if="multiModel" v-model="model" aria-label="趋势模型" filterable>
+            <el-option v-for="item in report.models" :key="item.模型" :value="item.模型"/>
+          </el-select>
+          <strong v-else>{{model}}</strong>
+        </label>
+      </div>
+      <div class="filters">
+        <el-radio-group v-if="trend.dimensions.length>1" :model-value="trend.dimension" @update:model-value="trendDimension=$event" aria-label="趋势维度">
+          <el-radio-button v-for="key in trend.dimensions" :key="key" :value="key">{{key==='分组时间'?'分组内时间':key}}</el-radio-button>
+        </el-radio-group>
+        <label v-if="trend.groups.length" class="scope">分组
+          <el-select :model-value="trend.group" @update:model-value="trendGroup=$event" filterable aria-label="趋势分组">
+            <el-option v-for="name in trend.groups" :key="name" :value="name"/>
+          </el-select>
+        </label>
+        <label>展示指标
+          <el-select v-model="trendMetric" aria-label="趋势指标">
+            <el-option :value="overview"/>
+            <el-option v-for="item in report.metrics" :key="item.name" :value="item.name"/>
+          </el-select>
+        </label>
+      </div>
+      <p class="muted">
+        <template v-if="trend.dimension!=='时间'&&trendSource.分组字段">分组字段 <strong>{{trendSource.分组字段}}</strong> · </template>
+        <template v-if="trend.time&&trendSource.时间字段">时间字段 <strong>{{trendSource.时间字段}}</strong>（{{frequencies[trendSource.时间频率]||trendSource.时间频率}}） · </template>
+        PSI 以同一模型、同一标签的全部有效训练样本为基准。<template v-if="trend.hasMissing">日期缺失的样本仅列在明细中。</template>
+      </p>
+      <div class="trend-grid">
+        <article v-for="panel in trendPanels" :key="panel.name">
+          <h4>{{panel.name}} <span class="muted">{{metrics.get(panel.name).direction==='min'?'越低越好':'越高越好'}}</span></h4>
+          <ChartFrame v-if="panel.option" v-model="sizes[panel.name]" :label="panel.name+'趋势'">
+            <Chart :option="panel.option" :aria-label="panel.name+' · '+trend.dimension+'对比'"/>
+          </ChartFrame>
+          <p v-else class="empty muted" role="status">当前范围没有可绘制的 {{panel.name}} 数值</p>
+        </article>
+      </div>
+      <header class="details">
+        <h4>分组与时间明细</h4>
+        <el-switch v-model="allTrends" active-text="展示全部分组与时间明细" aria-label="展示全部分组与时间明细"/>
+      </header>
+      <DataTable :key="allTrends+'-'+trend.dimension+'-'+trendAxis+'-'+trendMetric" data-assistant-stats compact
+        :rows="allTrends?report.trends:trend.rows" :column-groups="trendColumns" :format-value="format"/>
+    </section>
     <template v-else-if="tab==='samples'">
       <ChartFrame v-if="sampleRows.length" v-model="sizes.samples" label="样本分布">
         <Chart :option="distribution" :aria-label="dimension+'样本数与坏样本率'"/>
@@ -184,6 +273,13 @@ h4{margin:16px 0 8px}
 .curves h4{border-top:1px solid var(--line-soft);padding-top:14px}
 .curves .filters>label{width:min(176px,100%)}
 .curves .filters>label.scope{width:min(312px,100%)}
+.trend-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+.trend-grid article{min-width:0;border:1px solid var(--line-soft);padding:12px}
+.trend-grid article:only-child{grid-column:1/-1;--chart-height:336px}
+.trend-grid h4{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px}
+.trend-grid .chart-area{margin-bottom:0}
+.trend-grid .empty{min-height:280px}
+@container (max-width:980px){.trend-grid{grid-template-columns:minmax(0,1fr)}}
 strong{font-weight:600;color:var(--text);overflow-wrap:anywhere}
 .filters{margin-bottom:10px}
 .filters>.el-radio-group{flex-wrap:nowrap}

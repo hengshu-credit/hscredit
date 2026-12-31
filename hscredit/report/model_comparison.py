@@ -1,7 +1,6 @@
 """将平台的逐模型、逐标签评估结果编排成可筛选的对比工作簿。"""
 
 import json
-from io import BytesIO
 from math import ceil
 from textwrap import fill
 
@@ -13,6 +12,8 @@ from openpyxl.utils import get_column_letter, quote_sheetname
 
 from ..excel import ExcelWriter, dataframe2excel
 from ..excel.writer import literal_strings
+from ._comparison_plots import _COLORS, _save_panel, _style_axis
+from ._comparison_trends import trend_sections, write_trend_charts
 from ._excel_layout import title_pattern
 from ._model_layout import chapter_number, configuration_table, fit_report_titles, write_model_contents
 from ._parameters import validate_report_output
@@ -130,17 +131,17 @@ def _draw_chart(writer, ws, row, part, metrics, spans):
     from matplotlib.ticker import MaxNLocator
 
     from ..core.viz.style import get_defaults, get_font_sizes
-    from ..core.viz.utils import _create_subplots, _threaded_agg_rendering, get_series_colors, setup_axis_style
+    from ..core.viz.utils import _create_subplots, _threaded_agg_rendering
 
     models = list(part["模型"].unique())
     datasets = list(part["数据集"].unique())
-    sizes, colors = get_font_sizes(), get_series_colors(len(models))
+    sizes = get_font_sizes()
     height = 0.65 + ceil(len(metrics) / 2) * (0.85 + len(datasets) * max(0.86, 0.29 * len(models) + 0.25))
     with _threaded_agg_rendering():
         fig, axes = _create_subplots(ceil(len(metrics) / 2), min(len(metrics), 2), figsize=(11, height), squeeze=False, sharey="row")
     for axis, spec in zip(axes.flat, metrics):
         metric = spec["name"]
-        setup_axis_style(axis, hide_top_right=True)
+        _style_axis(axis)
         axis.set_title(metric, color="#" + writer.theme_color.lstrip("#"), fontsize=sizes["title"], weight="bold")
         panel = part.pivot(index="数据集", columns="模型", values=metric).reindex(index=datasets, columns=models)
         width = 0.78 / len(models)
@@ -149,7 +150,7 @@ def _draw_chart(writer, ws, row, part, metrics, spans):
         for i, model in enumerate(models):
             y = np.arange(len(datasets)) + width * (i - (len(models) - 1) / 2)
             values = panel[model].to_numpy(dtype=float)
-            axis.barh(y, values, height=width * 0.84, color=colors[i], label=model)
+            axis.barh(y, values, height=width * 0.84, color=_COLORS[i], label=model)
             for pos, value in zip(y, values):
                 if np.isfinite(value):
                     sign = 1 if value >= 0 else -1
@@ -167,18 +168,12 @@ def _draw_chart(writer, ws, row, part, metrics, spans):
         axis.set_xticks(ticks)
         axis.set_xticklabels([format(value, ".0%" if spec["percent"] else ".3g") for value in ticks])
         axis.tick_params(labelsize=sizes["tick"])
-        axis.set_axisbelow(True)
-        axis.grid(False)
-        axis.grid(axis="x", color="#DCE0F0", linestyle="--", alpha=0.7)
     if len(metrics) < axes.size:
-        axes.flat[-1].set_visible(False)
+        fig.delaxes(axes.flat[-1])
     handles, names = axes.flat[0].get_legend_handles_labels()
     fig.legend(handles, names, loc="upper center", ncol=min(3, len(models)), frameon=False, fontsize=sizes["legend"])
     fig.tight_layout(rect=(0, 0, 1, 1 - (0.65 if len(models) > 3 else 0.39) / height))
-    image = BytesIO()
-    fig.savefig(image, format="png", dpi=get_defaults()["dpi"])
-    fig.clear()
-    image.seek(0)
+    image = _save_panel(fig, dpi=get_defaults()["dpi"])
     end, _ = writer.insert_pic2sheet(ws, image, (row, 2), figsize=(980, int(980 * height / 11)))
     return end
 
@@ -333,7 +328,7 @@ def _glossary(writer, ws, data, percentages):
         _table(writer, ws, pd.DataFrame(rows, columns=["曲线", "横轴", "纵轴及说明"]), end, percentages, left=["纵轴及说明"])
 
 
-def _chapters(writer, data, detail_title):
+def _chapters(writer, data, detail_title, trends):
     """沿用 ModelReport 目录、序号、版本信息及回链。自定义明细表名冲突时仅调整同名附页。"""
     sections = [
         ("基本信息", "项目目标、数据集来源、训练与评估标签、样本统计"),
@@ -349,6 +344,7 @@ def _chapters(writer, data, detail_title):
         sections.append(("多模型曲线", "固定数据集和评估标签，对比各模型表现"))
         if len(data["labels"]) > 1:
             sections.append(("多标签曲线", "固定数据集和已拟合模型，对比各评估标签"))
+    sections.extend(trends)
     entries = []
     for number, (name, note) in enumerate(sections, 1):
         title = f"{number}-{name}"
@@ -372,12 +368,27 @@ def _chapters(writer, data, detail_title):
         title = f"{chapter_number(entry['序号'])}、{main_titles.get(name, name)}"
         writer.insert_value2sheet(ws, "B2", value=title, style="header_middle")
         writer.insert_hyperlink2sheet(ws, "B2", hyperlink=f"#{quote_sheetname(contents.title)}!B2")
-        if name in ("模型性能", "多模型曲线", "多标签曲线"):
+        if name in ("模型性能", "多模型曲线", "多标签曲线", "时间趋势", "分组对比"):
             for col in range(2, 10):
                 writer.set_column_width(ws, col, 18)
             writer.set_freeze_panes(ws, "B4")
         pages.append(ws)
     return pages
+
+
+def _trends(writer, pages, data, summary, percentages):
+    """趋势图和明细互链，保留单模型、数据集、标签、分组、期间交叉的全量明细。"""
+    detail = pages[-1]
+    for idx, ws in enumerate(pages):
+        start = 2 + idx * 3
+        name = ws.title.split("-", 1)[-1]
+        writer.insert_value2sheet(summary, (4, start), f"查看{name}", style="middle", end_space=(4, min(9, start + 2)), bold=True, font_color=writer.theme_color)
+        writer.insert_hyperlink2sheet(summary, (4, start), hyperlink=f"#{quote_sheetname(ws.title)}!B2")
+        if ws is not detail:
+            write_trend_charts(writer, ws, data, detail, time=name.startswith("时间趋势"))
+    _section(writer, detail, 5, "1、分组与时间的模型评估指标")
+    _note(writer, detail, 6, "各维度独立评估。PSI 的基准是同一模型、同一评估标签的全部有效训练样本。", end_col=9)
+    _table(writer, detail, pd.DataFrame(data["trends"]), 7, percentages, freeze=3, colors=["KS", "AUC", "PSI"])
 
 
 def write_model_comparison(path, comparison, *, sheet=None):
@@ -391,8 +402,10 @@ def write_model_comparison(path, comparison, *, sheet=None):
     with literal_strings(), ExcelWriter() as writer:
         if writer.style_sheet is not None and writer.style_sheet.title == title:
             writer.style_sheet.title = "_样式"
-        pages = _chapters(writer, data, title)
-        intro, summary, detail, stability, models, groups, matrix, glossary, *curves = pages
+        trends = trend_sections(data)
+        pages = _chapters(writer, data, title, trends)
+        intro, summary, detail, stability, models, groups, matrix, glossary, *curves = pages[: len(pages) - len(trends)]
+        trend_pages = pages[len(pages) - len(trends) :]
         _basic(writer, intro, data, percentages)
         _performance(writer, summary, data, performance, percentages, curves)
         _section(writer, detail, 5, "1、模型评估指标明细")
@@ -412,8 +425,10 @@ def write_model_comparison(path, comparison, *, sheet=None):
 
             for ws, axis in zip(curves, ("模型", "标签")):
                 write_curve_sections(writer, ws, data, 5, axis=axis)
+        if trends:
+            _trends(writer, trend_pages, data, summary, percentages)
         for ws in pages:
             _fit_titles(ws)
-            if ws not in [summary, *curves]:
+            if ws not in [summary, *curves, *trend_pages[:-1]]:
                 _format_sheet(writer, ws, glossary=ws is glossary)
         writer.set_filename(path)

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {comparisonColumns,comparisonSlice,curveChart,curveTypes,metricChart,metricValue,sampleChart} from '../src/model-comparison.js'
+import {comparisonColumns,comparisonPalette,comparisonSlice,curveChart,curveTypes,metricChart,metricValue,sampleChart,trendChart,trendSlice} from '../src/model-comparison.js'
+import {contrast} from '../src/theme.js'
 
 const models=[{模型:'逻辑回归'},{模型:'随机森林'}]
 const report={
@@ -121,4 +122,78 @@ test('旧报告、空曲线、无有效组合时不单独绘制基线',()=>{
   assert.equal(curveChart({...curves,curves:undefined},type('ROC'),selection),null)
   assert.equal(curveChart(curves,type('ROC'),{...selection,dataset:'评估集1 · OOT'}),null)
   assert.equal(curveChart(curves,type('PR'),selection),null)
+})
+
+const point={模型:'逻辑回归',数据集:'训练集',标签:'MOB1>7',维度:'时间',分组:null,期间:'2026-01',AUC:0.72,KS:0.38,PSI:0.03}
+const trends={...curves,trends:[
+  {...point,期间:'2026-03',AUC:0.68},
+  {...point,期间:'（缺失）',AUC:0.96},
+  {...point,期间:'2026-02',AUC:null,KS:0,PSI:null},
+  point,
+  {...point,模型:'随机森林',AUC:0.71},
+  {...point,数据集:'评估集1 · OOT',AUC:0.63},
+  {...point,维度:'分组',分组:'线上',期间:null,AUC:0.64},
+  {...point,维度:'分组',分组:'线下',期间:null,AUC:null},
+  {...point,维度:'分组',分组:'线上',期间:null,标签:'MOB1>3',AUC:0.77},
+  {...point,维度:'分组',分组:'线上',期间:null,模型:'随机森林',AUC:0.82},
+  {...point,维度:'分组时间',分组:'线上',期间:'2026-01',AUC:0.64},
+  {...point,维度:'分组时间',分组:'线下',期间:'2026-02',AUC:0.55},
+  {...point,维度:'分组时间',分组:'线上',期间:'2026-03',AUC:0.58},
+]}
+
+test('按时间比较同一评估标签下各模型，期间排序、空值断点、单类 KS 和缺失日期独立保留',()=>{
+  const slice=trendSlice(trends,selection)
+  assert.deepEqual(slice.dimensions,['时间','分组','分组时间'])
+  assert.deepEqual(slice.rows.map(row=>row.期间),['2026-01','2026-01','2026-02','2026-03','（缺失）'])
+  const chart=trendChart(slice,auc)
+  assert.deepEqual(chart.xAxis.data,['2026-01','2026-02','2026-03'])
+  assert.deepEqual(chart.series.map(s=>s.data),[[0.72,null,0.68],[0.71,null,null]])
+  assert.ok(chart.series.every(s=>s.type==='line'&&s.showSymbol&&s.connectNulls===false))
+  assert.deepEqual(trendChart(slice,ks).series[0].data,[0.38,0,0.38])
+  assert.deepEqual(trendChart(slice,{name:'PSI'}).series[0].data,[0.03,null,0.03])
+  assert.equal(trendChart(slice,{name:'空指标'}),null)
+  assert.equal(trends.trends[0].期间,'2026-03')
+})
+
+test('分组柱图固定模型后按标签原名取值，保留无值分组',()=>{
+  const slice=trendSlice(trends,{...selection,axis:'标签',dimension:'分组'})
+  const chart=trendChart(slice,auc,label=>label.replace('MOB1','首期'))
+  assert.deepEqual(chart.xAxis.data,['线上','线下'])
+  assert.deepEqual(chart.series.map(s=>s.name),['首期>7','首期>3'])
+  assert.deepEqual(chart.series.map(s=>s.data),[[0.64,null],[0.77,null]])
+  assert.ok(chart.series.every(s=>s.type==='bar'))
+})
+
+test('分组内时间按所选分组取数，跨组缺失期间留空，切换到只有一期的数据集时仍可查看',()=>{
+  const scoped={...selection,dimension:'分组时间',group:'线上'}
+  const first=trendSlice(trends,scoped)
+  assert.deepEqual(first.groups,['线上','线下'])
+  assert.equal(first.rows.length,2)
+  assert.deepEqual(trendChart(first,auc).series[0].data,[0.64,null,0.58])
+  assert.deepEqual(trendChart(trendSlice(trends,{...scoped,group:'线下'}),auc).series[0].data,[null,0.55,null])
+  const oot=trendSlice(trends,{...scoped,dataset:'评估集1 · OOT'})
+  assert.equal(oot.dimension,'时间')
+  const item=trendChart(oot,auc).series[0]
+  assert.deepEqual(item.data,[0.63])
+  assert.ok(item.showSymbol)
+  assert.deepEqual(trendSlice(curves,selection).dimensions,[])
+})
+
+test('深浅色背景下六个模型均有不同线型和可辨色，曲线缺项时颜色仍与趋势及指标图一致',()=>{
+  for(const surface of ['#ffffff','#151d31']){
+    const colors=comparisonPalette(6,surface)
+    assert.equal(new Set(colors).size,6)
+    assert.ok(colors.every(color=>contrast(color,surface)>=4.5))
+    assert.deepEqual(comparisonPalette(10,surface).slice(0,6),colors)
+    const source={...trends,models:Array.from({length:6},(_,i)=>models[i]||{模型:'模型'+i})}
+    const time=trendChart(trendSlice(source,selection),ks,String,colors)
+    assert.equal(new Set(time.series.map(s=>String(s.lineStyle.type))).size,6)
+    assert.equal(new Set(time.series.map(s=>s.symbol)).size,6)
+    const missing={...source,curves:source.curves.filter(row=>row.模型!=='逻辑回归')}
+    const roc=curveChart(missing,type('ROC'),selection,String,colors)
+    const bar=metricChart(comparisonSlice(source,'数据集',selection.label),source.models,ks,String,colors)
+    assert.equal(roc.series[0].lineStyle.color,colors[1])
+    assert.equal(time.series[1].lineStyle.color,colors[1])
+    assert.equal(bar.series[1].itemStyle.color,colors[1])
+  }
 })

@@ -36,7 +36,7 @@ from .preview import PreviewFilter, preview_page, preview_values
 from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
-from .jobs import ACTIVE_STATUSES, MAX_ACTIVE_JOBS, JobManager, read_chart_index
+from .jobs import MAX_ACTIVE_JOBS, JobManager, read_chart_index
 from .job_output import read_flow_result, read_output, SUMMARY_FILE
 from .cache import ReadCache
 from .flow_field_preview import FramePortRequest, port_columns
@@ -449,13 +449,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             lock_file.close()
             raise RuntimeError("该数据目录已有运行中的平台，请使用其他 data_dir") from exc
         try:
-            history = workspace.list("jobs")
-            for i, job in enumerate(history):
-                if job["status"] in ACTIVE_STATUSES:
-                    history[i] = workspace.update("jobs", job["id"], status="失败", message="上次服务退出，任务中断，请重新提交", finished_at=now())
-            manager.index.publish(history)
-            workspace.job_index = manager.index
-            del history
+            manager.restore(workspace.list("jobs"))
             from anyio import CapacityLimiter
 
             app.state.preview_slots = CapacityLimiter(4)
@@ -1036,6 +1030,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                     directory = workspace.path("jobs", job["id"])
                     directory.mkdir()
                     directories.append(directory)
+                    if manager.dev_supervisor:
+                        job["dev_supervisor"] = manager.dev_supervisor
                     write_json(directory / "metadata.json", job)
                 if saved_flow is not None:
                     workspace.update("flows", saved_flow["id"], job_id=jobs[0]["id"], revision=saved_flow["revision"] + 1, updated_at=now())

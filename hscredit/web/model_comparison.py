@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score
 
-from hscredit.core.metrics import psi
+from hscredit.core.metrics import MonitoringBaseline
 from hscredit.core.metrics._semantics import validate_amounts
 from hscredit.core.models._contracts import positive_probability
 from hscredit.core.models.base import _evaluate_binary_predictions
@@ -66,6 +66,16 @@ def _label_details(names, config):
     ]
 
 
+def _complete_groups(groups):
+    """真实组名即便是缺失标记也不与空值合并。"""
+    if not groups.isna().any():
+        return groups
+    missing = "（缺失）"
+    while groups.eq(missing).any():
+        missing += "＊"
+    return groups.fillna(missing)
+
+
 def _dimensions(frame, config, info):
     yield "总体", pd.Series("全部", index=frame.index)
     period = None
@@ -76,25 +86,35 @@ def _dimensions(frame, config, info):
         info.update(时间字段=config["date"], 时间频率=freq)
         info["日期起点"] = str(dates.min().date()) if dates.notna().any() else None
         info["日期终点"] = str(dates.max().date()) if dates.notna().any() else None
-        yield period, date_groups(dates, freq)
+        yield period, _complete_groups(date_groups(dates, freq))
     if config.get("group"):
         group = config["group"]
         info["分组字段"] = group
-        yield group if group not in ("总体", period) else f"分组（{group}）", frame[group].astype("string")
+        yield group if group not in ("总体", period) else f"分组（{group}）", _complete_groups(frame[group].astype("string"))
 
 
-def _distribution(frame, mapped, config, info):
+def _trend_slices(dimensions, config):
+    """按行位置复用分布表的分组，时间、客群及客群内时间各自独立。"""
+    period = dimensions[1][1] if config.get("date") else None
+    group = dimensions[-1][1] if config.get("group") else None
+    if period is not None:
+        for value, indices in period.groupby(period, sort=True, observed=True).indices.items():
+            yield "时间", None, str(value), indices
+    if group is not None:
+        for value, indices in group.groupby(group, sort=True, observed=True).indices.items():
+            yield "分组", str(value), None, indices
+    if period is not None and group is not None:
+        for (name, value), indices in group.groupby([group, period], sort=True, observed=True).indices.items():
+            yield "分组时间", str(name), str(value), indices
+
+
+def _distribution(frame, mapped, config, info, dimensions):
     """每个维度独立汇总，分母是当前样本集。件数、金额分别按标签有效行统计。"""
     amount = None
     if config.get("amount"):
         info["金额字段"] = config["amount"]
         amount = validate_amounts(frame[config["amount"]], len(frame))
-    for dimension, groups in _dimensions(frame, config, info):
-        missing = "（缺失）"
-        if groups.isna().any():
-            while groups.eq(missing).any():
-                missing += "＊"
-            groups = groups.fillna(missing)
+    for dimension, groups in dimensions:
         for label, values in mapped.items():
             counts = pd.DataFrame({"目标": values}, index=frame.index)
             if amount is not None:
@@ -126,7 +146,7 @@ def _distribution(frame, mapped, config, info):
                 yield result
 
 
-def comparison_context(frames, mapped, config, source_name, dropped):
+def comparison_context(frames, mapped, config, source_name, dropped, *, partitions=None):
     """以训练与报告共用的行索引建立数据集及标签目录，不重复读取快照。"""
     labels = list(next(iter(mapped.values())))
     bindings = iter(([config["test_dataset"]] if config.get("test_dataset") else []) + config.get("evaluation_datasets", []))
@@ -142,7 +162,10 @@ def comparison_context(frames, mapped, config, source_name, dropped):
             "特征数": len(config["features"]),
             "拆分前主标签排除数": dropped if name == "训练集" else None,
         }
-        distribution.extend(_distribution(frame, mapped[name], config, info))
+        dimensions = list(_dimensions(frame, config, info))
+        distribution.extend(_distribution(frame, mapped[name], config, info, dimensions))
+        if partitions is not None:
+            partitions[name] = list(_trend_slices(dimensions, config))
         datasets.append(info)
     return {
         "primary_label": labels[0],
@@ -153,6 +176,7 @@ def comparison_context(frames, mapped, config, source_name, dropped):
         "distribution": distribution,
         "metrics": [dict(name=name, direction=direction, percent=percent, description=description) for name, direction, percent, description in _METRICS],
         "performance": [],
+        "trends": [],
         "curves": [],
         "models": [],
     }
@@ -170,15 +194,15 @@ def _performance(y, probability, reference, threshold, direction, extra):
     )
     if y.any():
         values["平均精确率"] = average_precision_score(y, probability)
-    if reference is not None and len(reference):
-        values["PSI"] = psi(reference, probability)
+    if reference is not None:
+        values["PSI"] = reference.evaluate(probability)["PSI"]
     if y.min() != y.max():
         for metric in extra:
             values[metric.name] = metric.evaluate(y, probability)
     return {_CLASSIFICATION_NAMES.get(k, k): float(v) for k, v in values.items() if np.isfinite(v)}
 
 
-def append_performance(result, name, frames, mapped, probabilities, *, direction="higher_risk", metrics=()):
+def append_performance(result, name, frames, mapped, probabilities, *, direction="higher_risk", metrics=(), partitions=None):
     """按当前标签独立取有效行，保留单类和全空组合。训练概率只作同标签 PSI 基准。"""
     existing = {m[0] for m in _METRICS}
     extra = [m for m in metrics if m.name not in existing]
@@ -188,17 +212,24 @@ def append_performance(result, name, frames, mapped, probabilities, *, direction
         if direction == "higher_safe":
             result["metrics"][0]["description"] += "按报告配置，分值越高越安全。"
     references = {}
-    for dataset in frames:
+    for dataset, info in zip(frames, result["datasets"]):
         scores = np.asarray(probabilities[dataset], dtype=float)
+        if partitions is None:
+            config = {"date": info.get("时间字段"), "freq": info.get("时间频率", "M"), "group": info.get("分组字段")}
+            slices = list(_trend_slices(list(_dimensions(frames[dataset], config, {})), config))
+        else:
+            slices = partitions[dataset]
         for label, series in mapped[dataset].items():
             valid = series.notna().to_numpy()
-            y = series[valid].to_numpy(dtype=int)
+            target = series.fillna(0).to_numpy(dtype=int)
+            y = target[valid]
             p = scores[valid]
             values = _performance(y, p, references.get(label), result["threshold"], direction, extra)
             identity = {"模型": name, "数据集": dataset, "标签": label}
             result["curves"].append({**identity, **comparison_curves(y, p, result["threshold"], direction=direction)})
-            if dataset == "训练集":
-                references[label] = p
+            if dataset == "训练集" and len(p) and (slices or len(frames) > 1):
+                # 对每个模型、每个评估口径只拟合一次训练基准。训练集的子组也和全训练集比较。
+                references[label] = MonitoringBaseline().fit(p)
             result["performance"].append(
                 {
                     **identity,
@@ -207,9 +238,26 @@ def append_performance(result, name, frames, mapped, probabilities, *, direction
                     **{metric["name"]: values.get(metric["name"]) for metric in result["metrics"]},
                 }
             )
+            for dimension, group, period, indices in slices:
+                positions = indices[valid[indices]]
+                actual = target[positions]
+                values = _performance(actual, scores[positions], references.get(label), result["threshold"], direction, extra)
+                result["trends"].append(
+                    {
+                        **identity,
+                        "维度": dimension,
+                        "分组": group,
+                        "期间": period,
+                        "样本数": len(indices),
+                        "有效样本数": len(actual),
+                        "坏样本数": int(actual.sum()),
+                        "坏样本率": float(actual.mean()) if len(actual) else None,
+                        **{metric["name"]: values.get(metric["name"]) for metric in result["metrics"]},
+                    }
+                )
 
 
-def add_candidate(result, key, entry, config, frames, mapped, report, test_scores, importance, summary, best_key):
+def add_candidate(result, key, entry, config, frames, mapped, report, test_scores, importance, summary, best_key, *, partitions=None):
     """复用主报告预测。外部样本若有缺失主标签，重新对齐其全量特征后一次预测所有口径。"""
     name = entry["name"]
     predictions = {"训练集": report._datasets[report._train_key].y_proba}
@@ -219,7 +267,7 @@ def add_candidate(result, key, entry, config, frames, mapped, report, test_score
         else:
             model = report.model
             predictions[dataset] = positive_probability(model.predict_proba(frame[config["features"]]), model.classes_, positive_class=1) if len(frame) else []
-    append_performance(result, name, frames, mapped, predictions, direction=report.score_direction, metrics=report.metrics)
+    append_performance(result, name, frames, mapped, predictions, direction=report.score_direction, metrics=report.metrics, partitions=partitions)
     params = {**entry["params"], **canonical_model_params(key, config["model_params"].get(key, {})), **canonical_model_params(key, summary.get("最佳参数", {}))}
     validation = f"{config['cv']} 折交叉验证" if config.get("cv") else "训练内单次验证" if summary else "直接拟合"
     result["models"].append(

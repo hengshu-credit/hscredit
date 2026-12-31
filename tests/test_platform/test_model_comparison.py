@@ -102,6 +102,72 @@ def test_primary_index_and_derived_target_definitions():
     assert result["distribution"][0]["坏样本数"] == 3
 
 
+def test_time_group_and_group_time_reuse_the_same_training_baseline():
+    """按相同行位置手算两个模型、两个标签及独立快照的分组和月度指标。"""
+    training = pd.DataFrame(
+        {
+            "月份": ["2026-01-02", "2026-01-18", "2026-02-02", "2026-02-07"],
+            "渠道": ["甲", "乙", "甲", "乙"],
+            "首逾": [0, 1, 0, 1],
+            "次逾": [1, 0, 1, None],
+        },
+        index=[7, 4, 1, 9],
+    )
+    sample = pd.DataFrame(
+        {
+            "月份": ["2026-03-07", "2026-03-10", "2026-03-05", "2026-03-18", None],
+            "渠道": ["甲", "甲", "甲", "乙", None],
+            "首逾": [0, 1, 0, 1, 1],
+            "次逾": [1, 0, 1, None, None],
+        },
+        index=[3, 5, 9, 7, 2],
+    )
+    frames = {"训练集": training, "跨期": sample}
+    config = dict(features=["评分"], target="首逾", evaluation_targets=["次逾"], date="月份", group="渠道", threshold=0.4)
+    mapped = {key: label_map(frame, config, evaluation=True) for key, frame in frames.items()}
+    partitions = {}
+    data = comparison_context(frames, mapped, config, "训练", 0, partitions=partitions)
+    scores = {"训练集": np.array([0.1, 0.9, 0.1, 0.9]), "跨期": np.array([0.1, 0.9, 0.1, 0.1, 0.9])}
+    append_performance(data, "甲模型", frames, mapped, scores, partitions=partitions)
+    append_performance(data, "乙模型", frames, mapped, {k: 1 - v for k, v in scores.items()}, partitions=partitions)
+    fields = ["模型", "数据集", "标签", "维度", "分组", "期间"]
+    index = {tuple(row[k] for k in fields): row for row in data["trends"]}
+    assert len(index) == len(data["trends"]) == 4 * (2 + 2 + 4 + 2 + 3 + 3)
+    march = index["甲模型", "跨期", "首逾", "时间", None, "2026-03"]
+    assert march["样本数"] == march["有效样本数"] == 4
+    assert march["坏样本数"] == 2 and march["坏样本率"] == 0.5
+    assert march["KS"] == 0.5 and march["AUC"] == 0.75
+    # 训练两箱分别占 1/2，三月实际为 3/4 和 1/4。模型方向改变不应自动反转 AUC。
+    assert march["PSI"] == pytest.approx(0.25 * np.log(3))
+    assert index["乙模型", "跨期", "首逾", "时间", None, "2026-03"]["AUC"] == 0.25
+    assert index["甲模型", "训练集", "首逾", "时间", None, "2026-01"]["PSI"] == 0
+    second = index["甲模型", "跨期", "次逾", "时间", None, "2026-03"]
+    assert second["有效样本数"] == 3 and second["AUC"] == 0 and second["PSI"] == 0
+    group = index["甲模型", "跨期", "首逾", "分组", "甲", None]
+    cell = index["甲模型", "跨期", "首逾", "分组时间", "甲", "2026-03"]
+    assert group["AUC"] == cell["AUC"] == 1
+    assert group["样本数"] == cell["样本数"] == 3
+    single = index["甲模型", "跨期", "首逾", "分组", "乙", None]
+    assert single["AUC"] is None and single["KS"] == 0 and single["PSI"] > 0
+    empty = index["甲模型", "跨期", "次逾", "分组时间", "（缺失）", "（缺失）"]
+    assert empty["有效样本数"] == 0 and empty["样本数"] == 1
+    assert all(empty[metric["name"]] is None for metric in data["metrics"])
+    json.dumps(data, allow_nan=False)
+
+
+@pytest.mark.parametrize("options,expected", [({}, set()), ({"group": "渠道"}, {"分组"}), ({"date": "日期", "freq": "Q"}, {"时间"})])
+def test_comparison_trend_modes_are_optional(options, expected):
+    frame = pd.DataFrame({"首逾": [1, 0, 1], "渠道": ["（缺失）", None, "甲"], "日期": ["2026-01-01", "2026-03-31", "2026-04-01"]})
+    frames = {"训练集": frame}
+    result, labels = _context(frames, **options)
+    append_performance(result, "模型", frames, labels, {"训练集": [0.4, 0.1, 0.7]})
+    assert {r["维度"] for r in result["trends"]} == expected
+    if options.get("group"):
+        assert len({r["分组"] for r in result["trends"]}) == 3
+    if options.get("date"):
+        assert [r["期间"] for r in result["trends"]] == ["2026Q1", "2026Q2"]
+
+
 def test_one_training_target_per_candidate_and_shared_evaluation_curves(tmp_path, monkeypatch):
     """一次候选训练产生一份模型报告，同一得分对相反标签应得到互补 AUC。"""
     from hscredit.web import analysis, flow_training
