@@ -148,7 +148,11 @@ test('按时间比较同一评估标签下各模型，期间排序、空值断�
   const chart=trendChart(slice,auc)
   assert.deepEqual(chart.xAxis.data,['2026-01','2026-02','2026-03'])
   assert.deepEqual(chart.series.map(s=>s.data),[[0.72,null,0.68],[0.71,null,null]])
-  assert.ok(chart.series.every(s=>s.type==='line'&&s.showSymbol&&s.connectNulls===false))
+  // AUC 没有相邻的两个有效月份，不能把孤点当作折线。KS 仍有连续的有效期间。
+  assert.ok(chart.series.every(s=>s.type==='bar'&&s.label.show))
+  const ksSeries=trendChart(slice,ks).series
+  assert.ok(ksSeries[0].type==='line'&&ksSeries[0].showSymbol&&ksSeries[0].connectNulls===false)
+  assert.equal(ksSeries[1].type,'bar')
   assert.deepEqual(trendChart(slice,ks).series[0].data,[0.38,0,0.38])
   assert.deepEqual(trendChart(slice,{name:'PSI'}).series[0].data,[0.03,null,0.03])
   assert.equal(trendChart(slice,{name:'空指标'}),null)
@@ -175,7 +179,10 @@ test('分组内时间按所选分组取数，跨组缺失期间留空，切换�
   assert.equal(oot.dimension,'时间')
   const item=trendChart(oot,auc).series[0]
   assert.deepEqual(item.data,[0.63])
-  assert.ok(item.showSymbol)
+  assert.equal(oot.canLine,false)
+  assert.equal(item.type,'bar')
+  assert.equal(item.label.show,true)
+  assert.equal(item.label.formatter({value:item.data[0]}),'0.6300')
   assert.deepEqual(trendSlice(curves,selection).dimensions,[])
 })
 
@@ -186,6 +193,7 @@ test('深浅色背景下六个模型均有不同线型和可辨色，曲线缺�
     assert.ok(colors.every(color=>contrast(color,surface)>=4.5))
     assert.deepEqual(comparisonPalette(10,surface).slice(0,6),colors)
     const source={...trends,models:Array.from({length:6},(_,i)=>models[i]||{模型:'模型'+i})}
+    source.trends=source.models.flatMap(({模型})=>[1,2,3].map(m=>({...point,模型,期间:'2026-0'+m})))
     const time=trendChart(trendSlice(source,selection),ks,String,colors)
     assert.equal(new Set(time.series.map(s=>String(s.lineStyle.type))).size,6)
     assert.equal(new Set(time.series.map(s=>s.symbol)).size,6)
@@ -196,4 +204,83 @@ test('深浅色背景下六个模型均有不同线型和可辨色，曲线缺�
     assert.equal(time.series[1].lineStyle.color,colors[1])
     assert.equal(bar.series[1].itemStyle.color,colors[1])
   }
+})
+
+const periods=[
+  ['训练集','2025-11',0.51],['训练集','2025-12',0.52],
+  ['测试集 · 一月','2026-01',0.58],['评估集1 · 二月','2026-02',0.55],
+]
+const chronological={
+  ...curves,datasets:[...new Set(periods.map(([name])=>name))].map(数据集=>({数据集,时间频率:'M'})),
+  trends:periods.slice().reverse().flatMap(([数据集,期间,AUC])=>[
+    {...point,数据集,期间,AUC},
+    {...point,数据集,期间,AUC:0.74,模型:'随机森林'},
+    {...point,数据集,期间,AUC:0.65,标签:'MOB1>3'},
+    {...point,数据集,期间,AUC,维度:'分组时间',分组:'线上'},
+    {...point,数据集,期间,AUC:0.9,维度:'分组时间',分组:'线下'},
+    {...point,数据集,期间:null,AUC,维度:'分组',分组:'线上'},
+  ]),
+}
+const across={...selection,across:true,dataset:'测试集 · 一月'}
+
+test('期间不重叠时按实际先后连接同一标签下各模型，并标记每期的数据来源',()=>{
+  const slice=trendSlice(chronological,across)
+  assert.deepEqual(slice.ticks,periods.map(([,month])=>month))
+  assert.deepEqual(slice.ranges.map(r=>r.dataset),['训练集','测试集 · 一月','评估集1 · 二月'])
+  assert.equal(slice.overlap,false)
+  assert.equal(slice.defaultType,'line')
+  assert.deepEqual(slice.ticks.map(t=>slice.series[0].values.get(t).数据集),periods.map(([name])=>name))
+  const chart=trendChart(slice,auc)
+  assert.ok(chart.series.every(s=>s.type==='line'&&s.showSymbol&&s.connectNulls===false))
+  assert.deepEqual(chart.series.map(s=>s.data),[[0.51,0.52,0.58,0.55],Array(4).fill(0.74)])
+  assert.ok(chart.tooltip.formatter)
+  const bars=trendChart(slice,auc,String,undefined,{type:'bar'})
+  assert.ok(bars.series.every(s=>s.type==='bar'))
+  assert.deepEqual(bars.series.map(s=>s.data),chart.series.map(s=>s.data))
+})
+
+test('多标签与分组内时间跨数据集，普通分组维度仍只读取当前数据集',()=>{
+  const byLabel=trendSlice(chronological,{...across,axis:'标签'})
+  assert.deepEqual(trendChart(byLabel,auc).series.map(s=>s.data),[[0.51,0.52,0.58,0.55],Array(4).fill(0.65)])
+  const byGroup=trendSlice(chronological,{...across,dimension:'分组时间',group:'线上'})
+  assert.deepEqual(trendChart(byGroup,auc).series[0].data,[0.51,0.52,0.58,0.55])
+  assert.ok(byGroup.rows.every(row=>row.分组==='线上'))
+  const category=trendSlice(chronological,{...across,dimension:'分组'})
+  assert.deepEqual(category.rows.map(row=>row.数据集),['测试集 · 一月'])
+  assert.equal(trendChart(category,auc).series[0].type,'bar')
+  const january=trendSlice(chronological,{...across,across:false})
+  const single=trendChart(january,ks,String,undefined,{type:'line'})
+  assert.deepEqual(single.xAxis.data,['2026-01'])
+  assert.ok(single.series.every(s=>s.type==='bar'&&s.label.show))
+  assert.equal(single.series[0].label.formatter({value:0.1}),'10.00%')
+})
+
+test('重叠期间按来源和系列独立绘制，默认并列柱图，切换折线也不跨数据集连接',()=>{
+  const source={...curves,trends:['训练集','留出测试集'].flatMap((数据集,i)=>[
+    {...point,数据集,AUC:i?0.46:0.75},{...point,数据集,期间:'2026-02',AUC:i?0.56:0.72},
+    {...point,数据集,模型:'随机森林',AUC:i?0.61:0.88},{...point,数据集,模型:'随机森林',期间:'2026-02',AUC:i?0.62:0.85},
+  ])}
+  const slice=trendSlice(source,across)
+  const chart=trendChart(slice,auc)
+  assert.equal(slice.overlap,true)
+  assert.equal(slice.rows.length,8)
+  assert.deepEqual(chart.series.map(s=>s.name),['训练集 · 逻辑回归','训练集 · 随机森林','留出测试集 · 逻辑回归','留出测试集 · 随机森林'])
+  assert.deepEqual(chart.series.map(s=>s.data),[[0.75,0.72],[0.88,0.85],[0.46,0.56],[0.61,0.62]])
+  assert.ok(chart.series.every(s=>s.type==='bar'))
+  const lines=trendChart(slice,auc,String,undefined,{type:'line'})
+  assert.deepEqual(lines.series.map(s=>s.data),chart.series.map(s=>s.data))
+  assert.ok(lines.series.every(s=>s.type==='line'))
+})
+
+test('跨年整月缺失时留空档，缺失日期只进明细，非月频不插入月度刻度',()=>{
+  const source={...chronological,trends:chronological.trends.filter(row=>row.期间!=='2026-01').concat({...point,期间:'（缺失）'})}
+  const slice=trendSlice(source,across)
+  assert.deepEqual(slice.ticks,['2025-11','2025-12','2026-01','2026-02'])
+  assert.equal(slice.hasMissing,true)
+  assert.equal(slice.rows.at(-1).期间,'（缺失）')
+  assert.equal(slice.rows.some(row=>row.期间==='2026-01'),false)
+  const chart=trendChart(slice,auc)
+  assert.deepEqual(chart.series[0].data,[0.51,0.52,null,0.55])
+  assert.equal(chart.series[0].connectNulls,false)
+  assert.deepEqual(trendSlice({...source,datasets:[{时间频率:'季度'}]},across).ticks,['2025-11','2025-12','2026-02'])
 })

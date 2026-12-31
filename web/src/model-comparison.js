@@ -114,10 +114,32 @@ export function metricChart(slice,models,metric,display,colors=defaults){
   }
 }
 
-// 在同一数据集内先固定模型或评估标签，再选择分组。空期间保留在明细中，不连到时间轴。
-export function trendSlice(report,{axis,dataset,label,model,dimension,group}){
+// 时间轴包含完整自然月。中间整月没有样本时保留空档，不在明细中虚构记录。
+function timeTicks(categories,frequency){
+  const ticks=categories.filter(name=>name!=null&&name!=='（缺失）').sort()
+  if(ticks.length<2||(frequency&&frequency!=='M')||!ticks.every(t=>/^\d{4}-(0[1-9]|1[0-2])$/.test(t)))return ticks
+  const month=t=>Number(t.slice(0,4))*12+Number(t.slice(5))-1
+  const first=month(ticks[0]),last=month(ticks.at(-1))
+  return Array.from({length:last-first+1},(_,i)=>Math.floor((first+i)/12)+'-'+String((first+i)%12+1).padStart(2,'0'))
+}
+
+// 不同来源只有在期间完全错开时才共享一条线。即便两份样本的某个月刚好都缺失，
+// 只要首末期间交错，也保留各自的独立系列。
+function timeRanges(rows,order){
+  const ranges=new Map()
+  for(const {数据集:dataset,期间:period} of rows){
+    if(!order.has(period))continue
+    if(!ranges.has(dataset))ranges.set(dataset,{dataset,start:period,end:period})
+    const range=ranges.get(dataset)
+    if(period<range.start)range.start=period
+    if(period>range.end)range.end=period
+  }
+  return [...ranges.values()].sort((a,b)=>order.get(a.start)-order.get(b.start))
+}
+
+export function trendSlice(report,{axis,dataset,label,model,dimension,group,across=false}){
   const byLabel=axis==='标签'
-  const source=(report.trends||[]).filter(row=>row.数据集===dataset&&(byLabel?row.模型===model:row.标签===label))
+  const source=(report.trends||[]).filter(row=>(row.数据集===dataset||(across&&row.维度!=='分组'))&&(byLabel?row.模型===model:row.标签===label))
   const available=new Set(source.map(row=>row.维度))
   const dimensions=['时间','分组','分组时间'].filter(name=>available.has(name))
   if(!available.has(dimension))dimension=dimensions[0]
@@ -128,27 +150,54 @@ export function trendSlice(report,{axis,dataset,label,model,dimension,group}){
   const time=dimension!=='分组',key=time?'期间':'分组'
   // 某一分组当期没有样本，也在同一数据集的其他分组已有的期间留出断点。
   const categories=[...new Set(selected.map(row=>row[key]))]
-  if(time)categories.sort()
-  const ticks=time?categories.filter(name=>name!=null&&name!=='（缺失）'):categories
+  const ticks=time?timeTicks(categories,report.datasets[0]?.时间频率):categories
   const order=new Map(ticks.map((name,i)=>[name,i]))
-  const series=(byLabel?report.labels:report.models).map(row=>({name:row[axis],values:new Map()}))
-  const lookup=new Map(series.map(item=>[item.name,item.values]))
-  for(const row of rows)lookup.get(row[axis])?.set(row[key],row)
+  const ranges=time?timeRanges(rows,order):[]
+  const overlap=ranges.some((item,i)=>i>0&&item.start<=ranges[i-1].end)
+  const series=[],lookup=new Map()
+  for(const scope of overlap?ranges:[{}]){
+    const items=(byLabel?report.labels:report.models).map(row=>({name:row[axis],dataset:scope.dataset,values:new Map()}))
+    lookup.set(scope.dataset,new Map(items.map(item=>[item.name,item.values])))
+    series.push(...items)
+  }
+  for(const row of rows){
+    if(order.has(row[key]))lookup.get(overlap?row.数据集:undefined)?.get(row[axis])?.set(row[key],row)
+  }
+  const canLine=time&&series.some(({values})=>ticks.some((tick,i)=>i&&values.has(tick)&&values.has(ticks[i-1])))
   rows.sort((a,b)=>(order.get(a[key])??ticks.length)-(order.get(b[key])??ticks.length))
-  return {dimension,dimensions,group,groups,rows,series,ticks,time,hasMissing:time&&rows.some(row=>!order.has(row.期间))}
+  return {dimension,dimensions,group,groups,rows,series,ticks,time,ranges,overlap,canLine,
+    defaultType:canLine&&!overlap?'line':'bar',hasMissing:time&&rows.some(row=>!order.has(row.期间))}
 }
 
-export function trendChart(slice,metric,display=String,colors=defaults){
+export function trendChart(slice,metric,display=String,colors=defaults,{type=slice.defaultType,sourceLabel=String}={}){
   const {time,ticks}=slice
-  const series=slice.series.map(({name,values},index)=>({
-    name:display(name),data:ticks.map(key=>values.get(key)?.[metric.name]??null),
-    ...(time?{type:'line',showSymbol:true,showAllSymbol:true,connectNulls:false,...lineStyle(index,colors)}
-      :{type:'bar',barMaxWidth:48,itemStyle:{color:colors[index]}}),
-    tooltip:{valueFormatter:value=>metricValue(metric,value)},
-  }))
+  const series=slice.series.map(({name,values,dataset},index)=>{
+    const data=ticks.map(key=>values.get(key)?.[metric.name]??null)
+    const connected=data.some((v,i)=>i&&Number.isFinite(v)&&Number.isFinite(data[i-1]))
+    const line=time&&type==='line'&&connected
+    const label=time&&!connected&&data.some(Number.isFinite)
+    const rotate=label&&slice.series.length*Math.min(ticks.length,8)>4
+    return {
+      name:dataset?sourceLabel(dataset)+' · '+display(name):display(name),data,
+      ...(line?{type:'line',showSymbol:true,showAllSymbol:true,connectNulls:false,...lineStyle(index,colors)}
+        :{type:'bar',barMaxWidth:56,itemStyle:{color:colors[index%colors.length]}}),
+      ...(label?{label:{show:true,position:'top',fontSize:11,formatter:({value})=>metricValue(metric,value),
+        ...(rotate?{rotate:60,align:'left'}:{})}}:{}),
+      tooltip:{valueFormatter:value=>metricValue(metric,value)},
+    }
+  })
   if(!series.some(item=>item.data.some(Number.isFinite)))return null
   const option=axes(ticks)
-  option.tooltip.axisPointer.type=time?'line':'shadow'
+  if(series.some(item=>item.label))option.grid.top=series.some(item=>item.label?.rotate)?86:54
+  option.tooltip.axisPointer.type=series.some(item=>item.type==='bar')?'shadow':'line'
+  if(time&&!slice.overlap&&slice.ranges.length>1){
+    option.tooltip.formatter=items=>{
+      const period=ticks[items[0].dataIndex]
+      const row=slice.series.find(s=>s.values.has(period))?.values.get(period)
+      return tooltipText([row?period+' · '+sourceLabel(row.数据集):period,...items.map(item=>
+        item.seriesName+'  '+metricValue(metric,item.value))].join('\n'))
+    }
+  }
   return {...option,series,
     yAxis:{type:'value',splitLine:{show:false},axisLabel:metric.percent?{formatter:percentTick}:{}},
   }

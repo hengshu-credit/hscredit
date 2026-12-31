@@ -50,19 +50,32 @@ const hasValues=computed(()=>slice.value.rows.some(row=>Number.isFinite(row[metr
 const trendAxis=ref(curveAxis.value),trendDimension=ref('时间'),trendGroup=ref()
 const standardMetrics=['AUC','KS','PSI'],overview=standardMetrics.join('、')
 const trendMetric=ref(overview),allTrends=ref(false)
+const across=ref(props.report.datasets.length>1),requestedType=ref('')
 const trendSource=computed(()=>props.report.datasets.find(item=>item.数据集===dataset.value))
 const trend=computed(()=>trendSlice(props.report,{
   axis:trendAxis.value,dataset:dataset.value,label:label.value,model:model.value,
-  dimension:trendDimension.value,group:trendGroup.value,
+  dimension:trendDimension.value,group:trendGroup.value,across:across.value,
 }))
+// “全部数据集”只用于时间轴，保留分组、曲线和样本分布页的单一数据集选择。
+const trendDataset=computed({
+  get:()=>trend.value.time&&across.value?true:dataset.value,
+  set(value){
+    if(trend.value.time)across.value=value===true
+    if(value!==true)dataset.value=value
+  },
+})
+const trendType=computed(()=>trend.value.canLine&&requestedType.value||trend.value.defaultType)
+watch([trendDimension,across,dataset,trendGroup],()=>{requestedType.value=''})
+const trendColors=computed(()=>comparisonPalette(trend.value.series.length,surface.value))
 const trendNames=computed(()=>trendMetric.value===overview?standardMetrics:[trendMetric.value])
 const trendPanels=computed(()=>trendNames.value.map(name=>({
-  name,option:trendChart(trend.value,metrics.value.get(name),trendAxis.value==='标签'?targetLabel:String,colors.value),
+  name,option:trendChart(trend.value,metrics.value.get(name),trendAxis.value==='标签'?targetLabel:String,trendColors.value,
+    {type:trendType.value,sourceLabel:reportLabel}),
 })))
 const trendColumns=computed(()=>{
   const {dimension,time}=trend.value
   const scope=allTrends.value?['模型','数据集','标签','维度','分组','期间']:[
-    trendAxis.value,...(time?['期间']:[]),...(dimension!=='时间'?['分组']:[]),
+    trendAxis.value,...(time?['期间','数据集']:[]),...(dimension!=='时间'?['分组']:[]),
   ]
   return comparisonColumns([...scope,...trendNames.value,'样本数','有效样本数','坏样本数','坏样本率',...metrics.value.keys(),'模型','标签','数据集'])
 })
@@ -187,7 +200,8 @@ function format(name,value){
           <el-radio-button value="标签">多标签</el-radio-button>
         </el-radio-group>
         <label class="scope">数据集
-          <el-select v-if="report.datasets.length>1" v-model="dataset" aria-label="趋势数据集" filterable>
+          <el-select v-if="report.datasets.length>1" v-model="trendDataset" aria-label="趋势数据集" filterable>
+            <el-option v-if="trend.time" :value="true" label="全部数据集"/>
             <el-option v-for="item in report.datasets" :key="item.数据集" :value="item.数据集" :label="reportLabel(item.数据集)"/>
           </el-select>
           <strong v-else>{{reportLabel(dataset)}}</strong>
@@ -220,10 +234,21 @@ function format(name,value){
             <el-option v-for="item in report.metrics" :key="item.name" :value="item.name"/>
           </el-select>
         </label>
+        <el-radio-group v-if="trend.time" :model-value="trendType" @update:model-value="requestedType=$event" aria-label="趋势图类型">
+          <el-radio-button value="line" :disabled="!trend.canLine">折线图</el-radio-button>
+          <el-radio-button value="bar">柱状图</el-radio-button>
+        </el-radio-group>
+      </div>
+      <div v-if="trend.time&&across&&trend.ranges.length" class="trend-sources muted">
+        <span v-for="item in trend.ranges" :key="item.dataset">
+          <strong>{{reportLabel(item.dataset)}}</strong> {{item.start}}<template v-if="item.start!==item.end"> 至 {{item.end}}</template>
+        </span>
       </div>
       <p class="muted">
         <template v-if="trend.dimension!=='时间'&&trendSource.分组字段">分组字段 <strong>{{trendSource.分组字段}}</strong> · </template>
         <template v-if="trend.time&&trendSource.时间字段">时间字段 <strong>{{trendSource.时间字段}}</strong>（{{frequencies[trendSource.时间频率]||trendSource.时间频率}}） · </template>
+        <template v-if="trend.overlap">时间范围重叠，各数据集分别展示。</template>
+        <template v-if="trend.time">没有连续两期有效值的系列以柱形展示。</template>
         PSI 以同一模型、同一标签的全部有效训练样本为基准。<template v-if="trend.hasMissing">日期缺失的样本仅列在明细中。</template>
       </p>
       <div class="trend-grid">
@@ -273,6 +298,8 @@ h4{margin:16px 0 8px}
 .curves h4{border-top:1px solid var(--line-soft);padding-top:14px}
 .curves .filters>label{width:min(176px,100%)}
 .curves .filters>label.scope{width:min(312px,100%)}
+.trend-sources{display:flex;flex-wrap:wrap;gap:4px 18px;margin-bottom:6px}
+.trend-sources strong{margin-right:4px}
 .trend-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
 .trend-grid article{min-width:0;border:1px solid var(--line-soft);padding:12px}
 .trend-grid article:only-child{grid-column:1/-1;--chart-height:336px}
