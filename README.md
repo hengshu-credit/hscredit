@@ -38,7 +38,7 @@
 - **多维交叉比较。** 分箱、评分分段和规则节点均可跨样本集、月份、客群和逾期标签对照。按订单笔数与金额分别统计，可识别整体坏样本率平稳、风险却向大额订单集中的情况。
 - **四类标准评审报告。** 三方数据分析、规则挖掘、模型上线和策略上线报告各有标准入口，均可直接生成 Excel。指标摘要、分组明细和图表可合入同一工作簿，支持多级表头、条件格式和原生透视表，评审人员可在 Excel 中调整汇总维度、复核结论。
 - **安装与复现。** `pip install hscredit` 即可安装分箱、筛选、评分卡、SHAP 解释和 Excel 报告所需的基础组件，无需分别安装其他评分卡工具包。提升树、神经网络、调参及数据库驱动按需安装。发布版支持 Python 3.9–3.15，配套 API 文档和可执行 Notebook。[PyPI 发布信息](https://pypi.org/project/hscredit/0.1.6/) · [API 参考](docs/api/index.rst) · [完整示例](examples/29_readme_showcase.ipynb)
-- **平台与 Agent。** Web 工作台可直接划分样本、编辑规则树、比较模型、导出报告，并将模型或规则集发布为预测 API。8 个 Agent Skills 将分箱、筛选、建模、回测、绘图和报告封装为可通过自然语言调用的操作。[平台指南](docs/platform.md) · [Skills 指南](docs/skills.md)
+- **平台与 Agent。** Web 工作台可直接划分样本、编辑规则树、比较模型、导出报告，并将模型或规则集发布为预测 API。9 个 Agent Skills 支持分箱、筛选、建模、回测、绘图、报告和风控公众号写作。[平台指南](docs/platform.md) · [Skills 指南](docs/skills.md)
 
 <table>
 <tr>
@@ -167,7 +167,7 @@ writer.save("综合报告.xlsx")
 <tr style="background:#dee1fb;"><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;"><a href="hscredit/excel" style="color:#c02dd4;"><strong>Excel 写入</strong></a></td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">原生工作簿交付</td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">条件格式、图片、超链接、冻结窗格、透视表、行高列宽</td></tr>
 <tr style="background:#ffffff;"><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;"><a href="hscredit/database" style="color:#c02dd4;"><strong>数据库读写</strong></a></td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">7&nbsp;类&nbsp;SQL&nbsp;·&nbsp;2&nbsp;类&nbsp;NoSQL</td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">连接池、参数化查询、流式读取、分批写入、元数据</td></tr>
 <tr style="background:#dee1fb;"><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;"><a href="#风控平台" style="color:#c02dd4;"><strong>风控平台</strong></a></td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">浏览器工作台&nbsp;·&nbsp;FastAPI</td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">数据集划分、变量 EDA、规则挖掘、模型选型、三方数据测试、在线预测服务</td></tr>
-<tr style="background:#ffffff;"><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;"><a href="skills/CATALOG.md" style="color:#c02dd4;"><strong>Agent 能力</strong></a></td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">8&nbsp;个&nbsp;Skills</td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">分箱、建模、规则、筛选、绘图与报告交付的自然语言入口</td></tr>
+<tr style="background:#ffffff;"><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;"><a href="skills/CATALOG.md" style="color:#c02dd4;"><strong>Agent 能力</strong></a></td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">9&nbsp;个&nbsp;Skills</td><td nowrap style="padding:8px 12px; white-space:nowrap; border:0;">分箱、建模、规则、筛选、绘图、报告与公众号写作的自然语言入口</td></tr>
 </tbody>
 </table>
 </div>
@@ -1683,7 +1683,7 @@ hscredit 风控平台是本地运行的可视化工作台，用于三方数据�
 
 ### 客户端接入
 
-八个技能可以单独安装。首次准备需有 Python 和网络，启动器会校验固定提交的归档并将 hscredit 安装到用户隔离环境。之后可在任意数据目录执行，机器上无需保留源码仓库。运行以下命令可为项目内的 Codex、Cursor 和 Gemini CLI 准备整套技能。Claude Code 使用 `.claude/skills`，GitHub Copilot（VS Code）使用 `.github/skills`，可相应调整 `--target-dir`。[Skills 安装与调用指南](docs/skills.md)
+九个技能可以单独安装。公众号写作可直接用 `$hswriter`，Web 工作台输入 `/hswriter`，无需绑定数据集。其余八个技能首次准备需有 Python 和网络，启动器会校验固定提交的归档并将 hscredit 安装到用户隔离环境。之后可在任意数据目录执行，机器上无需保留源码仓库。运行以下命令可为项目内的 Codex、Cursor 和 Gemini CLI 准备整套技能。Claude Code 使用 `.claude/skills`，GitHub Copilot（VS Code）使用 `.github/skills`，可相应调整 `--target-dir`。[Skills 安装与调用指南](docs/skills.md)
 
 ```bash
 python skills/install.py --suite hscredit --target-dir .agents/skills --prepare
@@ -1703,6 +1703,7 @@ python skills/install.py --suite hscredit --target-dir .agents/skills --prepare
 | <a href="skills/hsviz/SKILL.md" style="color:#c02dd4;">hsviz</a> | 绘制变量、模型、评分和稳定性图表 | “请用 hsviz 为这份模型预测结果绘制 KS、ROC、混淆矩阵和按授信月份的坏率趋势。” | hscredit 字体与配色的原生图表 |
 | <a href="skills/hsreport/SKILL.md" style="color:#c02dd4;">hsreport</a> | 汇总变量、模型或策略的完整分析报告 | “请调用 hsreport，把训练集和测试集的四种 MOB 标签整理成可下载的模型评估 Excel。” | 多数据集、多标签的最终报告工作簿 |
 | <a href="skills/hsexcel/SKILL.md" style="color:#c02dd4;">hsexcel</a> | 编排多表、图像与单元格格式 | “请用 hsexcel 把分箱表和两张图写入 Excel，设置百分比、条件格式、冻结窗口和客群汇总表。” | 包含多表、图像与格式的最终 Excel |
+| <a href="skills/hswriter/SKILL.md" style="color:#c02dd4;">hswriter</a> | 风控公众号写作与审校 | “根据这份策略回测表，按衡枢风控实验室的写法解释新增命中，先只列提纲。” | 写作研究、提纲或 Article Studio Markdown 稿件 |
 
 
 ## 品牌色与语义配色

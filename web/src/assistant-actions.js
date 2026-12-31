@@ -28,6 +28,7 @@ const sections=[
     hsviz:['绘制分析图','按指定字段和图形类型出图。默认对每一个数值特征核对坏样本定义，用 hscredit_export_skill 生成 PNG 分箱图并保存到工作区。直方图和相关性热力图可不传标签，评估曲线请核对评分方向。返回各图文件名。'],
     hsreport:['生成特征分析报告','核对标签、特征、日期和金额字段，预检三方特征分析报告配置。多个逾期阈值用 dpds 一并配置。先不提交，等我确认后再提交，返回任务编号和报告获取方式。'],
     hsexcel:['导出分箱统计表','核对一个数值特征和坏样本定义，用 hscredit_export_skill 将各箱件数、坏率、WOE 和 IV 等指标导出为 Excel 并保存到工作区。返回文件名和关键指标，不导出样本明细。'],
+    hswriter:['风控公众号写作','按衡枢风控实验室的风格，根据我提供的材料写一篇风控公众号文章，使用 Article Studio 楷体红 Markdown。缺少关键证据时先指出来，不编造数据，不发布。'],
   }],
   ['技能工具',{
     hscredit_skills:['查看技能目录','列出可调用的 HSCredit 技能、操作和需要提供的参数。'],
@@ -62,7 +63,7 @@ export function workspaceActions(config,dataset){
       const skill=!name.startsWith('hscredit_')
       const entry=(skill?skills:tools).get(name)
       if(!entry)continue
-      const scoped=name!=='hsguide'&&name!=='hscredit'&&!assistantToolAvailable(name)
+      const scoped=!['hsguide','hscredit','hswriter'].includes(name)&&!assistantToolAvailable(name)
       const flow=name==='hsflow'||Object.hasOwn(flowTools,name)
       if(scoped&&dataset?.kind==='graph'&&!flow)continue
       if(name==='hsexcel'&&tools.has('hscredit_export_workbook')){

@@ -1,0 +1,4 @@
+interface:
+  display_name: "hswriter · 风控公众号写作"
+  short_description: "用衡枢风控实验室的同行口吻梳理案例、撰写和校对公众号 Markdown"
+  default_prompt: "请用 $hswriter 根据我提供的风控材料，按衡枢风控实验室的写法整理公众号文章，标明需要补证的地方。"

@@ -35,6 +35,7 @@ _SKILLS = {
     "hsviz": ("plot", "绘制分箱图、直方图、相关性热力图或评分评估曲线，可批量交付 PNG 图片。"),
     "hsreport": ("auto_feature_analysis", "配置并生成三方特征分析报告，查询模型评估报告与制品。"),
     "hsexcel": ("workbook", "创建、保存或导出各类 Excel 表格的默认技能。支持用户提供的内容、平台目录、字段明细和分箱，能分工作表或同表纵向排版。"),
+    "hswriter": ("公众号写作", "研究、撰写或审校风控公众号文章，按衡枢风控实验室风格组织案例和 Article Studio Markdown。无需选数据集。"),
 }
 _JOBS = {"hsmodel": "model", "hsreport": "third_party"}
 _WORKSPACE_SKILLS = {item["name"]: item for item in (FLOW_SKILL, GUIDE_SKILL)}
@@ -50,7 +51,7 @@ table 可直接写入用户指定的任意表格内容或已核实的结果。�
 各块可加 title 和 sheet_name。不同表名分表，同名按顺序纵向追加。只做数值特征分箱也可用 hscredit_export_skill，skill=hsexcel，单字段沿用 dataframe_to_excel，多字段自动分表。
 按回执交付工作区文件名和工作表清单，不自行指定路径。"""
 _GUIDES = {
-    "hscredit": "调用 hscredit_skills 查当前目录。创建、保存或导出 Excel 默认用 hsexcel。查数据集用 hscredit_datasets，查任务用 hscredit_recent_jobs。不能把演示数据当作平台清单。",
+    "hscredit": "调用 hscredit_skills 查当前目录。风控公众号写作、改稿和排版时加载 hswriter。创建、保存或导出 Excel 默认用 hsexcel。查数据集用 hscredit_datasets，查任务用 hscredit_recent_jobs。不能把演示数据当作平台清单。",
     "hsbin": "传 features 和 target，method 可选 quantile、uniform、tree、chi，bins 为 2 到 20。类别箱按编号展示。多字段按回执的“还有更多”递增 page。导出整表用 hsexcel。",
     "hsselect": "传 features 和 selector。IVSelector、KSSelector 需 target，允许数值和类别字段。NullSelector 不传 target 时按全样本计算缺失率，传入则只用有效标签样本。建模时将筛选放到训练折内。",
     "hsmodel": "用 models 选择或比较算法，多个模型共用留出集。sample_key 可按组隔离训练和测试，不能入模。selector=iv_batch 仅用于无交叉验证的单模型。核对 test_size 和 cv。比较测试 AUC、KS 与训练差距。",
@@ -77,6 +78,15 @@ def _route(name):
 def _web_skill(name, source):
     operation, description = _SKILLS[name]
     tool, route = _route(name)
+    if name == "hswriter":
+        # 原生聊天模式没有 MCP 也能使用完整写作规范，不能指向仅独立安装才有的文件。
+        body = source["body"].replace("(references/operations.md)", "(#写作参考与成稿核对)")
+        guide = f"""{body}
+
+{source["operations"]}
+
+工作台可用 {tool} 查询本技能说明。{operation}由当前对话模型完成，不调用计算或导出工具来写稿。"""
+        return {"name": name, "description": description, "operation": operation, "tool": tool, "guide": guide}
     title = source["body"].splitlines()[0]
     guide = f"""{title}
 
@@ -110,7 +120,7 @@ def _directory(args):
             raise ValueError("查看独立版说明请指定技能名")
         return {
             "技能名": name,
-            "范围": "以下仅为独立版 Python 技能参考，不能据此执行脚本或扩展 Web 工具权限。",
+            "范围": "公众号写作与排版参考，由对话模型直接使用。" if name == "hswriter" else "以下仅为独立版 Python 技能参考，不能据此执行脚本或扩展 Web 工具权限。",
             "参考资料": sources[name]["body" if section == "manual" else "operations"],
         }
     items = []
@@ -252,10 +262,11 @@ class AssistantSkills:
         self.resolve = resolve
 
     @staticmethod
-    def catalog():
-        """与工作台内置技能管理器共用 8 个正式技能及其平台调用指引。"""
+    def catalog(*, writing_only=False):
+        """没有表格时仍可加载不依赖数据的写作技能。"""
         sources = get_skill_sources()
-        return [_web_skill(key, sources[key]) for key in _SKILLS]
+        names = ("hswriter",) if writing_only else _SKILLS
+        return [_web_skill(key, sources[key]) for key in names]
 
     @staticmethod
     def definitions(*, table=True):

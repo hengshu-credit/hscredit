@@ -15,7 +15,15 @@ from hscredit.skills_runtime import SkillExecutionError, execute_skill
 from hscredit.skills_runtime.registry import ensure_default_operations
 
 ROOT = Path(__file__).resolve().parents[2]
-SKILLS = runpy.run_path(str(ROOT / "skills" / "install.py"))["IMPLEMENTED_SKILLS"]
+INSTALLER = runpy.run_path(str(ROOT / "skills" / "install.py"))
+SKILLS = INSTALLER["RUNTIME_SKILLS"]
+
+
+def test_installable_catalog_covers_runtime_and_native_writing():
+    assert INSTALLER["IMPLEMENTED_SKILLS"] == (*SKILLS, "hswriter")
+    assert set(SKILLS) == set(ensure_default_operations().list_skills())
+    assert not ensure_default_operations().list_operations("hswriter")
+    assert set(INSTALLER["IMPLEMENTED_SKILLS"]) == {p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md")}
 
 
 def _schema(skill):

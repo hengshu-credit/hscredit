@@ -10,21 +10,22 @@ const backend={
 const list=dataset=>workspaceActions(backend,dataset).flatMap(([,items])=>items)
 const table={id:'a'.repeat(32),name:'私有数据',columns:[{name:'用户编号'}],revision:3}
 
-const builtins=['hscredit','hsbin','hsselect','hsmodel','hsrule','hsviz','hsreport','hsexcel']
+const dataSkills=['hsbin','hsselect','hsmodel','hsrule','hsviz','hsreport','hsexcel']
+const builtins=['hscredit',...dataSkills,'hswriter']
 const full={
   tools:[...backend.tools,{name:'hscredit_skills'},{name:'hscredit_run_skill'},{name:'hscredit_export_skill'}],
   skills:['hsguide','hsflow',...builtins].reverse().map(name=>({name,description:'后端说明 '+name})),
 }
 const skills=dataset=>new Map(workspaceActions(full,dataset)).get('内嵌技能')
 
-test('八个内嵌技能按业务顺序展示，技能目录不要求选择数据，也不把工具名当成技能',()=>{
+test('九个内嵌技能按业务顺序展示，技能目录不要求选择数据，也不把工具名当成技能',()=>{
   const entries=skills(null)
   assert.deepEqual(entries.map(item=>item.name),builtins)
   for(const item of entries){
     assert.equal(item.description,'后端说明 '+item.name)
     assert.equal(item.withData,false)
     assert.ok(item.prompt.includes(item.name))
-    if(item.name!=='hscredit')assert.match(item.prompt,/先查平台目录.*多个候选/)
+    if(dataSkills.includes(item.name))assert.match(item.prompt,/先查平台目录.*多个候选/)
   }
   assert.match(entries[0].prompt,/hscredit_skills.*技能/)
   assert.doesNotMatch(entries[0].prompt,/先查平台目录/)
@@ -38,7 +39,7 @@ test('八个内嵌技能按业务顺序展示，技能目录不要求选择数�
 
 test('技能草稿核对表格版本，建模和报告先预检，图表和 Excel 只输出汇总到工作区',()=>{
   const entries=skills(table)
-  assert.deepEqual(entries.filter(item=>item.withData).map(item=>item.name),builtins.slice(1))
+  assert.deepEqual(entries.filter(item=>item.withData).map(item=>item.name),dataSkills)
   const requests=Object.fromEntries(entries.map(item=>[item.name,item.prompt]))
   for(const name of ['hsmodel','hsreport']){
     assert.match(requests[name],/预检.*不提交.*确认.*提交/)
@@ -54,7 +55,16 @@ test('技能草稿核对表格版本，建模和报告先预检，图表和 Exce
   assert.match(requests.hsreport,/dpds/)
   assert.match(requests.hsexcel,/一个数值特征.*hscredit_export_skill.*Excel.*工作区.*不导出样本明细/)
   assert.ok(entries.every(item=>!item.prompt.includes(table.id)&&!/先查平台目录|私有数据|用户编号/.test(item.prompt)))
-  assert.deepEqual(skills({...table,kind:'graph'}).map(item=>item.name),['hscredit'])
+  assert.deepEqual(skills({...table,kind:'graph'}).map(item=>item.name),['hscredit','hswriter'])
+})
+
+test('公众号写作仅使用用户提供的材料，不隐式引入当前表格或图数据',()=>{
+  for(const data of [null,table,{...table,kind:'graph'}]){
+    const writer=skills(data).find(item=>item.name==='hswriter')
+    assert.equal(writer.withData,false)
+    assert.match(writer.prompt,/hswriter.*公众号.*楷体红/)
+    assert.doesNotMatch(writer.prompt,/先查平台目录|私有数据|用户编号/)
+  }
 })
 
 test('工作簿入口按是否选表导出全量目录或当前表的字段和分箱，无需为目录选一个数据集',()=>{

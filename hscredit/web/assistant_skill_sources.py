@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 # 构建时由 setup.py 直接读取。保持纯标准库依赖，避免构建阶段导入建模库。
-SKILL_NAMES = ("hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel")
+SKILL_NAMES = ("hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel", "hswriter")
 SKILL_FILES = tuple(Path("skills") / name / file for name in SKILL_NAMES for file in ("SKILL.md", "references/operations.md"))
 
 

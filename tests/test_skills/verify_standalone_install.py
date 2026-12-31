@@ -1,4 +1,4 @@
-"""手动验收已安装到仓库外的八个 HSCredit 技能。
+"""手动验收仓库外安装的 HSCredit 写作资料和八个 Python 技能。
 
 运行示例（在仓库根目录执行，安装目录及空输出目录均位于仓库外）：
 
@@ -141,7 +141,7 @@ def read_column(receipt, column):
 
 def verify_analysis(run, root, xlsx, frame):
     inventory = run("hscredit", "技能清单", "capabilities")["summary"]["skills"]
-    require(set(inventory) == set(SKILLS), "能力清单未覆盖八个技能")
+    require(set(inventory) == set(SKILLS), "能力清单未覆盖八个 Python 技能")
     for skill in SKILLS:
         schema = read_json(root / skill / "schemas/request.schema.json")
         operation = schema["properties"]["operation"]
@@ -297,7 +297,7 @@ def verify_general_excel(run):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--skills-root", type=Path, required=True, help="包含八个独立技能目录的安装根目录")
+    parser.add_argument("--skills-root", type=Path, required=True, help="包含九个独立技能目录的安装根目录")
     parser.add_argument("--xlsx", type=Path, required=True, help="真实样本 hscredit_yyp.xlsx")
     parser.add_argument("--output", type=Path, required=True, help="仓库外的空目录，尚未创建时自动创建")
     parser.add_argument("--python", type=Path, help="未安装 hscredit 的启动器 Python 路径")
@@ -305,6 +305,10 @@ def main():
     repository = Path(__file__).resolve().parents[2]
     root, xlsx, output = (path.expanduser().resolve() for path in (args.skills_root, args.xlsx, args.output))
     require(not output.is_relative_to(repository) and not root.is_relative_to(repository), "技能及验收结果必须位于仓库外")
+    for name in ("SKILL.md", "agents/openai.yaml", "references/operations.md", "runtime.json"):
+        file = (root / "hswriter" / name).resolve()
+        require(file.is_file() and file.is_relative_to(root), f"写作资料缺失或越界：{name}")
+        require(file.read_text(encoding="utf-8") == (repository / "skills/hswriter" / name).read_text(encoding="utf-8"), f"写作资料与发布版本不一致：{name}")
     for skill in SKILLS:
         launcher = (root / skill / "scripts/run.py").resolve()
         require(launcher.is_file() and launcher.is_relative_to(root), f"独立安装目录缺少 {skill} 启动器或启动器越界")
@@ -318,10 +322,10 @@ def main():
     image = verify_analysis(run, root, xlsx, frame)
     verify_workbook(run, frame, image, output)
     verify_general_excel(run)
-    require({item["技能"] for item in results} == set(SKILLS), "未执行全部技能")
+    require({item["技能"] for item in results} == set(SKILLS), "未执行全部 Python 技能")
     report = {"完成时间": datetime.now().astimezone().isoformat(), "启动解释器": python or sys.executable, "样本数": len(frame), "字段数": len(frame.columns), "验证结果": results}
     write_json(output / "验收结果.json", report)
-    print(f"全部 {len(SKILLS)} 个技能、{len(results)} 项独立调用验收通过，详见 {output / '验收结果.json'}")
+    print(f"hswriter 写作资料及 {len(SKILLS)} 个 Python 技能、{len(results)} 项独立调用验收通过，详见 {output / '验收结果.json'}")
 
 
 if __name__ == "__main__":

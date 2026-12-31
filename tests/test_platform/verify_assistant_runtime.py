@@ -981,6 +981,21 @@ def test_workspace_reference_only_grants_the_quoted_turn(tmp_path, monkeypatch, 
                 assert "坏样本" not in receipt and "本轮" in receipt
 
 
+@pytest.mark.parametrize("preset", ["standard", "chat"])
+def test_native_workspace_loads_writer_without_dataset(tmp_path, monkeypatch, preset):
+    """检查真实 DSH 发给本地模型的内容，含写法和排版细节，不只检查技能名。"""
+    with _mock_model(monkeypatch, actions=[lambda _: None]) as (requests, answered):
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 8000)) as client:
+            _native_prompt(client, "/hswriter 研究这篇风控公众号文章的风格，暂时不写正文。", binding={"workspace": True}, preset=preset)
+            assert answered.wait(30) and len(requests) == 1
+            body = requests[0][2]
+            messages = str(body["messages"])
+            assert "同一组客户或订单" in messages and "WeChatFigureBannerV1" in messages
+            assert "停在研究阶段" in messages and "references/operations.md" not in messages
+            if preset == "chat":
+                assert not any(t["function"]["name"].startswith("mcp__hscredit__") for t in body["tools"])
+
+
 def test_native_chat_loads_explicit_skill_without_extending_tool_permissions(tmp_path, monkeypatch):
     """原生聊天保持网页工具权限，输入 /hsguide 时仅加载技能正文，不开放数据操作。"""
     with _mock_model(monkeypatch, actions=[lambda _: None]) as (requests, answered):

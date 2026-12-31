@@ -12,7 +12,8 @@ import pytest
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).parents[2]
-IMPLEMENTED = ("hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel")
+RUNTIME = ("hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel")
+IMPLEMENTED = (*RUNTIME, "hswriter")
 
 
 def _install(target, *args):
@@ -203,9 +204,38 @@ def test_upgrade_cannot_replace_its_own_source(tmp_path):
     assert not (tmp_path / "skill-backups").exists()
 
 
+def test_writer_installs_offline_and_upgrades_without_a_launcher(tmp_path):
+    target = tmp_path / "skills"
+    source = ROOT / "skills" / "hswriter"
+    result = _install(target, "--skills", "hswriter", "--prepare")
+    assert result.returncode == 0, result.stderr
+    (writer,) = target.iterdir()
+    assert writer.name == "hswriter"
+    for file in ("SKILL.md", "agents/openai.yaml", "references/operations.md", "runtime.json"):
+        assert (writer / file).read_bytes() == (source / file).read_bytes()
+    assert not (writer / "scripts/run.py").exists()
+    assert _install(target, "--skills", "hswriter", "--upgrade").returncode == 0
+    (backup,) = (tmp_path / "skill-backups").iterdir()
+    assert (backup / "hswriter" / "SKILL.md").read_bytes() == (source / "SKILL.md").read_bytes()
+
+
+def test_writer_first_still_prepares_selected_python_skills(tmp_path, monkeypatch):
+    installer = runpy.run_path(str(ROOT / "skills/install.py"))
+    commands = []
+
+    def prepare(command, cwd, check):
+        assert Path(command[4]).relative_to(cwd).as_posix() == "hsmodel/scripts/run.py"
+        commands.append(command[5:])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", prepare)
+    assert installer["main"](["--skills", "hswriter", "hsmodel", "--target-dir", str(tmp_path / "skills"), "--prepare"]) == 0
+    assert commands == [["--prepare", "--tune"]]
+
+
 def test_all_skill_directories_are_discoverable_packages():
     """每个当前实现的 Skill 都必须有完整入口文件。"""
-    for name in IMPLEMENTED:
+    for name in RUNTIME:
         directory = ROOT / "skills" / name
         assert directory.is_dir(), name
         assert (directory / "SKILL.md").is_file()

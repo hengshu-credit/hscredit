@@ -41,11 +41,11 @@ def _run(skills, **params):
     return result
 
 
-def test_workbench_routes_all_ten_skills_to_published_tools(sample):
+def test_workbench_routes_all_eleven_skills_to_published_tools(sample):
     _, skills = sample
     directory = skills.call("hscredit_skills", {})
     entries = directory["技能"] + directory["工作台专用技能"]
-    assert len(entries) == len({item["技能名"] for item in entries}) == 10
+    assert len(entries) == len({item["技能名"] for item in entries}) == 11
     tools = {item["name"] for item in _workspace_definitions()}
     for item in entries:
         detail = skills.call("hscredit_skills", {"skill": item["技能名"]})["技能"][0]

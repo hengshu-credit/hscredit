@@ -1,9 +1,9 @@
 # Agent Skills
 
 hscredit 提供可被 AI Agent 发现和调用的 Skills。Agent 负责理解分析目标、组装数据与参数，
-Skill 负责校验请求、调用真实 hscredit API，并交付 Excel、图片、JSON 或可复用制品。
+计算类技能校验请求、调用真实 hscredit API，交付 Excel、图片、JSON 或可复用制品。写作技能由对话模型根据材料直接完成。
 
-当前已实现八个 Skill：
+当前提供九个可独立安装的技能。
 
 | Skill | 适用任务 | 主要产物 |
 |:---|:---|:---|
@@ -15,14 +15,15 @@ Skill 负责校验请求、调用真实 hscredit API，并交付 Excel、图片�
 | `$hsselect` | 无标签筛选、单一逾期口径、监督筛选及组合筛选 | 选中特征 Excel、JSON 报告 |
 | `$hsviz` | 模型、评分、策略、稳定性、图数据和树图 | 静态 PNG/SVG 或交互式 HTML |
 | `$hsexcel` | 各类 Excel 的创建、写入、另存、模板追加、单元格修改、公式及多表排版 | 样式 Excel |
+| `$hswriter` | 金融风控公众号风格研究、提纲、写作、改稿与审校 | 中文文章或提纲，支持 Article Studio 楷体红 Markdown |
 
 其他尚未拆分为独立 Skill 的方向见 `skills/ROADMAP.md`。
 
 独立版和工作台使用不同的输入。独立版可接收已授权的文件或同进程对象。工作台通过当前会话的引用读取指定数据版本，按[工作台工具说明](platform.md)调用。工作台还提供 `/hsflow` 创建和校验画布、`/hsguide` 查用法和 Python 签名。
 
-查询独立版时，使用 `hscredit` 的 `capabilities` 操作。省略 `parameters.skill` 查看全部操作，指定 `hsmodel`、`hsselect` 或 `hsviz` 还会返回 `model`、`selector` 或 `plot` 的允许值。具体环境中的可选依赖可能不同。
+查询八个 Python 技能时，使用 `hscredit` 的 `capabilities` 操作。省略 `parameters.skill` 查看全部操作，指定 `hsmodel`、`hsselect` 或 `hsviz` 还会返回 `model`、`selector` 或 `plot` 的允许值。具体环境中的可选依赖可能不同。
 
-独立技能只需 Python 3.9–3.15 及其标准库 `venv` 和 `ensurepip`。安装器和启动器可在仓库外运行。首次准备需要联网访问 GitHub 和 Python 包索引。八个技能共用 `runtime.json` 中固定的官方提交和归档 SHA256，pip 在安装前校验下载内容。运行时装入用户缓存，工作目录中的同名 Python 包不会替代它。
+计算类技能需要 Python 3.9–3.15 及其标准库 `venv` 和 `ensurepip`。安装器和启动器可在仓库外运行。首次准备需要联网访问 GitHub 和 Python 包索引。这八个技能共用 `runtime.json` 中固定的官方提交和归档 SHA256，pip 在安装前校验下载内容。运行时装入用户缓存，工作目录中的同名 Python 包不会替代它。
 
 普通文件请求保留默认隔离模式。显式选择 `environment.mode="current"` 时使用当前解释器已安装的版本，适用于开发调试。主题看板通过 `hscredit dashboard` 启动，原生透视表通过 `ExcelWriter` Python API 创建。
 
@@ -36,7 +37,7 @@ Skill 负责校验请求、调用真实 hscredit API，并交付 Excel、图片�
 
 ### 独立安装和升级
 
-拿到包含 `install.py` 和八个技能目录的独立包后，在解压目录运行以下命令。它预先安装基础和调参依赖，通过导入检查后才发布技能文件。只复制单个技能目录时，首次调用也会自动创建运行环境。
+拿到包含 `install.py` 和九个技能目录的独立包后，在解压目录运行以下命令。它预先安装基础和调参依赖，通过导入检查后才发布技能文件。只复制单个计算类技能目录时，首次调用也会自动创建运行环境。
 
 ```bash
 python install.py --suite hscredit --prepare
@@ -54,6 +55,7 @@ python skills/install.py --skills hsrule
 python skills/install.py --skills hsselect
 python skills/install.py --skills hsviz
 python skills/install.py --skills hsexcel
+python skills/install.py --skills hswriter
 ```
 
 指定 Agent 的 Skills 目录：
@@ -81,6 +83,7 @@ skills/hsrule
 skills/hsselect
 skills/hsviz
 skills/hsexcel
+skills/hswriter
 ```
 
 也可以只安装需要的目录：
@@ -90,7 +93,7 @@ skills/hsexcel
 ```
 
 公开仓库可直接下载；私有仓库需要 Agent 已具备相应 Git 凭证或访问令牌。Skill 目录是独立安装单位，
-每个 Skill 目录都包含自己的 `SKILL.md`、Schema 和操作参考。
+每个目录都包含 `SKILL.md` 和操作参考。计算类技能另附请求 Schema 和启动脚本。
 
 ### OpenAI 项目 Skills API
 
@@ -100,6 +103,16 @@ OpenAI Skills API 支持以文件目录集合或 ZIP 创建 Skill，并提供独
 参考 [OpenAI Skills API](https://developers.openai.com/api/reference/python/resources/skills/methods/create)。
 
 ## 在 Agent 中调用
+
+### 公众号写作
+
+`$hswriter` 在当前对话里使用衡枢风控实验室的写作方法。独立安装时无需预建 Python 环境，也无需下载旧文章。AI 工作台输入 `/hswriter`，可以直接附上已有汇总表、脱敏截图或文稿。
+
+- 研究阶段可以问“$hswriter 这份回测适合讲哪一次规则调整？先列判断依据和缺少的素材，不写正文。”
+- 成稿阶段可以问“$hswriter 根据已核实的回测表写一篇给策略同学看的文章。用同一批订单讲清新增命中与规模代价，按 Article Studio 公众号·楷体红排版。”
+- 校对时可以问“$hswriter 核对文稿和附表里的件数、金额、分母及百分点，只标出疑点和建议改法。”
+
+写稿无需选择数据集。需要补算时，用相应专业技能取得汇总结果后再写。默认在对话内交付，不自动保存或发布。写作技能不提供 Python JSON 操作，`capabilities` 只查询计算类技能。
 
 ### 分箱分析
 
@@ -288,6 +301,6 @@ launcher 输出一个 JSON 信封：
 
 ## 查看完整操作契约
 
-八个技能使用相同的目录结构。将 `<技能名>` 换成上表中的名称（不含美元符号），在 `skills/<技能名>/references/operations.md` 查看输入和产物，在 `skills/<技能名>/schemas/request.schema.json` 查看请求结构。
+八个 Python 技能使用相同的目录结构。将 `<技能名>` 换成上表中的名称（不含美元符号），在 `skills/<技能名>/references/operations.md` 查看输入和产物，在 `skills/<技能名>/schemas/request.schema.json` 查看请求结构。
 
 安装后可用 `capabilities` 核对操作清单。若旧技能的说明或操作落后，请用新版安装器加 `--upgrade --prepare` 更新。预建回执提供实际解释器位置和所用提交号。单凭 Python 包版本号无法区分同版本的不同提交。

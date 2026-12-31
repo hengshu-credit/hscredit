@@ -12,7 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Sequence
 
-IMPLEMENTED_SKILLS = ("hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel")
+RUNTIME_SKILLS = ("hscredit", "hsbin", "hsreport", "hsmodel", "hsrule", "hsselect", "hsviz", "hsexcel")
+INSTRUCTION_SKILLS = ("hswriter",)
+IMPLEMENTED_SKILLS = RUNTIME_SKILLS + INSTRUCTION_SKILLS
 
 
 def _default_target() -> Path:
@@ -54,6 +56,8 @@ def _check_skill(directory: Path) -> None:
     package = config.get("hscredit") if isinstance(config, dict) else None
     if not isinstance(package, dict) or package.get("package") != "hscredit" or config.get("skill") != directory.name:
         raise ValueError(f"技能名称或运行时不匹配：{directory}")
+    if directory.name in INSTRUCTION_SKILLS and config.get("kind") != "instructions":
+        raise ValueError(f"技能类型不匹配：{directory}")
 
 
 def _preflight(target: Path, selected: Sequence[str], upgrade: bool) -> list:
@@ -116,8 +120,10 @@ def _install(source: Path, target: Path, selected: Sequence[str], *, upgrade: bo
         raise ValueError("请使用与技能源码分开的目标目录")
     for name in selected:
         _check_skill(source / name)
-        if not (source / name / "scripts/run.py").is_file():
-            raise ValueError(f"技能缺少启动脚本：{name}")
+        required = ("references/operations.md", "agents/openai.yaml") if name in INSTRUCTION_SKILLS else ("scripts/run.py",)
+        for filename in required:
+            if not (source / name / filename).is_file():
+                raise ValueError(f"技能缺少文件：{name}/{filename}")
 
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".hscredit-stage-", dir=target.parent) as folder:
@@ -125,8 +131,9 @@ def _install(source: Path, target: Path, selected: Sequence[str], *, upgrade: bo
         for name in selected:
             shutil.copytree(source / name, stage / name, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             _check_skill(stage / name)
-        if prepare:
-            command = [sys.executable, "-I", "-X", "utf8", str(stage / selected[0] / "scripts/run.py"), "--prepare"]
+        runtime = next((name for name in selected if name in RUNTIME_SKILLS), None)
+        if prepare and runtime:
+            command = [sys.executable, "-I", "-X", "utf8", str(stage / runtime / "scripts/run.py"), "--prepare"]
             if "hsmodel" in selected:
                 command.append("--tune")
             if subprocess.run(command, cwd=stage, check=False).returncode:

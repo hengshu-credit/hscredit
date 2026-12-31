@@ -50,6 +50,7 @@ def test_discovery_is_an_allowlist(skills):
         "hsreport": ("auto_feature_analysis", "hscredit_plan_job"),
         "hsviz": ("plot", "hscredit_export_skill"),
         "hsexcel": ("workbook", "hscredit_export_workbook"),
+        "hswriter": ("公众号写作", "hscredit_skills"),
     }
     assert {item["name"] for item in skills.catalog()} == set(SKILL_NAMES) == set(expected)
     assert {item["技能名"]: (item["操作"], item["Web工具"]) for item in skills.call("hscredit_skills", {})["技能"]} == expected
@@ -59,6 +60,26 @@ def test_discovery_is_an_allowlist(skills):
     definitions[1]["inputSchema"]["properties"]["operator"]["enum"].append("or")
     with pytest.raises(ValueError):
         run(skills, "hsrule", "rule_report", operator="or", threshold=0)
+
+
+def test_writer_uses_the_installed_guidance_without_dataset_or_execution():
+    from hscredit.web.assistant import _TurnTools, _WebBinding, _skills
+
+    for graph, bound in [(False, False), (True, True), (False, True)]:
+        catalog = _skills(graph, bound)
+        (writer,) = [item for item in catalog if item["name"] == "hswriter"]
+        if graph or not bound:
+            assert not {"hsbin", "hsmodel", "hsexcel"}.intersection(item["name"] for item in catalog)
+    tools = _TurnTools(None, _WebBinding(), None)
+    result = tools.execute("hscredit_skills", {"skill": "hswriter"})
+    assert not result["error"]
+    guide = result["result"]["技能"][0]["调用说明"]
+    assert writer["guide"] == guide
+    assert get_skill_sources()["hswriter"]["operations"] in guide
+    assert "references/operations.md" not in guide
+    assert tools.execute("hscredit_run_skill", {"skill": "hswriter"})["error"]
+    with pytest.raises(ValueError):
+        AssistantSkills(None, None, None).call("hscredit_run_skill", {"skill": "hswriter", "operation": "rule_report"})
 
 
 def test_skill_catalog_without_snapshot_uses_packaged_sources():

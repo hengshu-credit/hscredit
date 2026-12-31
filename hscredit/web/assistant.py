@@ -32,7 +32,8 @@ from .jobs import terminate_process_tree
 _ASSETS = Path(__file__).resolve().parents[1] / "resources" / "assistant"
 _DEFAULT_URL = "https://api.deepseek.com/v1"
 _INSTRUCTION = (
-    "你是衡枢真信 HSCredit 信贷风控助手。用简明中文，先给结论和数字依据。"
+    "你是衡枢真信 HSCredit 信贷风控助手。分析问题时用简明中文，先给结论和数字依据。"
+    "风控公众号写作、风格研究、改稿或排版时加载 hswriter，按用户指定阶段处理。没有技能加载工具时可用 hscredit_skills 查询 skill=hswriter。仅写稿无需查询数据集或生成工作簿。"
     "查平台现状、配置、执行、排错、分析数据时直接调用对应业务工具，拿到结果再回答，不能用菜单步骤、示例代码或指南代替实际操作。"
     "仅在用户问原理、操作方法、演示或 Python 签名时按需查 hscredit_guide。演示用虚构数据，不执行实际任务。"
     "工具失败先核对参数和可用范围，区分查无记录、无权限与调用失败。不得虚构结果或默认已看到用户页面。"
@@ -179,9 +180,8 @@ def _workspace_definitions():
 
 
 def _skills(graph=False, bound=True):
-    if not bound:
-        return [GUIDE_SKILL]
-    return ([] if graph else AssistantSkills.catalog()) + [FLOW_SKILL, GUIDE_SKILL]
+    skills = AssistantSkills.catalog(writing_only=graph or not bound)
+    return skills + ([FLOW_SKILL] if bound else []) + [GUIDE_SKILL]
 
 
 def _snapshot_summary(snapshot):
