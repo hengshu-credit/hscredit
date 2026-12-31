@@ -68,9 +68,9 @@ def test_trend_chapters_keep_every_row_and_gap(tmp_path, labels, dimensions, sec
         if axes[2].get_title() == "PSI":
             if axes[0].get_ylabel() == "总体":
                 seen.append("时间")
-                # 两个数据集的同月记录拆成四个系列。二月没有有效样本，各系列都留空。
+                # 两个数据集分别绘图，每图只显示本数据集的两个模型。二月没有有效样本。
                 assert not axes[0].lines
-                assert len(axes[0].containers) == 4
+                assert [bars.get_label() for bars in axes[0].containers] == ["逻辑回归", "随机森林"]
                 for bars in axes[0].containers:
                     assert [round(bar.get_x() + bar.get_width() / 2) for bar in bars] == [0, 2]
                     assert [bar.get_height() for bar in bars] == [0.6, 0.6]
@@ -95,7 +95,7 @@ def test_trend_chapters_keep_every_row_and_gap(tmp_path, labels, dimensions, sec
             assert page["B2"].hyperlink.location == "#'目录'!B2"
             if i < len(sections) - 1:
                 assert page["B3"].hyperlink.location == f"#'{sections[-1]}'!B2"
-                assert len(page._images) == len(labels) * (1 if name.endswith("时间趋势") else 2)
+                assert len(page._images) == len(labels) * len(data["datasets"])
                 _check_panel_spacing(page)
         detail = book[sections[-1]]
         rows = detail[detail.auto_filter.ref]
@@ -109,15 +109,16 @@ def test_trend_chapters_keep_every_row_and_gap(tmp_path, labels, dimensions, sec
                     assert cell.value == value
         assert detail.freeze_panes == "E8"
         assert "全部有效训练样本" in detail["B6"].value
-        assert seen.count("时间") == (len(labels) if "时间" in dimensions else 0)
+        assert seen.count("时间") == (2 * len(labels) if "时间" in dimensions else 0)
         assert seen.count("分组") == (2 * len(labels) if "分组" in dimensions else 0)
 
 
-def test_disjoint_periods_share_model_lines_without_mixing_groups(tmp_path, monkeypatch):
-    """复现训练两个月、测试与跨期各一个月。按客群比较同一模型，不按数据集切断。"""
+def test_disjoint_periods_are_drawn_per_dataset_and_label(tmp_path, monkeypatch):
+    """即使期间连续且客群同名，训练两个月、测试和跨期各一个月也要分别作图。"""
     data = _trends(["首逾", "次逾"], ["时间", "分组时间"], count=1)
     periods = [("训练集", "2025-11"), ("训练集", "2025-12"), ("测试集", "2026-01"), ("跨期样本", "2026-02")]
-    data["datasets"].insert(1, {**data["datasets"][0], "数据集": "测试集"})
+    # 测试集排在训练集前面，确保报告按登记顺序组织，不从日期推断数据集关系。
+    data["datasets"].insert(0, {**data["datasets"][0], "数据集": "测试集"})
     data["trends"] = []
     for label in ("首逾", "次逾"):
         for i, (dataset, month) in reversed(list(enumerate(periods))):
@@ -130,43 +131,60 @@ def test_disjoint_periods_share_model_lines_without_mixing_groups(tmp_path, monk
 
     def inspect(figure, *args, **kwargs):
         axes = figure.axes
-        if len(axes) == 6 and axes[2].get_title() == "PSI":
-            assert [ax.get_ylabel() for ax in axes[::3]] == ["总体", "甲"]
-            assert [t.get_text() for t in axes[0].get_xticklabels()] == [f"{month}\n{dataset}" for dataset, month in periods]
-            for k, ax in enumerate(axes):
-                assert len(ax.lines) == 2
-                for j, line in enumerate(ax.lines):
-                    start = 0.5 + len(seen) * 0.2 + (k // 3) * 0.04 + j * 0.1
-                    np.testing.assert_allclose(line.get_ydata(), (start + np.arange(4) * 0.02) / (1, 2, 10)[k % 3])
-            seen.append(True)
+        if len(axes) >= 3 and axes[2].get_title() == "PSI" and axes[0].get_title() == "AUC":
+            sample, label_index = divmod(len(seen), 2)
+            dataset = data["datasets"][sample]["数据集"]
+            base = 0.5 + label_index * 0.2
+            if dataset == "训练集":
+                assert len(axes) == 6
+                assert [ax.get_ylabel() for ax in axes[::3]] == ["总体", "甲"]
+                for k, ax in enumerate(axes):
+                    assert [t.get_text() for t in ax.get_xticklabels()] == ["2025-11", "2025-12"]
+                    assert len(ax.lines) == 2
+                    for j, line in enumerate(ax.lines):
+                        start = base + (k // 3) * 0.04 + j * 0.1
+                        np.testing.assert_allclose(line.get_ydata(), (start + np.arange(2) * 0.02) / (1, 2, 10)[k % 3])
+            else:
+                assert len(axes) == 3
+                assert [t.get_text() for t in axes[0].get_yticklabels()] == ["总体", "甲"]
+                for k, ax in enumerate(axes):
+                    assert not ax.lines and len(ax.containers) == 2
+                    for j, bars in enumerate(ax.containers):
+                        start = base + (0.04 if dataset == "测试集" else 0.06) + j * 0.1
+                        np.testing.assert_allclose([bar.get_width() for bar in bars], (start + np.arange(2) * 0.04) / (1, 2, 10)[k])
+                    assert len(ax.texts) == 4
+            seen.append(dataset)
         save(figure, *args, **kwargs)
 
     monkeypatch.setattr(Figure, "savefig", inspect)
     path = tmp_path / "同组按月.xlsx"
     write_model_comparison(path, data)
-    assert len(seen) == 2
+    assert seen == ["测试集", "测试集", "训练集", "训练集", "跨期样本", "跨期样本"]
     with closing(load_workbook(path)) as book:
         page = book["9-时间趋势"]
-        assert len(page._images) == 2
-        assert "2025-11 至 2026-02" in page["B6"].value
+        assert len(page._images) == 6
+        for i, image in enumerate(page._images):
+            heading = page.cell(image.anchor._from.row - 1, 2).value
+            assert seen[i] in heading and ["首逾", "次逾"][i % 2] in heading
+            assert ["2026-01", "2025-11 至 2025-12", "2026-02"][i // 2] in heading
         _check_panel_spacing(page)
 
 
 def test_monthly_holes_overlap_and_one_month_bars(monkeypatch):
-    rows = [{"模型": "甲", "数据集": "训练集", "分组": None, "维度": "时间", "期间": period, "AUC": value, "KS": 0, "PSI": 0.1} for period, value in [("2026-04", 0.7), ("2026-01", 0.6), ("2026-02", 0.8)]]
+    rows = [{"模型": "甲", "数据集": "训练集", "标签": "首逾", "分组": None, "维度": "时间", "期间": period, "AUC": value, "KS": 0, "PSI": 0.1} for period, value in [("2026-04", 0.7), ("2026-01", 0.6), ("2026-02", 0.8)]]
     figures = []
     monkeypatch.setattr("hscredit.report._comparison_trends._save_panel", lambda fig, **kw: figures.append(fig))
-    _chart(rows, [(None, "甲")], timeline=_timeline(rows, "M"))
+    _chart(rows, ["甲"], timeline=_timeline(rows, "M"))
     np.testing.assert_allclose(figures[-1].axes[0].lines[0].get_ydata(), [0.6, 0.8, np.nan, 0.7], equal_nan=True)
-    _chart(rows[:1], [(None, "甲")], timeline=_timeline(rows[:1], "M"))
+    _chart(rows[:1], ["甲"], timeline=_timeline(rows[:1], "M"))
     first = figures[-1].axes[0]
-    assert not first.lines and [bar.get_height() for bar in first.patches] == [0.7]
+    assert not first.lines and [bar.get_width() for bar in first.patches] == [0.7]
     assert [t.get_text() for t in first.texts] == ["70.00%"]
     rows.append({**rows[-1], "数据集": "测试集", "AUC": 0.35})
-    _chart(rows, [("训练集", "甲"), ("测试集", "甲")], timeline=_timeline(rows, "M"))
-    first = figures[-1].axes[0]
-    assert [group.get_label() for group in first.containers] == ["训练集 / 甲", "测试集 / 甲"]
-    assert [bar.get_height() for bar in first.patches] == [0.6, 0.8, 0.7, 0.35]
+    with pytest.raises(ValueError, match="按数据集和评估标签分别"):
+        _chart(rows, ["甲"], timeline=_timeline(rows, "M"))
+    _chart(rows[-1:], ["甲"], timeline=_timeline(rows[-1:], "M"))
+    assert [bar.get_width() for bar in figures[-1].axes[0].patches] == [0.35]
 
 
 def test_all_comparison_figures_ignore_external_grid_and_transparency(tmp_path, monkeypatch):
@@ -192,8 +210,8 @@ def test_all_comparison_figures_ignore_external_grid_and_transparency(tmp_path, 
         assert all(mpl.rcParams[key] == value for key, value in theme.items())
     with ZipFile(path) as archive:
         images = [name for name in archive.namelist() if name.endswith(".png")]
-        # 1 张指标、4 张曲线、1 张同月跨集对比、2 张分组对比。
-        assert len(images) == len(seen) == 8
+        # 1 张指标、4 张曲线、两份数据集各 1 张时间图及 1 张分组图。
+        assert len(images) == len(seen) == 9
         for image in images:
             with Image.open(BytesIO(archive.read(image))) as picture:
                 assert picture.getpixel((0, 0)) == (255, 255, 255, 255)

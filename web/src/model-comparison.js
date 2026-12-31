@@ -123,23 +123,11 @@ function timeTicks(categories,frequency){
   return Array.from({length:last-first+1},(_,i)=>Math.floor((first+i)/12)+'-'+String((first+i)%12+1).padStart(2,'0'))
 }
 
-// 不同来源只有在期间完全错开时才共享一条线。即便两份样本的某个月刚好都缺失，
-// 只要首末期间交错，也保留各自的独立系列。
-function timeRanges(rows,order){
-  const ranges=new Map()
-  for(const {数据集:dataset,期间:period} of rows){
-    if(!order.has(period))continue
-    if(!ranges.has(dataset))ranges.set(dataset,{dataset,start:period,end:period})
-    const range=ranges.get(dataset)
-    if(period<range.start)range.start=period
-    if(period>range.end)range.end=period
-  }
-  return [...ranges.values()].sort((a,b)=>order.get(a.start)-order.get(b.start))
-}
-
-export function trendSlice(report,{axis,dataset,label,model,dimension,group,across=false}){
+export function trendSlice(report,{axis,dataset,label,model,dimension,group}){
   const byLabel=axis==='标签'
-  const source=(report.trends||[]).filter(row=>(row.数据集===dataset||(across&&row.维度!=='分组'))&&(byLabel?row.模型===model:row.标签===label))
+  // 数据集是独立的评估样本。先限定当前数据集，再取其维度、期间、系列和明细。
+  const datasetRows=(report.trends||[]).filter(row=>row.数据集===dataset)
+  const source=datasetRows.filter(row=>byLabel?row.模型===model:row.标签===label)
   const available=new Set(source.map(row=>row.维度))
   const dimensions=['时间','分组','分组时间'].filter(name=>available.has(name))
   if(!available.has(dimension))dimension=dimensions[0]
@@ -147,38 +135,32 @@ export function trendSlice(report,{axis,dataset,label,model,dimension,group,acro
   const groups=dimension==='分组时间'?[...new Set(selected.map(row=>row.分组))]:[]
   if(!groups.includes(group))group=groups.find(name=>name!=='（缺失）')??groups[0]
   const rows=dimension==='分组时间'?selected.filter(row=>row.分组===group):selected
-  const time=dimension!=='分组',key=time?'期间':'分组'
+  const time=dimension==='时间'||dimension==='分组时间',key=time?'期间':'分组'
   // 某一分组当期没有样本，也在同一数据集的其他分组已有的期间留出断点。
   const categories=[...new Set(selected.map(row=>row[key]))]
-  const ticks=time?timeTicks(categories,report.datasets[0]?.时间频率):categories
+  const ticks=time?timeTicks(categories,report.datasets.find(item=>item.数据集===dataset)?.时间频率):categories
   const order=new Map(ticks.map((name,i)=>[name,i]))
-  const ranges=time?timeRanges(rows,order):[]
-  const overlap=ranges.some((item,i)=>i>0&&item.start<=ranges[i-1].end)
-  const series=[],lookup=new Map()
-  for(const scope of overlap?ranges:[{}]){
-    const items=(byLabel?report.labels:report.models).map(row=>({name:row[axis],dataset:scope.dataset,values:new Map()}))
-    lookup.set(scope.dataset,new Map(items.map(item=>[item.name,item.values])))
-    series.push(...items)
-  }
+  const series=(byLabel?report.labels:report.models).map(row=>({name:row[axis],values:new Map()}))
+  const lookup=new Map(series.map(item=>[item.name,item.values]))
   for(const row of rows){
-    if(order.has(row[key]))lookup.get(overlap?row.数据集:undefined)?.get(row[axis])?.set(row[key],row)
+    if(order.has(row[key]))lookup.get(row[axis])?.set(row[key],row)
   }
   const canLine=time&&series.some(({values})=>ticks.some((tick,i)=>i&&values.has(tick)&&values.has(ticks[i-1])))
   rows.sort((a,b)=>(order.get(a[key])??ticks.length)-(order.get(b[key])??ticks.length))
-  return {dimension,dimensions,group,groups,rows,series,ticks,time,ranges,overlap,canLine,
-    defaultType:canLine&&!overlap?'line':'bar',hasMissing:time&&rows.some(row=>!order.has(row.期间))}
+  return {dimension,dimensions,group,groups,datasetRows,rows,series,ticks,time,canLine,
+    defaultType:canLine?'line':'bar',hasMissing:time&&rows.some(row=>!order.has(row.期间))}
 }
 
-export function trendChart(slice,metric,display=String,colors=defaults,{type=slice.defaultType,sourceLabel=String}={}){
+export function trendChart(slice,metric,display=String,colors=defaults,{type=slice.defaultType}={}){
   const {time,ticks}=slice
-  const series=slice.series.map(({name,values,dataset},index)=>{
+  const series=slice.series.map(({name,values},index)=>{
     const data=ticks.map(key=>values.get(key)?.[metric.name]??null)
     const connected=data.some((v,i)=>i&&Number.isFinite(v)&&Number.isFinite(data[i-1]))
     const line=time&&type==='line'&&connected
     const label=time&&!connected&&data.some(Number.isFinite)
     const rotate=label&&slice.series.length*Math.min(ticks.length,8)>4
     return {
-      name:dataset?sourceLabel(dataset)+' · '+display(name):display(name),data,
+      name:display(name),data,
       ...(line?{type:'line',showSymbol:true,showAllSymbol:true,connectNulls:false,...lineStyle(index,colors)}
         :{type:'bar',barMaxWidth:56,itemStyle:{color:colors[index%colors.length]}}),
       ...(label?{label:{show:true,position:'top',fontSize:11,formatter:({value})=>metricValue(metric,value),
@@ -190,14 +172,6 @@ export function trendChart(slice,metric,display=String,colors=defaults,{type=sli
   const option=axes(ticks)
   if(series.some(item=>item.label))option.grid.top=series.some(item=>item.label?.rotate)?86:54
   option.tooltip.axisPointer.type=series.some(item=>item.type==='bar')?'shadow':'line'
-  if(time&&!slice.overlap&&slice.ranges.length>1){
-    option.tooltip.formatter=items=>{
-      const period=ticks[items[0].dataIndex]
-      const row=slice.series.find(s=>s.values.has(period))?.values.get(period)
-      return tooltipText([row?period+' · '+sourceLabel(row.数据集):period,...items.map(item=>
-        item.seriesName+'  '+metricValue(metric,item.value))].join('\n'))
-    }
-  }
   return {...option,series,
     yAxis:{type:'value',splitLine:{show:false},axisLabel:metric.percent?{formatter:percentTick}:{}},
   }

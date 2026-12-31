@@ -221,66 +221,91 @@ const chronological={
     {...point,数据集,期间:null,AUC,维度:'分组',分组:'线上'},
   ]),
 }
-const across={...selection,across:true,dataset:'测试集 · 一月'}
+const january={...selection,dataset:'测试集 · 一月'}
 
-test('期间不重叠时按实际先后连接同一标签下各模型，并标记每期的数据来源',()=>{
-  const slice=trendSlice(chronological,across)
-  assert.deepEqual(slice.ticks,periods.map(([,month])=>month))
-  assert.deepEqual(slice.ranges.map(r=>r.dataset),['训练集','测试集 · 一月','评估集1 · 二月'])
-  assert.equal(slice.overlap,false)
-  assert.equal(slice.defaultType,'line')
-  assert.deepEqual(slice.ticks.map(t=>slice.series[0].values.get(t).数据集),periods.map(([name])=>name))
-  const chart=trendChart(slice,auc)
-  assert.ok(chart.series.every(s=>s.type==='line'&&s.showSymbol&&s.connectNulls===false))
-  assert.deepEqual(chart.series.map(s=>s.data),[[0.51,0.52,0.58,0.55],Array(4).fill(0.74)])
-  assert.ok(chart.tooltip.formatter)
-  const bars=trendChart(slice,auc,String,undefined,{type:'bar'})
+test('数据集时间完全错开且原始行乱序，仅按当前数据集的期间排序，切换后柱图与折线取值一致',()=>{
+  const train=trendSlice(chronological,selection)
+  assert.deepEqual(train.ticks,['2025-11','2025-12'])
+  assert.equal(train.defaultType,'line')
+  assert.deepEqual(train.rows.map(row=>row.期间),['2025-11','2025-11','2025-12','2025-12'])
+  assert.ok(train.rows.every(row=>row.数据集==='训练集'))
+  const lines=trendChart(train,auc)
+  assert.ok(lines.series.every(s=>s.type==='line'&&s.showSymbol&&s.connectNulls===false))
+  assert.deepEqual(lines.series.map(s=>s.data),[[0.51,0.52],[0.74,0.74]])
+  const bars=trendChart(train,auc,String,undefined,{type:'bar'})
   assert.ok(bars.series.every(s=>s.type==='bar'))
-  assert.deepEqual(bars.series.map(s=>s.data),chart.series.map(s=>s.data))
+  assert.deepEqual(bars.series.map(s=>s.data),lines.series.map(s=>s.data))
+  for(const [dataset,period,expected] of periods.slice(2)){
+    const current=trendSlice(chronological,{...selection,dataset})
+    assert.equal(current.defaultType,'bar')
+    const single=trendChart(current,auc,String,undefined,{type:'line'})
+    assert.deepEqual(single.xAxis.data,[period])
+    assert.deepEqual(single.series.map(s=>s.data),[[expected],[0.74]])
+    assert.ok(single.series.every(s=>s.type==='bar'&&s.label.show))
+    assert.equal(single.series[0].label.formatter({value:expected}),expected.toFixed(4))
+  }
+  assert.deepEqual(trendSlice(chronological,selection).ticks,['2025-11','2025-12'])
 })
 
-test('多标签与分组内时间跨数据集，普通分组维度仍只读取当前数据集',()=>{
-  const byLabel=trendSlice(chronological,{...across,axis:'标签'})
-  assert.deepEqual(trendChart(byLabel,auc).series.map(s=>s.data),[[0.51,0.52,0.58,0.55],Array(4).fill(0.65)])
-  const byGroup=trendSlice(chronological,{...across,dimension:'分组时间',group:'线上'})
-  assert.deepEqual(trendChart(byGroup,auc).series[0].data,[0.51,0.52,0.58,0.55])
-  assert.ok(byGroup.rows.every(row=>row.分组==='线上'))
-  const category=trendSlice(chronological,{...across,dimension:'分组'})
-  assert.deepEqual(category.rows.map(row=>row.数据集),['测试集 · 一月'])
+test('多标签、单组时间和全部明细都受数据集限制，另一个数据集独有的分组不出现在选项中',()=>{
+  const source={...chronological,trends:[...chronological.trends,
+    {...point,维度:'分组时间',期间:'2025-11',分组:'训练专属'},
+    {...point,维度:'分组时间',期间:'2026-01',分组:'线上',标签:'MOB1>3',数据集:january.dataset,AUC:0.84},
+  ]}
+  const byLabel=trendSlice(source,{...january,axis:'标签'})
+  assert.deepEqual(trendChart(byLabel,auc).series.map(s=>s.data),[[0.58],[0.65]])
+  const byGroup=trendSlice(source,{...january,dimension:'分组时间',group:'训练专属',axis:'标签'})
+  assert.deepEqual(byGroup.groups,['线上','线下'])
+  assert.equal(byGroup.group,'线上')
+  assert.deepEqual(trendChart(byGroup,auc).series.map(s=>s.data),[[0.58],[0.84]])
+  assert.ok(byGroup.rows.every(row=>row.分组==='线上'&&row.模型==='逻辑回归'))
+  assert.deepEqual(byGroup.datasetRows,source.trends.filter(row=>row.数据集===january.dataset))
+  assert.equal(byGroup.datasetRows.length,7)
+  assert.deepEqual(new Set(byGroup.datasetRows.map(row=>row.标签)),new Set(['MOB1>7','MOB1>3']))
+  assert.deepEqual(new Set(byGroup.datasetRows.map(row=>row.模型)),new Set(['逻辑回归','随机森林']))
+  const category=trendSlice(source,{...january,dimension:'分组'})
+  assert.deepEqual(category.rows.map(row=>row.数据集),[january.dataset])
   assert.equal(trendChart(category,auc).series[0].type,'bar')
-  const january=trendSlice(chronological,{...across,across:false})
-  const single=trendChart(january,ks,String,undefined,{type:'line'})
-  assert.deepEqual(single.xAxis.data,['2026-01'])
-  assert.ok(single.series.every(s=>s.type==='bar'&&s.label.show))
-  assert.equal(single.series[0].label.formatter({value:0.1}),'10.00%')
+  assert.deepEqual(trendSlice(source,{...january,dataset:'空样本'}).datasetRows,[])
 })
 
-test('重叠期间按来源和系列独立绘制，默认并列柱图，切换折线也不跨数据集连接',()=>{
+test('月份完全相同时每次仍仅绘制当前数据集的各模型，切换数据集不会覆盖或平均同月指标',()=>{
   const source={...curves,trends:['训练集','留出测试集'].flatMap((数据集,i)=>[
     {...point,数据集,AUC:i?0.46:0.75},{...point,数据集,期间:'2026-02',AUC:i?0.56:0.72},
     {...point,数据集,模型:'随机森林',AUC:i?0.61:0.88},{...point,数据集,模型:'随机森林',期间:'2026-02',AUC:i?0.62:0.85},
   ])}
-  const slice=trendSlice(source,across)
-  const chart=trendChart(slice,auc)
-  assert.equal(slice.overlap,true)
-  assert.equal(slice.rows.length,8)
-  assert.deepEqual(chart.series.map(s=>s.name),['训练集 · 逻辑回归','训练集 · 随机森林','留出测试集 · 逻辑回归','留出测试集 · 随机森林'])
-  assert.deepEqual(chart.series.map(s=>s.data),[[0.75,0.72],[0.88,0.85],[0.46,0.56],[0.61,0.62]])
-  assert.ok(chart.series.every(s=>s.type==='bar'))
-  const lines=trendChart(slice,auc,String,undefined,{type:'line'})
-  assert.deepEqual(lines.series.map(s=>s.data),chart.series.map(s=>s.data))
-  assert.ok(lines.series.every(s=>s.type==='line'))
+  for(const dataset of ['训练集','留出测试集']){
+    const slice=trendSlice(source,{...selection,dataset})
+    const chart=trendChart(slice,auc)
+    assert.equal(slice.rows.length,4)
+    assert.equal(slice.datasetRows.length,4)
+    assert.ok(slice.datasetRows.every(row=>row.数据集===dataset))
+    assert.deepEqual(chart.series.map(s=>s.name),['逻辑回归','随机森林'])
+    assert.deepEqual(chart.series.map(s=>s.data),dataset==='训练集'?[[0.75,0.72],[0.88,0.85]]:[[0.46,0.56],[0.61,0.62]])
+    assert.ok(chart.series.every(s=>s.type==='line'))
+    const bars=trendChart(slice,auc,String,undefined,{type:'bar'})
+    assert.deepEqual(bars.series.map(s=>s.data),chart.series.map(s=>s.data))
+    assert.ok(bars.series.every(s=>s.type==='bar'))
+  }
 })
 
-test('跨年整月缺失时留空档，缺失日期只进明细，非月频不插入月度刻度',()=>{
-  const source={...chronological,trends:chronological.trends.filter(row=>row.期间!=='2026-01').concat({...point,期间:'（缺失）'})}
-  const slice=trendSlice(source,across)
+test('跨年整月缺失不借用另一个数据集的同月值，时间及组内时间保留断线，频率也只取当前数据集',()=>{
+  const source={...chronological,
+    datasets:[{数据集:'其他数据集',时间频率:'季度'},...chronological.datasets],
+    trends:[...chronological.trends,{...point,期间:'（缺失）'},
+      {...point,期间:'2026-02',AUC:0.81},{...point,期间:'2026-02',AUC:0.84,维度:'分组时间',分组:'线上'}],
+  }
+  const slice=trendSlice(source,selection)
   assert.deepEqual(slice.ticks,['2025-11','2025-12','2026-01','2026-02'])
   assert.equal(slice.hasMissing,true)
   assert.equal(slice.rows.at(-1).期间,'（缺失）')
   assert.equal(slice.rows.some(row=>row.期间==='2026-01'),false)
   const chart=trendChart(slice,auc)
-  assert.deepEqual(chart.series[0].data,[0.51,0.52,null,0.55])
+  assert.deepEqual(chart.series[0].data,[0.51,0.52,null,0.81])
   assert.equal(chart.series[0].connectNulls,false)
-  assert.deepEqual(trendSlice({...source,datasets:[{时间频率:'季度'}]},across).ticks,['2025-11','2025-12','2026-02'])
+  const group=trendSlice(source,{...selection,dimension:'分组时间',group:'线上'})
+  assert.deepEqual(trendChart(group,auc).series[0].data,[0.51,0.52,null,0.84])
+  assert.equal(trendSlice(source,january).hasMissing,false)
+  const quarterly={...source,datasets:[{数据集:'训练集',时间频率:'季度'}]}
+  assert.deepEqual(trendSlice(quarterly,selection).ticks,['2025-11','2025-12','2026-02'])
 })
