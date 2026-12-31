@@ -31,7 +31,7 @@ def experiment(workspace, config, directory, progress):
     frames = bound_frames(workspace, config)
     training_name = next(iter(frames))
     training = frames.pop(training_name)
-    options = {"source_name": training_name.partition(" · ")[2]} if config.get("model_mode") == "compare" else {}
+    options = {"source_name": training_name.partition(" · ")[2]} if config.get("model_mode") else {}
     result = train(training, config, directory, progress if screening is None else lambda p, msg: progress(40 + p * 3 // 5, msg), extra_frames=frames, **options)
     if screening is not None:
         from .job_reports import write_result_workbook
@@ -144,6 +144,17 @@ def _plot_batch(tasks, count, notify):
             yield result
 
 
+def _evaluation_tables(bundle, key, label, evaluation, frames):
+    """额外标签只取既有评估结果，兼容工作台的跨样本表和按样本指标表。"""
+    rows = [row for row in evaluation["performance"] if row["标签"] == label]
+    table = pd.DataFrame(rows).set_index("数据集").drop(columns=["标签", "模型"]).T
+    table = table.rename(index={"有效样本数": "样本数"}).rename_axis("统计项").reset_index()
+    if len(frames) > 1:
+        bundle.table(f"跨样本指标 / {key} / {label}", table)
+    for name in frames:
+        bundle.table(f"{key} / {name} / {label} / 评估指标", table[["统计项", name]])
+
+
 def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directory, reference_rules, *, comparison=None, primary_report=None, progress=None):
     from hscredit.report import auto_model_report
     from hscredit.core.viz import plot_model_feature_importance
@@ -155,6 +166,7 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
     label_count = len(next(iter(mapped.values())))
     source = report_dictionary(*frames.values())
     excel_options = model_dictionary_options(model_excel_options(config), source, config["features"], frame=X_train)
+    evaluation = getattr(primary_report, "_evaluation_comparison", None)
     explanations = {}
     if primary_report is not None and primary_report.model is model and primary_report._auto_shap and primary_report._model_explanation_cache:
         explanations[tuple(X_train.index)] = primary_report._model_explanation_cache
@@ -162,6 +174,11 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
 
         notify = _report_callback(progress, index, label_count, f"标签 {index + 1}/{label_count} · {label} · ")
         notify("评估")
+        if index and evaluation and config.get("model_mode") == "compare":
+            # 模型对比仅按训练主标签生成一份完整模型报告，所有评估标签集中到同一工作簿。
+            _evaluation_tables(bundle, key, label, evaluation, frames)
+            notify("登记工作簿")
+            continue
         datasets = {}
         status_by_sample = {}
         for name, frame in frames.items():
@@ -180,6 +197,8 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
                 bundle.table(title, status_row)
             continue
         report = auto_model_report(model, datasets=datasets, features=config["features"], rules=reference_rules, verbose=False, **model_report_options(config))
+        if index == 0 and evaluation:
+            report._evaluation_comparison = evaluation
         # 作用域仅限本次 train() 的固定 frames、mapped 和配置。不同标签不可共享分箱/IV/KS。
         shared = None
         if comparison is not None and report.cache_policy == "full" and getattr(model, "binner", None) is None:
@@ -202,7 +221,12 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
         for name in datasets:
             bundle.table(f"{key} / {name} / {label} / 评估指标", metrics[["统计项", name]])
         filename = f"report_{key}.xlsx" if index == 0 else f"report_{key}_label_{index}.xlsx"
-        status = report.to_excel(str(directory / filename), mode="strict", return_result=True, **excel_options)
+        options = dict(excel_options)
+        if evaluation:
+            model_name = evaluation["performance"][0]["模型"]
+            options.setdefault("model_name", model_name)
+            options.setdefault("project_desc", f"{model_name}使用「{evaluation['primary_label']}」训练。本页评估标签为「{label}」，其他口径使用同一已拟合模型。")
+        status = report.to_excel(str(directory / filename), mode="strict", return_result=True, **options)
         status.ensure_publishable()
         if shared is not None:
             shared["tables"] = report._feature_bin_table_cache

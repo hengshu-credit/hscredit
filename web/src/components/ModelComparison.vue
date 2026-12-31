@@ -1,7 +1,7 @@
 <script setup>
-import {computed,inject,ref} from 'vue'
+import {computed,inject,ref,watch} from 'vue'
 import {Download} from '@element-plus/icons-vue'
-import {comparisonColumns,comparisonSlice,metricChart,metricValue,sampleChart} from '../model-comparison'
+import {comparisonColumns,comparisonSlice,curveChart,curveTypes,metricChart,metricValue,sampleChart} from '../model-comparison'
 import {profileValue} from '../column-profile'
 import Chart from './Chart.vue'
 import ChartFrame from './ChartFrame.vue'
@@ -11,12 +11,29 @@ const props=defineProps({report:{type:Object,required:true},downloadable:Boolean
 defineEmits(['download'])
 const {targetLabel,reportLabel}=inject('targetLabels')
 const tab=ref('performance'),sizes=ref({})
-const axis=ref(props.report.datasets.length===1&&props.report.labels.length>1?'标签':'数据集')
+const multiLabel=props.report.labels.length>1
+const multiModel=props.report.models.length>1
+const title=!multiModel&&multiLabel?'多标签评估':'模型对比'
+const axis=ref((!multiModel||props.report.datasets.length===1)&&multiLabel?'标签':'数据集')
 const label=ref(props.report.primary_label),dataset=ref(props.report.preferred_dataset)
+const curveAxis=ref(!multiModel&&multiLabel?'标签':'模型')
+const model=ref((props.report.models.find(row=>row.默认模型==='是')||props.report.models[0]).模型)
+const curveName=ref('ROC')
+const curve=computed(()=>curveTypes.find(item=>item.key===curveName.value))
+const overlay=computed(()=>curveChart(props.report,curve.value,{
+  axis:curveAxis.value,dataset:dataset.value,label:label.value,model:model.value,
+},curveAxis.value==='标签'?targetLabel:String))
 const metricName=ref(props.report.metrics[0].name)
 const metrics=computed(()=>new Map(props.report.metrics.map(item=>[item.name,item])))
 const metric=computed(()=>metrics.value.get(metricName.value))
 const multipleAxes=computed(()=>props.report.datasets.length>1&&props.report.labels.length>1)
+// 看完曲线可以向下直接核对同一批样本的数值，柱图仍可单独切换指标。
+watch(curveAxis,value=>{
+  if(multipleAxes.value)axis.value=value==='标签'?'标签':'数据集'
+})
+watch(curve,value=>{
+  if(metrics.value.has(value.metric))metricName.value=value.metric
+})
 const slice=computed(()=>comparisonSlice(props.report,axis.value,label.value,dataset.value))
 const chart=computed(()=>metricChart(slice.value,props.report.models,metric.value,axis.value==='标签'?targetLabel:reportLabel))
 const allRows=ref(false)
@@ -45,19 +62,54 @@ function format(name,value){
 </script>
 
 <template>
-  <section class="model-comparison" aria-label="模型对比报告">
+  <section class="model-comparison" :aria-label="title+'报告'">
     <header>
-      <h3>模型对比 <span class="muted">{{report.models.length}} 个模型 · {{report.datasets.length}} 个数据集 · {{report.labels.length}} 个标签</span></h3>
-      <div class="exports">
-        <el-button tag="a" href="/model-comparison-template.docx" download="模型对比报告模板.docx" :icon="Download">Word 评审模板</el-button>
-        <el-button v-if="downloadable" type="primary" plain :icon="Download" @click="$emit('download','comparison.xlsx')">下载模型对比报告（Excel）</el-button>
-      </div>
+      <h3>{{title}} <span class="muted">{{report.models.length}} 个模型 · {{report.datasets.length}} 个数据集 · {{report.labels.length}} 个标签</span></h3>
+      <el-button v-if="downloadable" type="primary" plain :icon="Download" @click="$emit('download','comparison.xlsx')">下载模型对比报告（Excel）</el-button>
     </header>
+    <p class="training muted">训练主标签 <strong>{{targetLabel(report.primary_label)}}</strong><template v-if="multiLabel"> · 每个模型只用该标签训练。评估不同标签时，复用同一个已拟合模型。</template></p>
     <el-tabs v-model="tab">
       <el-tab-pane label="效果对比" name="performance"/>
       <el-tab-pane label="样本分布" name="samples"/>
       <el-tab-pane label="模型摘要" name="models"/>
     </el-tabs>
+    <section v-if="tab==='performance'&&report.curves?.length" class="curves" aria-label="评估曲线">
+      <div class="filters">
+        <el-radio-group v-if="multiLabel&&multiModel" v-model="curveAxis" aria-label="曲线对比方式">
+          <el-radio-button value="模型">多模型</el-radio-button>
+          <el-radio-button value="标签">多标签</el-radio-button>
+        </el-radio-group>
+        <label>曲线类型
+          <el-select v-model="curveName" aria-label="曲线类型">
+            <el-option v-for="item in curveTypes" :key="item.key" :value="item.key" :label="item.title||item.key"/>
+          </el-select>
+        </label>
+        <label class="scope">数据集
+          <el-select v-if="report.datasets.length>1" v-model="dataset" aria-label="曲线数据集" filterable>
+            <el-option v-for="item in report.datasets" :key="item.数据集" :value="item.数据集" :label="reportLabel(item.数据集)"/>
+          </el-select>
+          <strong v-else>{{reportLabel(dataset)}}</strong>
+        </label>
+        <label v-if="curveAxis==='模型'" class="scope">评估标签
+          <el-select v-if="multiLabel" v-model="label" aria-label="曲线评估标签" filterable>
+            <el-option v-for="item in report.labels" :key="item.标签" :value="item.标签" :label="targetLabel(item.标签)"/>
+          </el-select>
+          <strong v-else>{{targetLabel(label)}}</strong>
+        </label>
+        <label v-else class="scope">模型
+          <el-select v-if="multiModel" v-model="model" aria-label="曲线模型" filterable>
+            <el-option v-for="item in report.models" :key="item.模型" :value="item.模型"/>
+          </el-select>
+          <strong v-else>{{model}}</strong>
+        </label>
+      </div>
+      <p v-if="curve.threshold" class="muted">图例显示判坏阈值为 {{report.threshold}} 时的{{curve.key}}，坏样本概率达到阈值即判为坏样本。</p>
+      <ChartFrame v-if="overlay" v-model="sizes.curves" label="评估曲线">
+        <Chart :option="overlay" :aria-label="'多'+curveAxis+'对比 · '+(curve.title||curve.key)+'曲线'"/>
+      </ChartFrame>
+      <p v-else class="empty muted" role="status">当前范围没有可绘制的{{curve.title||curve.key}}曲线</p>
+      <h4>指标对比</h4>
+    </section>
     <div v-if="tab!=='models'" class="filters">
       <template v-if="tab==='performance'">
         <el-radio-group v-if="multipleAxes" v-model="axis" aria-label="对比维度">
@@ -122,13 +174,16 @@ function format(name,value){
 .model-comparison{container-type:inline-size;min-width:0;margin-bottom:16px}
 header,.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header{justify-content:space-between}
-.exports{display:flex;flex-wrap:wrap;gap:8px}
-.exports .el-button{margin:0;text-decoration:none}
 h3{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:0}
 h4{margin:16px 0 8px}
 .details{margin-bottom:8px}
 .details h4{margin:0}
 .muted{font-weight:400;margin:0;overflow-wrap:anywhere}
+.training{margin-top:8px}
+.curves{--chart-height:350px}
+.curves h4{border-top:1px solid var(--line-soft);padding-top:14px}
+.curves .filters>label{width:min(176px,100%)}
+.curves .filters>label.scope{width:min(312px,100%)}
 strong{font-weight:600;color:var(--text);overflow-wrap:anywhere}
 .filters{margin-bottom:10px}
 .filters>.el-radio-group{flex-wrap:nowrap}
@@ -137,7 +192,7 @@ strong{font-weight:600;color:var(--text);overflow-wrap:anywhere}
 .empty{display:grid;place-items:center;min-height:140px;background:var(--soft)}
 .chart-area,.empty,p.muted{margin-bottom:10px}
 @container (max-width:520px){
-  .filters>label,.filters>label.scope{width:100%}
+  .model-comparison .filters>label,.model-comparison .filters>label.scope{width:100%}
   .model-comparison :deep(.el-table-fixed-column--left){position:relative!important;left:auto!important}
 }
 </style>

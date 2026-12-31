@@ -1122,7 +1122,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             # 工作簿按页独立读取，任务详情只加载对比摘要、失败明细、画布节点和调参表。
             if view == "full" or metadata["status"] == "失败":
                 metadata["result"] = json.loads(result.read_text(encoding="utf-8"))
-            elif metadata["kind"] == "model" and "comparison.xlsx" in metadata["artifacts"]:
+            elif metadata["kind"] == "model":
                 comparison = result.with_name("comparison.json")
                 if comparison.is_file():
                     metadata["result"] = {"model_comparison": json.loads(comparison.read_text(encoding="utf-8"))}

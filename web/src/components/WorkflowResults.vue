@@ -61,7 +61,7 @@ function matchesDataset(name){
 }
 const relevantTables=computed(()=>tables.value.filter(([name])=>!name.startsWith('候选规则 / ')&&!name.startsWith('跨样本指标 / ')&&matchesDataset(name)))
 watch(relevantTables,items=>{tableName.value=items[0]?.[0]||''},{immediate:true})
-const workbook=computed(()=>result.value.model_comparison?'comparison.xlsx':result.value.workbooks?.[dataset.value])
+const workbook=computed(()=>props.job.artifacts?.includes('comparison.xlsx')?'comparison.xlsx':result.value.workbooks?.[dataset.value])
 const downloads=computed(()=> (props.job?.artifacts||[]).filter(file=>!file.endsWith('.png')&&!file.endsWith('.xlsx')))
 const activeRows=computed(()=>result.value.tables?.[tableName.value]||[])
 const primaryTable=computed(()=>relevantTables.value.find(([name])=>name===dataset.value+' / 2D分箱表'||name.startsWith('树规则表')&&(!name.includes(' / ')||name.endsWith(' / '+dataset.value)))?.[0])

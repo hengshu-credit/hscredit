@@ -1,15 +1,17 @@
 """用原始行独立检查对比结果、缺失分母及详情页读取范围。"""
 
 import json
+from contextlib import closing
 from uuid import uuid4
 
 import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from hscredit.web.model_comparison import append_performance, comparison_context
-from hscredit.web.server import create_app
+from hscredit.web.server import JobRequest, create_app
 from hscredit.web.storage import write_json
 from hscredit.web.targets import label_map
 
@@ -98,6 +100,60 @@ def test_primary_index_and_derived_target_definitions():
     result, _ = _context(frames, target={"三天以上": {"field": "MOB1", "operator": ">=", "value": 3}})
     assert result["labels"][0]["坏样本定义"] == "MOB1 >= 3"
     assert result["distribution"][0]["坏样本数"] == 3
+
+
+def test_one_training_target_per_candidate_and_shared_evaluation_curves(tmp_path, monkeypatch):
+    """一次候选训练产生一份模型报告，同一得分对相反标签应得到互补 AUC。"""
+    from hscredit.web import analysis, flow_training
+
+    rng = np.random.default_rng(42)
+    x = rng.normal(size=180)
+    target = (x + rng.normal(size=len(x)) > 0).astype(int)
+    frame = pd.DataFrame({"评分": x, "首逾": target, "辅助": 1 - target})
+    config = JobRequest(
+        kind="model",
+        dataset_id="测试",
+        features=["评分"],
+        workflow=True,
+        model_mode="compare",
+        models=["logistic", "random_forest"],
+        model_params={"random_forest": {"n_estimators": 4}},
+        target="首逾",
+        evaluation_targets=["辅助"],
+        threshold=0.35,
+    ).dict()
+    calls = []
+    original = flow_training.train
+
+    def observe(features, y, **kwargs):
+        calls.append(kwargs["recipe"]["model"])
+        np.testing.assert_array_equal(y, frame.loc[features.index, "首逾"])
+        return original(features, y, **kwargs)
+
+    monkeypatch.setattr(flow_training, "train", observe)
+    result = analysis.train(frame, config, tmp_path, lambda *_: None)
+    assert calls == config["models"]
+    assert {path for path in result["artifacts"] if path.endswith(".xlsx")} == {"comparison.xlsx", "report_logistic.xlsx", "report_random_forest.xlsx"}
+    data = result["model_comparison"]
+    assert len(data["curves"]) == len(data["performance"]) == 8
+    assert data == json.loads((tmp_path / "comparison.json").read_text(encoding="utf-8"))
+    for model in data["models"]:
+        assert model["训练标签"] == "首逾"
+        rows = [row for row in data["performance"] if row["模型"] == model["模型"]]
+        for dataset in ("训练集", "留出测试集"):
+            same = [row for row in rows if row["数据集"] == dataset]
+            assert {row["标签"] for row in same} == {"首逾", "辅助"}
+            assert sum(row["AUC"] for row in same) == pytest.approx(1)
+        with closing(load_workbook(tmp_path / f"report_{model['标识']}.xlsx")) as workbook:
+            sheet = workbook["8-多标签评估"]
+            assert workbook["2-模型性能"]["B3"].hyperlink.location == "#'8-多标签评估'!B2"
+            assert sheet["B2"].hyperlink.location == "#'目录'!B2"
+            assert len(sheet._images) == 4
+            table = sheet[sheet.auto_filter.ref]
+            assert len(table) == 5
+            for line, expected in zip(table[1:], rows):
+                assert line[2].value == expected["标签"]
+                assert line[5].value == pytest.approx(expected["AUC"])
 
 
 def test_report_view_returns_only_comparison_without_loading_large_tables(tmp_path):

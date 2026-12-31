@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {comparisonColumns,comparisonSlice,metricChart,metricValue,sampleChart} from '../src/model-comparison.js'
+import {comparisonColumns,comparisonSlice,curveChart,curveTypes,metricChart,metricValue,sampleChart} from '../src/model-comparison.js'
 
 const models=[{模型:'逻辑回归'},{模型:'随机森林'}]
 const report={
@@ -60,4 +60,65 @@ test('样本分布保留排除样本和空坏率，多月份可缩放',()=>{
   assert.deepEqual(chart.series.map(s=>s.data[0]),[0,0,3,null])
   assert.deepEqual(chart.series.map(s=>s.data[1]),[8,2,1,0.2])
   assert.equal(chart.series[3].tooltip.valueFormatter(0.2),'20.00%')
+})
+
+const curves={
+  ...report,models,metrics:[{...auc,percent:true},ks],
+  curves:report.performance.map(row=>({
+    ...row,ROC:row.AUC==null?[]:[[0,0],[0.5,0.6],[1,1]],KS:[[0,0],[0.4,row.KS],[1,0]],
+  })),
+}
+const selection={axis:'模型',dataset:'训练集',label:'MOB1>7',model:'逻辑回归'}
+const type=key=>curveTypes.find(item=>item.key===key)
+
+test('单标签多模型 ROC 同时固定数据集与标签，图例采用全量 AUC，保留原始数值坐标',()=>{
+  const source={...curves,labels:curves.labels.slice(0,1)}
+  const chart=curveChart(source,type('ROC'),selection)
+  assert.equal(chart.xAxis.type,'value')
+  assert.equal(chart.yAxis.type,'value')
+  assert.equal(chart.xAxis.name,'假阳率')
+  assert.equal(chart.yAxis.name,'真阳率')
+  assert.deepEqual(chart.series.map(s=>s.name),['逻辑回归  AUC 72.00%','随机森林  AUC 86.00%','随机基线'])
+  assert.deepEqual(chart.series[0].data,[[0,0],[0.5,0.6],[1,1]])
+  assert.equal(chart.series[0].step,false)
+  assert.deepEqual(chart.series[2].data,[[0,0],[1,1]])
+  assert.equal(chart.series[2].lineStyle.type,'dashed')
+})
+
+test('多标签曲线在同一已拟合模型上按标签对齐，单模型与多模型结果一致',()=>{
+  const options={...selection,axis:'标签',dataset:'评估集1 · OOT'}
+  const result=source=>curveChart(source,type('KS'),options,name=>name.replace('MOB1','首期'))
+  const multi=result(curves)
+  const single=result({...curves,models:models.slice(0,1),curves:curves.curves.filter(row=>row.模型==='逻辑回归')})
+  assert.deepEqual(multi.series,single.series)
+  assert.deepEqual(multi.series.map(s=>s.name),['首期>7  KS 0.00%','首期>3  KS 25.00%'])
+  assert.deepEqual(multi.series.map(s=>s.data[1]),[[0.4,0],[0.4,0.25]])
+  const forest=curveChart(curves,type('KS'),{...options,model:'随机森林'})
+  assert.deepEqual(forest.series.map(s=>s.name),['MOB1>3  KS 22.00%'])
+  assert.equal(curveChart(curves,type('ROC'),options).series[0].name,'MOB1>3  AUC 63.00%')
+})
+
+test('十种曲线区分阶梯和连续折线，LIFT 不截断，校准单点可见，阈值图例按报告口径',()=>{
+  const values={...report.performance[3],平均精确率:0.43,'LIFT@10%':3.5,Brier:0.135,F1:0.71}
+  const points=Object.fromEntries(curveTypes.map(({key})=>[key,[[0.1,0.5],[0.5,0.4]]]))
+  const source={...curves,metrics:[...curves.metrics,{name:'平均精确率',percent:true},{name:'LIFT@10%'},{name:'Brier'},{name:'F1',percent:true}],
+    performance:[values],curves:[{...values,...points,LIFT:[[0.1,3.5],[1,1]],校准:[[0.1,0.15]]}]}
+  const charts=Object.fromEntries(curveTypes.map(curve=>[curve.key,curveChart(source,curve,selection)]))
+  assert.deepEqual(Object.keys(charts),['ROC','KS','PR','LIFT','增益','校准','准确率','精确率','召回率','F1'])
+  assert.deepEqual(Object.keys(charts).filter(key=>charts[key].series[0].step==='start'),['PR','准确率','精确率','召回率','F1'])
+  assert.equal(charts.PR.series[0].name,'逻辑回归  AP 43.00%')
+  assert.equal(charts.LIFT.yAxis.max,undefined)
+  assert.equal(charts.LIFT.series[0].name,'逻辑回归  LIFT@10% 3.5000')
+  assert.deepEqual(charts.LIFT.series[1].data,[[0,1],[1,1]])
+  assert.equal(charts.校准.series[0].name,'逻辑回归  Brier 0.1350')
+  assert.equal(charts.校准.series[0].showSymbol,true)
+  assert.equal(charts.增益.series[0].name,'逻辑回归')
+  assert.equal(charts.F1.series[0].name,'逻辑回归  F1 71.00%')
+  assert.equal(charts.F1.xAxis.name,'判坏阈值')
+})
+
+test('旧报告、空曲线、无有效组合时不单独绘制基线',()=>{
+  assert.equal(curveChart({...curves,curves:undefined},type('ROC'),selection),null)
+  assert.equal(curveChart(curves,type('ROC'),{...selection,dataset:'评估集1 · OOT'}),null)
+  assert.equal(curveChart(curves,type('PR'),selection),null)
 })

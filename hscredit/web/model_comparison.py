@@ -10,6 +10,7 @@ from hscredit.core.metrics import psi
 from hscredit.core.metrics._semantics import validate_amounts
 from hscredit.core.models._contracts import positive_probability
 from hscredit.core.models.base import _evaluate_binary_predictions
+from hscredit.report._comparison_curves import comparison_curves
 from hscredit.utils.dates import date_groups, frequency_name
 from hscredit.utils.overdue import overdue_label
 from .models import canonical_model_params
@@ -152,6 +153,7 @@ def comparison_context(frames, mapped, config, source_name, dropped):
         "distribution": distribution,
         "metrics": [dict(name=name, direction=direction, percent=percent, description=description) for name, direction, percent, description in _METRICS],
         "performance": [],
+        "curves": [],
         "models": [],
     }
 
@@ -193,13 +195,13 @@ def append_performance(result, name, frames, mapped, probabilities, *, direction
             y = series[valid].to_numpy(dtype=int)
             p = scores[valid]
             values = _performance(y, p, references.get(label), result["threshold"], direction, extra)
+            identity = {"模型": name, "数据集": dataset, "标签": label}
+            result["curves"].append({**identity, **comparison_curves(y, p, result["threshold"], direction=direction)})
             if dataset == "训练集":
                 references[label] = p
             result["performance"].append(
                 {
-                    "模型": name,
-                    "数据集": dataset,
-                    "标签": label,
+                    **identity,
                     "有效样本数": len(y),
                     "坏样本率": float(y.mean()) if len(y) else None,
                     **{metric["name"]: values.get(metric["name"]) for metric in result["metrics"]},
@@ -237,3 +239,14 @@ def add_candidate(result, key, entry, config, frames, mapped, report, test_score
             "评分转换": "是" if config.get("scorecard") else "否",
         }
     )
+    # 只给本模型的工作簿传入自己的评估行。各标签严格共用同一份预测概率。
+    if len(result["labels"]) > 1:
+        return {
+            "primary_label": result["primary_label"],
+            "preferred_dataset": result["preferred_dataset"],
+            "threshold": result["threshold"],
+            "metrics": result["metrics"],
+            "labels": result["labels"],
+            "performance": [row for row in result["performance"] if row["模型"] == name],
+            "curves": [row for row in result["curves"] if row["模型"] == name],
+        }

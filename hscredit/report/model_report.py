@@ -24,7 +24,7 @@ import inspect
 import re
 import warnings
 from contextlib import contextmanager
-from functools import wraps
+from functools import partial, wraps
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1128,6 +1128,11 @@ class ModelReport(ModelContextMixin, ReportResourceMixin):
 
     def _supplementary_chapters(self, training_name, *, include_sample_records=True):
         """返回工作表名称到（目录说明、渲染方法）的映射，各附页在工作簿发布前写入。"""
+        if getattr(self, "_evaluation_comparison", None):
+            from ._comparison_plots import write_evaluation_chapter
+
+            index = int(training_name.split("-")[0]) + 1
+            return {f"{index}-多标签评估": ("同一模型在各数据集、各评估标签的指标与对比曲线", partial(write_evaluation_chapter, self._evaluation_comparison))}
         return {}
 
     def _invalidate_caches(self) -> None:

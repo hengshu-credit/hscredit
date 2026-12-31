@@ -135,7 +135,7 @@ async function save(file) {
       <el-collapse-item title="本次运行配置" name="config"><pre v-if="panels.includes('config')">{{JSON.stringify(job.config,null,2)}}</pre></el-collapse-item>
     </el-collapse></section>
     <WorkbookReport v-if="!liveOnly&&job.status==='成功'&&files.some(f=>f.endsWith('.xlsx'))" :key="id" :job="job" :field-source="fieldSource||null"
-      :preferred-file="job.result?.model_comparison?'comparison.xlsx':undefined"/>
+      :preferred-file="files.includes('comparison.xlsx')?'comparison.xlsx':undefined"/>
   </template>
   <p v-else-if="!error" class="panel muted" role="status">正在读取任务详情…</p>
 </template>

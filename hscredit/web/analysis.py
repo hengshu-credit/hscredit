@@ -447,7 +447,8 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
     # 先完成所有候选模型的训练与预测，再逐个导出报告。共享数据只在本次任务内生效。
     best_key = max(scores, key=scores.get) if scores else config["models"][0]
     comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
-    if comparison_mode:
+    comparison_result = None
+    if comparison_mode or len(report_labels["训练集"]) > 1:
         from .model_comparison import add_candidate, comparison_context
 
         comparison_result = comparison_context(report_frames, report_labels, config, source_name, dropped)
@@ -480,8 +481,8 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
             importance = importance.copy(deep=False)
             importance.insert(0, "中文名称", importance.index.map(names).fillna(""))
         tables[f"{name} / 特征重要性"] = display_table(importance)
-        if comparison_mode:
-            add_candidate(comparison_result, key, catalog[key], config, report_frames, report_labels, report, probabilities, importance, summaries[key], best_key)
+        if comparison_result is not None:
+            report._evaluation_comparison = add_candidate(comparison_result, key, catalog[key], config, report_frames, report_labels, report, probabilities, importance, summaries[key], best_key)
         for section, table in report.get_training_process().items():
             if isinstance(table, pd.DataFrame) and not table.empty:
                 tables[f"{name} / {section}"] = display_table(table)
@@ -540,9 +541,10 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
         comparison = compare_models({catalog[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, *test_args, n_jobs=1, **options)
         tables = {"模型对比": display_table(comparison, headers=table_headers.setdefault("模型对比", {})), **tables}
         write_model_comparison(directory / "comparison.xlsx", comparison_result, sheet=sheet)
-        # 任务详情按需读取这份汇总，避免加载所有模型的工作簿预览、曲线和逐行数据。
-        write_json(directory / "comparison.json", comparison_result)
         artifacts.append("comparison.xlsx")
+    if comparison_result is not None:
+        # 任务详情只需要展示用的有限曲线点和汇总表，不必加载所有工作簿的逐行预览。
+        write_json(directory / "comparison.json", comparison_result, compact=True)
     if validate_candidates:
         tables[validation_label + "与搜索"] = trials
     export_model(fitted[best_key], directory / "model.joblib", X_train, threshold=config["threshold"])
@@ -552,11 +554,11 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
     artifacts += ["model.joblib", "model_metadata.json"]
     note = f"按{validation_label} AUC 选优，在全部训练样本上拟合最终模型。" if validate_candidates else "已在全部训练样本上直接拟合所选模型。"
     note += " 评估与分箱来自 ModelReport，图表由 hscredit 绘图函数生成。"
-    if comparison_mode:
-        note += " 各模型按同一主标签训练，按各标签独立评估。分类指标采用任务阈值。"
+    if comparison_result is not None:
+        note += f" 训练标签为「{primary_name}」。各评估标签复用已拟合模型，独立筛选有效样本，分类指标采用任务阈值。"
     if not config.get("use_holdout", True) and not external:
         note += " 本次未绑定测试集或划分留出集，测试位置展示训练样本内结果，不能视为独立验证。"
-    return {"tables": tables, "table_headers": table_headers, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note, **({"model_comparison": comparison_result} if comparison_mode else {})}
+    return {"tables": tables, "table_headers": table_headers, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note, **({"model_comparison": comparison_result} if comparison_result is not None else {})}
 
 
 def third_party(data, config, directory, progress):

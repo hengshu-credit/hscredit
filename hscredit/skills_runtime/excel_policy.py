@@ -49,7 +49,7 @@ def _settings(request):
             try:
                 colors.add(normalize_theme_color(options.pop("theme_color")))
             except ValueError as exc:
-                raise SkillExecutionError("SCHEMA_INVALID", str(exc), field=field) from None
+                raise SkillExecutionError(code="SCHEMA_INVALID", message=str(exc), field=field) from None
 
     extract(params, "parameters.theme_color")
     if isinstance(params.get("writer_params"), Mapping):
@@ -64,7 +64,7 @@ def _settings(request):
             blocks.append(block)
         params["blocks"] = blocks
     if len(colors) > 1:
-        raise SkillExecutionError("SCHEMA_INVALID", "同一工作簿只能使用一种主题色，请统一 theme_color", field="parameters.theme_color")
+        raise SkillExecutionError(code="SCHEMA_INVALID", message="同一工作簿只能使用一种主题色，请统一 theme_color", field="parameters.theme_color")
     return replace(request, parameters=params), next(iter(colors), normalize_theme_color())
 
 

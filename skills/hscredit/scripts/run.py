@@ -80,7 +80,7 @@ def _source(config):
     ref = package["ref"]
     digest = package.get("sha256", "")
     if package.get("package") != "hscredit" or package["repository"] != "https://github.com/hengshu-credit/hscredit.git" or not re.fullmatch("[0-9a-f]{40}", ref) or not re.fullmatch("[0-9a-f]{64}", digest):
-        raise LauncherError("SCHEMA_INVALID", "技能运行时需要官方仓库的完整提交号和归档 SHA256，请重新安装技能", "runtime.json")
+        raise LauncherError(code="SCHEMA_INVALID", message="技能运行时需要官方仓库的完整提交号和归档 SHA256，请重新安装技能", field="runtime.json")
     return f"https://codeload.github.com/hengshu-credit/hscredit/tar.gz/{ref}#sha256={digest}"
 
 
@@ -114,7 +114,7 @@ def _install_lock(path):
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
-                        raise LauncherError("DEPENDENCY_INSTALL_FAILED", "等待其他技能安装超时，请检查安装进程") from None
+                        raise LauncherError(code="DEPENDENCY_INSTALL_FAILED", message="等待其他技能安装超时，请检查安装进程") from None
                     time.sleep(0.5)
         else:
             import fcntl
@@ -128,7 +128,7 @@ def _run_install(python, requirement):
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode:
         detail = "\n".join(result.stderr.splitlines()[-12:])
-        raise LauncherError("DEPENDENCY_INSTALL_FAILED", f"安装 hscredit 失败，退出码 {result.returncode}。{detail}")
+        raise LauncherError(code="DEPENDENCY_INSTALL_FAILED", message=f"安装 hscredit 失败，退出码 {result.returncode}。{detail}")
 
 
 def _install(directory, requirement):
@@ -165,7 +165,7 @@ def ensure_isolated(source, extras, *, reuse=True, install_missing=True, cache_r
                 if python:
                     return python
     if not install_missing:
-        raise LauncherError("DEPENDENCY_MISSING", "没有可复用的隔离环境，且 install_missing=false 禁止安装", "environment.install_missing")
+        raise LauncherError(code="DEPENDENCY_MISSING", message="没有可复用的隔离环境，且 install_missing=false 禁止安装", field="environment.install_missing")
     root.mkdir(parents=True, exist_ok=True)
     directory = root / key if reuse else Path(tempfile.mkdtemp(prefix=f"{key}-", dir=root))
     expected = {"source": source, "extras": list(groups), "python": version}
@@ -186,7 +186,7 @@ def _ensure_current(config, request):
     command = [sys.executable, "-c", "import hscredit.skills_runtime"]
     if subprocess.run(command, capture_output=True).returncode:
         if request.get("environment", {}).get("install_missing") is not True:
-            raise LauncherError("DEPENDENCY_MISSING", "当前环境缺少 hscredit，请使用默认隔离环境或显式允许安装", "environment.install_missing")
+            raise LauncherError(code="DEPENDENCY_MISSING", message="当前环境缺少 hscredit，请使用默认隔离环境或显式允许安装", field="environment.install_missing")
         _run_install(sys.executable, _requirement(_source(config), _extras(request)))
     return Path(sys.executable).absolute()
 
@@ -218,25 +218,25 @@ def main(argv=None):
             if args.boost:
                 check += "; import xgboost, lightgbm, catboost, ngboost"
             if subprocess.run([str(python), *_ISOLATED, "-c", check]).returncode:
-                raise LauncherError("DEPENDENCY_INSTALL_FAILED", "技能运行时或所选扩展未通过导入检查")
+                raise LauncherError(code="DEPENDENCY_INSTALL_FAILED", message="技能运行时或所选扩展未通过导入检查")
             print(json.dumps({"status": "success", "python": str(python), "commit": config["hscredit"]["ref"], "extras": groups}, ensure_ascii=False))
             return 0
         path = Path(args.request).expanduser().resolve()
         request = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(request, dict) or not isinstance(request.get("environment", {}), dict):
-            raise LauncherError("SCHEMA_INVALID", "请求和 environment 必须是 JSON 对象")
+            raise LauncherError(code="SCHEMA_INVALID", message="请求和 environment 必须是 JSON 对象")
         env = request.get("environment", {})
         mode = env.get("mode", "isolated")
         if any(not isinstance(env[key], bool) for key in ("install_missing", "reuse") if key in env):
-            raise LauncherError("SCHEMA_INVALID", "install_missing 和 reuse 只能是布尔值")
+            raise LauncherError(code="SCHEMA_INVALID", message="install_missing 和 reuse 只能是布尔值")
         if _contains_object_ref(request.get("inputs", {})):
-            raise LauncherError("OBJECT_REF_REQUIRES_CURRENT_ENV", "命令行不能传递进程内对象，请在同一个 Python 进程调用 execute_skill", "inputs")
+            raise LauncherError(code="OBJECT_REF_REQUIRES_CURRENT_ENV", message="命令行不能传递进程内对象，请在同一个 Python 进程调用 execute_skill", field="inputs")
         if mode == "isolated":
             python = ensure_isolated(_source(config), _extras(request), reuse=env.get("reuse", True), install_missing=env.get("install_missing", True))
         elif mode == "current":
             python = _ensure_current(config, request)
         else:
-            raise LauncherError("SCHEMA_INVALID", f"不支持的环境模式“{mode}”", "environment.mode")
+            raise LauncherError(code="SCHEMA_INVALID", message=f"不支持的环境模式“{mode}”", field="environment.mode")
         return run_in_environment(python, config["skill"], path, debug=args.debug, isolated=mode == "isolated")
     except LauncherError as exc:
         error = {"code": exc.code, "message": str(exc)}

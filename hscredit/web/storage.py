@@ -41,10 +41,11 @@ def records(frame):
     return result
 
 
-def write_json(path, value):
+def write_json(path, value, *, compact=False):
     temporary = path.with_suffix(".tmp")
     try:
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        layout = {"separators": (",", ":")} if compact else {"indent": 2}
+        temporary.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, **layout), encoding="utf-8")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
