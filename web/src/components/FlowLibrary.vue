@@ -8,13 +8,20 @@ import TableFrame from './TableFrame.vue'
 import {api} from '../api'
 import {flowCanvasDraftKey, readDraft, rememberForm, writeDraft} from '../form-drafts'
 import {pageSizes, useTablePagination} from '../table-pagination'
-import {flowReportUrl, taskStatusType} from '../task-center'
+import {flowReportUrl, taskModule, taskStatusType, taskUrl} from '../task-center'
 import {windowMessageBox} from '../window-message-box'
 
 const {datasetLabel}=useDatasetLabels()
 const props = defineProps({jobs: {type: Array, default: () => []}, datasets: {type: Array, default: () => []}, compact:Boolean, stopping:{type:Array,default:()=>[]}})
 const emit = defineEmits(['created','stop','open'])
-const reportLink=id=>flowReportUrl(id,location.hash)
+function reportLink(id){
+  const job=jobsById.value.get(id)
+  return job&&job.kind!=='flow'?taskUrl(taskModule(job),id):flowReportUrl(id,location.hash)
+}
+function openReport(job){
+  if(job.kind&&job.kind!=='flow')location.hash=taskUrl(taskModule(job),job.id)
+  else emit('open',job)
+}
 const theme = inject('platformTheme')
 const flows = ref([]), pending = ref(''), loading = ref(false), error = ref('')
 const emptyFilters = () => ({query:'', status:'', datasetId:'', revision:'', createdRange:null, updatedRange:null})
@@ -200,7 +207,7 @@ async function manage(row, action){
     <el-pagination v-if="filtered.length>pageSizes[0]" v-model:current-page="page" v-model:page-size="pageSize" :total="filtered.length" :page-sizes="pageSizes" :pager-count="5" layout="sizes,prev,pager,next"/>
   </section>
   <TaskDetail v-if="submittedId" :key="submittedId" :id="submittedId" :jobs="jobs" :stopping="stopping" embedded
-    @open="emit('open',$event)" @stop="emit('stop',$event)"/>
+    @open="openReport" @stop="emit('stop',$event)"/>
 </template>
 
 <style scoped>

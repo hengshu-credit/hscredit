@@ -1,7 +1,7 @@
 <script setup>
 import {useDatasetLabels} from '../dataset-labels'
 import TableFrame from './TableFrame.vue'
-import {computed, ref, shallowRef, watch, inject, nextTick} from 'vue'
+import {computed, defineAsyncComponent, ref, shallowRef, watch, inject, nextTick} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Search} from '@element-plus/icons-vue'
 import {taskModules, taskModule, taskName, taskUrl, taskStatusType, taskSummary, findTasks} from '../task-center'
@@ -15,6 +15,8 @@ import {rememberForm} from '../form-drafts'
 import {pageSizes, useTablePagination} from '../table-pagination'
 
 const {jobDatasetLabel}=useDatasetLabels()
+const JobFlowViewer=defineAsyncComponent(()=>import('./JobFlowViewer.vue'))
+const canvasId=ref('')
 const props = defineProps({module:String, id:String, jobs:Array, datasets:Array, parameterCatalog:Object, catalog:Object, stopping:Array, compact:Boolean})
 const emit = defineEmits(['stop','created'])
 const theme = inject('platformTheme')
@@ -77,7 +79,7 @@ watch([activeRows,()=>props.id,criteria], ([active,id,filters],[previous,oldId,o
   trackingId.value = (active.find(job=>job.status==='运行中') || active[0]).id
 }, {immediate:true})
 watch(() => filtered.value.length, count => { page.value = Math.min(page.value, Math.max(1, Math.ceil(count/pageSize.value))) })
-watch(() => [props.module,props.id], () => { editing.value = null })
+watch(() => [props.module,props.id], () => { editing.value = null;canvasId.value='' })
 function selectModule(module) { location.hash = taskUrl(module) }
 function edit(job){if(job.kind==='flow')location.hash='#flow/'+job.id;else editing.value=job}
 function open(job) { location.hash = taskUrl(taskModule(job), job.id) }
@@ -99,7 +101,7 @@ function created(job) {
   </el-tabs>
   <template v-if="id">
     <a class="task-back" :href="taskUrl(module)">← 返回{{taskModules[module]}}任务列表</a>
-    <TaskDetail :key="id" :id="id" :jobs="jobs" :stopping="stopping" @open="open" @edit="edit" @stop="emit('stop',$event)"/>
+    <TaskDetail :key="id" :id="id" :jobs="jobs" :stopping="stopping" show-canvas @view-canvas="canvasId=$event" @open="open" @edit="edit" @stop="emit('stop',$event)"/>
   </template>
   <section v-else class="panel task-history">
     <div class="panel-heading">
@@ -122,6 +124,7 @@ function created(job) {
         <span class="job-message">{{taskSummary(row)}}</span>
         <div class="row-actions">
           <el-button link type="primary" @click="open(row)">{{row.status==='成功'?'查看报告':'查看详情'}}</el-button>
+          <el-button link type="primary" @click="canvasId=row.id">查看流程画布</el-button>
           <el-button link @click="edit(row)">重新配置</el-button>
           <template v-if="runningStatuses.includes(row.status)">
             <el-button link @click="track(row)">查看输出</el-button>
@@ -143,9 +146,13 @@ function created(job) {
           </div>
           <span class="job-message" :title="taskSummary(row)">{{taskSummary(row)}}</span>
         </template></el-table-column>
-        <el-table-column label="操作" min-width="190"><template #default="{row}">
-          <el-button link type="primary" @click="open(row)">{{row.status==='成功'?'查看报告':'查看详情'}}</el-button><el-button link @click="edit(row)">重新配置</el-button>
-          <el-button v-if="runningStatuses.includes(row.status)" link type="danger" :loading="row.status==='停止中'||stopping.includes(row.id)" @click="emit('stop',row)">停止</el-button>
+        <el-table-column label="操作" width="300" fixed="right"><template #default="{row}">
+          <div class="row-actions">
+            <el-button link type="primary" @click="open(row)">{{row.status==='成功'?'查看报告':'查看详情'}}</el-button>
+            <el-button link type="primary" @click="canvasId=row.id">查看流程画布</el-button>
+            <el-button link @click="edit(row)">重新配置</el-button>
+            <el-button v-if="runningStatuses.includes(row.status)" link type="danger" :loading="row.status==='停止中'||stopping.includes(row.id)" @click="emit('stop',row)">停止</el-button>
+          </div>
         </template></el-table-column>
       </el-table>
     </TableFrame>
@@ -153,10 +160,11 @@ function created(job) {
       :total="filtered.length" :pager-count="5" :layout="compact?'prev,slot,next':'sizes,prev,pager,next'"><span v-if="compact">{{page}} / {{Math.ceil(filtered.length/pageSize)}}</span></el-pagination>
   </section>
   <div v-if="!id&&trackingId" ref="tracker" class="task-tracker">
-    <TaskDetail :key="trackingId" :id="trackingId" :jobs="jobs" :stopping="stopping" embedded tracking
+    <TaskDetail :key="trackingId" :id="trackingId" :jobs="jobs" :stopping="stopping" embedded tracking show-canvas @view-canvas="canvasId=$event"
       @progress="trackedState=$event" @stop="emit('stop',$event)" @open="open" @select="track" @close="trackingId=''"/>
   </div>
   <TaskReconfigure v-if="editing" :key="editing.id" :job="editing" :datasets="datasets" :catalog="catalog" :parameter-catalog="parameterCatalog" @close="editing=null" @created="created"/>
+  <JobFlowViewer v-if="canvasId" :key="canvasId" :id="canvasId" :models="catalog" @close="canvasId=''"/>
 </template>
 <style scoped>
 a{color:var(--accent-text);text-decoration:none}a:hover{text-decoration:underline}.task-back{display:inline-block;margin:0 0 14px}

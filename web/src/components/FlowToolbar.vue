@@ -1,6 +1,6 @@
 <script setup>
 import {Delete,RefreshLeft,RefreshRight,Crop,FolderAdd,MagicStick,MapLocation,ZoomIn,ZoomOut,Rank,Setting,Operation} from '@element-plus/icons-vue'
-defineProps({tools:Object})
+defineProps({tools:Object,fixedTopology:Boolean})
 const emit=defineEmits(['action','focus-canvas'])
 const send=(key,value)=>emit('action',key,value)
 const arrangement=[
@@ -11,10 +11,10 @@ const arrangement=[
 </script>
 <template>
   <div class="canvas-controls" role="toolbar" aria-label="流程画布工具栏" @click="e=>{if(e.detail && e.target.closest('.el-button-group button'))emit('focus-canvas')}">
-    <el-button-group><el-button :icon="Delete" aria-label="删除" title="删除" :disabled="!tools.selected" @click="send('delete')">删除</el-button>
+    <el-button-group><el-button v-if="!fixedTopology" :icon="Delete" aria-label="删除" title="删除" :disabled="!tools.selected" @click="send('delete')">删除</el-button>
       <el-button :icon="RefreshLeft" aria-label="撤销" title="撤销" :disabled="!tools.undo" @click="send('undo')">撤销</el-button><el-button :icon="RefreshRight" aria-label="重做" title="重做" :disabled="!tools.redo" @click="send('redo')">重做</el-button></el-button-group>
     <el-button-group><el-button :icon="Crop" aria-label="选区" title="选区" :aria-pressed="tools.area" @click="send('area')">选区</el-button>
-      <el-button :icon="FolderAdd" aria-label="分组" title="分组" :disabled="tools.groupable<2" @click="send('group')">分组</el-button>
+      <el-button v-if="!fixedTopology" :icon="FolderAdd" aria-label="分组" title="分组" :disabled="tools.groupable<2" @click="send('group')">分组</el-button>
       <el-button :icon="MagicStick" aria-label="一键美化" title="一键美化" @click="send('layout')">一键美化</el-button>
       <el-button :icon="MapLocation" aria-label="小地图" title="小地图" :aria-pressed="tools.map" @click="send('map')">小地图</el-button></el-button-group>
     <el-dropdown trigger="click" :disabled="tools.selectedOperators<2" @command="v=>send('arrange',v)">

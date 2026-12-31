@@ -12,10 +12,10 @@ import {cardSummary,nextGroups,operatorTitle,portLabel} from '../flow-node-displ
 import {categoryName,categoryStyle,flowCategories,fallbackCategory} from '../flow-categories'
 import {routePolylines} from '../flow-routing'
 import {windowMessageBox} from '../window-message-box'
-const props=defineProps({initial:Object,catalog:Object,sourceNames:Object,models:Object,readOnly:Boolean,nodeStates:Object,running:Boolean,outputs:Object})
+const props=defineProps({initial:Object,fixedTopology:Boolean,catalog:Object,sourceNames:Object,models:Object,readOnly:Boolean,nodeStates:Object,running:Boolean,outputs:Object,inspectable:Boolean})
 const iconPrefix=useId()+'-flow-icon-'
 const icons={...flowCategories,other:fallbackCategory}
-const emit=defineEmits(['change','select','edit-properties','error','palette-drop','next-node','results'])
+const emit=defineEmits(['change','select','edit-properties','error','palette-drop','next-node','results','inspect'])
 const host=ref(null)
 const menu=ref(null)
 const nextQuery=ref('')
@@ -44,7 +44,8 @@ function graph(){
 const {bindingLabel}=useDatasetLabels()
 function sourceName(params){
   if(!params.dataset_id)return ''
-  return props.sourceNames?.[params.dataset_id+'/'+params.revision]||bindingLabel(null,{id:params.dataset_id,revision:params.revision},'')
+  const revision=params.dataset_revision??params.revision
+  return props.sourceNames?.[params.dataset_id+'/'+revision]||bindingLabel(null,{id:params.dataset_id,revision},'')
 }
 function portsFor(n,g){
   return {inputs:inputPorts(n,props.catalog,g),outputs:outputPorts(n,props.catalog,g)}
@@ -271,6 +272,7 @@ function inputs(id,sources,targetPort='in'){
   emit('change',graph())
 }
 function drop(event){
+  if(props.fixedTopology)return
   const op=event.dataTransfer.getData('application/hscredit-operator')
   if(props.catalog[op])emit('palette-drop',op,event,event.dataTransfer.getData('application/hscredit-preset'))
 }
@@ -299,11 +301,13 @@ function setArea(enabled){
   tools.area=enabled
 }
 function copySelection(){
+  if(props.fixedTopology)return false
   const selected=lf.getSelectElements(true).nodes.map(node=>node.id)
   clipboard=selected.length?{fragment:canvasFragment(graph(),selected),selected,offset:0}:null
   return false
 }
 function pasteSelection(){
+  if(props.fixedTopology)return false
   if(!clipboard)return true
   const {fragment,selected}=clipboard
   const offset=clipboard.offset+=40
@@ -319,7 +323,7 @@ function pasteSelection(){
   return false
 }
 function action(name,value){
-  if(!lf)return
+  if(!lf||props.fixedTopology&&['delete','group'].includes(name))return
   menu.value=null
   const chosen=lf.getSelectElements(true)
   if(name==='delete'){
@@ -383,16 +387,18 @@ function showMenu(e,content,count){
   menu.value={...content,width,height,x:Math.max(4,Math.min(e.clientX-rect.left+3,view.width-width-4)),
     y:Math.max(view.top,Math.min(e.clientY-rect.top+3,rect.height-height-4))}
 }
+const nodeCommands=computed(()=>props.fixedTopology?{rename:'编辑节点名称',properties:'编辑属性'}:{rename:'编辑节点名称',properties:'编辑属性',copy:'复制节点',delete:'删除节点'})
+const edgeCommands=computed(()=>props.fixedTopology?{source:'查看上游节点',target:'查看下游节点'}:{source:'查看上游节点',target:'查看下游节点',delete:'删除连线'})
 function openContext({data,e}){
   if(data.type!=='operator')return
   select(data.id)
-  showMenu(e,{kind:'context',id:data.id},4)
+  showMenu(e,{kind:'context',id:data.id},Object.keys(nodeCommands.value).length)
 }
 function openEdgeContext({data,e}){
   if(!lf.getEdgeModelById(data.id))return
   select(data.id)
   emit('edit-properties','')
-  showMenu(e,{kind:'edge',id:data.id},3)
+  showMenu(e,{kind:'edge',id:data.id},Object.keys(edgeCommands.value).length)
 }
 function edgeAction(command){
   const id=menu.value?.id
@@ -439,7 +445,7 @@ async function renameNode(model){
   }catch{/* 用户关闭改名窗口。 */}
 }
 function openNext({nodeModel,data,e}){
-  if(!nodeModel||!data.id.startsWith(nodeModel.id+'_out'))return
+  if(props.fixedTopology||!nodeModel||!data.id.startsWith(nodeModel.id+'_out'))return
   const port=outputPorts({id:nodeModel.id,...nodeModel.properties},props.catalog,graph()).find(p=>anchorId(nodeModel.id,'out',p.id)===data.id)
   if(!port)return
   const options=Object.entries(props.catalog).filter(([op,s])=>{
@@ -510,18 +516,19 @@ onMounted(()=>{
     }
     getDefaultAnchor(){
       const direction=this.properties.direction
+      const editable=!props.readOnly&&!props.fixedTopology
       const anchors=(ports,side)=>ports.map((p,i)=>({
-        ...portPosition(this,side,i,ports.length,direction),id:anchorId(this.id,side,p.id),side,edgeAddable:side==='out',
-        spacing:portSpacing(this,ports.length,direction),canAdd:side==='out'&&p.type!=='report'&&!props.readOnly,
+        ...portPosition(this,side,i,ports.length,direction),id:anchorId(this.id,side,p.id),side,edgeAddable:side==='out'&&editable,
+        spacing:portSpacing(this,ports.length,direction),canAdd:side==='out'&&p.type!=='report'&&editable,
         label:p.label==='上游节点'?'输入':p.label,
-        hint:[p.label+(p.multiple?'（可多接）':''),p.binding,side==='out'&&!props.readOnly&&p.type!=='report'?'点击添加下游节点，或拖动连线':''].filter(Boolean).join(' · ')
+        hint:[p.label+(p.multiple?'（可多接）':''),p.binding,side==='out'&&editable&&p.type!=='report'?'点击添加下游节点，或拖动连线':''].filter(Boolean).join(' · ')
       }))
       const ports=this.properties.ports||portsFor({id:this.id,...this.properties},props.initial)
       return [...anchors(ports.inputs,'in'),...anchors(ports.outputs,'out')]
     }
     getConnectedSourceRules(){
       this.sourceRules=[{message:'请从输出端连接兼容的输入端，避免重复连接或环路',validate:(s,t,a,b)=>
-        a?.id.startsWith(s.id+'_out') && b?.id.startsWith(t.id+'_in') && !connectionError(graph(),props.catalog,s.id,t.id,portId(a.id,s.id,'out'),portId(b.id,t.id,'in'))}]
+        !props.fixedTopology && a?.id.startsWith(s.id+'_out') && b?.id.startsWith(t.id+'_in') && !connectionError(graph(),props.catalog,s.id,t.id,portId(a.id,s.id,'out'),portId(b.id,t.id,'in'))}]
       return this.sourceRules
     }
     getNodeStyle(){
@@ -600,9 +607,14 @@ onMounted(()=>{
     fit()
   })
   observer.observe(host.value)
+  lf.on('graph:transform',()=>{tools.zoom=Math.round(lf.getTransform().SCALE_X*100);menu.value=null})
   if(props.readOnly){
     lf.updateEditConfig({isSilentMode:true,stopMoveGraph:false,stopZoomGraph:false})
-    lf.on('node:click',({data})=>showResults(data.id))
+    lf.on('node:click',({data})=>{
+      if(data.type!=='operator')return
+      if(props.inspectable)emit('inspect',data.id)
+      else showResults(data.id)
+    })
     return
   }
   lf.on('edge:click,blank:click,selection:selected',()=>queueMicrotask(sync))
@@ -615,7 +627,6 @@ onMounted(()=>{
   })
   lf.on('node:contextmenu',openContext)
   lf.on('edge:contextmenu',openEdgeContext)
-  lf.on('graph:transform',()=>{tools.zoom=Math.round(lf.getTransform().SCALE_X*100);menu.value=null})
   let gesture=null
   lf.on('anchor:mousedown',({e})=>{gesture={x:e.clientX,y:e.clientY,moved:false}})
   lf.on('anchor:drag',({e})=>{if(gesture&&Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>4)gesture.moved=true})
@@ -641,10 +652,10 @@ defineExpose({snapshot:graph,render,fit,focus,add,drop,update,remove,inputs,rule
       <component :is="style.icon" width="24" height="24"/>
     </symbol>
   </defs></svg>
-  <div ref="host" class="flow-surface" aria-label="流程节点与连线" @dragover.prevent @drop.prevent="!readOnly && drop($event)" @pointerup="tools.area && requestSelectionSync()"/>
+  <div ref="host" class="flow-surface" :class="{inspectable}" aria-label="流程节点与连线" @dragover.prevent @drop.prevent="!readOnly && drop($event)" @pointerup="tools.area && requestSelectionSync()"/>
   <div v-if="menu" class="flow-next-menu" role="menu" :aria-label="menu.kind==='context'?'节点操作':menu.kind==='edge'?'连线操作':menu.kind==='ports'?'选择输入参数':'新增下一个节点'" :style="{left:menu.x+'px',top:menu.y+'px',width:menu.width+'px',maxHeight:menu.height+'px'}">
-    <template v-if="menu.kind==='context'"><button v-for="(label,command) in {rename:'编辑节点名称',properties:'编辑属性',copy:'复制节点',delete:'删除节点'}" :key="command" role="menuitem" @click="nodeAction(command)">{{label}}</button></template>
-    <template v-else-if="menu.kind==='edge'"><button v-for="(label,command) in {source:'查看上游节点',target:'查看下游节点',delete:'删除连线'}" :key="command" role="menuitem" @click="edgeAction(command)">{{label}}</button></template>
+    <template v-if="menu.kind==='context'"><button v-for="(label,command) in nodeCommands" :key="command" role="menuitem" @click="nodeAction(command)">{{label}}</button></template>
+    <template v-else-if="menu.kind==='edge'"><button v-for="(label,command) in edgeCommands" :key="command" role="menuitem" @click="edgeAction(command)">{{label}}</button></template>
     <template v-else-if="menu.kind==='ports'">
       <button type="button" role="menuitem" @click="menu.kind='next'">‹ 返回节点列表</button>
       <strong>连接到{{catalog[menu.op].label}}</strong>
@@ -676,7 +687,7 @@ defineExpose({snapshot:graph,render,fit,focus,add,drop,update,remove,inputs,rule
 .flow-surface :deep(.lf-minimap-viewport){box-sizing:border-box;border:2px solid var(--accent-text);background:color-mix(in srgb,var(--accent-text) 9%,transparent);box-shadow:0 0 0 180px color-mix(in srgb,var(--text) 26%,transparent)}
 .flow-icon-defs{position:absolute;pointer-events:none}
 .flow-surface :deep([data-flow-node]>rect:first-child){filter:drop-shadow(0 2px 3px var(--shadow))}
-.flow-surface :deep([data-result-link="true"]){cursor:pointer}
+.flow-surface :deep([data-result-link="true"]),.flow-surface.inspectable :deep([data-flow-node]){cursor:pointer}
 .flow-surface :deep([data-run-state="运行中"]>rect:first-child){stroke:var(--accent);stroke-width:2px}
 .flow-surface :deep([data-run-state="失败"]>rect:first-child){stroke:var(--danger);stroke-width:2px}
 .flow-surface :deep(.flow-node-info){display:flex;flex-direction:column;justify-content:center;gap:4px;width:100%;height:100%;overflow:hidden;font-family:var(--app-font);text-align:left}

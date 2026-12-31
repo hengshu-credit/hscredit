@@ -84,6 +84,12 @@ def execution_source(flow):
     """
     graph = flow["graph"]
     nodes = graph.get("nodes", [])
+    if any(node["op"] == "task_result" for node in nodes):
+        for node in nodes:
+            params = node.get("params", {})
+            if params.get("dataset_id"):
+                return {"id": params["dataset_id"], "revision": params.get("dataset_revision") or 1}
+        return None
     if graph.get("version", 1) == 1 and flow.get("legacy_binding"):
         connected = {edge["target"] for edge in graph.get("edges", [])}
         if any((n["op"] == "custom_source" and not n.get("params", {}).get("dataset_id")) or (n["op"] == "read_source" and n["id"] not in connected) for n in nodes):

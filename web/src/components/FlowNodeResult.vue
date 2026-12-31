@@ -25,7 +25,8 @@ function portName(key){
 const files=computed(()=>(current.value.files||[]).map(file=>({file,...fileKind(file)})))
 const book=ref(''),table=ref(''),page=ref(1),result=shallowRef(null),error=ref(''),retry=ref(0)
 const limit=20
-const tableTitle=name=>reportLabel(name.slice(name.indexOf(' / ')<0?0:name.indexOf(' / ')+3))
+// 只有手动画布用步骤编号作为表名前缀。自动画布的模型名、样本名需要保留。
+const tableTitle=name=>reportLabel(props.job.kind==='flow'?name.replace(/^[^/]+ \/ /,''):name)
 const quickTable=computed(()=>{
   const names=current.value.tables||[]
   return names.find(name=>/评估指标$|评估集 \/ 组合命中$/.test(name))||names[0]
@@ -88,7 +89,7 @@ async function save(file){
     <el-select v-if="portKeys.length>1" v-model="port" aria-label="结果端口" placeholder="全部输出端口" clearable @clear="port=''">
       <el-option v-for="key in portKeys" :key="key" :value="key" :label="portName(key)"/>
     </el-select>
-    <dl v-if="Object.keys(current.summary||{}).some(key=>key!=='结果表数')">
+    <dl v-if="Object.keys(current.summary||{}).some(key=>key!=='结果表数'||!current.tables?.length)">
       <div v-for="(value,key) in current.summary" :key="key"><dt>{{key}}</dt><dd>{{value??'—'}}</dd></div>
     </dl>
     <section v-if="sample" class="result-preview">

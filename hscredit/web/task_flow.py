@@ -76,14 +76,60 @@ def _compose(definitions):
     return FlowGraph(version=2, nodes=nodes, edges=edges)
 
 
-def build_task_graph(config):
-    """每份样本按最终配置独立生成画布，不接受页面传入的自定义连线。"""
-    return _compose(_definition(_module(config["kind"]).build, config, publish=True))
+def edited_configuration(graph):
+    """只接受任务节点的单向连接。计算步骤仍由校验后的业务参数生成。"""
+    order, parents = _topology(graph)
+    nodes = {node.id: node for node in graph.nodes}
+    if not order or order[-1] != "task_result":
+        raise ValueError("任务画布缺少最终报告节点")
+    fields, scopes = set(), set()
+    for index, key in enumerate(order):
+        node = nodes[key]
+        if node.id != node.op or parents[key] != ([FlowEdge(source=order[index - 1], target=key)] if index else []):
+            raise ValueError("任务画布的步骤和连线由任务配置决定，请检查节点连接")
+        options = node.params.get("library_params", {})
+        if not isinstance(options, dict) or "flow_graph" in node.params:
+            raise ValueError("节点参数格式不正确")
+        if fields.intersection(node.params) or scopes.intersection(options):
+            raise ValueError("请勿在多个节点重复配置同一参数")
+        fields.update(set(node.params) - {"library_params"})
+        scopes.update(options)
+    config = _configuration(nodes[key].params for key in order)
+    module = _module(config.get("kind"))
+    if any(key not in module.OPERATORS for key in order[:-1]):
+        raise ValueError("任务画布中包含其他类型的算子")
+    # 标签表单的简写在首次校验时已展开，重配只使用可编辑的规范字段。
+    if config.get("overdue") and config.get("dpds"):
+        for key in ("tag", "operator", "dpd"):
+            config.pop(key, None)
+    return config
 
 
-def save_task_graph(directory, config):
+def build_task_graph(config, layout=None):
+    """每份样本按最终配置独立生成画布。编辑时只复用布局和标题，不复用旧算子或旧参数。"""
+    graph = _compose(_definition(_module(config["kind"]).build, config, publish=True))
+    if layout is None:
+        return graph
+    old = {node.id: node for node in layout.nodes}
+    graph.direction = layout.direction
+    same_steps = set(old) == {node.id for node in graph.nodes}
+    if same_steps:
+        graph.groups = layout.groups
+    for index, node in enumerate(graph.nodes):
+        previous = old.get(node.id)
+        if previous:
+            node.title = previous.title or node.title
+            node.width, node.height = previous.width, previous.height
+        if same_steps:
+            node.x, node.y = previous.x, previous.y
+        elif graph.direction == "TB":
+            node.x, node.y = 180, 80 + index * 160
+    return graph
+
+
+def save_task_graph(directory, config, layout=None):
     """任务私有快照单独保存，不重复塞入列表、重配表单或下载产物。"""
-    graph = build_task_graph(config)
+    graph = build_task_graph(config, layout)
     payload = graph.model_dump() if hasattr(graph, "model_dump") else graph.dict()
     write_json(directory / GRAPH_FILE, payload, compact=True)
     return payload
@@ -133,10 +179,20 @@ def _execute(graph, definitions, operators, ctx, execution):
             raise ValueError(f"{node.title}：任务节点连线不完整或端口错误")
         steps.append((node, node.params, edges, key))
 
+    # 只有正式任务有报告末节点。库内直接调用不写任务索引。
+    outputs = None
+    if "task_result" in operators:
+        from .task_outputs import TaskOutputs
+
+        outputs = TaskOutputs(ctx.directory)
+
     def run_node(index, step, origin, resolve, terminal):
         node, params, edges, _ = step
         value = resolve(edges[0]) if edges else None
-        return operators[node.op](ctx, value, params)
+        result = operators[node.op](ctx, value, params)
+        if outputs is not None:
+            outputs.record(node, result)
+        return result
 
     return _run_steps(steps, run_node, execution)
 

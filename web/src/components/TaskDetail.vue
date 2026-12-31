@@ -18,8 +18,8 @@ import {useReportDataset,useTargetLabels} from '../use-field-labels'
 
 const FlowRunCanvas = defineAsyncComponent(()=>import('./FlowRunCanvas.vue'))
 const {jobDatasetLabel}=useDatasetLabels()
-const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean, tracking:Boolean, liveOnly:Boolean, operators:Object, canvasEditor:Boolean})
-const emit = defineEmits(['open','edit','stop','select','loaded','close','progress'])
+const props = defineProps({id:String, jobs:Array, stopping:Array, embedded:Boolean, tracking:Boolean, liveOnly:Boolean, operators:Object, canvasEditor:Boolean, showCanvas:Boolean})
+const emit = defineEmits(['open','edit','stop','select','loaded','close','progress','view-canvas'])
 const summary = computed(() => props.jobs.find(job => job.id === props.id))
 const refreshTaskList=inject('refreshTaskList',null)
 const detail = ref(null), error = ref(''), retry = ref(0), imageIndex = ref(0)
@@ -91,6 +91,7 @@ async function save(file) {
       <div class="panel-heading"><div><h2>{{tracking?'任务跟踪 · '+taskName(job):embedded?'本次任务结果':taskName(job)}} <el-tag :type="taskStatusType(job.status)">{{job.status}}</el-tag></h2>
         <p class="muted">{{jobDatasetLabel(job)}} · 版本 {{job.dataset_revision||1}} · {{new Date(job.created_at).toLocaleString()}}</p></div>
         <div class="task-actions"><el-button v-if="active&&!liveOnly" :loading="job.status==='停止中'||stopping.includes(id)" @click="emit('stop',job)">停止任务</el-button>
+          <el-button v-if="showCanvas" @click="emit('view-canvas',id)">查看流程画布</el-button>
           <el-button v-if="embedded" @click="emit('open',job)">{{job.status==='成功'||job.kind==='flow'?'查看报告':'任务详情'}}</el-button>
           <el-button v-else @click="emit('edit',job)">重新配置并执行</el-button>
           <el-button v-if="tracking&&!liveOnly" @click="emit('close')">收起</el-button></div>

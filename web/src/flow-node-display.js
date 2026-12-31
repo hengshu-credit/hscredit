@@ -1,4 +1,5 @@
 import {nodeSummary, optionLabels} from './flow-graph.js'
+import {taskNodeSummary} from './task-flow.js'
 
 // 两个算子对外都叫「CatBoost 编码」，分别使用有序目标统计和提升树。
 export function operatorTitle(op,spec){
@@ -7,6 +8,7 @@ export function operatorTitle(op,spec){
 
 // 卡片只显示能区分同类节点的关键选择，完整参数仍由属性面板维护。
 export function cardSummary(node,spec,sourceCaption,models){
+  if(spec.task)return taskNodeSummary(node,sourceCaption,models)
   const {op}=node,p={...spec.defaults,...node.params}
   const percent=n=>Number((n*100).toFixed(2))+'%'
   const option=key=>Object.hasOwn(p.options||{},key)?p.options[key]:spec.class_options?.[key]?.default

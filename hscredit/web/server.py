@@ -37,6 +37,7 @@ from .pivot import PivotRequest, pivot_table
 from .splitting import SplitRequest, split_frame, split_preview
 from .split_tree import SplitTreeRequest, execute_tree, replace_group_tree, validate_tree
 from .jobs import MAX_ACTIVE_JOBS, JobManager, read_chart_index
+from .job_canvas import canvas_results, install_job_canvas, task_request
 from .job_output import read_flow_result, read_output, SUMMARY_FILE
 from .cache import ReadCache
 from .flow_field_preview import FramePortRequest, port_columns
@@ -968,9 +969,15 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         return {"id": uuid4().hex, "kind": config["kind"], "dataset_id": source["id"], "dataset_revision": config["dataset_revision"], "dataset_name": source["name"], "status": "排队中", "progress": 0, "message": "等待执行", "created_at": now(), "config": config, "artifacts": []}
 
     def create_jobs(request, bindings, connection, *, batch=False, saved_flow=None):
+        layout = None
         if request.kind == "flow" and request.flow_graph and any(n.op.startswith("custom_") or n.params.get("label_mode") == "python" or (n.op == "configure_search" and n.params.get("metric") == "custom") for n in request.flow_graph.nodes):
             if not connection.client or connection.client.host not in {"127.0.0.1", "::1"}:
                 raise HTTPException(403, "请在平台所在的本机运行自定义 Python 算子、标签字典或选模指标")
+        if request.kind == "flow" and request.flow_graph and any(n.op == "task_result" for n in request.flow_graph.nodes):
+            layout = request.flow_graph
+            request = task_request(layout)
+            if not batch and bindings[0] != (request.dataset_id, request.dataset_revision):
+                raise ValueError("画布数据源与任务绑定的快照不一致，请重新选择版本")
         with workspace.lock:
             if manager.closed:
                 raise HTTPException(503, "任务执行器正在关闭，请重启服务后重试")
@@ -986,7 +993,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
             raise
         with workspace.lock:
             manager.reserved -= len(bindings)
-            return publish_jobs(jobs, saved_flow)
+            return publish_jobs(jobs, saved_flow, layout)
 
     def prepare_submission(request, bindings, batch):
         # 副本、标签、权重等校验可能需要读大列。校验期间不持有全局元数据锁。
@@ -1009,7 +1016,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                 jobs.append(metadata)
             return jobs
 
-    def publish_jobs(jobs, saved_flow):
+    def publish_jobs(jobs, saved_flow, layout):
         with workspace.lock:
             if manager.closed:
                 raise HTTPException(503, "任务执行器正在关闭，请重启服务后重试")
@@ -1039,7 +1046,7 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                     if job["kind"] != "flow":
                         from .task_flow import save_task_graph
 
-                        save_task_graph(directory, job["config"])
+                        save_task_graph(directory, job["config"], layout)
                     write_json(directory / "metadata.json", job)
                 if saved_flow is not None:
                     workspace.update("flows", saved_flow["id"], job_id=jobs[0]["id"], revision=saved_flow["revision"] + 1, updated_at=now())
@@ -1113,6 +1120,8 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
         stat = path.stat()
         return flow_results.get((path, stat.st_size, stat.st_mtime_ns), lambda: read_flow_result(path), weight=lambda _: stat.st_size)
 
+    install_job_canvas(app, workspace, save_flow, prepare_submission, flow_result)
+
     @app.get("/api/jobs/{identifier}")
     def job(identifier: str, view: Literal["full", "report"] = "full"):
         metadata = workspace.get("jobs", identifier)
@@ -1144,12 +1153,9 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
     def node_table(identifier: str, node_id: str = Query(..., min_length=1, max_length=80), table: str = Query(..., min_length=1), offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
         """通过节点的表名索引读取预览，保持异构行的列顺序和空表结果。"""
         metadata = workspace.get("jobs", identifier)
-        path = workspace.path("jobs", identifier) / "result.json"
-        if metadata["kind"] != "flow" or metadata["status"] != "成功" or not path.is_file():
-            raise HTTPException(404, "该任务没有可查看的流程结果")
-        data = flow_result(path)
-        output = data.get("node_outputs", {}).get(node_id, {})
-        rows = data.get("tables", {}).get(table)
+        outputs, tables = canvas_results(workspace.path("jobs", identifier), metadata, flow_result, table=table)
+        output = outputs.get(node_id, {})
+        rows = tables.get(table)
         if table not in output.get("tables", []) or not isinstance(rows, list):
             raise HTTPException(404, "该节点没有对应的结果表")
         columns = list(dict.fromkeys(key for row in rows for key in row))

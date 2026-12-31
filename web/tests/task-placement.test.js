@@ -50,3 +50,22 @@ test('工作簿在分析结果、下载和历史配置之后，始终是同级�
     inOrder(descendants(root),'TaskOutput','WorkbookReport')
   }
 })
+
+test('桌面、紧凑任务列表及详情都可独立打开只读画布，无需先有报告',()=>{
+  const center=descendants(template('components/TaskCenter'))
+  const entries=center.filter(n=>n.tag==='el-button'&&n.children.some(c=>c.content==='查看流程画布'))
+  assert.equal(entries.length,2)
+  for(const entry of entries){
+    assert.ok(!entry.props.some(p=>p.name==='if'||p.arg?.content==='disabled'))
+    assert.ok(entry.props.some(p=>p.arg?.content==='click'&&p.exp.content.includes('row.id')))
+  }
+  for(const detail of center.filter(n=>n.tag==='TaskDetail')){
+    assert.ok(detail.props.some(p=>p.name==='show-canvas'))
+    assert.ok(detail.props.some(p=>p.arg?.content==='view-canvas'))
+  }
+  const viewer=descendants(template('components/JobFlowViewer'))
+  const canvas=viewer.find(n=>n.tag==='FlowCanvas')
+  for(const name of ['read-only','inspectable'])assert.ok(canvas.props.some(p=>p.name===name))
+  for(const name of ['inspect','results'])assert.ok(canvas.props.some(p=>p.arg?.content===name))
+  assert.ok(viewer.some(n=>n.tag==='FlowNodeResult'))
+})
