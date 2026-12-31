@@ -81,7 +81,8 @@
   resize:none;
   overflow-wrap:anywhere;
   background:var(--hs-soft);
-  font:var(--hs-font-caption)/var(--hs-code-line-height) var(--hs-code-font);
+  font:var(--hs-font-caption)/var(--hs-code-line-height) var(--jp-code-font-family);
+  font-variation-settings:var(--hs-variation);
 }
 #hscredit-snippets footer {padding:12px 14px;border-top:1px solid var(--hs-border)}
 #hscredit-snippets footer small {display:block;margin-top:6px}

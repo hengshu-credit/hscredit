@@ -18,7 +18,7 @@ test('预构建扩展仅在平台嵌入时启用，同步字体和主题',async(
   const parent={document:{documentElement:source},addEventListener:window.addEventListener,removeEventListener:k=>events.delete(k),
     getComputedStyle:()=>({getPropertyValue:k=>({'--app-font':'界面字体','--code-font':'代码字体','--surface':source.dataset.theme==='dark'?'#151d31':'#ffffff'})[k]||''})}
   class MutationObserver{constructor(cb){this.cb=cb}observe(){events.set('panel',this.cb)}disconnect(){events.delete('panel')}}
-  runInNewContext(readFileSync(src,'utf8'),{URL,window,document,MutationObserver})
+  runInNewContext(readFileSync(src,'utf8'),{URL,window,document,MutationObserver,AbortController})
   const plugin=(await window._JUPYTERLAB[name].get(_build.extension))()
   const commands=[]
   const app={restored:Promise.resolve(),commands:{hasCommand:()=>true,execute:(id,{theme})=>{commands.push([id,theme]);document.body.dataset.jpThemeName=theme}}}
@@ -55,6 +55,78 @@ test('原生右栏展开时刷新目录，仅在窄窗口临时收起文件栏�
     }
   }
   assert.equal(refreshed,4)
+})
+
+test('品牌字体加载后同步已有和新建终端，保留命令和纯文本表格原文',async()=>{
+  const src=new URL('../../hscredit/resources/jupyter/labextensions/hscredit-theme/static/remoteEntry.js',import.meta.url)
+  const host=new EventTarget(),window=new EventTarget()
+  const family='AlimamaFangYuanTiVF, "Microsoft YaHei", sans-serif'
+  host.document={documentElement:{dataset:{theme:'light'}}}
+  host.getComputedStyle=()=>({getPropertyValue:k=>k==='--app-font'?family:'',fontVariationSettings:'"wght" 600'})
+  Object.assign(window,{parent:host,frameElement:{hscredit:{}}})
+  let link,fontLoaded,observer
+  const font=new Promise(resolve=>{fontLoaded=resolve})
+  const document={
+    documentElement:{dataset:{},style:{setProperty(){}}},
+    body:{dataset:{jpThemeName:'JupyterLab Light'}},currentScript:{src:src.href},
+    head:{appendChild(el){link=el}},getElementById:()=>null,querySelectorAll:()=>[],
+    createElement:()=>({style:{}}),fonts:{load(name){assert.match(name,/AlimamaFangYuanTiVF/);return font}}
+  }
+  class MutationObserver{
+    constructor(cb){observer=cb}
+    observe(){}
+    disconnect(){observer=null}
+  }
+  const signal=()=>({connect(cb){this.fn=cb},disconnect(cb){assert.equal(this.fn,cb);this.fn=null}})
+  const terminal=()=>({content:{
+    fontFamily:'monospace',getOption(key){return this[key]},
+    setOption(key,value){assert.equal(key,'fontFamily');this[key]=value}
+  }})
+  const first=terminal(),second=terminal()
+  const tracker={widgetAdded:signal(),forEach:fn=>[first,second].forEach(fn)}
+  const settings={changed:signal()}
+  const services={ITerminalTracker:tracker,ISettingRegistry:{load:async()=>settings}}
+  const shared=key=>({current:{loaded:true,get:async()=>()=>({[key]:key})}})
+  const app={restored:Promise.resolve(),resolveOptionalService:async token=>services[token]}
+  runInNewContext(readFileSync(src,'utf8'),{URL,window,document,MutationObserver,AbortController})
+  const container=window._JUPYTERLAB['hscredit-theme']
+  container.init({'@jupyterlab/terminal':shared('ITerminalTracker'),'@jupyterlab/settingregistry':shared('ISettingRegistry')})
+  const plugin=(await container.get('./extension'))()
+  let finish
+  second.content.ready=new Promise(resolve=>{finish=resolve})
+  plugin.activate(app)
+  const loading=link.onload()
+  assert.equal(first.content.fontFamily,'monospace')
+  fontLoaded()
+  await loading
+  assert.equal(first.content.fontFamily,family)
+  assert.equal(second.content.fontFamily,'monospace')
+  finish()
+  const third=terminal()
+  tracker.widgetAdded.fn(tracker,third)
+  first.content.fontFamily='monospace'
+  settings.changed.fn()
+  await new Promise(resolve=>setImmediate(resolve))
+  for(const widget of [first,second,third])assert.equal(widget.content.fontFamily,family)
+  const text='Package  Version\n-------- -------\nii       1.0\nWW       2.3\n\n说明\n'
+  const pre={tagName:'PRE',textContent:text,matches:()=>true,replaceChildren(...nodes){this.nodes=nodes}}
+  observer([{target:pre}])
+  assert.equal(pre.nodes.map(n=>n.textContent??n).join(''),text)
+  assert.deepEqual(pre.nodes.filter(n=>n.style).map(n=>n.style.minWidth),Array(4).fill('9ch'))
+  for(const prefix of ['','\n']){
+    const split={...pre,nodes:null,textContent:prefix+text.slice(text.indexOf('\n')+1)}
+    observer([{target:split}])
+    assert.equal(split.nodes.map(n=>n.textContent??n).join(''),split.textContent)
+    assert.deepEqual(split.nodes.filter(n=>n.style).map(n=>n.style.minWidth),Array(3).fill('9ch'))
+  }
+  for(const other of [{...pre,nodes:null,childElementCount:1},{...pre,nodes:null,textContent:'普通输出\n第二行'}]){
+    observer([{target:other}])
+    assert.equal(other.nodes,null)
+  }
+  window.dispatchEvent(new Event('pagehide'))
+  assert.equal(tracker.widgetAdded.fn,null)
+  assert.equal(settings.changed.fn,null)
+  assert.equal(observer,null)
 })
 
 test('取数代码固定资产标识和版本，不拼入同名数据集名称，图与表分别预览',()=>{

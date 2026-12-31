@@ -1,6 +1,8 @@
 @font-face {
   font-family: AlimamaFangYuanTiVF;
   src: url('/fonts/font.woff2') format('woff2');
+  font-weight: 100 900;
+  font-variation-settings: "wght" 600, "BEVL" 80;
   font-display: swap;
 }
 
@@ -8,9 +10,9 @@
 :root[data-hscredit] {
   --jp-ui-font-family: var(--hs-app-font);
   --jp-content-font-family: var(--hs-app-font);
-  --jp-code-font-family-default: var(--hs-code-font);
-  --jp-code-font-family: var(--hs-code-font);
-  --jp-cell-prompt-font-family: var(--hs-code-font);
+  --jp-code-font-family-default: var(--hs-app-font, var(--hs-code-font));
+  --jp-code-font-family: var(--jp-code-font-family-default);
+  --jp-cell-prompt-font-family: var(--jp-code-font-family-default);
   --jp-ui-font-size0: var(--hs-font-caption);
   --jp-ui-font-size1: var(--hs-font-body);
   --jp-ui-font-size2: var(--hs-font-section);
@@ -79,8 +81,10 @@
 :root[data-hscredit] :is(.jp-Toolbar, .lm-MenuBar, .jp-Dialog) :is(input, select, button) {
   font-family:var(--hs-app-font);
 }
-:root[data-hscredit] :is(.cm-content, .cm-gutters, .CodeMirror, .jp-OutputArea-output pre) {
-  font-family:var(--hs-code-font);
+:root[data-hscredit] :is(.cm-editor, .cm-scroller, .cm-content, .cm-gutters, .CodeMirror, .CodeMirror pre, .jp-OutputArea-output pre, .jp-RenderedText, .jp-RenderedText pre, .jp-RenderedHTMLCommon code, .jp-InputPrompt, .jp-OutputPrompt) {
+  font-family:var(--jp-code-font-family);
+  font-variation-settings:var(--hs-variation);
+  font-variant-ligatures:none;
   line-height:var(--hs-code-line-height);
 }
 :root[data-hscredit] .jp-LauncherCard {
