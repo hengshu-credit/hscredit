@@ -20,9 +20,16 @@ from .job_output import preview_table
 
 
 def experiment(workspace, config, directory, progress):
-    screening = None
-    if config.get("selector") == "iv_batch":
-        screening = screen_features(workspace, config, progress)
+    screening = screen_features(workspace, config, progress) if config.get("selector") == "iv_batch" else None
+    source = read_experiment(workspace, config, directory, progress, screening)
+    result = train(source.data, source.config, directory, source.progress, extra_frames=source.extra_frames, source_name=source.source_name)
+    return add_screening_result(source, result)
+
+
+def read_experiment(workspace, config, directory, progress, screening):
+    from .task_model import ModelInput
+
+    if screening is not None:
         selected = screening.loc[screening["入选"], "特征名"].tolist()
         if not selected:
             raise ValueError("没有原始特征达到 IV 阈值，请调整筛选阈值")
@@ -31,17 +38,22 @@ def experiment(workspace, config, directory, progress):
     frames = bound_frames(workspace, config)
     training_name = next(iter(frames))
     training = frames.pop(training_name)
-    options = {"source_name": training_name.partition(" · ")[2]} if config.get("model_mode") else {}
-    result = train(training, config, directory, progress if screening is None else lambda p, msg: progress(40 + p * 3 // 5, msg), extra_frames=frames, **options)
+    name = training_name.partition(" · ")[2] if config.get("model_mode") else None
+    notify = progress if screening is None else lambda p, msg: progress(40 + p * 3 // 5, msg)
+    return ModelInput(training, config, directory, notify, frames, name, screening)
+
+
+def add_screening_result(source, result):
+    screening = source.screening
     if screening is not None:
         from .job_reports import write_result_workbook
         from .storage import records
 
         table = {"训练集分批 IV 预筛": records(screening)}
-        path = write_result_workbook(directory, {"tables": table}, "selection.xlsx")
+        path = write_result_workbook(source.directory, {"tables": table}, "selection.xlsx")
         result["tables"].update(table)
         result["artifacts"].append(path.name)
-        result["note"] += f" 训练集分批 IV 预筛从 {len(screening)} 个原始字段选出 {len(selected)} 个。"
+        result["note"] += f" 训练集分批 IV 预筛从 {len(screening)} 个原始字段选出 {len(source.config['features'])} 个。"
     return result
 
 
@@ -73,8 +85,8 @@ def screen_features(workspace, config, progress):
         opts = dict(settings)
         for key in ("include", "exclude", "force_drop"):
             if opts.get(key):
-                names = [opts[key]] if isinstance(opts[key], str) else opts[key]
-                opts[key] = [name for name in names if name in batch]
+                fields = [opts[key]] if isinstance(opts[key], str) else opts[key]
+                opts[key] = [name for name in fields if name in batch]
         selector = IVSelector(threshold=config["selector_threshold"], target=None, **opts).fit(values, y)
         chosen = set(selector.selected_features_)
         result.extend({"特征名": name, **({"中文名称": names.get(name, "")} if names else {}), "训练样本数": len(y), "缺失率": float(values[name].isna().mean()), "IV": selector.scores_.get(name), "入选": name in chosen} for name in batch)
@@ -249,7 +261,10 @@ def evaluate_model(model, key, X_train, y_train, frames, mapped, config, directo
 
 
 def sample_explanation(workspace, config, directory, progress):
-    from hscredit.core.viz import plot_model_sample_shap
+    return explanation_report(explanation_source(workspace, config), config, directory, progress)
+
+
+def explanation_source(workspace, config):
     from .serving import job_model_path
 
     model = joblib.load(job_model_path(workspace, config["source_job"], config["model_file"]))
@@ -257,6 +272,13 @@ def sample_explanation(workspace, config, directory, progress):
     background_path = workspace.path("jobs", config["source_job"]) / "explanation_background.parquet"
     background = pd.read_parquet(background_path) if background_path.exists() else workspace.read_dataset(source["dataset_id"], source["dataset_revision"], columns=source["features"])
     data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"], columns=list(background))
+    return model, background, data
+
+
+def explanation_report(source, config, directory, progress):
+    from hscredit.core.viz import plot_model_sample_shap
+
+    model, background, data = source
     bundle = ReportBundle(directory)
     predictor, background = explanation_inputs(model, background)
     _, samples = explanation_inputs(model, data.iloc[config["sample_rows"]])

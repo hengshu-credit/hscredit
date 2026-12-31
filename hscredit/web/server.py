@@ -1036,6 +1036,10 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
                     directories.append(directory)
                     if manager.dev_supervisor:
                         job["dev_supervisor"] = manager.dev_supervisor
+                    if job["kind"] != "flow":
+                        from .task_flow import save_task_graph
+
+                        save_task_graph(directory, job["config"])
                     write_json(directory / "metadata.json", job)
                 if saved_flow is not None:
                     workspace.update("flows", saved_flow["id"], job_id=jobs[0]["id"], revision=saved_flow["revision"] + 1, updated_at=now())

@@ -11,14 +11,17 @@ from hscredit.web import create_app
 
 
 def test_experiment_worker_reads_each_pinned_dataset_once(tmp_path, monkeypatch):
+    from hscredit.web import analysis
     from hscredit.web._worker import run
+    from hscredit.web.server import JobRequest
     from hscredit.web.storage import Workspace, write_json
 
     ws = Workspace(tmp_path)
-    train, holdout = [ws.add_dataset(pd.DataFrame({"特征": values}), name) for values, name in (([1, 2], "开发"), ([3], "验证"))]
+    train, holdout = [ws.add_dataset(pd.DataFrame({"特征": values, "标签": [0, 1, 1, 0] * (len(values) // 4)}), name) for values, name in (([1, 2] * 40, "开发"), ([3] * 40, "验证"))]
     directory = ws.path("jobs", "a" * 32)
     directory.mkdir()
-    config = {"kind": "model", "workflow": True, "dataset_id": train["id"], "dataset_revision": 1, "test_dataset": {"id": holdout["id"], "revision": 1}}
+    request = JobRequest(kind="model", workflow=True, dataset_id=train["id"], dataset_revision=1, features=["特征"], target="标签", models=["logistic"], test_dataset={"id": holdout["id"], "revision": 1})
+    config = request.model_dump() if hasattr(request, "model_dump") else request.dict()
     write_json(directory / "metadata.json", {"config": config})
     reads = []
     read_dataset = Workspace.read_dataset
@@ -27,15 +30,19 @@ def test_experiment_worker_reads_each_pinned_dataset_once(tmp_path, monkeypatch)
         reads.append((identifier, revision))
         return read_dataset(workspace, identifier, revision, **kwargs)
 
-    def train_model(primary, config, directory, progress, extra_frames):
-        assert primary["特征"].tolist() == [1, 2]
-        assert next(iter(extra_frames.values()))["特征"].tolist() == [3]
-        return {"artifacts": [], "tables": {"样本数": [{"开发": len(primary)}]}}
+    prepare = analysis._prepare_model_samples
+
+    def prepare_samples(source):
+        assert source.data["特征"].tolist() == [1, 2] * 40
+        assert next(iter(source.extra_frames.values()))["特征"].tolist() == [3] * 40
+        return prepare(source)
 
     monkeypatch.setattr(Workspace, "read_dataset", observed)
-    monkeypatch.setattr("hscredit.web.experiments.train", train_model)
+    monkeypatch.setattr(analysis, "_prepare_model_samples", prepare_samples)
     run(tmp_path, directory.name)
-    assert json.loads((directory / "outcome.json").read_text(encoding="utf-8"))["ok"]
+    outcome = json.loads((directory / "outcome.json").read_text(encoding="utf-8"))
+    assert outcome["ok"], outcome.get("message")
+    assert pd.read_csv(directory / "predictions_logistic.csv")["真实标签"].tolist() == [0, 1, 1, 0] * 10
     assert reads == [(train["id"], 1), (holdout["id"], 1)]
 
 

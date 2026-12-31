@@ -4,8 +4,12 @@ import hashlib
 import json
 import os
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 from uuid import uuid4
+
+import pandas as pd
 
 from .parameters import validate_library_params
 from .analysis import explore_charts, explore_summary, numeric_correlation
@@ -30,13 +34,46 @@ def bind_psi_dataset(workspace, source, binding, excluded):
 
 
 def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, include_target_fields=False, axes=None, group=None, group_time=None, library_params=None, axis_options=None, progress=None):
-    """图表配置不参与摘要缓存键；版本固定后读取，避免新旧数据混用。"""
-    exploration_offset(freq)
+    """同步预览复用画布各阶段的计算，仅读取概况时无需启动图表与分箱。"""
     if any(value is not None for value in (tag, operator, dpd)):
         label_mode = "overdue"
         overdue = [tag] if isinstance(tag, str) else list(tag or [])
         dpds = [dpd] if isinstance(dpd, (int, float, str)) and not isinstance(dpd, bool) else list(dpd or [])
         overdue_operator = operator or ">"
+    labels = dict(targets=targets, positive_labels=positive_labels, label_mode=label_mode, target=target, target_order=target_order, overdue=overdue, dpds=dpds, overdue_operator=overdue_operator, del_grey=del_grey, handle_missing_target=handle_missing_target)
+    sample = read_exploration(workspace, identifier, revision=revision, freq=freq, psi_dataset=psi_dataset, summary_only=summary_only, include_target_fields=include_target_fields, axes=axes, group=group, library_params=library_params, **labels)
+    summarize_exploration(workspace, sample, summary_only=summary_only, progress=progress)
+    if summary_only:
+        return sample.summary
+    if not axes:
+        return single_charts(sample, feature, other, bins, freq)
+    explore_axes(sample, bins, freq, group_time, axis_options)
+    if sample.groups is not None:
+        summarize_groups(workspace, sample, progress)
+    return binned_charts(sample, other, freq, group_time, library_params, progress)
+
+
+@dataclass
+class ExplorationSample:
+    """同一次探索的版本快照、缓存与中间统计，数据帧仅在工作进程内传递。"""
+
+    metadata: dict
+    data: Optional[pd.DataFrame]
+    config: dict
+    options: dict
+    axes: Optional[list]
+    group: Optional[str]
+    shared: list
+    path: Path
+    summary: Optional[dict]
+    columns: Optional[list] = None
+    groups: Optional[pd.Series] = None
+    charts: Optional[dict] = None
+
+
+def read_exploration(workspace, identifier, *, revision=None, freq="M", targets=None, positive_labels=None, label_mode="target", target=None, target_order=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, include_target_fields=False, axes=None, group=None, library_params=None):
+    """按版本和标签读取概况缓存，命中后仅投影图表、分组和趋势所需字段。"""
+    exploration_offset(freq)
     metadata = workspace.dataset_version(identifier, revision, include_examples=False)
     version = metadata.get("revision", 1)
     config = {"format": 2, "revision": version, "targets": targets or [], "positive_labels": positive_labels or {}}
@@ -53,6 +90,7 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
     if include_target_fields:
         # 管理页保留所有字段，与仅含预测变量的探索摘要分开缓存。
         config["include_target_fields"] = True
+    shared = []
     if psi_dataset:
         excluded = source_columns(dict(kind="explore", **config))
         config["psi_dataset"], shared = bind_psi_dataset(workspace, metadata, psi_dataset, excluded)
@@ -67,23 +105,40 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         if len(absolute) + len(key) + 6 >= 260 and not absolute.startswith("\\\\?\\"):
             directory = Path("\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\") else "\\\\?\\" + absolute)
     path = directory / f"{key}.json"
-    data = None
     try:
         summary = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, PermissionError, json.JSONDecodeError):
-        data = workspace.read_snapshot_columns(metadata, None)
+        summary = None
+    data = None
+    config["kind"] = "explore"
+    if summary is None or not summary_only:
+        fields = None
+        if summary is not None and axes:
+            fields = list(dict.fromkeys(c for c in [*axes, group, *_trend_fields(library_params), *source_columns(config)] if c))
+        data = workspace.read_snapshot_columns(metadata, fields)
+    return ExplorationSample(metadata, data, config, options, axes, group, shared, path, summary)
+
+
+def summarize_exploration(workspace, sample, *, summary_only=False, progress=None):
+    """计算并缓存全样本概况；字典、分组及图表只影响当前结果。"""
+    metadata, data, config = sample.metadata, sample.data, sample.config
+    summary = sample.summary
+    reused = summary is not None
+    if not reused:
+        options, path = sample.options, sample.path
+        directory = path.parent
         if progress:
             progress(15, f"已读取 {len(data):,} 行、{len(data.columns)} 列，正在计算字段概况")
-        if psi_dataset:
+        if config.get("psi_dataset"):
             bound = config["psi_dataset"]
-            options["val_df"] = workspace.read_dataset(bound["id"], bound["revision"], columns=shared)
+            options["val_df"] = workspace.read_dataset(bound["id"], bound["revision"], columns=sample.shared)
         # 只缓存统计结果。编辑字典不会改变数据版本，也无需重算整张宽表。
         if metadata.get("dictionary"):
             options["include_dictionary"] = False
         if config.get("include_target_fields"):
             summary = _all_field_summary(data, config, options, metadata.get("duplicates"))
         else:
-            summary = explore_summary(data, targets, positive_labels, duplicates=metadata.get("duplicates"), **options)
+            summary = explore_summary(data, config["targets"], config["positive_labels"], duplicates=metadata.get("duplicates"), **options)
         directory.mkdir(parents=True, exist_ok=True)
         # 每次写入使用独立临时文件，完成后才发布，停止任务不会留下半份缓存。
         temporary = directory / f"{uuid4().hex}.tmp"
@@ -94,58 +149,66 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
                 temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
-    if summary_only:
-        return apply_summary_labels(summary, metadata)
-    reused = data is None
-    if reused:
-        fields = None
-        if axes:
-            fields = list(dict.fromkeys(c for c in [*axes, group, *_trend_fields(library_params), *source_columns(dict(config, kind="explore"))] if c))
-        data = workspace.read_snapshot_columns(metadata, fields)
-    if axes and group:
-        sources = source_columns(dict(config, kind="explore"))
-        _add_label_fields(summary, data, [name for name in axes if name in sources], config.get("summary_params", {}))
+    if not summary_only and sample.axes and sample.group:
+        sources = source_columns(config)
+        _add_label_fields(summary, data, [name for name in sample.axes if name in sources], config.get("summary_params", {}))
         # 仅分组统计需要字典注解前的列结构，旧版单字段摘要可以没有列元数据。
-        columns = summary["summary_columns"]
-    summary = apply_summary_labels(summary, metadata)
+        sample.columns = summary["summary_columns"]
+    sample.summary = apply_summary_labels(summary, metadata)
+    if summary_only:
+        return
     if metadata.get("dictionary_revision"):
         # 记录实际取用的字典版本，页面恢复历史任务时据此判断概况和报告能否复用。
-        summary["dictionary_revision"] = metadata["dictionary_revision"]
+        sample.summary["dictionary_revision"] = metadata["dictionary_revision"]
     if progress:
-        preview_table("字段概况", summary["summary"])
+        preview_table("字段概况", sample.summary["summary"])
         action = "已复用" if reused else "已计算"
         progress(55, f"{action} {summary['rows']:,} 行样本的字段概况，正在计算分布与关联统计")
-    if axes:
-        kinds = {c["name"]: c["kind"] for c in metadata["columns"]}
-        group_labels = exploration_group_labels(data, group, group_time, kinds)
-        charts = interactions(data, axes, group, bins, freq, kinds, axis_options=axis_options, group_labels=group_labels)
-        charts["target_counts"] = list(preview_counts(data, dict(config, kind="explore")))
-        if group_labels is not None:
-            if progress:
-                progress(65, "正在按分组计算所选字段统计")
-            # 持久化的摘要仅含全样本结果。分组方式或分析轴不同，均在锁定版本上重新计算。
-            reference = options.get("val_df")
-            if psi_dataset and reference is None:
-                bound = config["psi_dataset"]
-                common = [name for name in axes if name in shared]
-                if common:
-                    reference = workspace.read_dataset(bound["id"], bound["revision"], columns=common)
-            _add_group_summaries(summary, columns, data, axes, dict(config, kind="explore"), group_labels, reference)
-        if progress:
-            progress(75, "正在生成分箱统计")
-        binning = build_exploration_binning(
-            data,
-            axes,
-            dict(config, kind="explore"),
-            group=group,
-            group_labels=group_labels if group_time is not None else None,
-            freq=freq,
-            library_params=library_params,
-        )
-        return {**summary, "other": other, **charts["distributions"][0], "interaction": charts, "binning": binning}
-    kind = next((c["kind"] for c in metadata["columns"] if c["name"] == feature), None)
+
+
+def explore_axes(sample, bins, freq, group_time, axis_options):
+    """按分析轴计算交互分布，分组标签在整份样本上只确定一次。"""
+    kinds = {c["name"]: c["kind"] for c in sample.metadata["columns"]}
+    sample.groups = exploration_group_labels(sample.data, sample.group, group_time, kinds)
+    sample.charts = interactions(sample.data, sample.axes, sample.group, bins, freq, kinds, axis_options=axis_options, group_labels=sample.groups)
+    sample.charts["target_counts"] = list(preview_counts(sample.data, sample.config))
+
+
+def summarize_groups(workspace, sample, progress):
+    """按当前分组重算所选字段统计，概况缓存命中时补读 PSI 对照列。"""
+    if progress:
+        progress(65, "正在按分组计算所选字段统计")
+    reference = sample.options.get("val_df")
+    bound = sample.config.get("psi_dataset")
+    if bound and reference is None:
+        common = [name for name in sample.axes if name in sample.shared]
+        if common:
+            reference = workspace.read_dataset(bound["id"], bound["revision"], columns=common)
+    _add_group_summaries(sample.summary, sample.columns, sample.data, sample.axes, sample.config, sample.groups, reference)
+
+
+def binned_charts(sample, other, freq, group_time, library_params, progress):
+    """生成趋势、标签与二维分箱统计，合并对应的交互分布。"""
+    if progress:
+        progress(75, "正在生成分箱统计")
+    binning = build_exploration_binning(
+        sample.data,
+        sample.axes,
+        sample.config,
+        group=sample.group,
+        group_labels=sample.groups if group_time is not None else None,
+        freq=freq,
+        library_params=library_params,
+    )
+    return {**sample.summary, "other": other, **sample.charts["distributions"][0], "interaction": sample.charts, "binning": binning}
+
+
+def single_charts(sample, feature, other, bins, freq):
+    """单字段模式保留散点图、数值相关矩阵与字典列名。"""
+    data = sample.data
+    kind = next((c["kind"] for c in sample.metadata["columns"] if c["name"] == feature), None)
     names = feature_map(data, [feature, other])
-    return {**summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data), **({"feature_map": names} if names else {})}
+    return {**sample.summary, **explore_charts(data, feature, other, bins, freq=freq, feature_kind=kind), "correlation": numeric_correlation(data), **({"feature_map": names} if names else {})}
 
 
 def selected_field_summary(workspace, identifier, revision, features, labels, psi_dataset=None, library_params=None, group=None, group_time=None):

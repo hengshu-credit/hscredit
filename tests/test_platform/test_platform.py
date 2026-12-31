@@ -739,7 +739,7 @@ def test_failed_tasks_are_visible_and_not_downloadable(client, frame, monkeypatc
 
     identifier = upload(client, frame)["id"]
     script = tmp_path / "failing_worker.py"
-    script.write_text("from hscredit.web import _worker\nimport hscredit.web.analysis as analysis\nimport sys\ndef fail(*args):\n    raise RuntimeError('测试计算错误')\nanalysis.train=fail\n_worker.run(*sys.argv[1:])\n", encoding="utf-8")
+    script.write_text("from hscredit.web import _worker\nimport hscredit.web.analysis as analysis\nimport sys\ndef fail(*args):\n    raise RuntimeError('测试计算错误')\nanalysis._fit_candidates=fail\n_worker.run(*sys.argv[1:])\n", encoding="utf-8")
     monkeypatch.setattr(client.app.state.jobs, "_command", lambda job_id: [sys.executable, str(script), str(tmp_path), job_id])
     response = client.post("/api/jobs", json={"kind": "model", "dataset_id": identifier, "target": "标签", "features": ["评分"]})
     job_id = response.json()["id"]

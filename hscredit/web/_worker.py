@@ -7,7 +7,7 @@ import time
 
 import psutil
 
-from .job_output import preview_table, stage_previews
+from .job_output import stage_previews
 from .storage import Workspace, records, write_json
 
 
@@ -56,7 +56,7 @@ def run(root, identifier):
         progress(0, "正在初始化计算环境" + (f" · CPU 预算 {budget} 核" if budget else ""))
         from contextlib import ExitStack
         from hscredit.excel.writer import literal_strings
-        from .execution import selected_columns
+        from .flow import run_flow
 
         with ExitStack() as stack:
             stack.enter_context(literal_strings())
@@ -68,48 +68,12 @@ def run(root, identifier):
                 # 探索和交互分析只生成表格及前端图表数据，无需配置绘图字体。
                 stack.enter_context(mpl.rc_context(_plot_font_settings()))
                 stack.enter_context(_threaded_agg_rendering())
-            if config["kind"] == "flow":
-                from .flow import run_flow
+            if config["kind"] != "flow":
+                from .task_flow import load_task_graph
 
-                result = run_flow(workspace, config, directory, progress, execution=execution)
-            elif config["kind"] == "explore":
-                from .exploration import explore_dataset
-
-                progress(10, "正在计算数据探索结果")
-                keys = ("feature", "other", "axis_options", "bins", "targets", "positive_labels", "freq", "group_time", "label_mode", "target", "target_order", "overdue", "dpds", "overdue_operator", "del_grey", "handle_missing_target", "psi_dataset", "library_params")
-                axes = config.get("features") if config.get("workflow") else None
-                eda = explore_dataset(workspace, config["dataset_id"], revision=config.get("dataset_revision"), axes=axes, group=config.get("group"), progress=progress, **{k: config[k] for k in keys if k in config})
-                combined = eda.pop("interaction", None)
-                result = {"artifacts": [], "tables": {"字段概况": eda["summary"]}, "exploration": eda}
-                if combined is not None:
-                    result["interaction"] = combined
-            elif config["kind"] == "interaction":
-                from .interactions import interactions
-
-                progress(10, "正在读取交互分析字段")
-                data = workspace.read_dataset(config["dataset_id"], config["dataset_revision"], columns=selected_columns(config) or None)
-                kinds = {c["name"]: c["kind"] for c in workspace.dataset_version(config["dataset_id"], config["dataset_revision"], include_examples=False)["columns"]}
-                progress(35, f"已读取 {len(data):,} 行，正在计算 {len(config['features'])} 个字段的分布与交互统计")
-                result = {"artifacts": [], "interaction": interactions(data, config["features"], config["target"], config["bins"], config["freq"], kinds)}
-                first = result["interaction"]["distributions"][0]
-                preview_table(f"{first['feature']} / 分布", first["distribution"])
-            elif config.get("workflow") and config["kind"] in {"strategy", "ruleset", "explain"}:
-                from .workflows import strategy_workflow, ruleset_workflow
-                from .experiments import sample_explanation
-
-                result = {"strategy": strategy_workflow, "ruleset": ruleset_workflow, "explain": sample_explanation}[config["kind"]](workspace, config, directory, progress)
-            elif config.get("workflow") and config["kind"] == "model":
-                from .experiments import experiment
-
-                result = experiment(workspace, config, directory, progress)
-            else:
-                from .analysis import strategy, third_party, train
-
-                if config["kind"] == "third_party":
-                    progress(3, f"正在读取数据快照，共 {len(config['features'])} 个分析字段")
-                data = workspace.read_dataset(config["dataset_id"], config.get("dataset_revision"), columns=selected_columns(config) or None)
-                result = {"strategy": strategy, "model": train, "third_party": third_party}[config["kind"]](data, config, directory, progress)
-        if not any(file.endswith(".xlsx") for file in result["artifacts"]):
+                config = {**config, "flow_graph": load_task_graph(directory, config)}
+            result = run_flow(workspace, config, directory, progress, execution=execution)
+        if config["kind"] == "flow" and not any(file.endswith(".xlsx") for file in result["artifacts"]):
             from .job_reports import write_result_workbook
 
             progress(97, "正在生成 Excel 报告")

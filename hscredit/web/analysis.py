@@ -170,36 +170,60 @@ def collect_report_images(directory):
 
 
 def strategy(data, config, directory, progress):
-    from hscredit.report import auto_feature_analysis, ruleset_analysis
+    """保留传入原始数据的旧接口，和任务画布复用分箱与挖掘步骤。"""
+    sample = _strategy_sample(data, config)
+    report = _strategy_bin_report(sample, config, directory, progress)
+    if config["mining"]:
+        _mine_strategy_rules(sample, report, config, directory, progress)
+    return _strategy_result(report, directory)
+
+
+def _strategy_sample(data, config):
+    clean, features, target, dropped = labeled_data(data, config)
+    return clean, features, target, dropped, with_feature_map({}, data, features)
+
+
+def _strategy_bin_report(sample, config, directory, progress):
+    from hscredit.report import auto_feature_analysis
+
+    clean, features, target, dropped, mapping = sample
+    params = binning_params(config)
+    progress(15, "正在生成 hscredit 分箱分析报告")
+    result = auto_feature_analysis(clean, features=features, target=target, bin_params=params, pictures=["bin"], save=str(directory / "report.xlsx"), output_dir=str(directory / "figures"), n_jobs=1, show_progress=False, mode="strict", return_result=True, **mapping)
+    result.ensure_publishable()
+    tables = report_tables(result)
+    if tables:
+        preview_table(*next(iter(tables.items())))
+    return {"tables": tables, "artifacts": ["report.xlsx"], "dropped_target": dropped}
+
+
+def _mine_strategy_rules(sample, report, config, directory, progress):
+    from hscredit.report import ruleset_analysis
     from hscredit.report.mining import SingleFeatureRuleMiner
     from hscredit.excel import ExcelWriter, dataframe2excel
 
-    clean, features, target, dropped = labeled_data(data, config)
-    params = binning_params(config)
-    progress(15, "正在生成 hscredit 分箱分析报告")
-    mapping = with_feature_map({}, data, features)
-    result = auto_feature_analysis(clean, features=features, target=target, bin_params=params, pictures=["bin"], save=str(directory / "report.xlsx"), output_dir=str(directory / "figures"), n_jobs=1, show_progress=False, mode="strict", return_result=True, **mapping)
-    result.ensure_publishable()
-    tables, artifacts = report_tables(result), ["report.xlsx"]
-    if tables:
-        preview_table(*next(iter(tables.items())))
-    if config["mining"]:
-        progress(65, "正在挖掘规则并生成规则集分析")
-        miner = SingleFeatureRuleMiner(**{"n_jobs": 1, **params}, target=target, features=features, min_lift=config["min_lift"], min_samples=config["min_samples"], **mapping).fit(clean)
-        top = miner.get_top_rules(top_n=config["top_n"]).drop(columns=["规则报告"], errors="ignore")
-        tables["规则明细"] = display_table(top)
-        preview_table("规则明细", tables["规则明细"])
-        rules = miner.get_rules(top_n=config["top_n"])
-        if rules:
-            rule_table = ruleset_analysis(clean, rules, target=target, n_jobs=1)
-            tables["规则集效果"] = display_table(rule_table)
-            writer = ExcelWriter()
-            dataframe2excel(top, writer, sheet_name="规则明细", index=False)
-            dataframe2excel(rule_table, writer, sheet_name="规则集效果", index=True)
-            writer.save(str(directory / "rules.xlsx"))
-            artifacts.append("rules.xlsx")
+    clean, features, target, _, mapping = sample
+    tables = report["tables"]
+    progress(65, "正在挖掘规则并生成规则集分析")
+    miner = SingleFeatureRuleMiner(**{"n_jobs": 1, **binning_params(config)}, target=target, features=features, min_lift=config["min_lift"], min_samples=config["min_samples"], **mapping).fit(clean)
+    top = miner.get_top_rules(top_n=config["top_n"]).drop(columns=["规则报告"], errors="ignore")
+    tables["规则明细"] = display_table(top)
+    preview_table("规则明细", tables["规则明细"])
+    rules = miner.get_rules(top_n=config["top_n"])
+    if rules:
+        rule_table = ruleset_analysis(clean, rules, target=target, n_jobs=1)
+        tables["规则集效果"] = display_table(rule_table)
+        writer = ExcelWriter()
+        dataframe2excel(top, writer, sheet_name="规则明细", index=False)
+        dataframe2excel(rule_table, writer, sheet_name="规则集效果", index=True)
+        writer.save(str(directory / "rules.xlsx"))
+        report["artifacts"].append("rules.xlsx")
+
+
+def _strategy_result(report, directory):
     images = collect_report_images(directory)
-    return {"tables": tables, "artifacts": artifacts + [image["file"] for image in images], "images": images, "dropped_target": dropped, "note": "分箱报告来自 auto_feature_analysis，规则集效果来自 ruleset_analysis；当前指标为样本内探索结果。"}
+    report["artifacts"].extend(image["file"] for image in images)
+    return {**report, "images": images, "note": "分箱报告来自 auto_feature_analysis，规则集效果来自 ruleset_analysis；当前指标为样本内探索结果。"}
 
 
 def normalize_model_input(data, numeric, categorical):
@@ -341,49 +365,44 @@ def _report_callback(progress, label_index=0, label_count=1, prefix=""):
 
 
 def train(data, config, directory, progress, extra_frames=None, *, source_name=None):
+    """直接调用与任务画布共用划分、拟合、评估和发布步骤。"""
+    from .task_model import ModelInput, needs_comparison
+
+    source = ModelInput(data, config, directory, progress, extra_frames, source_name)
+    samples = _prepare_model_samples(source)
+    reports = _evaluate_candidates(_fit_candidates(samples))
+    if needs_comparison(config):
+        _compare_candidates(reports)
+    return _model_result(reports)
+
+
+def _prepare_model_samples(source):
     from hscredit.utils import init_setting
-    from . import flow_training
-    from hscredit.report import auto_model_report, compare_models
-    from hscredit.core.viz import roc_plot, ks_plot, lift_plot, confusion_matrix_plot
-    from matplotlib import pyplot as plt
+    from .task_model import ModelSamples
 
     init_setting()
-    catalog = model_catalog()
-
+    data, config, extra_frames = source.data, source.config, source.extra_frames
     labels = label_map(data, config, evaluation=True)
-    primary_name = next(iter(labels))
     clean, features, target, dropped = labeled_data(data, config, labels)
     X, y = clean[features], clean[target]
-    numeric = X.select_dtypes(include="number").columns.tolist()
-    categorical = [c for c in features if c not in numeric]
     external = next(iter(extra_frames.items()), None) if config.get("test_dataset") else None
     if external:
         evaluation, _, test_target, _ = labeled_data(external[1], config)
         X_train, y_train, X_test, y_test = X, y, evaluation[features], evaluation[test_target]
-        test_rows = evaluation.index.to_numpy()
     elif config.get("use_holdout", True):
         dev, test = training_partition(clean, target, config)
         X_train, X_test, y_train, y_test = X.loc[dev], X.loc[test], y.loc[dev], y.loc[test]
-        test_rows = test.to_numpy()
     else:
         X_train, y_train, X_test, y_test = X, y, X, y
-        test_rows = clean.index.to_numpy()
     folds = config.get("cv")
     if y_train.nunique() != 2 or y_test.nunique() != 2:
         raise ValueError("训练和主测试样本均须包含两类标签")
     if folds is not None and y_train.value_counts().min() < folds:
         raise ValueError("每类训练样本数必须不少于交叉验证折数")
-    cv = folds
-    validate_candidates = cv is not None or config["search"] or len(config["models"]) > 1
-    validation_label = "交叉验证" if cv is not None else "训练内单次验证"
     population = "独立测试集" if external else "留出集" if config.get("use_holdout", True) else "训练集"
     test_size = f" · {population} {len(X_test):,} 行" if population != "训练集" else ""
-    progress(3, f"正在拟合训练基准分箱 · 训练集 {len(X_train):,} 行{test_size} · {len(features)} 个字段")
+    source.progress(3, f"正在拟合训练基准分箱 · 训练集 {len(X_train):,} 行{test_size} · {len(features)} 个字段")
     reference_rules = reference_bins(X_train, y_train, binning_params(config))
-    trials, curves, fitted, tables, visuals, scores, artifacts = [], {}, {}, {}, {}, {}, []
-    table_headers = {}
-    source = report_dictionary(data, *(extra_frames or {}).values())
-    names = feature_map(source, features, library_options(config, "model_excel").get("feature_map"))
     report_frames = {"训练集": data.loc[X_train.index]}
     if config.get("use_holdout", True) and not external:
         report_frames["留出测试集"] = data.loc[X_test.index]
@@ -394,7 +413,7 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
     if config.get("workflow"):
         background = X_train.sample(min(50, len(X_train)), random_state=config["random_state"])
         background.attrs.pop("_hs_dictionary", None)
-        background.to_parquet(directory / "explanation_background.parquet")
+        background.to_parquet(source.directory / "explanation_background.parquet")
     report_train, report_test = X_train, X_test
     dimensions = [config[k] for k in ("amount", "date", "group") if config.get(k)]
     if (dimensions or report_identifiers(config)) and not config.get("workflow"):
@@ -402,8 +421,23 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
         report_train = clean.loc[X_train.index, list(dict.fromkeys([*report_fields, *report_identifiers(config)]))]
         test_source = evaluation if external else clean
         report_test = test_source.loc[X_test.index, report_fields]
-    del labels
+    return ModelSamples(source, X_train, y_train, X_test, y_test, population, dropped, reference_rules, report_train, report_test, report_frames, report_labels)
+
+
+def _fit_candidates(samples):
+    from . import flow_training
+    from .task_model import FittedCandidates
+
+    source = samples.source
+    data, config, directory, progress = source.data, source.config, source.directory, source.progress
+    X_train, y_train, X_test, y_test = samples.X_train, samples.y_train, samples.X_test, samples.y_test
+    test_rows = X_test.index.to_numpy()
+    catalog = model_catalog()
     model_count = len(config["models"])
+    cv = config.get("cv")
+    validate_candidates = cv is not None or config["search"] or model_count > 1
+    validation_label = ("交叉验证" if cv is not None else "训练内单次验证") if validate_candidates else ""
+    trials, fitted, scores = [], {}, {}
     holdout_probabilities = {}
     summaries = {}
     for index, key in enumerate(config["models"]):
@@ -446,19 +480,41 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
 
     # 先完成所有候选模型的训练与预测，再逐个导出报告。共享数据只在本次任务内生效。
     best_key = max(scores, key=scores.get) if scores else config["models"][0]
-    comparison_mode = not config.get("workflow") or config.get("model_mode") == "compare"
+    return FittedCandidates(samples, fitted, holdout_probabilities, summaries, scores, trials, validation_label, best_key)
+
+
+def _evaluate_candidates(candidates):
+    from hscredit.report import auto_model_report
+    from hscredit.core.viz import roc_plot, ks_plot, lift_plot, confusion_matrix_plot
+    from matplotlib import pyplot as plt
+    from .task_model import ModelReports, needs_comparison
+
+    samples = candidates.samples
+    source = samples.source
+    data, config, directory, progress = source.data, source.config, source.directory, source.progress
+    features = config["features"]
+    X_train, y_train, X_test, y_test = samples.X_train, samples.y_train, samples.X_test, samples.y_test
+    report_train, report_test = samples.report_train, samples.report_test
+    report_frames, report_labels = samples.report_frames, samples.report_labels
+    reference_rules, population = samples.reference_rules, samples.population
+    catalog = model_catalog()
+    model_count = len(config["models"])
+    fitted = candidates.fitted
+    curves, tables, visuals, table_headers, artifacts = {}, {}, {}, {}, []
+    dictionary = report_dictionary(data, *(source.extra_frames or {}).values())
+    names = feature_map(dictionary, features, library_options(config, "model_excel").get("feature_map"))
     comparison_result = None
-    if comparison_mode or len(report_labels["训练集"]) > 1:
+    if needs_comparison(config) or len(report_labels["训练集"]) > 1:
         from .model_comparison import add_candidate, comparison_context
 
         trend_partitions = {}
-        comparison_result = comparison_context(report_frames, report_labels, config, source_name, dropped, partitions=trend_partitions)
+        comparison_result = comparison_context(report_frames, report_labels, config, source.source_name, samples.dropped, partitions=trend_partitions)
     comparison_cache = {} if model_count > 1 else None
     primary_stats = {}
     for index, key in enumerate(config["models"]):
         name = catalog[key]["name"]
         estimator = fitted[key]
-        probabilities = holdout_probabilities[key]
+        probabilities = candidates.probabilities[key]
         predictions = (probabilities >= config["threshold"]).astype(int)
 
         def report_progress(label_position, label_count, message):
@@ -483,7 +539,7 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
             importance.insert(0, "中文名称", importance.index.map(names).fillna(""))
         tables[f"{name} / 特征重要性"] = display_table(importance)
         if comparison_result is not None:
-            report._evaluation_comparison = add_candidate(comparison_result, key, catalog[key], config, report_frames, report_labels, report, probabilities, importance, summaries[key], best_key, partitions=trend_partitions)
+            report._evaluation_comparison = add_candidate(comparison_result, key, catalog[key], config, report_frames, report_labels, report, probabilities, importance, candidates.summaries[key], candidates.best_key, partitions=trend_partitions)
         for section, table in report.get_training_process().items():
             if isinstance(table, pd.DataFrame) and not table.empty:
                 tables[f"{name} / {section}"] = display_table(table)
@@ -532,38 +588,66 @@ def train(data, config, directory, progress, extra_frames=None, *, source_name=N
             artifacts.extend(extra["artifacts"])
             visuals[key]["images"].extend(extra["images"])
             artifacts.append(f"model_{key}.joblib")
-    if comparison_mode:
-        from hscredit.report.model_comparison import write_model_comparison
+    return ModelReports(candidates, tables, table_headers, curves, visuals, artifacts, comparison_result)
 
-        progress(96, "正在生成模型对比报告")
-        options = dict(library_options(config, "comparison"))
-        sheet = options.pop("sheet", None)
-        test_args = (X_test, y_test) if population != "训练集" else ()
-        comparison = compare_models({catalog[k]["name"]: m for k, m in fitted.items()}, X_train, y_train, *test_args, n_jobs=1, **options)
-        tables = {"模型对比": display_table(comparison, headers=table_headers.setdefault("模型对比", {})), **tables}
-        write_model_comparison(directory / "comparison.xlsx", comparison_result, sheet=sheet)
-        artifacts.append("comparison.xlsx")
+
+def _compare_candidates(reports):
+    from hscredit.report import compare_models
+    from hscredit.report.model_comparison import write_model_comparison
+
+    candidates = reports.candidates
+    samples = candidates.samples
+    source = samples.source
+    catalog = model_catalog()
+    source.progress(96, "正在生成模型对比报告")
+    options = dict(library_options(source.config, "comparison"))
+    sheet = options.pop("sheet", None)
+    test_args = (samples.X_test, samples.y_test) if samples.population != "训练集" else ()
+    comparison = compare_models({catalog[k]["name"]: m for k, m in candidates.fitted.items()}, samples.X_train, samples.y_train, *test_args, n_jobs=1, **options)
+    reports.tables = {"模型对比": display_table(comparison, headers=reports.table_headers.setdefault("模型对比", {})), **reports.tables}
+    write_model_comparison(source.directory / "comparison.xlsx", reports.comparison, sheet=sheet)
+    reports.artifacts.append("comparison.xlsx")
+    return reports
+
+
+def _model_result(reports):
+    candidates = reports.candidates
+    samples = candidates.samples
+    config, directory = samples.source.config, samples.source.directory
+    features, X_train = config["features"], samples.X_train
+    numeric = X_train.select_dtypes(include="number").columns.tolist()
+    categorical = [c for c in features if c not in numeric]
+    primary_name = next(iter(samples.report_labels["训练集"]))
+    best_key = candidates.best_key
+    comparison_result, tables, artifacts = reports.comparison, reports.tables, reports.artifacts
+    validation_label = candidates.validation_label
     if comparison_result is not None:
         # 任务详情只需要展示用的有限曲线点和汇总表，不必加载所有工作簿的逐行预览。
         write_json(directory / "comparison.json", comparison_result, compact=True)
-    if validate_candidates:
-        tables[validation_label + "与搜索"] = trials
-    export_model(fitted[best_key], directory / "model.joblib", X_train, threshold=config["threshold"])
+    if validation_label:
+        tables[validation_label + "与搜索"] = candidates.trials
+    export_model(candidates.fitted[best_key], directory / "model.joblib", X_train, threshold=config["threshold"])
     derived = config.get("label_mode") == "overdue" or isinstance(config.get("target"), dict)
     positive = 1 if derived else config.get("positive_labels", {}).get(primary_name, config.get("positive_label", 1))
     write_json(directory / "model_metadata.json", {"features": features, "numeric": numeric, "categorical": categorical, "target": primary_name, "positive_label": positive, "best_model": best_key, "config": config})
     artifacts += ["model.joblib", "model_metadata.json"]
-    note = f"按{validation_label} AUC 选优，在全部训练样本上拟合最终模型。" if validate_candidates else "已在全部训练样本上直接拟合所选模型。"
+    note = f"按{validation_label} AUC 选优，在全部训练样本上拟合最终模型。" if validation_label else "已在全部训练样本上直接拟合所选模型。"
     note += " 评估与分箱来自 ModelReport，图表由 hscredit 绘图函数生成。"
     if comparison_result is not None:
         note += f" 训练标签为「{primary_name}」。各评估标签复用已拟合模型，独立筛选有效样本，分类指标采用任务阈值。"
-    if not config.get("use_holdout", True) and not external:
+    if samples.population == "训练集":
         note += " 本次未绑定测试集或划分留出集，测试位置展示训练样本内结果，不能视为独立验证。"
-    return {"tables": tables, "table_headers": table_headers, "curves": curves, "visuals": visuals, "cv_scores": scores if cv is not None else {}, "validation_scores": scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": dropped, "note": note, **({"model_comparison": comparison_result} if comparison_result is not None else {})}
+    return {"tables": tables, "table_headers": reports.table_headers, "curves": reports.curves, "visuals": reports.visuals, "cv_scores": candidates.scores if config.get("cv") is not None else {}, "validation_scores": candidates.scores, "best_model": best_key, "artifacts": artifacts, "dropped_target": samples.dropped, "note": note, **({"model_comparison": comparison_result} if comparison_result is not None else {})}
 
 
 def third_party(data, config, directory, progress):
+    """以已加载的数据直接生成三方报告，与画布共用标签、报告与预览步骤。"""
+    data, label, dropped = _third_party_labels(data, config)
+    result = _third_party_report(data, label, config, directory, progress)
+    return _third_party_result(result, dropped, config, directory, progress)
 
+
+def _third_party_labels(data, config):
     validate_columns(data, config["features"])
     validate_target_features(config)
     dropped = 0
@@ -582,6 +666,10 @@ def third_party(data, config, directory, progress):
     for key in ("date", "amount"):
         if config[key]:
             validate_columns(data, [config[key]])
+    return data, label, dropped
+
+
+def _third_party_report(data, label, config, directory, progress):
     preview = []
     preview_limit = min(2000, len(config["features"]))
     last_update = 0
@@ -606,7 +694,10 @@ def third_party(data, config, directory, progress):
             last_update, last_percent = now, percent
 
     progress(7, "正在准备标签和特征数据")
-    result = feature_report(data, features=config["features"], config=config, labels=label, writer_params=library_options(config, "excel_writer"), save=str(directory / "report.xlsx"), output_dir=directory / "figures", progress_callback=report_progress)
+    return feature_report(data, features=config["features"], config=config, labels=label, writer_params=library_options(config, "excel_writer"), save=str(directory / "report.xlsx"), output_dir=directory / "figures", progress_callback=report_progress)
+
+
+def _third_party_result(result, dropped, config, directory, progress):
     progress(99, "正在登记报告图表与统计结果")
     tables = {n: records(t.head(2000)) for n, t in result.items() if isinstance(t, pd.DataFrame)}
     tables["章节状态"] = records(result.status_table())

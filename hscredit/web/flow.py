@@ -2182,6 +2182,37 @@ def validate_partition(p, columns):
 FRAME_METHODS = {"field_set", "label_definition", "derive_feature"}
 
 
+def _topology(graph):
+    """校验节点标识、连线引用和循环依赖。
+
+    **参数**
+
+    :param graph: 待执行的流程画布。
+
+    **输出结果**
+
+    节点标识的拓扑顺序和按目标节点索引的原始输入连线。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        order, parents = _topology(graph)
+    """
+    parents = {node.id: [] for node in graph.nodes}
+    if len(parents) != len(graph.nodes):
+        raise ValueError("节点标识重复")
+    for edge in graph.edges:
+        if edge.target not in parents or edge.source not in parents:
+            raise ValueError("连线引用了不存在的节点")
+        parents[edge.target].append(edge)
+    try:
+        order = list(TopologicalSorter({key: [e.source for e in edges] for key, edges in parents.items()}).static_order())
+    except CycleError as exc:
+        raise ValueError("流程存在循环连线") from exc
+    return order, parents
+
+
 def expand_frame_methods(graph, origins=None):
     """将多表运算展开为每个输入一条执行分支。
 
@@ -2204,15 +2235,7 @@ def expand_frame_methods(graph, origins=None):
     nodes, edges = [], []
     occupied = {node.id for node in graph.nodes}
     outputs, inputs = {}, {}
-    parents = {key: [] for key in occupied}
-    for edge in graph.edges:
-        if edge.target not in parents or edge.source not in parents:
-            raise ValueError("连线引用了不存在的节点")
-        parents[edge.target].append(edge.source)
-    try:
-        list(TopologicalSorter(parents).static_order())
-    except CycleError as exc:
-        raise ValueError("流程存在循环连线") from exc
+    _topology(graph)
     for index, node in enumerate(graph.nodes):
         links = incoming(graph, node) if node.op in FRAME_METHODS else []
         data = [e for e in links if e.target_port != "labels"]
@@ -2278,8 +2301,6 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
     """
     from .server import MODEL_CATALOG, _validate_model_value
 
-    if len({n.id for n in graph.nodes}) != len(graph.nodes):
-        raise ValueError("节点标识重复")
     graph = expand_frame_methods(graph, origins)
     nodes = {n.id: n for n in graph.nodes}
     sources = [n for n in graph.nodes if n.op in DATA_SOURCES or n.op == "custom_source" and (graph.version == 2 or n.params.get("dataset_id"))]
@@ -2291,19 +2312,12 @@ def plan_graph(graph, columns, binding=None, workspace=None, *, frame_fields=Non
         raise ValueError("流程需要数据集来源")
     if sources and not uses_bound_snapshot and binding and binding not in [(s.params.get("dataset_id"), s.params.get("revision", 1)) for s in sources]:
         raise ValueError("取数节点和任务绑定的数据版本不同，请重新绑定快照")
-    parents = {key: [] for key in nodes}
+    order, parents = _topology(graph)
     children = set()
     for edge in graph.edges:
-        if edge.source not in nodes or edge.target not in nodes:
-            raise ValueError("连线引用了不存在的节点")
         if edge.input_order is not None and edge.target_port not in COLLECTION_INPUTS.get(nodes[edge.target].op, {}):
             raise ValueError("只可为集合输入端口指定接线顺序")
-        parents[edge.target].append(edge.source)
         children.add(edge.source)
-    try:
-        order = list(TopologicalSorter(parents).static_order())
-    except CycleError as exc:
-        raise ValueError("流程存在循环连线") from exc
     steps, splits, schemas, selected_types, contexts = [], {}, {}, {}, {}
     base_columns = set(columns)
     for i, key in enumerate(order, 1):
@@ -3377,6 +3391,79 @@ def _node_summary(op, value):
     return {"行数": len(frame), "字段数": len(frame.columns)}
 
 
+def _run_steps(steps, run_node, execution, origins=None):
+    """手动画布与任务画布共用连线取值、分支完成判定和中间结果释放。
+
+    **参数**
+
+    :param steps: 已校验并按拓扑排序的步骤。
+    :param run_node: 接收步骤序号、计划、原始节点与端口、取值函数和末节点标志的执行函数。
+    :param execution: 可选的运行进度字典，失败时保留出错节点。
+    :param origins: 多表运算展开后的步骤到原节点及端口的映射。
+
+    **输出结果**
+
+    最后一步的输出。手动画布的多路结果由执行函数另行登记。
+
+    **演示样例**
+
+    .. code-block:: python
+
+        result = _run_steps(steps, run_node, execution={})
+    """
+    origins = origins or {}
+    kinds = {n.id: n.op for n, *_ in steps}
+    consumers = Counter(e.source for _, _, edges, _ in steps for e in edges)
+    branches = [origins.get(node.id, (node.id, "out")) for node, *_ in steps]
+    remaining = Counter(original for original, _ in branches)
+    values, completed = {}, []
+    if execution is not None:
+        execution.update(current=None, completed=completed)
+
+    def resolve(edge):
+        """按上游算子的端口约定取得产物。
+
+        **参数**
+
+        :param edge: 当前节点的一条输入连线。
+
+        **输出结果**
+
+        指定输出端口上的实际对象。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            frame = resolve(parents[0])
+        """
+        return port_value(values[edge.source], kinds[edge.source], edge.source_port)
+
+    result = None
+    for i, step in enumerate(steps):
+        node, _, parents, _ = step
+        original, _ = branches[i]
+        if execution is not None:
+            execution["current"] = original
+        value = run_node(i, step, branches[i], resolve, not consumers[node.id])
+        if consumers[node.id]:
+            values[node.id] = value
+        elif i == len(steps) - 1:
+            result = value
+        del value
+        # 同一输出可以接到多个节点或同一节点的多个端口，逐条连线释放引用。
+        for edge in parents:
+            consumers[edge.source] -= 1
+            if not consumers[edge.source]:
+                del values[edge.source]
+        remaining[original] -= 1
+        if remaining[original] == 0:
+            completed.append(original)
+    if execution is not None:
+        execution["current"] = None
+    return result
+
+
 def run_flow(workspace, config, directory, progress, *, execution=None):
     """执行整个有向图，登记节点结果并写出工作簿、预测明细、模型和回放脚本。
 
@@ -3390,7 +3477,7 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
 
     **输出结果**
 
-    包含 node_outputs、tables、artifacts、model_features 和 note 的任务结果字典。
+    手动画布返回节点产物索引和结果表，业务画布返回对应页面的报告节点输出。
 
     **演示样例**
 
@@ -3399,34 +3486,51 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
         result = run_flow(workspace, config, output, lambda percent, message: print(message))
     """
     graph = FlowGraph(**config["flow_graph"])
+    directory = Path(directory)
+    if config.get("kind", "flow") != "flow":
+        from .task_flow import run_task_graph
+
+        return run_task_graph(graph, workspace, config, directory, progress, execution)
     dataset, revision = config["dataset_id"], config["dataset_revision"]
     metadata = workspace.dataset_version(dataset, revision, include_examples=False)
     origins = {}
     steps = plan_graph(graph, {c["name"] for c in metadata["columns"]}, (dataset, revision), workspace, origins=origins)
-    directory = Path(directory)
     (directory / "flow.py").write_text(flow_code(steps, workspace.root, dataset, revision), encoding="utf-8")
-    artifacts, all_tables, values, model_features = ["flow.py"], {}, {}, {}
+    artifacts, all_tables, model_features = ["flow.py"], {}, {}
     node_outputs = {}
-    kinds = {n.id: n.op for n, *_ in steps}
-    consumers = Counter(e.source for _, _, edges, _ in steps for e in edges)
-    branches = [origins.get(node.id, (node.id, "out")) for node, *_ in steps]
-    remaining = Counter(original for original, _ in branches)
-    completed = []
-    if execution is not None:
-        execution.update(current=None, completed=completed)
-    for i, (node, params, parents, variable) in enumerate(steps):
-        original, branch = branches[i]
-        if execution is not None:
-            execution["current"] = original
+
+    def run_node(i, planned, origin, resolve, terminal):
+        """执行手动画布中的一步，并将表格、文件、各输出端口登记到原节点。
+
+        **参数**
+
+        :param i: 从零开始的步骤序号。
+        :param planned: 节点、参数、输入连线与代码变量名。
+        :param origin: 画布节点标识及展开前的输出端口。
+        :param resolve: 从上游产物读取指定端口的函数。
+        :param terminal: 当前节点是否没有后继节点。
+
+        **输出结果**
+
+        供下游取值的算子产物。
+
+        **演示样例**
+
+        .. code-block:: python
+
+            value = run_node(0, steps[0], ("source", "out"), resolve, False)
+        """
+        node, params, parents, variable = planned
+        original, branch = origin
         first_file = len(artifacts)
         tables = {}
         label = node.title or OPERATORS[node.op][0]
         progress(int(95 * i / len(steps)), f"{variable} · {label}")
         try:
-            args, wire_args = bind_inputs(node.op, parents, lambda edge: port_value(values[edge.source], kinds[edge.source], edge.source_port))
+            args, wire_args = bind_inputs(node.op, parents, resolve)
             value = execute_step(node, params, args, wire_args, workspace, dataset, revision, directory, variable)
             if node.op in selection.SELECTORS:
-                summary, details, files = selection.save_selection(value, directory, variable, terminal=not consumers[node.id])
+                summary, details, files = selection.save_selection(value, directory, variable, terminal=terminal)
                 tables[f"{variable} / {label}汇总"] = ops.display_table(summary)
                 tables[f"{variable} / {label}明细"] = ops.display_table(details)
                 artifacts.extend(files)
@@ -3465,7 +3569,7 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
                     names = {p.key: p.label for p in custom.CONTRACTS[node.op].outputs}
                 default_name = node.title or {"apply_selection": "筛选结果", "derive_feature": "衍生结果", "define_labels": "标签数据", "label_definition": "标签数据", "field_set": "字段集"}.get(node.op, "合并结果")
                 tables[f"{variable} / {label}"] = [{"数据集": names.get(port, default_name), "端口": branch if port == "out" else port, "行数": len(df), "字段数": len(df.columns)} for port, df in frames.items()]
-                if not consumers[node.id]:
+                if terminal:
                     artifacts.extend(ops.save_frames(value, directory, variable))
                 del frames
         except Exception as exc:
@@ -3475,14 +3579,6 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             # 自定义对象或可选算法可能没有统计属性，摘要缺失不能影响结果发布。
             summary = {}
-        if consumers[node.id]:
-            values[node.id] = value
-        # 同一输出可以接到多个节点或同一节点的多个端口，逐条连线释放引用。
-        for edge in parents:
-            consumers[edge.source] -= 1
-            if not consumers[edge.source]:
-                del values[edge.source]
-        del args, wire_args, value
         # 表只保存一份，节点及其各个分支引用同一组真实表名。没有落盘文件的中间节点也能查看结果。
         all_tables.update(tables)
         if execution is not None and tables:
@@ -3503,10 +3599,9 @@ def run_flow(workspace, config, directory, progress, *, execution=None):
         else:
             output["ports"][branch] = step
             output["summary"] = summary if len(output["ports"]) == 1 else {"输出端口数": len(output["ports"])}
-        remaining[original] -= 1
-        if remaining[original] == 0:
-            completed.append(original)
+        return value
+
+    _run_steps(steps, run_node, execution, origins)
     if execution is not None:
-        execution["current"] = None
         progress(95, "节点运行完成，正在整理结果")
     return {"node_outputs": node_outputs, "tables": all_tables, "artifacts": artifacts, "model_features": model_features, "note": "按画布连接的数据集端口执行。"}
