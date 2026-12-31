@@ -87,8 +87,6 @@
   color:var(--hs-text);
   font:inherit;
   overflow:hidden auto;
-  scrollbar-width:thin;
-  scrollbar-color:var(--hs-muted) var(--hs-soft);
   overscroll-behavior:contain;
   z-index:1000;
 }

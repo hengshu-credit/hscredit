@@ -16,7 +16,11 @@ test('预构建扩展仅在平台嵌入时启用，同步字体和主题',async(
     currentScript:{src:src.href},getElementById:()=>null,createElement:()=>({}),head:{appendChild:node=>assert.equal(node.href,new URL('static/theme.css',base).href)}}
   const window={innerWidth:850,addEventListener:(k,v)=>events.set(k,v)}
   const parent={document:{documentElement:source},addEventListener:window.addEventListener,removeEventListener:k=>events.delete(k),
-    getComputedStyle:()=>({getPropertyValue:k=>({'--app-font':'界面字体','--code-font':'代码字体','--surface':source.dataset.theme==='dark'?'#151d31':'#ffffff'})[k]||''})}
+    getComputedStyle:()=>({getPropertyValue:k=>({
+      '--app-font':'界面字体','--code-font':'代码字体','--surface':source.dataset.theme==='dark'?'#151d31':'#ffffff',
+      '--scrollbar-track':source.dataset.theme==='dark'?'#182238':'#f8fafc',
+      '--scrollbar-thumb':source.dataset.theme==='dark'?'#a26af5':'#2639e9',
+    })[k]||''})}
   class MutationObserver{constructor(cb){this.cb=cb}observe(){events.set('panel',this.cb)}disconnect(){events.delete('panel')}}
   runInNewContext(readFileSync(src,'utf8'),{URL,window,document,MutationObserver,AbortController})
   const plugin=(await window._JUPYTERLAB[name].get(_build.extension))()
@@ -30,10 +34,14 @@ test('预构建扩展仅在平台嵌入时启用，同步字体和主题',async(
   plugin.activate(app)
   assert.equal(values.get('--hs-app-font'),'界面字体')
   assert.equal(values.get('--hs-code-font'),'代码字体')
+  assert.equal(values.get('--hs-scrollbar-track'),'#f8fafc')
+  assert.equal(values.get('--hs-scrollbar-thumb'),'#2639e9')
   source.dataset.theme='dark'
   events.get('hscredit-theme-change')()
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(values.get('--hs-surface'),'#151d31')
+  assert.equal(values.get('--hs-scrollbar-track'),'#182238')
+  assert.equal(values.get('--hs-scrollbar-thumb'),'#a26af5')
   assert.deepEqual(commands,[['apputils:change-theme','JupyterLab Dark']])
   events.get('pagehide')()
   assert.ok(!events.has('hscredit-theme-change')&&!events.has('panel'))

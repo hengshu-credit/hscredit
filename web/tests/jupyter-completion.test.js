@@ -40,12 +40,6 @@ function fixture(t, version) {
     hide() { this.isVisible = false }
     dispose() { calls.push('销毁列表') }
     selectActive() { calls.push('确认选择') }
-    handleEvent(event) {
-      assert.equal(event.key, 'Tab')
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      this.selectActive()
-    }
   }
   class CompletionHandler {
     static ICompletionItemsResponseType = 'ICompletionItemsReply'
@@ -105,6 +99,20 @@ for (const version of ['4.2.0', '4.5.2', '4.6.0', '4.7.0']) {
     assert.equal(calls.length, 1)
   })
 }
+
+test('Lab 4 仅在当前代码编辑器的候选列表打开时接管 Tab，并只确认高亮项一次', async t => {
+  const {bind, editor, calls, keydown, controller} = fixture(t, '4.7.0')
+  await bind()
+  assert.equal(keydown('Tab'),true)
+  editor.host.classList.add('jp-mod-completer-active')
+  assert.equal(keydown('Tab',{shiftKey:true}),true)
+  assert.equal(keydown('Tab',{isComposing:true}),true)
+  assert.equal(keydown('Enter'),true)
+  assert.equal(keydown('Tab'),false)
+  assert.deepEqual(calls,['completer:select-notebook'])
+  controller.abort()
+  assert.equal(keydown('Tab'),true)
+})
 
 test('跳过输入法组合、粘贴及非代码区，控制台与文件编辑器分别使用对应命令', async t => {
   const {bind, app, cell, editor, calls, input, wait} = fixture(t, '4.7.0')
@@ -171,6 +179,31 @@ test('Lab 3 输入 im 后按 Tab 只由可见候选列表处理，不让默认�
   assert.equal(keydown('Tab', {isComposing:true}), true)
   controller.abort()
   assert.equal(keydown('Tab'), true)
+})
+
+test('Lab 3 识别不同来源的 Tab，输入法选词时保留默认行为且不提交代码', async t => {
+  const {bind, calls, input, wait, requests, keydown, editor} = fixture(t, '3.6.3')
+  await bind()
+  editor.model.value.text = 'im'
+  editor.getOffsetAt = () => 2
+  input('m')
+  await wait()
+  requests[0].resolve({start:0, end:2, matches:['import']})
+  await setImmediate()
+  let native = 0
+  window.addEventListener('keydown', () => { native++ })
+  for (const event of [{code:'Tab',keyCode:9,isComposing:true},{code:'Tab',keyCode:229}]) {
+    assert.equal(keydown('Unidentified',event),true)
+  }
+  assert.equal(keydown('Tab',{repeat:true}),false)
+  assert.equal(calls.length,1)
+  assert.equal(native,0)
+  for (const event of [{code:'Tab'},{keyCode:9},{code:'Tab',keyCode:9}]) {
+    const before = calls.length
+    assert.equal(keydown('Unidentified',event),false)
+    assert.deepEqual(calls.slice(before),['确认选择'])
+    assert.equal(native,0)
+  }
 })
 
 test('Lab 3 迟到的内核结果、光标移动、失焦和卸载均不显示旧提示', async t => {

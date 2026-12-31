@@ -6,7 +6,7 @@
     'surface', 'soft', 'page', 'border', 'line-soft', 'hover', 'text', 'muted', 'radius',
     'accent', 'accent-text', 'accent-soft', 'brand', 'on-brand', 'on-primary', 'chart-secondary',
     'success', 'warning', 'danger', 'danger-bg', 'mask', 'shadow', 'table-head', 'table-stripe', 'table-hover',
-    'app-font', 'code-font', 'font-body', 'font-caption', 'font-section', 'font-title', 'code-line-height'
+    'scrollbar-thumb', 'scrollbar-track', 'app-font', 'code-font', 'font-body', 'font-caption', 'font-section', 'font-title', 'code-line-height'
   ]
 
   const plainOutput = '.jp-RenderedText.jp-OutputArea-output pre'

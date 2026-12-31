@@ -26,6 +26,28 @@ function activeEditor(app, target) {
   return {editor, area, session}
 }
 
+function bindSelection(signal, cancel, getSelection) {
+  window.addEventListener('keydown', event => {
+    // 输入法和部分内嵌浏览器把 Tab 报成 Unidentified，Lab 3 仍会按键码 9 处理。
+    const tab = event.key === 'Tab' || event.code === 'Tab' || event.keyCode === 9
+    if ((!tab && event.key !== 'Enter') || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+    const select = getSelection(event.target, tab)
+    if (!select) return
+    // 确认事件不会传到 document，需先撤销尚在等待的输入提示。
+    cancel()
+    // Tab 与 Enter 直接确认当前高亮项，不能让 Lab 再按旧范围触发第二次替换。
+    // 多个候选用方向键切换；列表关闭时保留原生 Tab 缩进和手动补全。
+    if (event.isComposing || event.keyCode === 229) {
+      // 保留输入法原生确认，但不再把按键同时传给两个补全处理器。
+      if (tab) event.stopImmediatePropagation()
+      return
+    }
+    event.stopImmediatePropagation()
+    event.preventDefault()
+    if (!event.repeat) select()
+  }, {capture:true, signal})
+}
+
 async function lab3(shared, signal, cancel) {
   const {Completer, CompleterModel, CompletionHandler, CompletionConnector, ContextConnector} =
     await load(shared, '@jupyterlab/completer')
@@ -37,19 +59,9 @@ async function lab3(shared, signal, cancel) {
   Widget.attach(popup, document.body)
   // 3.x 的 Tab 命令会直接写入唯一匹配项。用原生候选列表展示，等待用户确认。
   const handler = new CompletionHandler({completer:popup})
-  const options = {capture:true, signal}
-  window.addEventListener('keydown', event => {
-    if (!popup.isVisible || (event.key !== 'Enter' && event.key !== 'Tab') || event.isComposing || event.shiftKey ||
-        event.altKey || event.ctrlKey || event.metaKey || !handler.editor?.host.contains(event.target)) return
-    // 确认事件不会传到 document，需先撤销尚在等待的输入提示。
-    cancel()
-    // 抢在 Lab 的 document 快捷键之前交给当前列表。否则 Tab 会再启动一次补全，
-    // 两次按相同的旧范围替换，输入 im 后选 import 会得到 importport。
-    if (event.key === 'Tab') return popup.handleEvent(event)
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    popup.selectActive()
-  }, options)
+  bindSelection(signal, cancel, target => {
+    if (popup.isVisible && handler.editor?.host.contains(target)) return () => popup.selectActive()
+  })
   signal.addEventListener('abort', () => {
     handler.editor = null
     handler.dispose()
@@ -91,6 +103,14 @@ export async function bindCompletion(app, shared, signal) {
     if (!ISettingRegistry) return
     const registry = await app.resolveOptionalService(ISettingRegistry)
     const settings = await registry?.load('@jupyterlab/completer-extension:manager')
+    // Lab 4 自己管理候选列表。已打开时 Tab 直接走与 Enter 相同的原生选择命令。
+    bindSelection(signal, cancel, (target, tab) => {
+      if (!tab) return
+      const current = activeEditor(app, target)
+      if (!current?.editor.host.classList.contains('jp-mod-completer-active')) return
+      const command = 'completer:select-' + current.area
+      if (app.commands.hasCommand(command)) return () => app.commands.execute(command)
+    })
     invoke = ({area}) => {
       const command = 'completer:invoke-' + area
       if (settings?.composite.autoCompletion && app.commands.hasCommand(command)) return app.commands.execute(command)

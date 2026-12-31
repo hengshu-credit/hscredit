@@ -92,6 +92,46 @@
   font-family:var(--hs-app-font);
   font-variation-settings:var(--hs-variation);
 }
+
+/* 与平台共用滚动条色值。Chromium 中显式重置标准属性，避免系统滚动条覆盖轨道和按钮样式。 */
+:root[data-hscredit] {
+  --hs-track:var(--hs-scrollbar-track, var(--hs-soft));
+  --hs-thumb:var(--hs-scrollbar-thumb, var(--hs-accent-text));
+}
+:root[data-hscredit], :root[data-hscredit] * {
+  scrollbar-color:var(--hs-thumb) var(--hs-track);
+  scrollbar-width:thin;
+}
+@supports selector(::-webkit-scrollbar) {
+  :root[data-hscredit], :root[data-hscredit] * {
+    scrollbar-color:auto;
+    scrollbar-width:auto;
+  }
+  :root[data-hscredit] ::-webkit-scrollbar {width:10px;height:10px}
+  :root[data-hscredit] ::-webkit-scrollbar-button {display:none;width:0;height:0}
+  :root[data-hscredit] ::-webkit-scrollbar-track,
+  :root[data-hscredit] ::-webkit-scrollbar-corner {background:var(--hs-track)}
+  :root[data-hscredit] ::-webkit-scrollbar-thumb {
+    min-width:28px;
+    min-height:28px;
+    background:var(--hs-thumb);
+    border:2px solid var(--hs-track);
+    border-radius:0;
+  }
+  :root[data-hscredit] ::-webkit-scrollbar-thumb:hover {background:var(--hs-accent-text)}
+}
+:root[data-hscredit] .jp-Completer-list {
+  overflow-y:auto;
+  scrollbar-gutter:auto;
+}
+:root[data-hscredit] .jp-Statusbar-ProgressBar-progress-bar {
+  border:0;
+  border-radius:var(--hs-radius);
+  background:var(--hs-accent-soft);
+}
+:root[data-hscredit] .jp-Statusbar-ProgressBar-progress-bar > div,
+:root[data-hscredit] .jp-InlineCompleter-progressBar {background:var(--hs-brand)}
+:root[data-hscredit] progress {accent-color:var(--hs-accent-text)}
 :root[data-hscredit] :is(.jp-Toolbar, .lm-MenuBar, .jp-Dialog) :is(input, select, button) {
   font-family:var(--hs-app-font);
 }
@@ -153,8 +193,8 @@
     max-inline-size:calc(100vw - 20px);
     overflow:auto;
     overscroll-behavior:contain;
-    scrollbar-color:var(--hs-muted) var(--hs-soft);
-    scrollbar-width:thin;
+    scrollbar-color:inherit;
+    scrollbar-width:inherit;
   }
   :root[data-hscredit] select:not(.jp-OutputArea *,[multiple],[size]) option {
     display:block;
