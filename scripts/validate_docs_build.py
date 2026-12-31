@@ -15,7 +15,7 @@ _EXPECTED_MODEL_MENU = (
     "经典模型 hscredit.core.models.classical",
     "提升模型 hscredit.core.models.boosting",
     "神经网络 hscredit.core.models.net",
-    "图分类模型",
+    "图分类与回归模型",
     "规则模型 hscredit.core.models.rules",
     "评分卡 hscredit.core.models.scorecard",
     "概率校准 hscredit.core.models.calibration",

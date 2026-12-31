@@ -2,6 +2,7 @@
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {api} from '../api'
 import {hasQuantileValues, profileChart, profileValue} from '../column-profile'
+import {profilePath} from '../profile-binning'
 import {metricColor, metricFill} from '../report-format'
 import Chart from './Chart.vue'
 import ColumnProfileBins from './ColumnProfileBins.vue'
@@ -25,8 +26,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const query = new URLSearchParams({column: props.column, revision: revision.value})
-    const result = await api(`/datasets/${props.dataset.id}/column-profile?${query}`, {signal: request.signal})
+    const result = await api(profilePath(props.dataset,props.column), {signal: request.signal})
     if (!request.signal.aborted) profile.value = result
   } catch (e) {
     if (!request.signal.aborted) error.value = e.message
@@ -67,7 +67,7 @@ onBeforeUnmount(() => controller?.abort())
         <el-radio-button value="bins">分箱统计</el-radio-button><el-radio-button value="raw">原始分布</el-radio-button>
       </el-radio-group>
     </div>
-    <ColumnProfileBins v-if="visible&&profile.binning?.length" v-show="showBins" :dataset="dataset" :profile="profile" :visible="!!showBins" :theme-key="themeKey" @resize="emit('resize')"/>
+    <ColumnProfileBins v-if="visible&&profile.binning?.length" v-show="showBins" :dataset="dataset" v-model:profile="profile" :visible="!!showBins" :theme-key="themeKey" @resize="emit('resize')"/>
     <template v-if="!showBins">
     <div class="profile-cards"><div v-for="name in ['缺失数','缺失率','唯一值数']" :key="name" :style="summaryStyle(name,profile.summary[name])"><span>{{name}}</span><strong>{{profileValue(name,profile.summary[name])}}</strong></div></div>
     <h3>{{{numeric:'数值分布',category:'类别频数',date:'时间分布',boolean:'布尔占比'}[profile.kind]}}</h3>

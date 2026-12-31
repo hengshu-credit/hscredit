@@ -288,15 +288,7 @@ class UniformBinning(BaseBinning):
                 self.clip_bounds_ = getattr(self, "clip_bounds_", {})
                 self.clip_bounds_[feature] = (clip_lower, clip_upper)
 
-                # 处理边界相同的情况（所有值相等）
-                if max_val == min_val:
-                    self.splits_[feature] = np.array([])
-                    self.n_bins_[feature] = 1
-                else:
-                    bin_width = (max_val - min_val) / self.max_n_bins
-                    splits = [min_val + i * bin_width for i in range(1, self.max_n_bins)]
-                    self.splits_[feature] = self._round_splits(splits)
-                    self.n_bins_[feature] = len(splits) + 1
+                self.splits_[feature], self.n_bins_[feature] = self._uniform_splits(min_val, max_val)
 
         # 生成分箱索引
         bins = self._assign_bins(X, feature)
@@ -304,6 +296,14 @@ class UniformBinning(BaseBinning):
         # 计算分箱统计
         bin_table = self._compute_bin_stats(feature, X, y, bins)
         self.bin_tables_[feature] = bin_table
+
+    def _uniform_splits(self, min_val, max_val):
+        """从已确定的数值范围计算等距切点和箱数，无需目标标签。"""
+        if max_val == min_val:
+            return np.array([]), 1
+        bin_width = (max_val - min_val) / self.max_n_bins
+        splits = [min_val + i * bin_width for i in range(1, self.max_n_bins)]
+        return self._round_splits(splits), len(splits) + 1
 
     def _assign_bins(self, X: pd.Series, feature: str) -> np.ndarray:
         """为数据分配分箱索引.

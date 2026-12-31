@@ -11,9 +11,14 @@ import {plainNumber,tooltipText} from '../chart-labels'
 import {chartLayout,chartMeasure} from '../chart-layout'
 echarts.use([BarChart,LineChart,ScatterChart,HeatmapChart,PieChart,BoxplotChart,GridComponent,TooltipComponent,LegendComponent,DataZoomComponent,VisualMapComponent,ToolboxComponent,CanvasRenderer])
 const props=defineProps({option:Object,themeKey:String,groups:{type:Array,default:()=>[]},syncGroup:String,activeIndex:Number})
-const emit=defineEmits(['hover-index'])
+const emit=defineEmits(['hover-index','zoom-range'])
 const root=ref();let chart,resize,releaseFocus
 const measure=chartMeasure()
+function reportRange(){
+  if(!props.syncGroup||!props.option?.dataZoom)return
+  const range=chart.getOption().dataZoom?.[0]
+  if(range)emit('zoom-range',range.startValue,range.endValue)
+}
 function layout(){
   return chartLayout(props.option||{},root.value.clientWidth,root.value.clientHeight,measure)
 }
@@ -83,6 +88,7 @@ function draw(){
     ...(option.visualMap?{visualMap:{...option.visualMap,...fit.visualMap,textStyle:{color:muted},inRange:{color:mapColors,...option.visualMap.inRange}}}:{}),
     ...(option.dataZoom?{dataZoom:(fit.dataZoom||option.dataZoom).map(zoom=>({...zoom,borderColor:border,backgroundColor:surface,fillerColor:mix(primary,surface,.8),dataBackground:{lineStyle:{color:primary},areaStyle:{color:primary}},textStyle:{color:muted},handleStyle:{color:primary,borderColor:primary},moveHandleStyle:{color:primary}}))}:{}),
   },true)
+  reportRange()
   if(option.series?.[0]?.semanticRole==='correlation')releaseFocus=keepCorrelationFocus(chart)
 }
 watch(()=>[props.option,props.themeKey,props.groups],draw,{deep:true,flush:'post'})
@@ -95,6 +101,7 @@ onMounted(()=>{
   chart=echarts.init(root.value)
   if(props.syncGroup){
     chart.group=props.syncGroup
+    chart.on('datazoom',reportRange)
     chart.on('updateAxisPointer',event=>{
       const index=event.axesInfo?.find(axis=>axis.axisDim==='x')?.value
       if(Number.isInteger(index))emit('hover-index',index)

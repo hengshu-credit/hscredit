@@ -15,12 +15,25 @@ def client(tmp_path):
         yield api
 
 
-def profile(client, identifier, column, revision=1):
-    response = client.get(f"/api/datasets/{identifier}/column-profile", params={"column": column, "revision": revision})
+def profile(client, identifier, column, revision=1, **options):
+    response = client.get(f"/api/datasets/{identifier}/column-profile", params={"column": column, "revision": revision, **options})
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["column"] == column and result["revision"] == revision
     return result
+
+
+def check_options(result, method, count, available=(), *, adjustable=True):
+    options = result["bin_options"]
+    assert (options["method"], options["max_n_bins"]) == (method, count)
+    assert options["canSetCount"] is adjustable
+    if adjustable:
+        assert (options["min"], options["max"]) == (2, 100)
+    choices = {item["value"]: item for item in options["methods"]}
+    assert len(choices) == len(options["methods"])
+    assert {method, *available} <= set(choices)
+    assert choices[method].get("canSetCount", True) is adjustable
+    assert all(item["label"].strip() for item in options["methods"])
 
 
 def check_table(table, groups, expected):
@@ -52,8 +65,10 @@ def test_positive_values_and_second_primary_share_numeric_boundaries(client):
     identifier = client.app.state.workspace.add_dataset(frame, "共享切点")["id"]
     raw = profile(client, identifier, "评分")
     assert "target_index" not in raw and "binning" not in raw
+    assert "bin_options" not in raw
     save(client, identifier, {"targets": ["状态", "复贷"], "positive_labels": {"状态": "拒绝", "复贷": 0}, "primary_index": 1})
     result = profile(client, identifier, "评分")
+    check_options(result, "quantile", 10, {"uniform", "tree"})
     assert result["target_index"] == 1
     assert [table["name"] for table in result["binning"]] == ["状态", "复贷"]
     assert {key: result[key] for key in raw} == raw
@@ -81,6 +96,81 @@ def test_numeric_deciles_come_from_the_whole_column(client):
     groups = {label: [i * 2, i * 2 + 1] for i, label in enumerate(labels)}
     check_table(first, groups, [0, 1] * 10)
     check_table(second, groups, [0, 1, None, None] * 5)
+
+
+def test_numeric_options_rebin_all_labels_without_changing_base_profile(client):
+    # 有效分数中位数为 5，等宽四箱切点为 10、20、30。主标签剔除了分数 40，不应改变二者。
+    scores = [0, 1, 2, 3, 4, 6, 7, 10, 20, 40, None, np.inf, -np.inf]
+    first = [0, 1, 0, 1, 0, 1, 1, None, 1, 0, 1, 0, 0]
+    second = [1, 0, 0, 1, 0, 0, 1, 1, 1, None, 0, 1, None]
+    frame = pd.DataFrame({"评分": scores, "首期": first, "复贷": second})
+    identifier = client.app.state.workspace.add_dataset(frame, "数值分箱")["id"]
+    save(client, identifier, {"targets": ["首期", "复贷"], "primary_index": 1})
+    original = profile(client, identifier, "评分")
+    methods = {
+        ("quantile", 2): {"[-inf, 5)": [0, 1, 2, 3, 4], "[5, +inf)": [5, 6, 7, 8, 9]},
+        ("uniform", 4): {"[-inf, 10)": list(range(7)), "[10, 20)": [7], "[20, 30)": [8], "[30, +inf)": [9]},
+    }
+    for (method, count), intervals in methods.items():
+        result = profile(client, identifier, "评分", method=method, max_n_bins=count)
+        check_options(result, method, count, {"quantile", "uniform", "tree"})
+        assert result["distribution"] == original["distribution"]
+        assert result["summary"] == original["summary"]
+        assert result["target_index"] == 1
+        groups = {**intervals, "缺失值": [10], "无效值": [11, 12]}
+        assert [table["name"] for table in result["binning"]] == ["首期", "复贷"]
+        for table, values in zip(result["binning"], [first, second]):
+            assert [row["分箱标签"] for row in table["rows"]] == list(groups)
+            check_table(table, groups, values)
+    upper = profile(client, identifier, "评分", max_n_bins=100)
+    check_options(upper, "quantile", 100, {"uniform"})
+    assert upper["binning"] == original["binning"]
+    assert profile(client, identifier, "评分") == original
+
+
+def test_tree_fits_only_valid_primary_rows_and_applies_one_split_to_both_targets(client):
+    scores = [0, 1, 2, 3, 4, 5, 6, 7, None, np.inf]
+    first = [0, 0, 1, 1, 1, 1, 1, None, 1, 0]
+    second = [0, 0, 0, 0, None, None, 1, 1, 0, 1]
+    frame = pd.DataFrame({"评分": scores, "首期": first, "复贷": second})
+    identifier = client.app.state.workspace.add_dataset(frame, "监督分箱")["id"]
+    # 各自的纯叶子切点是 1 与 2 的中点、3 与 6 的中点。后者不含主标签缺失的 4、5。
+    for primary, cut, left_count in [(1, "4.5", 5), (0, "1.5", 2)]:
+        save(client, identifier, {"targets": ["首期", "复贷"], "primary_index": primary})
+        result = profile(client, identifier, "评分", method="tree", max_n_bins=2)
+        check_options(result, "tree", 2, {"quantile", "uniform"})
+        assert result["target_index"] == primary
+        groups = {f"[-inf, {cut})": range(left_count), f"[{cut}, +inf)": range(left_count, 8), "缺失值": [8], "无效值": [9]}
+        a, b = result["binning"]
+        check_table(a, groups, first)
+        check_table(b, groups, second)
+
+
+@pytest.mark.parametrize("main", [[0, 0, 0, 0, 1, 1], [None] * 6])
+def test_tree_rejects_unusable_primary_even_when_the_other_target_is_valid(client, main):
+    frame = pd.DataFrame({"评分": [0, 1, 2, 3, None, np.inf], "首期": [0, 1] * 3, "复贷": main})
+    identifier = client.app.state.workspace.add_dataset(frame, "无有效分裂")["id"]
+    save(client, identifier, {"targets": ["首期", "复贷"], "primary_index": 1})
+    response = client.get(f"/api/datasets/{identifier}/column-profile", params={"column": "评分", "revision": 1, "method": "tree"})
+    assert response.status_code == 400, response.text
+    assert "等频" in response.json()["detail"] and "等距" in response.json()["detail"]
+    result = profile(client, identifier, "评分", method="quantile", max_n_bins=2)
+    check_table(result["binning"][0], {"[-inf, 1.5)": [0, 1], "[1.5, +inf)": [2, 3], "缺失值": [4], "无效值": [5]}, [0, 1] * 3)
+
+
+def test_invalid_profile_parameters_are_rejected_instead_of_silently_using_defaults(client):
+    frame = pd.DataFrame({"评分": range(6), "渠道": ["甲", "乙"] * 3, "FPD": [0, 1] * 3})
+    identifier = client.app.state.workspace.add_dataset(frame, "参数校验")["id"]
+    save(client, identifier, {"targets": ["FPD"]})
+    path = f"/api/datasets/{identifier}/column-profile"
+    for column, method in [("评分", "unknown"), ("评分", "month"), ("渠道", "uniform")]:
+        response = client.get(path, params={"column": column, "revision": 1, "method": method})
+        assert response.status_code == 400, response.text
+        assert "分箱" in response.json()["detail"]
+    for count in [1, 101, 2.5, "abc"]:
+        response = client.get(path, params={"column": "评分", "revision": 1, "max_n_bins": count})
+        assert response.status_code == 422, response.text
+        assert "max_n_bins" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -122,6 +212,37 @@ def test_typed_bins_keep_feature_missing_and_dictionary_order(client, column, va
     # 字典定义中缺失的目标按负类处理，字段自身的缺失则留在缺失箱。
     check_table(result["binning"][0], groups, [0, 1, 0, 0, 1, 1])
     check_table(result["binning"][1], groups, [1, 0, 1, 0, 0, 0])
+
+
+def test_profile_method_choices_and_custom_counts_for_other_field_types(client):
+    target = [0, 1, 0, 1, None, 1, 0, 1]
+    frame = pd.DataFrame(
+        {
+            "渠道": ["甲", "乙", "丙", "甲", "丁", "甲", "乙", None],
+            "放款时间": pd.to_datetime(["2024-01-01", "2024-01-31", "2024-02-01", "2024-02-29", "2024-03-01", "2024-03-31", "2024-04-01", None]),
+            "是否复贷": pd.Series([True, False, True, False, True, False, True, None], dtype="boolean"),
+            "FPD": target,
+        }
+    )
+    identifier = client.app.state.workspace.add_dataset(frame, "分箱类型")["id"]
+    save(client, identifier, {"targets": ["FPD"]})
+
+    top = profile(client, identifier, "渠道", method="top", max_n_bins=2)
+    check_options(top, "top", 2, {"frequency"})
+    check_table(top["binning"][0], {"甲": [0, 3, 5], "乙": [1, 6], "其余类别（合计）": [2, 4], "缺失值": [7]}, target)
+    frequency = profile(client, identifier, "渠道", method="frequency", max_n_bins=3)
+    check_table(frequency["binning"][0], {"1 次": [2, 4], "2 次": [1, 6], "3 次": [0, 3, 5], "缺失值": [7]}, target)
+
+    check_options(profile(client, identifier, "放款时间"), "auto", 100, {"month"}, adjustable=False)
+    monthly = profile(client, identifier, "放款时间", method="month", max_n_bins=4)
+    check_options(monthly, "month", 4, {"auto", "day", "quarter", "year"})
+    check_table(monthly["binning"][0], {"2024-01": [0, 1], "2024-02": [2, 3], "2024-03": [4, 5], "2024-04": [6], "缺失值": [7]}, target)
+    grouped = profile(client, identifier, "放款时间", method="month", max_n_bins=2)
+    check_table(grouped["binning"][0], {"2024-01 ~ 2024-02": [0, 1, 2, 3], "2024-03 ~ 2024-04": [4, 5, 6], "缺失值": [7]}, target)
+
+    boolean = profile(client, identifier, "是否复贷")
+    check_options(boolean, "boolean", 2, adjustable=False)
+    check_table(boolean["binning"][0], {"真": [0, 2, 4, 6], "假": [1, 3, 5], "缺失值": [7]}, target)
 
 
 def test_category_tail_is_shared_even_if_the_primary_excludes_it(client):

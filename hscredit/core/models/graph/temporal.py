@@ -110,8 +110,23 @@ class TemporalGraphData(GraphData):
 
     **参数**
 
+    :param x: 订单节点特征矩阵，形状为 (订单数, 特征数)，行按放款时间升序排列。
+    :param edge_index: 形状为 (2, 订单边数) 的整数矩阵，每列从历史订单指向目标订单。
+    :param edge_attr: 与订单边逐列对应的一维权重，取相隔周期数（最小为 1）的倒数。
+    :param y: 可选的预测标签，按 target_frame 的行顺序排列。用户图取每个用户最后一笔可见订单的标签。
+    :param batch: 每笔订单所属的用户图编号，从 0 连续编号。订单节点任务留空。
+    :param subgraph_batch: 可选的子图编号向量，每个节点对应一个子图，与 subgraph_index 二选一。
+    :param edge_label_index: 可选的候选边索引，每列为一对节点编号，省略时使用 edge_index。
+    :param edge_y: 可选的候选边标签，按候选边顺序排列。
+    :param edge_label: 兼容 PyG 的边标签，未指定 edge_y 时使用。
+    :param train_mask: 可选的训练目标布尔掩码，长度等于预测目标数。
+    :param val_mask: 可选的验证目标布尔掩码，与训练掩码按相同目标顺序排列。
+    :param test_mask: 可选的测试目标布尔掩码，True 表示选中该目标进行测试。
+    :param subgraph_index: 可选的两行整数矩阵，每列为节点编号和子图编号，允许一个节点属于多个子图。
     :param node_positions: 节点对应的原始表行位置，从 0 开始。
     :param target_frame: 与预测逐行对应的源行号、时间及可选用户标识。
+    :param feature_names: 与 x 各列一一对应的特征名元组。
+    :param temporal_summary: 记录快照截止时间、构图参数、各层边数和预测目标数等信息的字典。
     :param user_edge_index: 以 batch 编号为端点的用户间边，节点任务为空。
     :param user_edge_weight: 用户间时间间隔的倒数。
 
@@ -229,7 +244,21 @@ class TemporalGraphBuilder(TransformerMixin, BaseEstimator):
             raise ValidationError(f"时序构图缺少字段 {missing}")
 
     def fit(self, X, y=None):
-        """核对字段顺序，不从未来数据拟合填补值或标准化参数。"""
+        """校验构图配置和所需字段，记录特征顺序，不从未来数据拟合填补值或标准化参数。
+
+        :param X: 列名唯一的非空订单表，包含特征、放款时间以及配置的用户和回溯时间字段。
+        :param y: 可选的外部标签，兼容 sklearn 接口。fit 不保存标签，构图时请传给 transform 或 fit_transform。
+        :return: 已记录特征顺序的构图器。
+
+        **参考样例**
+
+        >>> import pandas as pd
+        >>> from hscredit import TemporalGraphBuilder
+        >>> orders = pd.DataFrame({"放款时间": ["2025-01-01", "2025-01-03"], "评分": [620, 650]})
+        >>> builder = TemporalGraphBuilder(["评分"]).fit(orders)
+        >>> builder.feature_names_in_.tolist()
+        ['评分']
+        """
         self.validate_options()
         self._check_columns(X)
         self.feature_names_in_ = np.asarray(self.features, dtype=object)
