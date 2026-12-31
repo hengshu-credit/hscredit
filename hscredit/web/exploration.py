@@ -29,7 +29,7 @@ def bind_psi_dataset(workspace, source, binding, excluded):
     return {"id": comparison["id"], "revision": comparison.get("revision", 1)}, shared
 
 
-def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, axes=None, group=None, group_time=None, library_params=None, axis_options=None, progress=None):
+def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, targets=None, positive_labels=None, *, revision=None, freq="M", label_mode="target", target=None, target_order=None, tag=None, operator=None, dpd=None, overdue=None, dpds=None, overdue_operator=">", del_grey=False, handle_missing_target="drop", psi_dataset=None, summary_only=False, include_target_fields=False, axes=None, group=None, group_time=None, library_params=None, axis_options=None, progress=None):
     """图表配置不参与摘要缓存键；版本固定后读取，避免新旧数据混用。"""
     exploration_offset(freq)
     if any(value is not None for value in (tag, operator, dpd)):
@@ -50,6 +50,9 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         validate_library_params({"kind": "explore", "library_params": library_params})
         options["summary_params"] = library_params.get("summary", {})
     config.update(options)
+    if include_target_fields:
+        # 管理页保留所有字段，与仅含预测变量的探索摘要分开缓存。
+        config["include_target_fields"] = True
     if psi_dataset:
         excluded = source_columns(dict(kind="explore", **config))
         config["psi_dataset"], shared = bind_psi_dataset(workspace, metadata, psi_dataset, excluded)
@@ -77,7 +80,10 @@ def explore_dataset(workspace, identifier, feature=None, other=None, bins=20, ta
         # 只缓存统计结果。编辑字典不会改变数据版本，也无需重算整张宽表。
         if metadata.get("dictionary"):
             options["include_dictionary"] = False
-        summary = explore_summary(data, targets, positive_labels, duplicates=metadata.get("duplicates"), **options)
+        if config.get("include_target_fields"):
+            summary = _all_field_summary(data, config, options, metadata.get("duplicates"))
+        else:
+            summary = explore_summary(data, targets, positive_labels, duplicates=metadata.get("duplicates"), **options)
         directory.mkdir(parents=True, exist_ok=True)
         # 每次写入使用独立临时文件，完成后才发布，停止任务不会留下半份缓存。
         temporary = directory / f"{uuid4().hex}.tmp"
@@ -176,7 +182,22 @@ def selected_field_summary(workspace, identifier, revision, features, labels, ps
     return result
 
 
-def _add_label_fields(result, data, target_axes, params):
+def _all_field_summary(data, config, options, duplicates):
+    """按当前数据集的有效目标计算非来源字段，保留所有原始列及其顺序。"""
+    sources = source_columns(dict(config, kind="explore"))
+    validate_columns(data, sources)
+    predictors = [name for name in data if name not in sources]
+    if not predictors:
+        return explore_summary(data, duplicates=duplicates, include_dictionary=False)
+    summary = explore_summary(data, config["targets"], config["positive_labels"], features=predictors, duplicates=duplicates, evaluation=True, **options)
+    _add_label_fields(summary, data, sources, config.get("summary_params", {}), keep_psi=True)
+    field = _summary_keys(summary["summary_columns"])[0]
+    order = {name: index for index, name in enumerate(data)}
+    summary["summary"].sort(key=lambda row: order[row[field]])
+    return summary
+
+
+def _add_label_fields(result, data, target_axes, params, *, keep_psi=False):
     """标签源也可以放在分析轴上。只为这些字段补基础统计，监督效果列保持空值。"""
     if target_axes:
         distribution = {key: params[key] for key in ("percentiles", "percentile_share") if key in params}
@@ -190,7 +211,10 @@ def _add_label_fields(result, data, target_axes, params):
                     mapping[col["label"]] = col["key"]
                 elif col["label"] in {"统计详情", "分布详情"}:
                     mapping.update({c["label"]: c["key"] for c in col["children"]})
-            result["summary"].extend({key: row.get(metric) for metric, key in mapping.items() if metric not in {"IV", "KS", "AUC", "趋势", "PSI"} and not metric.endswith("重要性")} for row in basic["summary"])
+            excluded = {"IV", "KS", "AUC", "趋势"}
+            if not keep_psi:
+                excluded.add("PSI")
+            result["summary"].extend({key: row.get(metric) for metric, key in mapping.items() if metric not in excluded and not metric.endswith("重要性")} for row in basic["summary"])
     return result
 
 

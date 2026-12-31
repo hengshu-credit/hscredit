@@ -60,13 +60,13 @@ def numeric_correlation(data):
     return {"columns": matrix.columns.tolist(), "values": json.loads(matrix.to_json(orient="values"))}
 
 
-def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, features=None, duplicates=None, include_dictionary=True, **options):
+def explore_summary(data, targets=None, positive_labels=None, *, val_df=None, summary_params=None, features=None, duplicates=None, include_dictionary=True, evaluation=False, **options):
     """计算仅依赖数据及标签配置的字段概况。"""
     config = dict(kind="explore", targets=targets or [], positive_labels=positive_labels or {}, **options)
     if config.get("label_mode") == "overdue":
         label_args = overdue_options(data, config)
     else:
-        labels = label_map(data, config)
+        labels = label_map(data, config, evaluation=evaluation)
         label_args = {"target": labels} if labels else {}
     if features is None:
         features = [name for name in data if name not in source_columns(config)]

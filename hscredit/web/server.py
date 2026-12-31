@@ -606,7 +606,11 @@ def create_app(data_dir=None, *, token=None, max_concurrent_jobs=None, local_onl
 
     @app.get("/api/datasets/{identifier}/summary")
     def dataset_summary(identifier: str, revision: Optional[int] = Query(None, ge=1)):
-        return explore_dataset(workspace, identifier, revision=revision, summary_only=True)
+        metadata = dataset_detail(workspace, identifier, revision, include_examples=False)
+        definition = dict(metadata.get("target_definition") or {})
+        # 概况按定义顺序计算所有标签，训练主标签的选择不改变各列的统计结果。
+        definition.pop("primary_index", None)
+        return explore_dataset(workspace, identifier, revision=metadata.get("revision", 1), summary_only=True, include_target_fields=bool(definition), **definition)
 
     @app.get("/api/datasets/{identifier}/correlation")
     def correlation(identifier: str, revision: Optional[int] = Query(None, ge=1), row_page: int = Query(1, ge=1), column_page: int = Query(1, ge=1), page_size: int = Query(16, ge=1, le=64)):

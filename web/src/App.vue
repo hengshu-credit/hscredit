@@ -518,7 +518,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
           </DatasetPreview>
           <template v-if="selected&&selected.kind!=='graph'">
             <DeferredPanel :key="`summary:${selected.id}:${selected.revision||1}`" label="字段概况">
-              <DatasetSummary :dataset="selected"/>
+              <DatasetSummary :dataset="selected" :config="assetTarget"/>
             </DeferredPanel>
             <DeferredPanel :key="`correlation:${selected.id}:${selected.revision||1}`" label="字段相关性">
               <DatasetCorrelation :dataset="selected" :theme-key="themeKey"/>

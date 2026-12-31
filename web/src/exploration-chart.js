@@ -22,8 +22,8 @@ export function summaryRows(result,feature){
   return fields.filter(c=>c.key!==fieldKey&&Object.hasOwn(row,c.key)).map(c=>({group:c.group,name:c.label,value:row[c.key]}))
 }
 
-// 沿用 summary 的指标顺序和多标签表头，将特征名固定在左侧，行序跟随分析轴。
-export function fieldSummaryTable(result,fields,reportLabel=name=>name){
+// 数据管理和探索都要将特征名从多标签的统计详情中提到最左侧，保留原始取值键。
+export function fieldSummaryColumns(result,reportLabel=name=>name){
   const raw=result?.summary||[]
   const groups=result?.summary_columns?.length?result.summary_columns:Object.keys(raw[0]||{}).map(key=>({key,label:key}))
   const id=groups.flatMap(col=>col.children||[col]).find(col=>col.label==='特征名')?.key||'特征名'
@@ -34,6 +34,13 @@ export function fieldSummaryTable(result,fields,reportLabel=name=>name){
       if(children.length)columns.push({...column,label:reportLabel(column.label),children})
     }else if(column.key!==id)columns.push({...column,label:reportLabel(column.label)})
   }
-  const byField=new Map(raw.map(row=>[row[id],row]))
+  return columns
+}
+
+// 行序跟随分析轴。
+export function fieldSummaryTable(result,fields,reportLabel=name=>name){
+  const columns=fieldSummaryColumns(result,reportLabel)
+  const id=columns[0].key
+  const byField=new Map((result?.summary||[]).map(row=>[row[id],row]))
   return {columns,rows:fields.map(name=>byField.get(name)||{[id]:name})}
 }

@@ -2,8 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {ref} from 'vue'
 import {useExploration} from '../src/exploration.js'
-import {fieldSummaryTable,distributionOption,summaryRows} from '../src/exploration-chart.js'
+import {fieldSummaryColumns,fieldSummaryTable,distributionOption,summaryRows} from '../src/exploration-chart.js'
 import {overdueLabels,displayReportLabel} from '../src/field-labels.js'
+
+test('数据管理切换多标签时只固定一列特征名，字典和各标签的指标键保持不变',()=>{
+  const field={key:'统计详情 / 特征名',label:'特征名'}
+  const name={key:'统计详情 / 中文名称',label:'中文名称'}
+  const details={label:'统计详情',children:[field,name]}
+  const labels=['MOB1@7','MOB1@3'].map(label=>({label,children:[{key:label+' / KS',label:'KS'}]}))
+  const groups=fieldSummaryColumns({summary_columns:[details,...labels]})
+  assert.deepEqual(groups,[{key:field.key,label:'字段',fixed:'left'},{label:'统计详情',children:[name]},...labels])
+  assert.deepEqual(details.children,[field,name])
+  const flat=fieldSummaryColumns({summary:[{特征名:'score',样本数:100}]})
+  assert.deepEqual(flat.map(col=>col.key),['特征名','样本数'])
+})
 
 test('基础字段统计的多级和扁平表头统一展示逾期条件，取值仍按原始字段键',()=>{
   const labels=overdueLabels({overdue:['MOB1'],dpds:[7]})

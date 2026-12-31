@@ -94,10 +94,10 @@ def with_dataset_targets(workspace, rows):
     return rows
 
 
-def dataset_detail(workspace, identifier, revision):
+def dataset_detail(workspace, identifier, revision, *, include_examples=True):
     """当前版本的详情和资产列表共用定义，历史快照不追加今天的默认值。"""
     with workspace.lock:
-        metadata = workspace.dataset_version(identifier, revision) if revision else workspace.get("datasets", identifier)
+        metadata = workspace.dataset_version(identifier, revision, include_examples=include_examples)
         root = metadata.get("root_id") or (metadata.get("splitting") or {}).get("source_dataset_id") or identifier
         if not _file(workspace, root).exists():
             return metadata
