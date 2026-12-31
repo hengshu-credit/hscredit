@@ -17,7 +17,12 @@ const {position, dragging, floatingStyle, startDrag, moveDrag, stopDrag, resetPo
   useProfileDrag(pinned,'.column-profile-popper')
 let lastPointer
 const popperOptions={modifiers:[{name:'preventOverflow',options:{altAxis:true,tether:false,padding:12}}]}
-function updateVisible(value){if(value&&dismissed.value)return;if(value||(!pinned.value&&!dragging.value))visible.value=value}
+function updateVisible(value){
+  if(value&&dismissed.value)return
+  // 下拉框或输入框失焦可能触发延迟关闭，鼠标还在浮层内时继续交互。
+  if(!value&&(pinned.value||dragging.value||panel.value?.closest('.column-profile-popper')?.matches(':hover')))return
+  visible.value=value
+}
 function rememberPointer(event){lastPointer={x:event.clientX,y:event.clientY}}
 function enterReference(event){
   const point = coveredHeaders.get(event.currentTarget)
@@ -32,14 +37,12 @@ function focusReference(event){
 }
 function close(event){
   if(!visible.value)return
-  if(panel.value)closingPanels.add(panel.value)
   const point = event.type==='click' && event.detail>0 ? {x:event.clientX,y:event.clientY} : lastPointer
   if(point){
     const header = document.elementsFromPoint(point.x,point.y)
       .find(element=>element.matches('.column-profile-trigger'))
     if(header)coveredHeaders.set(header,point)
   }
-  stopDrag()
   dismissed.value=true;pinned.value=false;visible.value=false
 }
 watch(visible,open=>{
@@ -47,8 +50,12 @@ watch(visible,open=>{
     closingPanels.delete(panel.value)
     // 快速重新打开可能打断退场动画，此时也要从当前表头的位置开始。
     resetPosition()
-  }else stopDrag()
-})
+  }else{
+    // 鼠标移出和手动关闭都可能把焦点还给表头，需在焦点转移前标记。
+    if(panel.value)closingPanels.add(panel.value)
+    stopDrag()
+  }
+},{flush:'sync'})
 async function updatePosition(){
   await nextTick()
   if(visible.value){keepInViewport();popover.value?.popperRef?.popperInstanceRef?.update()}
@@ -78,6 +85,8 @@ watch(visible,updatePosition,{flush:'post'})
 .column-dictionary{padding:6px 0;overflow-wrap:anywhere;white-space:pre-wrap}
 .column-profile-trigger>[aria-hidden]{flex:none;color:var(--muted);font-size:16px}
 .column-profile-popper.el-popover{max-height:82vh;overflow:auto;padding:12px 16px;color:var(--text);background:var(--surface);border-color:var(--border)}
+.column-profile-popper:has(.profile-view .el-radio-group){height:min(82dvh,1180px)}
+.column-profile-popper>.column-profile{flex:1;scrollbar-gutter:stable;overflow-anchor:none}
 .column-profile-popper.profile-moved{position:fixed!important;left:var(--profile-left)!important;top:var(--profile-top)!important;right:auto!important;bottom:auto!important;transform:none!important}.profile-moved>.el-popper__arrow{display:none}
 .column-profile header{display:flex;align-items:center;flex-wrap:wrap;gap:8px;position:sticky;top:-12px;z-index:1;background:var(--surface);min-height:30px;padding:0 0 4px;cursor:grab;touch-action:none;user-select:none}.profile-dragging .column-profile header{cursor:grabbing}.profile-grip{font-size:18px;color:var(--muted);line-height:1}.column-profile header>strong{font-size:var(--font-section);overflow-wrap:anywhere;min-width:0}.profile-actions{--control-height:26px;margin-left:auto;display:flex;align-items:center;gap:8px;flex-shrink:0;cursor:default}.profile-actions .el-checkbox{height:26px}.column-profile .profile-actions .el-button{height:26px;min-height:0;padding:4px 6px}
 </style>

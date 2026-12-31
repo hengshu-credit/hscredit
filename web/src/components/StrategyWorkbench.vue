@@ -5,7 +5,7 @@ import CodeEditor from './CodeEditor.vue'
 import FieldSelect from "./FieldSelect.vue"
 import TargetConfig from './TargetConfig.vue'
 import {useTargetConfig} from '../target-config'
-import {datasetDraftKey,rememberForm,readDraft,writeDraft} from '../form-drafts'
+import {datasetDraftKey,rememberForm,readDraft,treeFormForMode,writeDraft} from '../form-drafts'
 import {computed,inject,ref,reactive,watch,onBeforeUnmount} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {api} from '../api'
@@ -82,6 +82,13 @@ rememberForm(datasetDraftKey(props.dataset,'strategy'),
 const form = computed(() => drafts[mode.value].form)
 const treeRows = computed(() => drafts[mode.value].rows)
 const columns=computed(()=>props.dataset?.columns||[]),features=columns
+const numericFields=computed(()=>new Set(columns.value.filter(c=>c.kind==='numeric').map(c=>c.name)))
+const skippedFields=computed(()=>mode.value==='binary'?drafts.multiway.form.features.filter(name=>!numericFields.value.has(name)):[])
+function changeTreeMode(value){
+  if(value===mode.value)return
+  drafts[value].form=treeFormForMode(drafts,props.catalog,value,numericFields.value)
+  mode.value=value
+}
 const splitFields = computed(() => features.value.filter(field => form.value.features.includes(field.name)))
 const draftEdits=computed(()=>parseEdits(treeRows.value,mode.value,splitFields.value))
 const checkedEdits=computed(()=>parseEdits(drafts[mode.value].appliedRows,mode.value,splitFields.value))
@@ -212,8 +219,11 @@ onBeforeUnmount(()=>{request++})
   <section class="panel config-panel"><el-tabs v-model="section"><el-tab-pane label="单变量规则挖掘" name="single"/><el-tab-pane label="双变量规则挖掘" name="pair"/><el-tab-pane label="多变量规则挖掘" name="tree"/><el-tab-pane :label="`规则集评估（${selectedRules.length}）`" name="ruleset"/></el-tabs>
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-form @submit.prevent label-position="top"><TargetConfig :config="targetConfig" :dataset="dataset" :training="mode!=='ruleset'"/><div class="form-grid">
-      <el-form-item v-if="section==='tree'" label="树类型" required><el-select v-model="mode"><el-option value="binary" label="手工二叉树"/><el-option value="multiway" label="手工多叉树"/></el-select></el-form-item>
-      <el-form-item v-if="mode!=='ruleset'" label="分析字段" required><FieldSelect v-model="form.features" :fields="features.filter(c=>mode!=='binary'||c.kind==='numeric')" multiple :limit="mode==='single'?1:mode==='pair'?2:undefined" label="分析字段" :placeholder="mode==='single'?'选择 1 个字段':mode==='pair'?'选择 2 个字段':'选择一个或多个字段'"/></el-form-item>
+      <el-form-item v-if="section==='tree'" label="树类型" required><el-select :model-value="mode" :disabled="parametersPending" @update:model-value="changeTreeMode"><el-option value="binary" label="手工二叉树"/><el-option value="multiway" label="手工多叉树"/></el-select></el-form-item>
+      <el-form-item v-if="mode!=='ruleset'" label="分析字段" required>
+        <FieldSelect v-model="form.features" :fields="features.filter(c=>mode!=='binary'||numericFields.has(c.name))" multiple :limit="mode==='single'?1:mode==='pair'?2:undefined" label="分析字段" :placeholder="mode==='single'?'选择 1 个字段':mode==='pair'?'选择 2 个字段':'选择一个或多个字段'"/>
+        <small v-if="skippedFields.length" class="muted" role="status" :title="skippedFields.join('、')">二叉树仅使用数值字段。切回多叉树将恢复 {{skippedFields.length}} 个非数值字段。</small>
+      </el-form-item>
     </div><OptionalParameters :context="mode" @pending="parametersPending=$event" :key="mode" :specs="specs" :values="form" :extensions="scopeOptions(catalog,mode)" v-model:overrides="form.library_params" @change="(key,value)=>form[key]=value"/>
 </el-form>
     <TreeEditList v-if="section==='tree'" :model-value="treeRows" :mode="mode" :fields="splitFields" :errors="rowErrors" :checking="previewPanel?.checking"

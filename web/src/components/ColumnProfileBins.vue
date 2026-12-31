@@ -8,7 +8,7 @@ import {featureBinValue} from '../report-columns'
 import Chart from './Chart.vue'
 import DataTable from './DataTable.vue'
 
-const props=defineProps({dataset:Object,visible:Boolean,themeKey:String})
+const props=defineProps({dataset:Object,themeKey:String})
 const profile=defineModel('profile',{type:Object,required:true})
 const emit=defineEmits(['resize'])
 const {targetLabel}=useTargetLabels(()=>props.dataset.target_definition,()=>props.dataset)
@@ -105,7 +105,7 @@ watch([active,error],()=>emit('resize'))
       </div>
     </div>
     <div v-if="active.rows.length" v-loading="busy" :aria-busy="busy">
-      <Chart v-if="visible" :option="option" :theme-key="themeKey" class="profile-chart" style="height:230px"
+      <Chart :option="option" :theme-key="themeKey" class="profile-chart" style="height:230px"
              :sync-group="group" :active-index="hover" @hover-index="pointToRow" @zoom-range="setRange"/>
       <DataTable ref="table" :rows="visibleRows" :column-groups="columns" :height="232" :show-tools="false" :format-value="featureBinValue"
                  continuous compact external-sort :highlight-row="activeRow" @sort-change="sort=$event" @row-hover="pointToBin"/>

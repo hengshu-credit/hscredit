@@ -47,7 +47,8 @@ watch(pinned, value => { if (!value) resetPosition() })
 .picker-float.is-dragging .picker-float-head{cursor:grabbing}
 .picker-float-head strong{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .picker-float-head .el-button{padding:4px;height:26px}
-.picker-float-content{min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 14px}
+.picker-float:has(.profile-view .el-radio-group){height:calc(var(--picker-height) - 42px)}
+.picker-float-content{min-height:0;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;overflow-anchor:none;padding:10px 14px}
 @media(max-width:640px){
   .picker-float,.picker-float.on-left{left:auto;right:6px;top:auto;bottom:4px;width:min(390px,calc(96vw - 12px));max-height:calc(var(--picker-height) * .46)}
   .picker-float.above-row{top:4px;bottom:auto}
