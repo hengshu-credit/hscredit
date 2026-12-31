@@ -36,14 +36,18 @@ def test_platform_starts_lab_before_menu_and_guards_http_and_websocket(tmp_path)
         assert page.status_code == 200
         assert "jupyter-config-data" in page.text and lab.token not in page.text
         for extension, resources in {
-            "hscredit-theme": ("remoteEntry.js", "theme.css", "completion.js"),
-            "hscredit-snippets": ("remoteEntry.js", "panel.css", "panel.js", "notebook.js", "code.js"),
+            "hscredit-theme": ("remoteEntry.js", "theme.css", "completion.js", "MapleMono-VF.woff2", "MapleMono-OFL.txt"),
+            "hscredit-snippets": ("remoteEntry.js", "panel.css", "panel.js", "dataset-tree.js", "notebook.js", "code.js"),
         }.items():
             assert extension in page.text
             for resource in resources:
                 asset = client.get(f"/jupyter/lab/extensions/{extension}/static/{resource}")
                 assert asset.status_code == 200 and asset.content
-                assert lab.token not in asset.text
+                assert lab.token.encode() not in asset.content
+                if resource.endswith(".woff2"):
+                    assert asset.content.startswith(b"wOF2")
+                if resource.endswith("OFL.txt"):
+                    assert b"The Maple Mono Project Authors" in asset.content
         assert "set-cookie" not in page.headers
         assert "frame-ancestors 'self'" in page.headers["content-security-policy"]
 

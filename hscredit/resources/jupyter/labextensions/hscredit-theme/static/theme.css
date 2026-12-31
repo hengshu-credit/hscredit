@@ -5,6 +5,13 @@
   font-variation-settings: "wght" 600, "BEVL" 80;
   font-display: swap;
 }
+/* Maple Mono v8.0，随扩展附带 MapleMono-OFL.txt。仅供 xterm 的固定字格使用。 */
+@font-face {
+  font-family:"Maple Mono";
+  src:url("./MapleMono-VF.woff2") format("woff2");
+  font-weight:100 800;
+  font-display:swap;
+}
 
 /* 覆盖原生主题公开的变量，保留编辑器语法色、图表和用户输出的样式。 */
 :root[data-hscredit] {
@@ -74,6 +81,10 @@
 }
 :root[data-hscredit=dark] {color-scheme:dark}
 :root[data-hscredit=light] {color-scheme:light}
+/* 半透明底色只覆盖主工作区的标签栏空白，保留标签、加号与分隔线本身的对比度。 */
+:root[data-hscredit] #jp-main-dock-panel > .lm-DockPanel-tabBar[data-orientation=horizontal] {
+  background-color:color-mix(in srgb, var(--hs-surface) 80%, transparent);
+}
 :root[data-hscredit] body {
   font-family:var(--hs-app-font);
   font-variation-settings:var(--hs-variation);
@@ -85,6 +96,9 @@
 /* 保留原生表单的键盘、输入法和无障碍语义，浮层在 iframe 顶层绘制，不受右栏裁剪。 */
 :root[data-hscredit] select:not(.jp-OutputArea *),
 :root[data-hscredit] select:not(.jp-OutputArea *) option {
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
   font-family:var(--hs-app-font);
   font-variation-settings:var(--hs-variation);
   font-size:var(--hs-font-body);
@@ -140,10 +154,9 @@
     scrollbar-width:thin;
   }
   :root[data-hscredit] select:not(.jp-OutputArea *,[multiple],[size]) option {
+    display:block;
     padding:6px 12px;
     line-height:20px;
-    overflow-wrap:anywhere;
-    white-space:normal;
     cursor:pointer;
   }
   :root[data-hscredit] select:not(.jp-OutputArea *) option::checkmark {display:none}

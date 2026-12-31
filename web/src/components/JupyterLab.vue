@@ -2,26 +2,16 @@
 import {onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {Loading,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api'
-import {useJupyterSession} from '../jupyter'
+import {datasetCatalog,useJupyterSession} from '../jupyter'
 import {useDatasetLabels} from '../dataset-labels'
 
 const props=defineProps({dataset:Object})
 const emit=defineEmits(['select','refresh'])
 const frame=ref(null)
-const {assetTree,datasetLabel}=useDatasetLabels()
+const {assetTree}=useDatasetLabels()
 // 原生扩展只接收选项和字段元数据，不传递样本明细、授权令牌或 Vue 对象。
 const bridge={
-  catalog(){
-    const options=[]
-    function visit(row){
-      if(!row.isGroup)options.push({id:row.id,name:datasetLabel(row),rows:row.rows,revision:row.revision||1})
-      row.children?.forEach(visit)
-    }
-    assetTree.value.forEach(visit)
-    const item=props.dataset
-    const selected=item&&{id:item.id,revision:item.revision||1,rows:item.rows,kind:item.kind,columns:item.columns.map(({name,kind})=>({name,kind}))}
-    return {options,selected}
-  },
+  catalog(){return datasetCatalog(assetTree.value,props.dataset)},
   select(id){emit('select',id)},
   refresh(){emit('refresh')},
 }

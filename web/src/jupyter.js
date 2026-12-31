@@ -1,5 +1,19 @@
 import {ref} from 'vue'
 
+// 直接保留资产层级。只有虚拟节点不可选，有实际样本的中间分组也可作为取数对象。
+export function datasetCatalog(roots,selected){
+  function option({id,name,isGroup,children}){
+    return {id,name,isGroup:Boolean(isGroup),children:(children||[]).map(option)}
+  }
+  return {
+    options:roots.map(option),
+    selected:selected&&{
+      id:selected.id,revision:selected.revision||1,rows:selected.rows,kind:selected.kind,
+      columns:selected.columns.map(({name,kind})=>({name,kind})),
+    },
+  }
+}
+
 export function useJupyterSession(api){
   const url=ref(''),error=ref(''),loaded=ref(false)
   let pending,deadline

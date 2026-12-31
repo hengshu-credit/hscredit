@@ -40,6 +40,12 @@ function fixture(t, version) {
     hide() { this.isVisible = false }
     dispose() { calls.push('销毁列表') }
     selectActive() { calls.push('确认选择') }
+    handleEvent(event) {
+      assert.equal(event.key, 'Tab')
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      this.selectActive()
+    }
   }
   class CompletionHandler {
     static ICompletionItemsResponseType = 'ICompletionItemsReply'
@@ -62,7 +68,12 @@ function fixture(t, version) {
     new Event('input'), {inputType:'insertText', data}, extra
   ))
   const wait = async () => { t.mock.timers.tick(200); await setImmediate() }
-  return {app, panel, cell, editor, calls, requests, input, wait, settings, controller,
+  const keydown = (key, extra) => {
+    const event = Object.assign(new Event('keydown',{cancelable:true}), {key}, extra)
+    Object.defineProperty(event, 'target', {value:document})
+    return window.dispatchEvent(event)
+  }
+  return {app, panel, cell, editor, calls, requests, input, wait, settings, controller, keydown,
     bind:() => bindCompletion(app, shared, controller.signal)}
 }
 
@@ -121,7 +132,7 @@ test('跳过输入法组合、粘贴及非代码区，控制台与文件编辑�
 })
 
 test('Lab 3 唯一候选只展示，确认后才选择，取消后不再响应按键', async t => {
-  const {bind, calls, input, wait, requests, controller} = fixture(t, '3.6.3')
+  const {bind, calls, input, wait, requests, controller, keydown} = fixture(t, '3.6.3')
   await bind()
   input('i')
   await wait()
@@ -129,18 +140,37 @@ test('Lab 3 唯一候选只展示，确认后才选择，取消后不再响应�
   requests[0].resolve({start:0, end:3, matches:['print','print']})
   await setImmediate()
   assert.deepEqual(calls, [['ICompletionItemsReply',[{label:'print'}]]])
-  // 模拟来自编辑器的按键，真实浏览器的事件会由 window 捕获。
-  const enter = extra => {
-    const event = Object.assign(new Event('keydown',{cancelable:true}), {key:'Enter'}, extra)
-    Object.defineProperty(event, 'target', {value:document})
-    return window.dispatchEvent(event)
-  }
-  assert.equal(enter({shiftKey:true}), true)
-  assert.equal(enter({isComposing:true}), true)
-  assert.equal(enter(), false)
+  assert.equal(keydown('Enter', {shiftKey:true}), true)
+  assert.equal(keydown('Enter', {isComposing:true}), true)
+  assert.equal(keydown('Enter'), false)
   controller.abort()
-  assert.equal(enter(), true)
+  assert.equal(keydown('Enter'), true)
   assert.deepEqual(calls.slice(1), ['确认选择','销毁处理器','销毁列表'])
+})
+
+test('Lab 3 输入 im 后按 Tab 只由可见候选列表处理，不让默认命令再次写入 import', async t => {
+  const {bind, calls, input, wait, requests, controller, keydown, editor} = fixture(t, '3.6.3')
+  await bind()
+  assert.equal(keydown('Tab'), true)
+  editor.model.value.text = 'im'
+  editor.getOffsetAt = () => 2
+  input('m')
+  await wait()
+  requests[0].resolve({start:0, end:2, matches:['import']})
+  await setImmediate()
+  // 模拟比 window 捕获更晚执行的 Lab 快捷键。若两条路径都执行，就会按旧的 0..2 范围写两次。
+  let native = 0
+  window.addEventListener('keydown', () => { native++ })
+  editor.model.value.text = 'impo'
+  input('o')
+  assert.equal(keydown('Tab'), false)
+  await wait()
+  assert.equal(requests.length, 1, '确认后不得再次弹出旧输入触发的提示')
+  assert.equal(native, 0)
+  assert.deepEqual(calls, [['ICompletionItemsReply',[{label:'import'}]], '确认选择'])
+  assert.equal(keydown('Tab', {isComposing:true}), true)
+  controller.abort()
+  assert.equal(keydown('Tab'), true)
 })
 
 test('Lab 3 迟到的内核结果、光标移动、失焦和卸载均不显示旧提示', async t => {

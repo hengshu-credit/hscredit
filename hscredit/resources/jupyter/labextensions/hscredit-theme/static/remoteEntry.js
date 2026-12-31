@@ -76,26 +76,27 @@
     return app.resolveOptionalService(module[token])
   }
 
-  async function bindTerminals(app, source, host, signal) {
+  async function bindTerminals(app, signal) {
     const tracker = await service(app, '@jupyterlab/terminal', 'ITerminalTracker')
     if (!tracker || signal.aborted) return
+    // xterm 用 W 测量整屏字格。先加载等宽字形，中文继续回退到平台字体。
+    const family = '"Maple Mono", Consolas, "Liberation Mono", AlimamaFangYuanTiVF, monospace'
+    await document.fonts.load('400 13px "Maple Mono"', 'Wi08').catch(() => {})
+    if (signal.aborted) return
     async function apply(widget) {
       const terminal = widget.content
       // Lab 4 延迟创建 xterm，Lab 3 在构造时已经就绪。
       await terminal.ready
       if (signal.aborted || terminal.isDisposed) return
-      const family = host.getComputedStyle(source).getPropertyValue('--app-font').trim()
-      if (family && terminal.getOption('fontFamily') !== family) terminal.setOption('fontFamily', family)
+      if (terminal.getOption('fontFamily') !== family) terminal.setOption('fontFamily', family)
     }
     const applyFont = widget => apply(widget).catch(error => console.warn('终端字体更新失败', error))
     const update = () => tracker.forEach(applyFont)
     const added = (_, widget) => applyFont(widget)
     tracker.widgetAdded.connect(added)
-    host.addEventListener('hscredit-theme-change', update)
     let settings
     signal.addEventListener('abort', () => {
       tracker.widgetAdded.disconnect(added)
-      host.removeEventListener('hscredit-theme-change', update)
       settings?.changed.disconnect(update)
     }, {once:true})
     update()
@@ -130,7 +131,7 @@
         await Promise.all([app.restored, document.fonts.load('600 13px AlimamaFangYuanTiVF', 'W衡')])
         if (lifetime.signal.aborted) return
         watchOutputs(lifetime.signal)
-        await bindTerminals(app, source, host, lifetime.signal)
+        await bindTerminals(app, lifetime.signal)
       } catch (error) {
         console.warn('JupyterLab 终端字体加载失败', error)
       }

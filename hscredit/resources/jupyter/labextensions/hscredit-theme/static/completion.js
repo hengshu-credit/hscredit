@@ -26,7 +26,7 @@ function activeEditor(app, target) {
   return {editor, area, session}
 }
 
-async function lab3(shared, signal) {
+async function lab3(shared, signal, cancel) {
   const {Completer, CompleterModel, CompletionHandler, CompletionConnector, ContextConnector} =
     await load(shared, '@jupyterlab/completer')
   const {Widget} = await load(shared, '@lumino/widgets')
@@ -39,8 +39,13 @@ async function lab3(shared, signal) {
   const handler = new CompletionHandler({completer:popup})
   const options = {capture:true, signal}
   window.addEventListener('keydown', event => {
-    if (!popup.isVisible || event.key !== 'Enter' || event.isComposing || event.shiftKey ||
+    if (!popup.isVisible || (event.key !== 'Enter' && event.key !== 'Tab') || event.isComposing || event.shiftKey ||
         event.altKey || event.ctrlKey || event.metaKey || !handler.editor?.host.contains(event.target)) return
+    // 确认事件不会传到 document，需先撤销尚在等待的输入提示。
+    cancel()
+    // 抢在 Lab 的 document 快捷键之前交给当前列表。否则 Tab 会再启动一次补全，
+    // 两次按相同的旧范围替换，输入 im 后选 import 会得到 importport。
+    if (event.key === 'Tab') return popup.handleEvent(event)
     event.preventDefault()
     event.stopImmediatePropagation()
     popup.selectActive()
@@ -74,9 +79,13 @@ async function lab3(shared, signal) {
 export async function bindCompletion(app, shared, signal) {
   if (signal.aborted || !app.version) return
   const [major, minor] = app.version.split('.').map(Number)
-  let invoke
+  let invoke, timer, generation = 0
+  function cancel() {
+    clearTimeout(timer)
+    generation++
+  }
   if (major === 3) {
-    invoke = await lab3(shared, signal)
+    invoke = await lab3(shared, signal, cancel)
   } else if (major === 4) {
     const {ISettingRegistry} = await load(shared, '@jupyterlab/settingregistry')
     if (!ISettingRegistry) return
@@ -88,11 +97,6 @@ export async function bindCompletion(app, shared, signal) {
     }
   }
   if (!invoke || signal.aborted) return
-  let timer, generation = 0
-  function cancel() {
-    clearTimeout(timer)
-    generation++
-  }
   const options = {capture:true, signal}
   signal.addEventListener('abort', cancel, {once:true})
   for (const type of ['keydown', 'pointerdown', 'compositionstart', 'focusout']) {

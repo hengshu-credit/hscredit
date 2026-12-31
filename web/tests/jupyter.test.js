@@ -57,12 +57,13 @@ test('原生右栏展开时刷新目录，仅在窄窗口临时收起文件栏�
   assert.equal(refreshed,4)
 })
 
-test('品牌字体加载后同步已有和新建终端，保留命令和纯文本表格原文',async()=>{
+test('终端单独加载 Maple Mono 等宽字体，保留命令和纯文本表格原文',async()=>{
   const src=new URL('../../hscredit/resources/jupyter/labextensions/hscredit-theme/static/remoteEntry.js',import.meta.url)
   const host=new EventTarget(),window=new EventTarget()
-  const family='AlimamaFangYuanTiVF, "Microsoft YaHei", sans-serif'
+  const family='"Maple Mono", Consolas, "Liberation Mono", AlimamaFangYuanTiVF, monospace'
+  const fonts=[]
   host.document={documentElement:{dataset:{theme:'light'}}}
-  host.getComputedStyle=()=>({getPropertyValue:k=>k==='--app-font'?family:'',fontVariationSettings:'"wght" 600'})
+  host.getComputedStyle=()=>({getPropertyValue:k=>k==='--app-font'?'AlimamaFangYuanTiVF, sans-serif':'',fontVariationSettings:'"wght" 600'})
   Object.assign(window,{parent:host,frameElement:{hscredit:{}}})
   let link,fontLoaded,observer
   const font=new Promise(resolve=>{fontLoaded=resolve})
@@ -70,7 +71,7 @@ test('品牌字体加载后同步已有和新建终端，保留命令和纯文�
     documentElement:{dataset:{},style:{setProperty(){}}},
     body:{dataset:{jpThemeName:'JupyterLab Light'}},currentScript:{src:src.href},
     head:{appendChild(el){link=el}},getElementById:()=>null,querySelectorAll:()=>[],
-    createElement:()=>({style:{}}),fonts:{load(name){assert.match(name,/AlimamaFangYuanTiVF/);return font}}
+    createElement:()=>({style:{}}),fonts:{load(name){fonts.push(name);return name.includes('Maple Mono')?font:Promise.resolve()}}
   }
   class MutationObserver{
     constructor(cb){observer=cb}
@@ -96,6 +97,8 @@ test('品牌字体加载后同步已有和新建终端，保留命令和纯文�
   second.content.ready=new Promise(resolve=>{finish=resolve})
   plugin.activate(app)
   const loading=link.onload()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(fonts,['600 13px AlimamaFangYuanTiVF','400 13px "Maple Mono"'])
   assert.equal(first.content.fontFamily,'monospace')
   fontLoaded()
   await loading

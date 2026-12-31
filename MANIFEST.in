@@ -13,7 +13,7 @@ include hscredit/resources/assistant/plugin/*.js hscredit/resources/assistant/pl
 include hscredit/resources/assistant/plugin/*.css
 include hscredit/resources/assistant/plugin/locale/*.json
 recursive-include hscredit/resources/platform *.html *.js *.css *.json *.txt *.svg *.woff2 *.ttf
-recursive-include hscredit/resources/jupyter *.json *.js *.css
+recursive-include hscredit/resources/jupyter *.json *.js *.css *.woff2 *.txt
 include hscredit/resources/jupyter/conda-plugins.zip
 include hscredit/resources/platform/favicon.ico
 include hscredit/resources/platform/assets/flow_canvas_operators-*.ipynb

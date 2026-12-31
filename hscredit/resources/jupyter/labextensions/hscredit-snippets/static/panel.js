@@ -1,5 +1,6 @@
 import {snippetCode} from './code.js'
 import {insertSnippet, notebookProblem} from './notebook.js'
+import {datasetPicker} from './dataset-tree.js'
 
 export function createSidebar(Widget, shell, view) {
   return new class Snippets extends Widget {
@@ -14,6 +15,7 @@ export function createSidebar(Widget, shell, view) {
     }
     onAfterHide(message) {
       super.onAfterHide(message)
+      this.controls.close?.()
       if (this.restoreLeft && shell.leftCollapsed) shell.expandLeft()
       this.restoreLeft = false
     }
@@ -24,7 +26,11 @@ export function createSidebar(Widget, shell, view) {
 const template = `
   <header><strong>代码片段</strong><button data-id="refresh" title="刷新平台数据集">刷新数据集</button></header>
   <div class="hs-form">
-    <label>平台数据集<select data-id="dataset" aria-label="平台数据集"></select></label>
+    <label>平台数据集
+      <button data-id="dataset" type="button" role="combobox" aria-label="平台数据集" aria-haspopup="tree"
+        aria-expanded="false" aria-controls="hs-dataset-tree"><span class="hs-label"></span></button>
+    </label>
+    <div data-id="tree" id="hs-dataset-tree" popover="manual" role="tree" aria-label="数据集层级" hidden></div>
     <div class="hs-row"><small data-id="size"></small><label class="hs-check"><input data-id="pin" type="checkbox" checked><span data-id="version"></span></label></div>
     <div class="hs-kinds" role="group" aria-label="代码片段类型">
       <button data-kind="read">读取预览</button><button data-kind="summary">字段概览</button>
@@ -55,8 +61,12 @@ const template = `
   </footer>`
 
 function options(select, items, current) {
-  const list = items.map(({name, id}) => new Option(name, id ?? name))
-  // 可定制 select 的收起值独立截断，长数据集路径不占用箭头的位置。
+  const list = items.map(({name}) => {
+    const option = new Option(name, name)
+    option.title = name
+    return option
+  })
+  // 收起值独立截断，长字段名不占用箭头的位置。
   if (window.HTMLSelectedContentElement && CSS.supports('appearance:base-select')) {
     const button = document.createElement('button')
     button.type = 'button'
@@ -73,6 +83,7 @@ export function setupPanel(panel, app, frame) {
   root.setAttribute('aria-label', '代码片段')
   const ui = Object.fromEntries(Array.from(root.querySelectorAll('[data-id]'), el => [el.dataset.id, el]))
   const kinds = Array.from(root.querySelectorAll('[data-kind]'))
+  const picker = datasetPicker(ui.dataset, ui.tree, id => frame.hscredit.select(id))
   let item, editor, columns = [], kind = 'list', error = ''
   const chosen = new Set()
 
@@ -172,9 +183,7 @@ export function setupPanel(panel, app, frame) {
     const changed = item?.id !== selected?.id || item?.revision !== selected?.revision
     item = selected
     columns = item?.columns || []
-    const placeholder = {name:catalog.options.length ? '请选择数据集' : '暂无数据集',id:''}
-    options(ui.dataset, item ? catalog.options : [placeholder,...catalog.options], item?.id)
-    ui.dataset.disabled = !catalog.options.length
+    picker.update(catalog.options, item?.id)
     ui.size.textContent = item ? item.rows.toLocaleString() + (item.kind === 'graph' ? ' 个标签' : ' 行 · ' + columns.length.toLocaleString() + ' 列') : catalog.options.length ? '请选择数据集' : '请从平台数据管理导入数据'
     ui.version.textContent = item ? '固定版本 v' + item.revision : ''
     if (changed) {
@@ -188,7 +197,6 @@ export function setupPanel(panel, app, frame) {
   }
 
   ui.refresh.onclick = () => frame.hscredit.refresh()
-  ui.dataset.onchange = () => frame.hscredit.select(ui.dataset.value)
   ui.pin.onchange = ui.value.onchange = ui.rows.oninput = preview
   ui.group.onchange = ui.agg.onchange = updateValues
   ui.search.oninput = renderFields
@@ -225,7 +233,9 @@ export function setupPanel(panel, app, frame) {
   frame.addEventListener('hscredit-datasets-change', refresh)
   return {
     refresh,
+    close:picker.close,
     dispose() {
+      picker.dispose()
       frame.removeEventListener('hscredit-datasets-change', refresh)
       app.shell.currentChanged.disconnect(trackNotebook)
       editor?.activeCellChanged?.disconnect(updateActions)
