@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict'
+import {setImmediate} from 'node:timers/promises'
+import test from 'node:test'
+import {bindCompletion} from '../../hscredit/resources/jupyter/labextensions/hscredit-theme/static/completion.js'
+
+function fixture(t, version) {
+  t.mock.timers.enable({apis:['setTimeout']})
+  globalThis.window = new EventTarget()
+  globalThis.document = new EventTarget()
+  const controller = new AbortController()
+  t.after(() => {
+    controller.abort()
+    delete globalThis.window
+    delete globalThis.document
+  })
+  const settings = {composite:{autoCompletion:true}}
+  const calls = []
+  const editor = {
+    model:{value:{text:'pri'}, mimeType:'text/x-python'},
+    hasFocus:() => true,
+    host:{contains:target => target === document, classList:new Set()},
+    getOffsetAt:() => 3, getCursorPosition:() => ({line:0,column:3}),
+  }
+  editor.host.classList.contains = name => editor.host.classList.has(name)
+  const cell = {model:{type:'code'},editor}
+  const panel = {content:{activeCell:cell}, sessionContext:{session:{kernel:{}}}}
+  const app = {
+    version, shell:{currentWidget:panel},
+    commands:{hasCommand:() => true, execute:name => calls.push(name)},
+    resolveOptionalService:() => ({load:id => {
+      assert.equal(id, '@jupyterlab/completer-extension:manager')
+      return settings
+    }}),
+  }
+  const requests = []
+  class Connector {
+    fetch(request) { return new Promise(resolve => requests.push({request,resolve})) }
+  }
+  class Completer {
+    hide() { this.isVisible = false }
+    dispose() { calls.push('销毁列表') }
+    selectActive() { calls.push('确认选择') }
+  }
+  class CompletionHandler {
+    static ICompletionItemsResponseType = 'ICompletionItemsReply'
+    constructor({completer}) { this.completer = completer }
+    async invoke() {
+      const result = await this.connector.fetch()
+      calls.push([this.connector.responseType, result.items])
+      this.completer.isVisible = true
+    }
+    dispose() { calls.push('销毁处理器') }
+  }
+  const share = exports => ({[version]:{loaded:true,get:async () => () => exports}})
+  const shared = {
+    '@jupyterlab/settingregistry':share({ISettingRegistry:{}}),
+    '@lumino/widgets':share({Widget:{attach(){}}}),
+    '@jupyterlab/completer':share({Completer,CompleterModel:class {dispose(){}},CompletionHandler,
+      CompletionConnector:Connector, ContextConnector:Connector}),
+  }
+  const input = (data, extra) => document.dispatchEvent(Object.assign(
+    new Event('input'), {inputType:'insertText', data}, extra
+  ))
+  const wait = async () => { t.mock.timers.tick(200); await setImmediate() }
+  return {app, panel, cell, editor, calls, requests, input, wait, settings, controller,
+    bind:() => bindCompletion(app, shared, controller.signal)}
+}
+
+for (const version of ['4.2.0', '4.5.2', '4.6.0', '4.7.0']) {
+  test('Lab '+version+' 只补充缺少的输入触发，保留原生设置和手动补全', async t => {
+    const {bind, calls, input, wait, settings, editor, controller} = fixture(t, version)
+    await bind()
+    const [trigger, native] = Number(version.split('.')[1]) >= 6 ? ['.', 'a'] : ['a', '.']
+    input(native)
+    await wait()
+    assert.deepEqual(calls, [])
+    input(trigger)
+    input(trigger)
+    await wait()
+    assert.deepEqual(calls, ['completer:invoke-notebook'])
+    input(trigger)
+    settings.composite.autoCompletion = false
+    await wait()
+    settings.composite.autoCompletion = true
+    editor.host.classList.add('jp-mod-completer-active')
+    input(trigger)
+    await wait()
+    editor.host.classList.clear()
+    input(trigger)
+    controller.abort()
+    await wait()
+    input(trigger)
+    await wait()
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('跳过输入法组合、粘贴及非代码区，控制台与文件编辑器分别使用对应命令', async t => {
+  const {bind, app, cell, editor, calls, input, wait} = fixture(t, '4.7.0')
+  await bind()
+  input('.', {isComposing:true})
+  await wait()
+  input('.', {inputType:'insertFromPaste'})
+  await wait()
+  cell.model.type = 'markdown'
+  input('.')
+  await wait()
+  app.shell.currentWidget = null
+  input('.')
+  await wait()
+  app.shell.currentWidget = {console:{promptCell:{editor}}}
+  input('.')
+  await wait()
+  app.shell.currentWidget = {content:{editor,hasClass:name => name === 'jp-FileEditor'}}
+  input('.')
+  await wait()
+  editor.model.mimeType = 'text/plain'
+  input('.')
+  await wait()
+  assert.deepEqual(calls, ['completer:invoke-console','completer:invoke-file'])
+})
+
+test('Lab 3 唯一候选只展示，确认后才选择，取消后不再响应按键', async t => {
+  const {bind, calls, input, wait, requests, controller} = fixture(t, '3.6.3')
+  await bind()
+  input('i')
+  await wait()
+  assert.deepEqual(requests[0].request, {text:'pri',offset:3})
+  requests[0].resolve({start:0, end:3, matches:['print','print']})
+  await setImmediate()
+  assert.deepEqual(calls, [['ICompletionItemsReply',[{label:'print'}]]])
+  // 模拟来自编辑器的按键，真实浏览器的事件会由 window 捕获。
+  const enter = extra => {
+    const event = Object.assign(new Event('keydown',{cancelable:true}), {key:'Enter'}, extra)
+    Object.defineProperty(event, 'target', {value:document})
+    return window.dispatchEvent(event)
+  }
+  assert.equal(enter({shiftKey:true}), true)
+  assert.equal(enter({isComposing:true}), true)
+  assert.equal(enter(), false)
+  controller.abort()
+  assert.equal(enter(), true)
+  assert.deepEqual(calls.slice(1), ['确认选择','销毁处理器','销毁列表'])
+})
+
+test('Lab 3 迟到的内核结果、光标移动、失焦和卸载均不显示旧提示', async t => {
+  const {bind, calls, input, wait, editor, panel, requests, controller} = fixture(t, '3.6.3')
+  await bind()
+  const reply = {start:0, end:3, matches:['print']}
+  for (const invalidate of [
+    () => document.dispatchEvent(new Event('keydown')),
+    () => { editor.getOffsetAt = () => 2 },
+    () => document.dispatchEvent(new Event('focusout')),
+    () => { panel.sessionContext.session = {kernel:{}} },
+    () => { editor.model.value.text = 'print' },
+    () => controller.abort(),
+  ]) {
+    input('i')
+    await wait()
+    invalidate()
+    requests.shift().resolve(reply)
+    await setImmediate()
+  }
+  assert.deepEqual(calls, ['销毁处理器','销毁列表'])
+})

@@ -45,6 +45,44 @@
 }
 #hscredit-snippets :is(select,input:not([type=checkbox]),button) {padding:4px 8px;min-height:30px}
 #hscredit-snippets select, #hscredit-snippets input[type=search] {width:100%}
+@supports (appearance:base-select) and selector(select::picker(select)) {
+  #hscredit-snippets select > button {
+    flex:1;
+    margin:0;
+    padding:0;
+    min-height:0;
+    color:inherit;
+    border:0;
+    background:transparent;
+    text-align:start;
+    overflow:hidden;
+  }
+  #hscredit-snippets selectedcontent {
+    display:block;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  #hscredit-snippets select::picker-icon {
+    flex:none;
+    margin:-3px 3px 0 6px;
+    content:"";
+    width:6px;
+    height:6px;
+    border:solid currentColor;
+    border-width:0 1.5px 1.5px 0;
+    transform:rotate(45deg);
+  }
+  #hscredit-snippets select:open::picker-icon {margin-top:3px}
+  #hscredit-snippets select::picker(select) {
+    position-area:bottom span-left;
+    position-try-fallbacks:flip-block;
+    justify-self:end;
+    min-inline-size:anchor-size(width);
+    max-inline-size:min(520px, calc(100vw - 20px));
+    inline-size:max-content;
+  }
+}
 #hscredit-snippets input[type=number] {width:80px}
 #hscredit-snippets input[type=checkbox] {flex:none}
 #hscredit-snippets button {cursor:pointer;white-space:normal}

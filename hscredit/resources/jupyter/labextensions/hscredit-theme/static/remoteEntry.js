@@ -118,6 +118,13 @@
     link.rel = 'stylesheet'
     link.href = stylesheet.href
     const lifetime = new AbortController()
+    if (shared && app.commands) {
+      app.restored.then(async () => {
+        if (lifetime.signal.aborted) return
+        const {bindCompletion} = await import(new URL('completion.js', stylesheet).href)
+        await bindCompletion(app, shared, lifetime.signal)
+      }).catch(error => console.warn('JupyterLab 自动补全初始化失败', error))
+    }
     link.onload = async () => {
       try {
         await Promise.all([app.restored, document.fonts.load('600 13px AlimamaFangYuanTiVF', 'W衡')])

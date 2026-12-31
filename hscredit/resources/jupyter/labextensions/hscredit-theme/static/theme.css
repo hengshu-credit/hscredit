@@ -81,6 +81,100 @@
 :root[data-hscredit] :is(.jp-Toolbar, .lm-MenuBar, .jp-Dialog) :is(input, select, button) {
   font-family:var(--hs-app-font);
 }
+
+/* 保留原生表单的键盘、输入法和无障碍语义，浮层在 iframe 顶层绘制，不受右栏裁剪。 */
+:root[data-hscredit] select:not(.jp-OutputArea *),
+:root[data-hscredit] select:not(.jp-OutputArea *) option {
+  font-family:var(--hs-app-font);
+  font-variation-settings:var(--hs-variation);
+  font-size:var(--hs-font-body);
+  color:var(--hs-text);
+  background-color:var(--hs-surface);
+  border-radius:var(--hs-radius);
+}
+:root[data-hscredit] select:not(.jp-OutputArea *):not(:disabled):hover {
+  border-color:var(--hs-accent-text);
+}
+:root[data-hscredit] select:not(.jp-OutputArea *):is(:focus-visible,:open) {
+  outline:1px solid var(--hs-accent-text);
+  outline-offset:-1px;
+  border-color:var(--hs-accent-text);
+}
+:root[data-hscredit] select:not(.jp-OutputArea *):disabled {
+  color:var(--hs-muted);
+  background-color:var(--hs-soft);
+  cursor:not-allowed;
+}
+@supports (appearance:base-select) and selector(select::picker(select)) {
+  :root[data-hscredit] select:not(.jp-OutputArea *,[multiple],[size]),
+  :root[data-hscredit] select:not(.jp-OutputArea *,[multiple],[size])::picker(select) {
+    appearance:base-select;
+  }
+  :root[data-hscredit] select:not(.jp-OutputArea *,[multiple],[size]) {
+    align-items:center;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+    cursor:pointer;
+  }
+  :root[data-hscredit] select::picker-icon {
+    color:var(--hs-muted);
+    transition:rotate .15s;
+  }
+  :root[data-hscredit] select:open::picker-icon {rotate:180deg;color:var(--hs-accent-text)}
+  :root[data-hscredit] .jp-HTMLSelect select::picker-icon {display:none}
+  :root[data-hscredit] select:not(.jp-OutputArea *)::picker(select) {
+    box-sizing:border-box;
+    margin-block:4px;
+    padding-block:4px;
+    border:1px solid var(--hs-border);
+    border-radius:var(--hs-radius);
+    background:var(--hs-surface);
+    color:var(--hs-text);
+    box-shadow:0 4px 16px var(--hs-shadow);
+    max-block-size:min(312px,45vh);
+    max-inline-size:calc(100vw - 20px);
+    overflow:auto;
+    overscroll-behavior:contain;
+    scrollbar-color:var(--hs-muted) var(--hs-soft);
+    scrollbar-width:thin;
+  }
+  :root[data-hscredit] select:not(.jp-OutputArea *,[multiple],[size]) option {
+    padding:6px 12px;
+    line-height:20px;
+    overflow-wrap:anywhere;
+    white-space:normal;
+    cursor:pointer;
+  }
+  :root[data-hscredit] select:not(.jp-OutputArea *) option::checkmark {display:none}
+  :root[data-hscredit] select:not(.jp-OutputArea *) option:checked {
+    color:var(--hs-accent-text);
+    background:var(--hs-accent-soft);
+    font-weight:600;
+  }
+  :root[data-hscredit] select:not(.jp-OutputArea *) option:enabled:is(:hover,:focus-visible) {
+    color:var(--hs-accent-text);
+    background:var(--hs-hover);
+  }
+  :root[data-hscredit] select:not(.jp-OutputArea *) option:focus-visible {
+    outline:1px solid var(--hs-accent-text);
+    outline-offset:-1px;
+  }
+  :root[data-hscredit] select:not(.jp-OutputArea *) option:disabled {color:var(--hs-muted);cursor:not-allowed}
+}
+:root[data-hscredit] .jp-Completer {
+  border:1px solid var(--hs-border);
+  background:var(--hs-surface);
+  color:var(--hs-text);
+  box-shadow:0 4px 16px var(--hs-shadow);
+  font-family:var(--hs-app-font);
+}
+:root[data-hscredit] .jp-Completer-item:hover {background:var(--hs-hover)}
+:root[data-hscredit] .jp-Completer-item.jp-mod-active {
+  color:var(--hs-accent-text);
+  background:var(--hs-accent-soft);
+}
+:root[data-hscredit] .jp-Completer-item mark {background:transparent;color:var(--hs-accent-text)}
 :root[data-hscredit] :is(.cm-editor, .cm-scroller, .cm-content, .cm-gutters, .CodeMirror, .CodeMirror pre, .jp-OutputArea-output pre, .jp-RenderedText, .jp-RenderedText pre, .jp-RenderedHTMLCommon code, .jp-InputPrompt, .jp-OutputPrompt) {
   font-family:var(--jp-code-font-family);
   font-variation-settings:var(--hs-variation);

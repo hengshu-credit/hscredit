@@ -1,5 +1,7 @@
 """嵌入式 JupyterLab 的启动、鉴权、同源隔离和文件持久化。"""
 
+from importlib.metadata import version
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -34,7 +36,7 @@ def test_platform_starts_lab_before_menu_and_guards_http_and_websocket(tmp_path)
         assert page.status_code == 200
         assert "jupyter-config-data" in page.text and lab.token not in page.text
         for extension, resources in {
-            "hscredit-theme": ("remoteEntry.js", "theme.css"),
+            "hscredit-theme": ("remoteEntry.js", "theme.css", "completion.js"),
             "hscredit-snippets": ("remoteEntry.js", "panel.css", "panel.js", "notebook.js", "code.js"),
         }.items():
             assert extension in page.text
@@ -44,6 +46,27 @@ def test_platform_starts_lab_before_menu_and_guards_http_and_websocket(tmp_path)
                 assert lab.token not in asset.text
         assert "set-cookie" not in page.headers
         assert "frame-ancestors 'self'" in page.headers["content-security-policy"]
+
+        # 从 Lab 实际加载的 schema 核对默认值，确保用户设置仍可独立覆盖。
+        def defaults(plugin):
+            settings = client.get("/jupyter/lab/api/settings/@jupyterlab/" + plugin)
+            assert settings.status_code == 200, settings.text
+            return {key: field.get("default") for key, field in settings.json()["schema"]["properties"].items()}
+
+        manager = defaults("extensionmanager-extension:plugin")
+        assert manager["enabled"] is True
+        # 只有 enabled 时只显示侧栏图标，目录仍然需要先点击「启用」。
+        assert manager["disclaimed"] is True
+        for plugin, option in [
+            ("notebook-extension:tracker", "codeCellConfig"),
+            ("console-extension:tracker", "promptCellConfig"),
+            ("fileeditor-extension:plugin", "editorConfig"),
+        ]:
+            default = defaults(plugin)[option]
+            assert default["autoClosingBrackets"] is True and default["matchBrackets"] is True
+        if int(version("jupyterlab").split(".")[0]) >= 4:
+            completion = defaults("completer-extension:manager")
+            assert completion["autoCompletion"] is True and completion["showDocumentationPanel"] is True
         for headers in ({"Origin": "http://127.0.0.1:9999"}, {"Sec-Fetch-Site": "same-site"}, {"Sec-Fetch-Site": "cross-site"}):
             assert client.get("/jupyter/api/contents", headers=headers).status_code == 403
         for origin in ("http://127.0.0.1:9999", "null", "https://example.org"):
@@ -64,6 +87,17 @@ def test_shared_platform_does_not_spawn_lab(tmp_path):
         assert client.get("/jupyter/api/contents").status_code == 403
         assert client.get("/api/datasets").status_code == 200
         assert not (tmp_path / "jupyter").exists()
+
+
+def test_editor_defaults_preserve_existing_user_choices(tmp_path, monkeypatch):
+    path = tmp_path / "jupyter/settings/@jupyterlab/notebook-extension/tracker.jupyterlab-settings"
+    path.parent.mkdir(parents=True)
+    saved = '{\n// 个人设置\n"codeCellConfig": {"autoClosingBrackets": false, "lineNumbers": true}\n}'
+    path.write_text(saved, encoding="utf-8")
+    monkeypatch.setenv("JUPYTER_CONFIG_PATH", str(tmp_path / "其他配置"))
+    env = jupyter._environment(tmp_path, "test")
+    assert env["JUPYTER_CONFIG_PATH"].split(jupyter.os.pathsep)[0] == str(tmp_path / "其他配置")
+    assert path.read_text(encoding="utf-8") == saved
 
 
 def test_missing_lab_preserves_platform_and_reports_install_command(tmp_path, monkeypatch):

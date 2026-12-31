@@ -100,6 +100,8 @@ def _environment(root, token):
         PYTHONPATH=os.pathsep.join(filter(None, python_paths)),
         JUPYTER_TOKEN=token,
         JUPYTER_CONFIG_DIR=str(home / "config"),
+        # 通过 Lab 的默认值层加载编辑器和扩展选项，保留用户已保存的设置以及 JSONC 注释。
+        JUPYTER_CONFIG_PATH=os.pathsep.join(filter(None, (env.get("JUPYTER_CONFIG_PATH"), str(extensions)))),
         JUPYTER_RUNTIME_DIR=str(home / "runtime"),
         JUPYTER_PATH=os.pathsep.join(filter(None, paths)),
         JUPYTERLAB_SETTINGS_DIR=str(home / "settings"),

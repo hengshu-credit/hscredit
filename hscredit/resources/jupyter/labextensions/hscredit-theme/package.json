@@ -1,7 +1,8 @@
 {
   "name": "hscredit-theme",
   "version": "1.0.0",
-  "description": "在内嵌 JupyterLab 中同步衡枢真信工作台的配色和字体",
+  "type": "module",
+  "description": "在内嵌 JupyterLab 中同步衡枢真信工作台的配色、字体和编辑器补全体验",
   "license": "MIT",
   "jupyterlab": {
     "extension": true,

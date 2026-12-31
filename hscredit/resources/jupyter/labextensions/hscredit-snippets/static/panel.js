@@ -56,8 +56,15 @@ const template = `
 
 function options(select, items, current) {
   const list = items.map(({name, id}) => new Option(name, id ?? name))
+  // 可定制 select 的收起值独立截断，长数据集路径不占用箭头的位置。
+  if (window.HTMLSelectedContentElement && CSS.supports('appearance:base-select')) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.append(document.createElement('selectedcontent'))
+    list.unshift(button)
+  }
   select.replaceChildren(...list)
-  if (list.some(item => item.value === current)) select.value = current
+  if (current && list.some(item => item.value === current)) select.value = current
 }
 
 export function setupPanel(panel, app, frame) {
@@ -165,8 +172,8 @@ export function setupPanel(panel, app, frame) {
     const changed = item?.id !== selected?.id || item?.revision !== selected?.revision
     item = selected
     columns = item?.columns || []
-    options(ui.dataset, catalog.options, item?.id)
-    if (!item) ui.dataset.prepend(new Option(catalog.options.length ? '请选择数据集' : '暂无数据集', '', true, true))
+    const placeholder = {name:catalog.options.length ? '请选择数据集' : '暂无数据集',id:''}
+    options(ui.dataset, item ? catalog.options : [placeholder,...catalog.options], item?.id)
     ui.dataset.disabled = !catalog.options.length
     ui.size.textContent = item ? item.rows.toLocaleString() + (item.kind === 'graph' ? ' 个标签' : ' 行 · ' + columns.length.toLocaleString() + ' 列') : catalog.options.length ? '请选择数据集' : '请从平台数据管理导入数据'
     ui.version.textContent = item ? '固定版本 v' + item.revision : ''

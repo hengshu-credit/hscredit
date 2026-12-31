@@ -1,0 +1,19 @@
+{
+  "@jupyterlab/extensionmanager-extension:plugin": {
+    "enabled": true,
+    "disclaimed": true
+  },
+  "@jupyterlab/notebook-extension:tracker": {
+    "codeCellConfig": {"autoClosingBrackets": true, "matchBrackets": true}
+  },
+  "@jupyterlab/fileeditor-extension:plugin": {
+    "editorConfig": {"autoClosingBrackets": true, "matchBrackets": true}
+  },
+  "@jupyterlab/console-extension:tracker": {
+    "promptCellConfig": {"autoClosingBrackets": true, "matchBrackets": true}
+  },
+  "@jupyterlab/completer-extension:manager": {
+    "autoCompletion": true,
+    "showDocumentationPanel": true
+  }
+}
