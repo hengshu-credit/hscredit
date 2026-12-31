@@ -222,11 +222,15 @@ def read_snapshot(workspace, dataset_id, revision, *, source="pandas_frame", acq
     elif source == "query_database":
         import asyncio
         import json
+        from hscredit.database.registry import NOSQL_PORTS
         from .database_import import DatabaseImportRequest, query_dataframe
 
         connection = json.loads(os.environ["HSCREDIT_FLOW_DB_CONNECTION" + suffix])
-        sql = config.get("sql") or os.environ["HSCREDIT_FLOW_SQL" + suffix]
-        result = asyncio.run(query_dataframe(DatabaseImportRequest(**connection, name="流程取数", sql=sql)))
+        if config.get("db_type") and config["db_type"] != connection.get("db_type"):
+            raise ValueError("刷新连接的数据库类型与流程取数配置不一致")
+        field = "query" if connection.get("db_type") in NOSQL_PORTS else "sql"
+        query = config.get(field) or os.environ["HSCREDIT_FLOW_" + field.upper() + suffix]
+        result = asyncio.run(query_dataframe(DatabaseImportRequest(**connection, name="流程取数", **{field: query})))
     elif source == "download_table":
         url = os.environ.get("HSCREDIT_FLOW_URL" + suffix) or config.get("url", "")
         result = download_frame(DownloadRequest(url=url, format=config.get("format", "auto"), encoding=encoding, sheet=sheet, **replay_request(config, suffix)))

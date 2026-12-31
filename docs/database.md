@@ -20,9 +20,12 @@
 | Redis | `pip install hscredit[db-redis]` | redis-py 原生 ConnectionPool / BlockingConnectionPool |
 | MongoDB | `pip install hscredit[db-mongodb]` | PyMongo MongoClient 内建连接池 |
 | Elasticsearch | `pip install "hscredit[db-elasticsearch]"` | Elasticsearch 8.17 至 8.x，官方 Python 客户端原生连接池 |
+| Neo4j | `pip install "hscredit[db-neo4j]"` | neo4j，Bolt 直连，默认端口 7687 |
+| NebulaGraph | `pip install "hscredit[db-nebula]"` | nebula3-python，graphd 连接池，默认端口 9669 |
+| ArangoDB | `pip install "hscredit[db-arangodb]"` | python-arango，HTTP(S) 直连，默认端口 8529 |
 | 全部数据库 | `pip install hscredit[database-all]` | 安装以上全部数据库驱动 |
 
-缺少驱动时只会在创建对应 `Database` 时抛出中文 `DependencyError`，不会阻止其他 hscredit 模块导入。
+驱动按需加载。缺少驱动时，对应的 `Database` 初始化会抛出 `DatabaseConnectionError`，其原因是 `DependencyError`，其他模块仍可导入。连接后可调用 `db.ping()` 验证当前连接。
 
 ## 建立连接池
 
@@ -261,6 +264,31 @@ third_party_calls = pd.DataFrame.from_records(calls)
 `read_one` 返回首条命中的 `_source` 字典，无匹配时返回 `None`。`read_many` 返回字典列表，无匹配时返回 `[]`。`read` 默认与 `read_many` 一致，`many=False` 或单独指定 `limit=1` 时返回单条。`projection` 用于选取 `_source` 字段，嵌套对象和数组保留原结构。
 
 `limit` 控制总条数，默认 0 表示取全部匹配结果。`page_size` 控制单次请求的条数，默认为 1,000。跨页时使用同一时间点快照（PIT）和 `search_after`。结果列表驻留在内存中，大范围分析可用 `range` 按 `created_at` 划分时间窗，并用 `projection` 选取所需字段。
+
+## 图数据库只读查询
+
+选择与引擎对应的原生语句，在第二个参数中传入绑定值。图数据库支持 `read_many`、`read_one`、`read` 和 `query`。前三个方法返回记录字典列表或单条记录，`query` 默认返回 DataFrame，也可指定 `result="records"` 或 `result="rows"`。连接使用只读账号，查询只接受一条读取语句，不支持注释、写操作、过程调用和自定义扩展函数。
+
+```python
+import os
+from hscredit.database import Database
+
+connection = dict(host=os.environ["GRAPH_HOST"], username=os.environ["GRAPH_USER"], password=os.environ["GRAPH_PASSWORD"])
+
+with Database("neo4j", **connection, database="neo4j", secure=True) as db:
+    customers = db.query(
+        "MATCH (c:Customer) WHERE c.score >= $minimum RETURN c.id AS customer_id, c.score AS score LIMIT 100",
+        params={"minimum": 600},
+    )
+```
+
+| 类型和别名 | 数据库设置 | 取数示例 |
+| --- | --- | --- |
+| `neo4j` | 省略 `database` 时使用账号默认库 | `db.read_many("MATCH (a)-[r]->(b) RETURN a.id AS src, b.id AS dst, type(r) AS edge LIMIT 100")` |
+| `nebula`、`nebulagraph`、`nebula_graph` | `database` 必填，指定图空间。暂不支持 TLS 直连 | `db.read_many("MATCH (c:customer) RETURN id(c) AS customer_id, c.customer.score AS score LIMIT 100")` |
+| `arangodb`、`arango` | 默认 `_system`，支持 `secure=True` | `db.read_many("FOR c IN customers FILTER c.score >= @min LIMIT 100 RETURN c", {"min": 600})` |
+
+图查询返回的节点、路径和嵌套属性可保留在记录中。用于建模时建议直接返回命名的标量字段。ArangoDB 的标量结果统一放入「值」列。大结果集应在原生查询中限制返回量，`read_many(limit=...)` 控制客户端收集的条数。
 
 ## 参数化查询与 SQL 执行
 

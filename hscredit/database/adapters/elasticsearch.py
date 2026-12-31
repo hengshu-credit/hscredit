@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 
 from ...exceptions import DependencyError, ValidationError
-from ..exceptions import DatabaseCapabilityError, DatabaseQueryError, database_error_from
+from ..exceptions import DatabaseCapabilityError, DatabaseConnectionError, DatabaseQueryError, database_error_from
 from ..types import DatabaseCapabilities, PoolOptions
 from .base import BaseDatabaseAdapter
 
@@ -14,6 +14,7 @@ class ElasticsearchAdapter(BaseDatabaseAdapter):
     **参数**
 
     :param connect_kwargs: 原生客户端连接参数，支持 hosts、api_key、basic_auth 和 ca_certs。
+        单节点可用 host、port（默认 9200）和 secure（启用 HTTPS）代替 hosts。
     :param pool_options: 使用原生连接池，节点连接数由连接参数 connections_per_node 指定。
 
     **属性**
@@ -39,7 +40,30 @@ class ElasticsearchAdapter(BaseDatabaseAdapter):
             from elasticsearch import Elasticsearch
         except ImportError as exc:
             raise DependencyError("缺少 Elasticsearch 可选依赖，请安装 hscredit[db-elasticsearch]") from exc
-        self.client = Elasticsearch(**self.connect_kwargs)
+        options = dict(self.connect_kwargs)
+        if "host" in options:
+            if "hosts" in options or "cloud_id" in options:
+                raise ValidationError("Elasticsearch 单节点 host 不能与 hosts 或 cloud_id 同时使用")
+            host = options.pop("host")
+            port = options.pop("port", 9200)
+            secure = options.pop("secure", False)
+            if not isinstance(host, str) or not host.strip() or type(port) is not int or not 1 <= port <= 65535:
+                raise ValidationError("请填写 Elasticsearch 主机名和有效 TCP 端口")
+            if not isinstance(secure, bool):
+                raise ValidationError("Elasticsearch secure 必须是布尔值")
+            options["hosts"] = [{"scheme": "https" if secure else "http", "host": host.strip(), "port": port}]
+        self.client = Elasticsearch(**options)
+
+    def ping(self) -> bool:
+        """执行 HEAD 请求探测连接，无需访问具体索引。"""
+        self.ensure_open()
+        try:
+            success = self.client.ping()
+        except Exception as exc:
+            raise database_error_from(DatabaseConnectionError, "Elasticsearch 连接探测失败", cause=exc, params=self.connect_kwargs)
+        if not success:
+            raise DatabaseConnectionError("Elasticsearch 连接探测失败，请检查地址和认证信息")
+        return True
 
     def read(self, index, selector=None, *, many=None, limit=0, **options):
         if many is not None and not isinstance(many, bool):

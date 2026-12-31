@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any, List, Optional
 
 from ...exceptions import DependencyError, ValidationError
-from ..exceptions import DatabaseQueryError, DatabaseWriteError
+from ..exceptions import DatabaseConnectionError, DatabaseQueryError, DatabaseWriteError, database_error_from
 from ..types import DatabaseCapabilities, NoSQLWriteResult, RedisPoolOptions
 from .base import BaseDatabaseAdapter
 
@@ -33,9 +33,28 @@ class RedisAdapter(BaseDatabaseAdapter):
         pool_class = redis_module.BlockingConnectionPool if self.pool_options.blocking else redis_module.ConnectionPool
         connection_options = dict(self.connect_kwargs)
         url = connection_options.pop("url", None)
+        # 直接构造连接池时须指定 TLS 连接类；ssl 开关只在 Redis(...) 中解析。
+        secure = connection_options.pop("ssl", False)
+        if not isinstance(secure, bool):
+            raise ValidationError("Redis ssl 必须是布尔值")
+        if secure:
+            if url is not None or "connection_class" in connection_options:
+                raise ValidationError("Redis ssl=True 仅用于主机连接，使用 URL 时请指定 rediss://")
+            connection_options["connection_class"] = redis_module.SSLConnection
         pool_kwargs = {**connection_options, **self.pool_options.to_redis_kwargs()}
         self.pool = pool_class.from_url(url, **pool_kwargs) if url is not None else pool_class(**pool_kwargs)
         self.client = redis_module.Redis(connection_pool=self.pool)
+
+    def ping(self) -> bool:
+        """执行 PING 验证当前连接和身份认证。"""
+        self.ensure_open()
+        try:
+            success = self.client.ping()
+        except Exception as exc:
+            raise database_error_from(DatabaseConnectionError, "Redis 连接探测失败", cause=exc, params=self.connect_kwargs)
+        if not success:
+            raise DatabaseConnectionError("Redis 未返回预期的 PONG 响应")
+        return True
 
     def load_redis_module(self) -> Any:
         """按需加载 redis-py。"""

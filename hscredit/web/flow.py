@@ -175,7 +175,7 @@ class FieldSetParams(ConfigModel):
 
 
 class Acquisition(DownloadOptions, ConfigModel):
-    """记录重取快照所需的文件、内置数据或 SQL 配置。
+    """记录重取快照所需的文件、内置数据或数据库查询配置。
 
     **参数**
 
@@ -186,7 +186,8 @@ class Acquisition(DownloadOptions, ConfigModel):
     :param sheet: Excel 工作表名称或序号。
     :param url: 远程表格地址。
     :param db_type: 数据库驱动类型。
-    :param sql: 从数据库读取样本的查询语句。
+    :param sql: SQL 数据库的取数语句。
+    :param query: NoSQL 的 JSON 查询或图数据库的原生取数语句。
     :param required_headers: 刷新时另行提供值的 HTTP 请求头名称。
     :param require_body: 刷新时是否需要重新提供请求体。
 
@@ -209,6 +210,7 @@ class Acquisition(DownloadOptions, ConfigModel):
     url: str = ""
     db_type: str = ""
     sql: str = ""
+    query: str = ""
     required_headers: List[str] = Field(default_factory=list)
     require_body: bool = False
 

@@ -179,6 +179,9 @@ def test_database_optional_dependencies_are_split_by_backend():
         "db-redis",
         "db-mongodb",
         "db-elasticsearch",
+        "db-neo4j",
+        "db-nebula",
+        "db-arangodb",
         "database-all",
     }
     assert expected_groups.issubset(extras)
@@ -187,4 +190,7 @@ def test_database_optional_dependencies_are_split_by_backend():
     assert any(item.startswith("redis>=6.2") for item in extras["db-redis"])
     assert any(item.startswith("pymongo>=4.6") for item in extras["db-mongodb"])
     assert "db-elasticsearch" in extras["database-all"][0]
+    for group, driver in {"db-neo4j": "neo4j", "db-nebula": "nebula3-python", "db-arangodb": "python-arango"}.items():
+        assert extras[group][0].startswith(driver + ">=")
+        assert group in extras["database-all"][0]
     assert "database-all" in extras["all"][0]

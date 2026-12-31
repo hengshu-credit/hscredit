@@ -109,12 +109,21 @@ class Database:
         if self._closed:
             raise StateError("数据库连接已经关闭")
 
+    def ping(self) -> bool:
+        """执行最小只读探测，SQL 使用常量查询，NoSQL 使用对应适配器的探测方法。"""
+        self._ensure_open()
+        if self.adapter.is_nosql:
+            return bool(self._call_nosql("ping"))
+        sql = "SELECT 1 FROM DUAL" if self.database_type == "oracle" else "SELECT 1"
+        rows = self.query(sql, result="rows")
+        return bool(rows and rows[0][0] == 1)
+
     def query(self, sql: str, params: Any = None, result: str = "dataframe") -> Any:
         """一次性执行查询并返回全部结果。
 
         大结果集建议改用  :meth:`stream_query`  或  :meth:`read_query` ，避免一次性占用过多内存。
 
-        :param sql: 由当前数据库执行的查询 SQL。
+        :param sql: 查询 SQL，或图数据库的一条只读 Cypher、nGQL、AQL 查询。
         :type sql: str
         :param params: 按底层驱动参数风格绑定的 SQL 参数，默认为 ``None`` 。
         :type params: Any
@@ -166,7 +175,7 @@ class Database:
 
     @property
     def native_client(self) -> Any:
-        """返回 Redis、MongoDB 或 Elasticsearch 适配器持有的原生客户端。"""
+        """返回公开了原生客户端的适配器所持有的客户端。"""
 
         self._ensure_open()
         client = getattr(self.adapter, "client", None)
@@ -182,20 +191,20 @@ class Database:
         return method(*args, **kwargs)
 
     def read_one(self, resource: Any, selector: Any = None, **options: Any) -> Any:
-        """读取单个 Redis key、MongoDB 或 Elasticsearch 文档。
+        """读取单个 Redis key、首条文档或首条图查询记录。
 
-        :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
-        :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
+        :param resource: Redis key、MongoDB 集合名、Elasticsearch 索引模式或图查询语句。
+        :param selector: MongoDB 查询条件、Elasticsearch Query DSL 子句或图查询绑定参数，默认 None。
         :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
         """
 
         return self._call_nosql("read_one", resource, selector, **options)
 
     def read_many(self, resource: Any, selector: Any = None, **options: Any) -> Any:
-        """批量读取 Redis keys、MongoDB 或 Elasticsearch 文档。
+        """批量读取 Redis 键值、文档或图查询记录。
 
-        :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
-        :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
+        :param resource: Redis key 序列、MongoDB 集合名、Elasticsearch 索引模式或图查询语句。
+        :param selector: MongoDB 查询条件、Elasticsearch Query DSL 子句或图查询绑定参数，默认 None。
         :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
         """
 
@@ -204,8 +213,8 @@ class Database:
     def read(self, resource: Any, selector: Any = None, **options: Any) -> Any:
         """根据输入形态自适应执行单条或批量读取。
 
-        :param resource: Redis key、MongoDB 集合名或 Elasticsearch 索引模式。批量读取 Redis 时可传 key 序列。
-        :param selector: MongoDB 查询条件或 Elasticsearch Query DSL 子句，默认 None。
+        :param resource: Redis key 或 key 序列、MongoDB 集合名、Elasticsearch 索引模式或图查询语句。
+        :param selector: MongoDB 查询条件、Elasticsearch Query DSL 子句或图查询绑定参数，默认 None。
         :param options: 后端读取选项，例如 Elasticsearch 的 projection、sort 和 page_size。
         """
 

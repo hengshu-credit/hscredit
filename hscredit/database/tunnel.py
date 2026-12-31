@@ -14,10 +14,12 @@ from urllib.parse import urlsplit
 
 from ..exceptions import DependencyError
 from .exceptions import DatabaseConnectionError
+from .registry import NOSQL_PORTS
 
 _AUTH_METHODS = {"password": ("password",), "key": ("publickey",), "key_password": ("publickey", "password")}
 _TCP_PORTS = {"mysql": 3306, "starrocks": 9030, "clickhouse": 8123, "hive": 10000, "impala": 21050}
 TCP_DATABASES = frozenset((*_TCP_PORTS, "oracle"))
+_FORWARD_PORTS = {**_TCP_PORTS, **NOSQL_PORTS}
 LOCAL_HOST = "127.0.0.1"
 
 
@@ -161,7 +163,8 @@ async def forward_database(ssh, db_type, options):
     else:
         host = options.get("host", "localhost")
         clickhouse_https = db_type == "clickhouse" and (options.get("secure") or options.get("interface") == "https")
-        default_port = 8443 if clickhouse_https else _TCP_PORTS[db_type]
+        # 工作台的 NoSQL 连接已限定为单个 TCP 地址。原生客户端的 URI 和集群连接不在这里重写。
+        default_port = 8443 if clickhouse_https else _FORWARD_PORTS[db_type]
         port = options.get("port") or default_port
         if not isinstance(host, str) or not host.strip() or type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("请填写跳板机可访问的数据库主机和有效 TCP 端口")

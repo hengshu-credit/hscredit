@@ -1,12 +1,13 @@
 """MongoDB 连接池与统一 NoSQL 读写契约测试。"""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from hscredit.database import Database, NoSQLWriteResult, register_adapter
+from hscredit.database import Database, DatabaseConnectionError, NoSQLWriteResult, register_adapter
 from hscredit.database.adapters.mongodb import MongoDBAdapter
-from hscredit.exceptions import ValidationError
+from hscredit.exceptions import StateError, ValidationError
 
 
 class ObservableCursor:
@@ -100,6 +101,7 @@ class ObservableMongoDatabase:
     def __init__(self, name):
         self.name = name
         self.collections = {}
+        self.command = Mock(return_value={"ok": 1.0})
 
     def __getitem__(self, collection_name):
         return self.collections.setdefault(collection_name, ObservableCollection(collection_name))
@@ -164,6 +166,29 @@ def test_mongodb_uses_mongo_client_pool_options_and_exposes_native_client(databa
     assert database.adapter.capabilities.streaming_read is False
     assert database.adapter.capabilities.native_bulk_write is True
     assert database.adapter.capabilities.metadata_export is False
+
+
+def test_mongodb_ping_checks_reply_on_selected_database(database):
+    with database:
+        command = database.native_client["risk"].command
+        assert database.adapter.ping() is True
+        command.assert_called_once_with("ping")
+        command.return_value = {"ok": 0}
+        with pytest.raises(DatabaseConnectionError):
+            database.adapter.ping()
+        command.side_effect = RuntimeError("timeout")
+        with pytest.raises(DatabaseConnectionError) as error:
+            database.adapter.ping()
+        assert error.value.driver_error is command.side_effect
+    with pytest.raises(StateError):
+        database.adapter.ping()
+
+
+def test_mongodb_invalid_database_selection_releases_client(monkeypatch):
+    monkeypatch.setattr(ObservableMongoClient, "__getitem__", Mock(side_effect=ValueError("数据库名无效")))
+    with pytest.raises(DatabaseConnectionError):
+        Database("observable_mongodb", database="invalid/name")
+    assert ObservableMongoClient.instances[-1].closed
 
 
 def test_mongodb_explicit_read_methods_apply_projection_sort_skip_and_limit(database):

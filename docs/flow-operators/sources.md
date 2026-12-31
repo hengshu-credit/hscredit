@@ -93,7 +93,7 @@ source_data = sources.read_snapshot(workspace, asset['id'], asset['revision'], s
 
 ## 数据库直连 `query_database`
 
-执行取数 SQL，将查询结果作为下游节点的输入。
+执行 SQL 或 NoSQL 只读查询，将文档、键值或图查询结果作为表格传给下游节点。
 
 - 输入　无上游端口
 - 输出　数据表

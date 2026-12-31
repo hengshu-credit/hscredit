@@ -370,9 +370,24 @@ Harness 通过 `hsflow` 技能调用下列 MCP 工具。模型可从实时目录
 (platform-database-import)=
 ### 从数据库导入数据集
 
-在 **数据管理 → 数据资产 → 导入数据集** 中选择 **数据库查询**。选择数据库类型，填写连接地址和只读账号，输入取数 SQL 和数据集名称，再点 **导入并预览**。查询支持单条 `SELECT`、`WITH`、筛选和多表关联。关联结果中同名的字段需要分别指定别名。
+在 **数据管理 → 数据资产 → 导入数据集 → 数据库查询** 中选择 **SQL** 或 **NoSQL**，再选数据库类型。填写主机、端口和只读账号，点击 **测试连接**。填入查询和数据集名称后点击 **导入并预览**。数据字典和流程画布的数据库直连也支持这两种方式。
 
-数据集导入、数据字典和流程画布的数据库查询共用 SQL 代码编辑器。输入关键字时会显示补全候选，可拖动右下角调整编辑区高度。点击 **格式化代码** 或按 `Shift + Alt + F`，平台会按选定的数据库类型整理语句。格式化只提交 SQL 文本和数据库类型，无需填写连接信息，也不会执行查询。
+**SQL** 支持 MySQL / MariaDB、StarRocks、Hive、Impala、Oracle、ClickHouse 和 MaxCompute。输入一条只读 `SELECT`，可使用 `WITH`、筛选和多表关联。结果中的同名字段请分别指定别名。SQL 编辑器支持关键字补全和拖动调整高度。点击 **格式化代码** 或按 `Shift + Alt + F` 可按方言整理语句。格式化只提交 SQL 文本和数据库类型，不会执行查询。
+
+**NoSQL** 下的 **填入示例** 会插入所选引擎的查询模板。文档、键值和搜索使用 JSON，图数据库使用单条原生只读语句。以下示例中的集合、索引、键和字段名请换成自己的名称。
+
+| 数据库 | 连接设置 | 查询示例 |
+| --- | --- | --- |
+| MongoDB | 必填数据库名，认证数据库默认 `admin` | `{"collection":"customers","filter":{"score":{"$gte":600}},"projection":{"_id":0,"score":1},"sort":[["score",-1]],"skip":0,"limit":100}` |
+| Redis | 数据库编号默认 `0` | `{"keys":["customer:1","customer:2"],"decode_json":true}` |
+| Elasticsearch | 在查询中指定索引名或索引模式 | `{"index":"customers-*","query":{"match_all":{}},"_source":["customer_id","score"],"limit":100}` |
+| Neo4j | 留空时使用账号默认库 | `MATCH (c:Customer) RETURN c.id AS customer_id, c.score AS score LIMIT 100` |
+| NebulaGraph | 必填图空间名，使用 graphd 端口 | `MATCH (c:customer) RETURN id(c) AS customer_id, c.customer.score AS score LIMIT 100` |
+| ArangoDB | 默认库为 `_system` | `FOR c IN customers LIMIT 100 RETURN {customer_id:c._key, score:c.score}` |
+
+MongoDB 的 `filter` 和 Elasticsearch 的 `query` 用于筛选，两者均可用 `sort` 排序。省略 `limit` 或设为 0 时读取全部命中记录。Redis 批量读取指定的字符串键，默认输出「键」「值」两列，按输入顺序保留重复键，未命中或非字符串值为空。设置 `decode_json` 为 `true` 可展开 JSON 对象的顶层字段，并保留「键」列。
+
+图查询结果作为表格快照导入。建议直接返回带有别名的标量字段，节点、路径、数组等嵌套结果会转为 JSON 文本。需要导入带拓扑和任务标签的图学习样本时，请使用单独的 **图数据集** 页签。请勿在查询文本中写入凭据，查询会用于表单草稿或流程重放。
 
 数据库位于内网时，开启 **使用 SSH 隧道**。数据库地址按跳板机可访问的地址填写；下方的 SSH 主机、端口和用户名填写跳板机的登录信息。Oracle 经隧道连接时使用 `主机:端口/服务名`。SSH 认证方式支持：
 
@@ -380,11 +395,11 @@ Harness 通过 `hsflow` 技能调用下列 MCP 工具。模型可从实时目录
 - **公钥**：选择与跳板机授权公钥配对的本地私钥；私钥已加密时填写私钥口令。
 - **账号密码 + 公钥**：同时提供登录密码和私钥，支持跳板机要求公钥通过后再验证密码的认证流程。
 
-平台默认按运行平台账号的 `~/.ssh/known_hosts` 核对跳板机身份，也可填写管理员提供的 SHA256 主机指纹。点击 **测试连接** 会通过当前配置执行探测查询，无需填写取数 SQL 或数据集名称。测试与导入分别建立连接，完成后关闭。凭据和私钥仅在本次请求中使用。
+平台默认按运行平台账号的 `~/.ssh/known_hosts` 核对跳板机身份，也可填写管理员提供的 SHA256 主机指纹。NoSQL 可使用单节点 SSH 转发，TLS 直连与 SSH 转发互斥。NebulaGraph 暂不支持 TLS 直连。**测试连接** 无需填写查询或数据集名称。测试与导入分别建立连接，完成后关闭。凭据和私钥仅在本次请求中使用。
 
-平台通过 `hscredit.database.Database.stream_query` 分块读取完整结果，导入数据集时不设行数和字段数上限。导入后自动选中新数据集，可直接预览、划分、探索或建模。后续任务读取本次导入的本地快照。需要取最新数据时，可再次执行查询，保存为新的数据集。平台仅在导入期间使用连接参数。
+平台使用 `hscredit.database.Database.ping` 测试连接，使用 `stream_query` 分块读取 SQL 结果，使用 `read_many` 读取 NoSQL 结果。导入数据集时不设固定行列上限，大范围查询建议先筛选并限制返回量，以免占满内存。导入后可直接预览、划分、探索或建模。后续任务使用本地快照，需要最新数据时可重新取数。
 
-支持 MySQL / MariaDB、StarRocks、Hive、Impala、Oracle、ClickHouse 和 MaxCompute。在运行平台的 Python 环境安装对应扩展，例如 `pip install "hscredit[web,db-mysql]"`。各数据库驱动见[数据库指南](database.md)。
+在运行平台的 Python 环境安装对应扩展，例如 `pip install "hscredit[web,db-mongodb,db-neo4j]"`。各数据库驱动见[数据库指南](database.md)。
 
 ### 管理数据字典
 
@@ -766,7 +781,7 @@ target = {
 | Pickle 数据表 | 选择可信文件并确认来源，平台本机通过 `hscredit.utils.io.load_pickle` 读取，支持 DataFrame、Series、按列字典或记录列表，统一转换为 DataFrame。 |
 | 衡枢内置数据集 | 通过 `load_datasets` 选择衡枢现金贷全量字段（`hscredit_full`）、演示字段（`hscredit_dataset`）、德国信用、Titanic 或 Iris。字段选择和建模标签按实际数据配置。 |
 | 链接下载 | 填写 HTTP(S) 数据文件链接，支持按扩展名识别或指定格式、CSV 编码和 Excel 工作表。文件分块下载到本机临时目录。 |
-| 数据库直连 | 选择 MySQL/MariaDB、StarRocks、ClickHouse、Hive、Impala、Oracle 或 MaxCompute，填写连接参数并测试连接。执行一条只读取数 SQL，支持 WITH、JOIN 和可选 SSH 隧道。查询完整读取后才保存快照。 |
+| 数据库直连 | 选择 SQL 或 NoSQL，填写连接参数并测试连接。支持文档、键值、搜索和图数据库取数。查询完整读取后才保存表格快照。显式刷新时从 `HSCREDIT_FLOW_DB_CONNECTION` 读取相同数据库类型的连接配置。 |
 
 **链接下载与文件前处理。** 在「数据获取 → 链接下载」选择 GET 或 POST。请求头填写 JSON 对象，例如 `{"Accept":"application/json"}`。POST 的请求体按 UTF-8 原文发送，有请求体时默认使用 `application/json`，表单等格式可在请求头中指定 Content-Type。直接读取支持 CSV、XLSX 和 Parquet。
 

@@ -1,12 +1,13 @@
 """Redis 连接池与统一 NoSQL 读写契约测试。"""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from hscredit.database import Database, NoSQLWriteResult, register_adapter
+from hscredit.database import Database, DatabaseConnectionError, NoSQLWriteResult, register_adapter
 from hscredit.database.adapters.redis import RedisAdapter
-from hscredit.exceptions import ValidationError
+from hscredit.exceptions import StateError, ValidationError
 
 
 class ObservableRedisPool:
@@ -40,6 +41,7 @@ class ObservableRedisClient:
         self.values = {}
         self.calls = []
         self.closed = False
+        self.ping = Mock(return_value=True)
         type(self).instances.append(self)
 
     def get(self, key):
@@ -84,6 +86,7 @@ class ObservableRedisAdapter(RedisAdapter):
         return SimpleNamespace(
             ConnectionPool=ObservableRedisPool,
             BlockingConnectionPool=ObservableBlockingRedisPool,
+            SSLConnection="SSLConnection",
             Redis=ObservableRedisClient,
         )
 
@@ -116,6 +119,32 @@ def test_redis_uses_configured_blocking_pool_and_exposes_native_client():
     assert database.adapter.capabilities.streaming_read is False
     assert database.adapter.capabilities.native_bulk_write is True
     assert database.adapter.capabilities.metadata_export is False
+
+
+@pytest.mark.parametrize("secure", [False, True])
+def test_redis_tls_uses_pool_connection_class_and_ping(secure):
+    with Database("observable_redis", host="cache", port=6379, db=3, ssl=secure, password="secret") as db:
+        options = db.adapter.pool.kwargs
+        assert "ssl" not in options
+        assert options["db"] == 3
+        assert options.get("connection_class") == ("SSLConnection" if secure else None)
+        assert db.adapter.ping() is True
+        db.native_client.ping.assert_called_once_with()
+        db.native_client.ping.return_value = False
+        with pytest.raises(DatabaseConnectionError):
+            db.adapter.ping()
+        db.native_client.ping.side_effect = RuntimeError("secret")
+        with pytest.raises(DatabaseConnectionError) as error:
+            db.adapter.ping()
+        assert "secret" not in str(error.value)
+    with pytest.raises(StateError):
+        db.adapter.ping()
+
+
+def test_redis_tls_rejects_ambiguous_transport():
+    with pytest.raises(DatabaseConnectionError):
+        Database("observable_redis", url="redis://cache:6379", ssl=True)
+    assert not ObservableRedisPool.instances
 
 
 def test_redis_explicit_single_crud_returns_backend_neutral_result():

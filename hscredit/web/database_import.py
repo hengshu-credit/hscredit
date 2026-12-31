@@ -1,16 +1,19 @@
 """通过 hscredit 数据库接口读取查询结果，生成平台数据集快照。"""
 
 from contextlib import ExitStack, contextmanager
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 from pydantic import BaseModel, Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 
 from hscredit.database import Database, DatabaseConnectionError, DatabaseError, StreamState
+from hscredit.database.registry import NOSQL_PORTS
 from hscredit.exceptions import DependencyError
+from . import database_nosql
 from .database_tunnel import SSHTunnel, database_route
 
-DatabaseType = Literal["mysql", "starrocks", "clickhouse", "hive", "impala", "oracle", "maxcompute"]
+SQLType = Literal["mysql", "starrocks", "clickhouse", "hive", "impala", "oracle", "maxcompute"]
+DatabaseType = Union[SQLType, Literal["mongodb", "redis", "elasticsearch", "neo4j", "nebula", "arangodb"]]
 
 
 class DatabaseConnectionRequest(BaseModel):
@@ -21,6 +24,7 @@ class DatabaseConnectionRequest(BaseModel):
     username: str = ""
     password: SecretStr = SecretStr("")
     secure: bool = False
+    auth_source: str = ""
     auth_mechanism: Optional[Literal["PLAIN", "LDAP", "NOSASL", "GSSAPI"]] = None
     tunnel: Optional[SSHTunnel] = None
 
@@ -31,6 +35,8 @@ class DatabaseConnectionRequest(BaseModel):
         address = self.address.strip()
         if not address:
             raise ValueError("请填写数据库连接地址")
+        if self.db_type in NOSQL_PORTS:
+            return database_nosql.connection_options(self)
         password = self.password.get_secret_value()
         if self.db_type == "oracle":
             return {"dsn": address, "user": self.username, "password": password}
@@ -59,7 +65,8 @@ class DatabaseConnectionRequest(BaseModel):
 
 
 class DatabaseQueryRequest(DatabaseConnectionRequest):
-    sql: str = Field(min_length=1)
+    sql: str = ""
+    query: str = ""
 
 
 class DatabaseImportRequest(DatabaseQueryRequest):
@@ -67,7 +74,7 @@ class DatabaseImportRequest(DatabaseQueryRequest):
 
 
 class SQLFormatRequest(BaseModel):
-    db_type: DatabaseType
+    db_type: SQLType
     code: str = Field(max_length=200000)
 
     class Config:
@@ -136,9 +143,7 @@ def _database(db_type, options, proxy):
 async def check_database_connection(request):
     def probe(options, proxy):
         with _database(request.db_type, options, proxy) as database:
-            sql = "SELECT 1 FROM DUAL" if request.db_type == "oracle" else "SELECT 1"
-            rows = database.query(sql, result="rows")
-            if not rows or rows[0][0] != 1:
+            if not database.ping():
                 raise ValueError("数据库探测查询未返回预期结果")
 
     async with database_route(request) as (options, proxy):
@@ -146,8 +151,15 @@ async def check_database_connection(request):
     return {"message": "已通过 SSH 隧道连接数据库" if request.tunnel else "数据库连接成功"}
 
 
-def _read_snapshot(db_type, sql, options, proxy, limits):
-    with _database(db_type, options, proxy) as database, database.stream_query(sql, chunksize=10_000) as stream:
+def _read_snapshot(db_type, query, options, proxy, limits):
+    with _database(db_type, options, proxy) as database:
+        if db_type in NOSQL_PORTS:
+            return database_nosql.read_frame(database, db_type, query, limits)
+        return _read_sql(database, query, limits)
+
+
+def _read_sql(database, sql, limits):
+    with database.stream_query(sql, chunksize=10_000) as stream:
         for chunk in stream:
             if limits and (stream.rows_read > limits[0] or len(chunk.columns) > limits[1]):
                 raise ValueError(f"字典查询结果最多支持 {limits[0]} 行、{limits[1]} 列，请缩小查询范围")
@@ -158,9 +170,16 @@ def _read_snapshot(db_type, sql, options, proxy, limits):
 
 async def query_dataframe(request, *, limits=None):
     """用直连或 SSH 隧道执行只读查询，返回完整 DataFrame。"""
-    sql = _select_query(request.sql, request.db_type)
+    if request.db_type in NOSQL_PORTS:
+        if request.sql:
+            raise ValueError("NoSQL 请使用 query 字段填写查询")
+        query = database_nosql.parse_query(request.db_type, request.query, limits)
+    else:
+        if request.query or not request.sql.strip():
+            raise ValueError("请使用 sql 字段填写取数 SQL")
+        query = _select_query(request.sql, request.db_type)
     async with database_route(request) as (options, proxy):
-        frame = await run_in_threadpool(_read_snapshot, request.db_type, sql, options, proxy, limits)
+        frame = await run_in_threadpool(_read_snapshot, request.db_type, query, options, proxy, limits)
     if frame.empty:
         raise ValueError("查询结果为空，请调整查询条件")
     return frame
@@ -173,4 +192,4 @@ async def import_database_dataset(workspace, request):
     try:
         return await run_in_threadpool(workspace.add_dataset, frame, request.name)
     except (TypeError, OverflowError):
-        raise ValueError("查询结果包含无法保存的字段类型，请在 SQL 中转换为数值、日期或文本后导入") from None
+        raise ValueError("查询结果包含无法保存的字段类型，请在查询中转换为数值、日期或文本后导入") from None

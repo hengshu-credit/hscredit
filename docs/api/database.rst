@@ -1,7 +1,7 @@
 数据库 ``hscredit.database``
 ==============================
 
-统一 SQL/NoSQL 连接池、参数化查询、流式读取、自动建表、分批写入、Redis/MongoDB CRUD、元数据导出与适配器扩展 API。
+统一 SQL/NoSQL 连接、参数化查询、流式读取、自动建表、分批写入、Redis/MongoDB CRUD、Elasticsearch 文档检索、图数据库只读查询、元数据导出与适配器扩展 API。
 使用流程和后端能力矩阵见 :doc:`../database`。
 
 .. rubric:: 数据库门面

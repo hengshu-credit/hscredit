@@ -11,6 +11,7 @@ from .adapters.base import BaseDatabaseAdapter
 
 AdapterEntry = Union[str, Type[BaseDatabaseAdapter]]
 
+NOSQL_PORTS = {"mongodb": 27017, "redis": 6379, "elasticsearch": 9200, "neo4j": 7687, "nebula": 9669, "arangodb": 8529}
 
 _BUILTIN_ADAPTERS: Dict[str, AdapterEntry] = {
     "mysql": "hscredit.database.adapters.mysql:MySQLAdapter",
@@ -23,6 +24,9 @@ _BUILTIN_ADAPTERS: Dict[str, AdapterEntry] = {
     "redis": "hscredit.database.adapters.redis:RedisAdapter",
     "mongodb": "hscredit.database.adapters.mongodb:MongoDBAdapter",
     "elasticsearch": "hscredit.database.adapters.elasticsearch:ElasticsearchAdapter",
+    "neo4j": "hscredit.database.adapters.graph:Neo4jAdapter",
+    "nebula": "hscredit.database.adapters.graph:NebulaGraphAdapter",
+    "arangodb": "hscredit.database.adapters.graph:ArangoDBAdapter",
 }
 
 _ADAPTERS: Dict[str, AdapterEntry] = dict(_BUILTIN_ADAPTERS)
@@ -33,6 +37,9 @@ _ALIASES: Dict[str, str] = {
     "maxcomputer": "maxcompute",
     "mongo": "mongodb",
     "es": "elasticsearch",
+    "nebulagraph": "nebula",
+    "nebula_graph": "nebula",
+    "arango": "arangodb",
 }
 _REGISTERED_ALIASES: Dict[str, Tuple[str, ...]] = {}
 

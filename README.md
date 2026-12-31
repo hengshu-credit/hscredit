@@ -1514,12 +1514,14 @@ Excel 原生透视表支持在交付后调整维度、筛选条件和聚合口�
 
 ### 数据库读写
 
-数据库接口覆盖样本抽取、特征读取与评分结果回写。SQL 后端按适配器能力支持元数据查询及批量读写，NoSQL 后端支持文档或键值操作。
+数据库接口覆盖样本抽取、特征读取与评分结果回写。Web 平台的「导入数据集 → 数据库查询」和 Python 共用 `hscredit.database.Database`，可从 SQL 和 NoSQL 数据源读取表格快照。
 
 | 类型 | 适配器 | 读写能力 |
 | --- | --- | --- |
 | SQL | MySQL / MariaDB、Hive、Impala、Oracle、StarRocks、ClickHouse、MaxCompute | 参数化查询、流式读取、批量与流式写入、表结构检查；依后端能力选择模式 |
 | NoSQL | MongoDB、Redis | 统一 `read / read_one / read_many` 与 `write / write_one / write_many`，文档 / 键值操作 |
+| 搜索 | Elasticsearch | 按 Query DSL 读取文档，跨页使用时间点快照 |
+| 图数据库 | Neo4j、NebulaGraph、ArangoDB | 以 Cypher、nGQL、AQL 执行只读查询，支持参数绑定及表格结果 |
 
 
 #### SQL 查询与流式读写

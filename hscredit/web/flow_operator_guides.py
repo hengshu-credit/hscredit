@@ -41,7 +41,7 @@ _BASIC = {
         "source_data = sources.read_snapshot(workspace, asset['id'], asset['revision'], source='download_table')",
     ),
     "query_database": (
-        "执行取数 SQL，将查询结果作为下游节点的输入。",
+        "执行 SQL 或 NoSQL 只读查询，将文档、键值或图查询结果作为表格传给下游节点。",
         "先在右栏测试连接再取数。快照可离线回放。重新查询时从 HSCREDIT_FLOW_DB_CONNECTION 读取连接配置。",
         "source_data = sources.read_snapshot(workspace, asset['id'], asset['revision'], source='query_database',\n                                    acquisition={'sql': 'SELECT age_year, loan_amt FROM loans'})",
     ),

@@ -6,8 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from hscredit.database import Database, DatabaseCapabilityError, DatabaseQueryError, read_many
-from hscredit.exceptions import ValidationError
+from hscredit.database import Database, DatabaseCapabilityError, DatabaseConnectionError, DatabaseQueryError, read_many
+from hscredit.exceptions import StateError, ValidationError
 
 
 @pytest.fixture
@@ -26,6 +26,34 @@ def page(*values, pit_id="current"):
         "_shards": {"failed": 0},
         "timed_out": False,
     }
+
+
+@pytest.mark.parametrize("secure, scheme", [(True, "https"), (False, "http")])
+def test_es_single_host_and_ping(driver, secure, scheme):
+    auth = ("reader", "secret")
+    driver.ping.return_value = True
+    with Database("es", host="es.internal", port=9243, secure=secure, basic_auth=auth) as db:
+        sys.modules["elasticsearch"].Elasticsearch.assert_called_once_with(
+            hosts=[{"host": "es.internal", "port": 9243, "scheme": scheme}],
+            basic_auth=auth,
+        )
+        assert db.adapter.ping() is True
+        driver.ping.return_value = False
+        with pytest.raises(DatabaseConnectionError):
+            db.adapter.ping()
+        driver.ping.side_effect = RuntimeError("secret")
+        with pytest.raises(DatabaseConnectionError) as error:
+            db.adapter.ping()
+        assert "secret" not in str(error.value)
+    with pytest.raises(StateError):
+        db.adapter.ping()
+
+
+@pytest.mark.parametrize("options", [{"hosts": "https://es.internal:9200"}, {"secure": "false"}, {"port": 0}])
+def test_es_rejects_invalid_or_conflicting_endpoints(driver, options):
+    with pytest.raises(DatabaseConnectionError):
+        Database("es", host="127.0.0.1", **options)
+    sys.modules["elasticsearch"].Elasticsearch.assert_not_called()
 
 
 def test_read_many_preserves_order_and_uses_latest_snapshot(driver):

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 from ...exceptions import DependencyError, ValidationError
-from ..exceptions import DatabaseQueryError, DatabaseWriteError
+from ..exceptions import DatabaseConnectionError, DatabaseQueryError, DatabaseWriteError, database_error_from
 from ..types import DatabaseCapabilities, MongoPoolOptions, NoSQLWriteResult
 from .base import BaseDatabaseAdapter
 
@@ -45,7 +45,22 @@ class MongoDBAdapter(BaseDatabaseAdapter):
             if not isinstance(database_name, str) or not database_name.strip():
                 self.client.close()
                 raise ValidationError("MongoDB database 必须是非空字符串")
-            self.database = self.client[database_name]
+            try:
+                self.database = self.client[database_name]
+            except Exception:
+                self.client.close()
+                raise
+
+    def ping(self) -> bool:
+        """在当前数据库上执行 ping，无需指定集合。"""
+        self.ensure_open()
+        try:
+            response = self.database.command("ping")
+        except Exception as exc:
+            raise database_error_from(DatabaseConnectionError, "MongoDB 连接探测失败", cause=exc, params=self.connect_kwargs)
+        if response.get("ok") != 1:
+            raise DatabaseConnectionError("MongoDB 未返回预期的 ping 响应")
+        return True
 
     def load_pymongo_module(self) -> Any:
         """按需加载 PyMongo。"""
