@@ -30,6 +30,16 @@ test('数据探索在目标变量下方使用统一的运行参数栏，字段�
   assert.ok(!parameters[0].props.some(p=>['row-editor','title'].includes(p.name)))
 })
 
+test('目标统计只在配置栏展示，探索结果保留图表标签和样本范围选择',()=>{
+  inOrder(elements(template('components/TargetConfig')),'TargetStatistics')
+  const result=template('components/InteractionExplorer')
+  assert.doesNotMatch(result.loc.source,/目标标签概况/)
+  const nodes=descendants(result)
+  assert.ok(!nodes.some(n=>n.tag==='DataTable'&&n.props.some(p=>p.arg?.content==='rows'&&p.exp?.content==='targetCounts')))
+  const choices=nodes.filter(n=>n.tag==='el-select').map(n=>n.props.find(p=>p.name==='model')?.exp.content)
+  assert.ok(choices.includes('targetName')&&choices.includes('population'))
+})
+
 test('分析页的运行区在设置和预览之后，跟踪和结果按顺序追加',()=>{
   const app=descendants(template('App'))
   const board=app.find(n=>n.tag==='ExploreFieldBoard')

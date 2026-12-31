@@ -126,8 +126,6 @@ const grids=computed(()=>{
     .filter(g=>g.items.length).map(g=>({...g,columns:layout.columns,
       heights:[Math.max(layout.chartHeight,...g.items.map(item=>sizes.value[item.key]?.height||0))+90]}))
 })
-const labelColumns=['标签','有效样本','好样本','坏样本','剔除样本','坏样本率'].map(key=>({key,label:key}))
-const formatLabel=(key,value)=>value==null?'—':key==='坏样本率'?(100*value).toFixed(2)+'%':typeof value==='number'?value.toLocaleString():value
 const pairBrief=computed(()=>{
   const item=pairs.value[0]
   if(!item)return null
@@ -151,14 +149,11 @@ const count=n=>n?.toLocaleString()??'—'
           <el-button size="small" @click="resetLayout">恢复默认布局</el-button>
         </div>
       </el-popover></div></header>
-    <section v-if="targetCounts.length" class="target-results" aria-label="目标标签概况">
-      <h3>目标标签概况</h3>
-      <DataTable data-assistant-stats :rows="targetCounts" :column-groups="labelColumns" :format-value="formatLabel" :show-tools="targetCounts.length>1" :height="230"/>
-      <div class="target-controls"><label>图表目标标签 <el-select class="compact-choice" filterable v-model="targetName" size="small" :empty-values="[null, undefined]"><el-option value="" label="全部样本"/><el-option v-for="row in targetCounts" :key="row['标签']" :value="row['标签']" :label="targetLabel(row['标签'])"/></el-select></label>
-        <label v-if="targetName">样本范围 <el-select class="compact-choice" v-model="population" size="small" :empty-values="[null, undefined]"><el-option value="valid" label="有效样本"/><el-option value="good" label="好样本"/><el-option value="bad" label="坏样本"/></el-select></label>
-        <span v-if="targetName&&!loadingSample&&!targetError" class="muted">当前样本 {{count(result.total)}} 行</span>
-      </div>
-    </section>
+    <div v-if="targetCounts.length" class="target-controls">
+      <label>图表目标标签 <el-select class="compact-choice" filterable v-model="targetName" size="small" :empty-values="[null, undefined]"><el-option value="" label="全部样本"/><el-option v-for="row in targetCounts" :key="row['标签']" :value="row['标签']" :label="targetLabel(row['标签'])"/></el-select></label>
+      <label v-if="targetName">样本范围 <el-select class="compact-choice" v-model="population" size="small" :empty-values="[null, undefined]"><el-option value="valid" label="有效样本"/><el-option value="good" label="好样本"/><el-option value="bad" label="坏样本"/></el-select></label>
+      <span v-if="targetName&&!loadingSample&&!targetError" class="muted">当前样本 {{count(result.total)}} 行</span>
+    </div>
     <p v-if="targetError" role="alert">{{targetError}} <el-button link @click="retry++">重试</el-button></p>
     <p v-if="loadingSample" role="status">正在按目标标签更新图表…</p>
     <details v-if="result.axes.length===3" class="three-d" :open="show3D" @toggle="show3D=$event.target.open"><summary><strong>三变量联合分析</strong><small class="muted">{{sampleScope?sampleScope+' · ':''}}{{count(result.valid)}} 行共同有效</small></summary>
@@ -236,7 +231,7 @@ const count=n=>n?.toLocaleString()??'—'
 .result-heading,.result-actions,.subplot header,.joint-toolbar,.pair-info,.target-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
 .result-heading,.subplot header,.pair-info{justify-content:space-between}
 .result-heading{margin-bottom:12px}.result-heading h2,.subplot h4{margin:0}
-.target-results h3,.section-title{font-size:var(--font-section);margin:14px 0 8px}
+.section-title{font-size:var(--font-section);margin:14px 0 8px}
 .target-controls{padding:10px 0}.target-controls label,.layout-settings label{display:flex;align-items:center;gap:8px;font-size:var(--font-body)}
 .target-controls .el-select{width:145px}.layout-settings p{color:var(--muted);margin:8px 0 12px}
 .three-d{padding:12px;border:1px solid var(--border);margin:12px 0 18px;min-width:0}
