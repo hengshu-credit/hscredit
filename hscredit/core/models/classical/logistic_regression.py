@@ -53,7 +53,7 @@ _SKLEARN_LOGISTIC_PARAMS = inspect.signature(SklearnLogisticRegression).paramete
 
 
 def _wide_design_vif(design, variance_inflation_factor):
-    """含截距的宽表共享一次分解，避免为每一列重新拟合全宽辅助回归。"""
+    """含截距的宽表共享一次分解。秩判定有歧义时返回 None，交由逐列辅助回归计算。"""
     # 有截距时斜率的 VIF 不随平移、缩放变化。中心化后每列平方和归一，
     # 可识别列的 1 / (1 - R²) 是相关矩阵逆（秩亏时为伪逆）的相应对角元。
     values = design[:, 1:]
@@ -78,6 +78,10 @@ def _wide_design_vif(design, variance_inflation_factor):
     _, singular, right = np.linalg.svd(triangular, full_matrices=True)
     tol = np.finfo(float).eps * max(design.shape)
     rank = int(np.count_nonzero(singular > tol * singular[0]))
+    # statsmodels 的 OLS 通过 pinv_extended 使用相对阈值 1e-15。若共享分解
+    # 舍弃了辅助回归可能保留的方向，删去任一列都可能改变秩，截距也需重新计算。
+    if rank < singular.size and singular[rank] > 1e-15 * singular[0]:
+        return None
     dependent = np.linalg.norm(right[rank:], axis=0) > tol
     inverse_diagonal = np.sum((right[:rank] / singular[:rank, None]) ** 2, axis=0)
     residual_ratio = 1 / np.maximum(1.0, inverse_diagonal)
@@ -813,7 +817,9 @@ class LogisticRegression(_ProbabilityScoreCardMixin, InferenceExportMixin, Artif
 
         try:
             if self.fit_intercept and X_design.shape[1] >= 32:
-                return _wide_design_vif(X_design, variance_inflation_factor)
+                shared = _wide_design_vif(X_design, variance_inflation_factor)
+                if shared is not None:
+                    return shared
             vif = [variance_inflation_factor(X_design, i) for i in range(X_design.shape[1])]
             return np.array(vif)
         except Exception:

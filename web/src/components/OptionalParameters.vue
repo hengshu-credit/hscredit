@@ -10,7 +10,7 @@ import CodeEditor from './CodeEditor.vue'
 import {acceptsParameter,availableParameters,findParameters,mergeParameterPatch,parameterCheckRequest,parameterSchema,parameterSections,parameterRows,parameterText,parseParameterValue,parseParameterJson,parseRows,parameterDocument,readParameterDocument,validateFormValue} from '../parameter-overrides'
 import {orderParameters,parameterGroup} from '../workflow-parameters'
 import {isSplitParameter,normalizeBinningJson} from '../binning-input'
-const props=defineProps({context:{type:String,required:true},specs:{type:Array,required:true},values:{type:Object,required:true},title:{type:String,default:'运行参数'},rowEditor:Boolean,inlineTarget:String,extensions:{type:Object,default:()=>({})},overrides:{type:Object,default:()=>({})}})
+const props=defineProps({context:{type:String,required:true},specs:{type:Array,required:true},values:{type:Object,required:true},title:{type:String,default:'运行参数'},rowEditor:Boolean,extensions:{type:Object,default:()=>({})},overrides:{type:Object,default:()=>({})}})
 const emit=defineEmits(['change','apply','update:overrides','pending'])
 const opened=ref(false), filter=ref(''), query=ref(''), draft=ref({}), rows=ref([])
 const view=ref('common'), scrollArea=ref(null)
@@ -230,14 +230,14 @@ function resetVisible(){
 }
 // 仅记录顺序。生效的参数仍由父表单按样本版本保存，调整表不向任务配置附加私有字段。
 const dataset=inject('fieldPickerDataset',ref(null))
-const tableEnabled=computed(()=>!props.rowEditor||!!props.inlineTarget)
-const orderKey=computed(()=>JSON.stringify(['parameter-order',dataset.value?.id,dataset.value?.revision||1,
-  props.context,props.title,props.extensions.model?.modelKey,!!props.extensions.comparison]))
+const orderKeyFor=title=>JSON.stringify(['parameter-order',dataset.value?.id,dataset.value?.revision||1,
+  props.context,title,props.extensions.model?.modelKey,!!props.extensions.comparison])
+const orderKey=computed(()=>orderKeyFor(props.title))
 const savedOrder=ref([]),inlineChanges=ref(new Map())
 const applied=computed(()=>({values:Object.fromEntries(props.specs.map(s=>[s.key,value(s)])),overrides:props.overrides}))
 const adjusted=computed(()=>adjustedValues(props.specs,applied.value))
 const tableRows=computed(()=>{
-  if(!tableEnabled.value||!adjusted.value.size)return []
+  if(props.rowEditor||!adjusted.value.size)return []
   const entries=parameterEntries(applied.value.values,parameterRows(props.overrides))
   const byId=new Map(entries.map(entry=>[entry.id,entry]))
   return adjustmentOrder(savedOrder.value,adjusted.value,adjusted.value).map(id=>byId.get(id)).filter(Boolean)
@@ -261,7 +261,8 @@ function discardChanges(){
 }
 watch(orderKey,key=>{
   discardChanges()
-  const previous=readDraft(key)
+  // 数据探索改用公共入口后，仍能恢复旧标题下保存的调整顺序。
+  const previous=readDraft(key)??(props.context==='explore'&&props.title==='运行参数'?readDraft(orderKeyFor('基础字段统计参数')):null)
   savedOrder.value=Array.isArray(previous)?previous:[]
   opened.value=false
 },{immediate:true})
@@ -293,7 +294,7 @@ async function publish(state,ids){
     }finally{if(!controller.signal.aborted)checking.value=false}
     if(controller.signal.aborted)return
   }
-  if(tableEnabled.value){
+  if(!props.rowEditor){
     const next=adjustedValues(props.specs,{values,overrides})
     savedOrder.value=adjustmentOrder(savedOrder.value,adjusted.value,next,ids)
     writeDraft(orderKey.value,savedOrder.value)
@@ -333,33 +334,31 @@ watch(()=>props.specs.map(s=>s.key).join('|'),()=>{opened.value=false;discardCha
   <el-button v-if="rowEditor" link type="primary" :aria-label="'配置'+title" @click="edit">配置参数</el-button>
   <div v-else class="config-summary"><div><strong>{{title}}</strong><small>可选</small><span :title="changed.map(s=>s.label).join('、')">{{changed.length?'已调整 '+changed.slice(0,2).map(s=>s.label).join('、')+(changed.length>2?' 等 '+changed.length+' 项':''):overrideCount?'':'使用默认参数'}}{{overrideCount?' 底层参数 '+overrideCount+' 项':''}}</span></div>
     <el-button plain :icon="Setting" @click="edit">配置{{title}}</el-button></div>
-  <Teleport v-if="tableRows.length" defer :disabled="!inlineTarget" :to="inlineTarget||'body'">
-    <section class="adjusted-parameters" :aria-label="'已调整的'+title">
-      <TableFrame v-slot="{viewportStyle}">
-        <div class="adjusted-scroll" :style="viewportStyle">
-          <table class="params-table" :aria-label="title+'配置表'">
-            <thead><tr><th>参数</th><th>作用说明</th><th>配置值</th><th>操作</th></tr></thead>
-            <tbody>
-              <tr v-for="s in tableRows" :key="s.id" :data-parameter="s.id" :class="{'pending-parameter':inlineChanges.has(s.id)}">
-                <th scope="row"><strong>{{s.label||s.key}}</strong><code v-if="s.label&&s.label!==(s.apiName||s.key)">{{s.apiName||s.key}}</code><small>{{s.group}}</small></th>
-                <td class="param-description"><span class="param-help-preview" :title="s.description">{{s.description||'当前接口未提供说明'}}</span></td>
-                <td class="param-control">
-                  <ParameterControl inline :s="s" :values="inlineDraft.values" :frequencies="frequencies"
-                    :model-value="inlineValue(s)" @update:model-value="v=>setInline(s,v)" @commit="applyInline"/>
-                </td>
-                <td><el-button link type="primary" :aria-label="'重置 '+s.id" :title="'默认值 · '+defaultLabel(s)" @click="reset(s)">重置</el-button></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </TableFrame>
-      <div v-if="inlineChanges.size&&!opened" class="adjusted-status">
-        <span v-if="checkError" role="alert">{{checkError}}</span>
-        <small v-else class="muted">{{checking?'正在校验参数…':'修改尚未生效，移开焦点后校验。'}}</small>
-        <el-button link type="primary" @click="discardChanges">放弃修改</el-button>
+  <section v-if="tableRows.length" class="adjusted-parameters" :aria-label="'已调整的'+title">
+    <TableFrame v-slot="{viewportStyle}">
+      <div class="adjusted-scroll" :style="viewportStyle">
+        <table class="params-table" :aria-label="title+'配置表'">
+          <thead><tr><th>参数</th><th>作用说明</th><th>配置值</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="s in tableRows" :key="s.id" :data-parameter="s.id" :class="{'pending-parameter':inlineChanges.has(s.id)}">
+              <th scope="row"><strong>{{s.label||s.key}}</strong><code v-if="s.label&&s.label!==(s.apiName||s.key)">{{s.apiName||s.key}}</code><small>{{s.group}}</small></th>
+              <td class="param-description"><span class="param-help-preview" :title="s.description">{{s.description||'当前接口未提供说明'}}</span></td>
+              <td class="param-control">
+                <ParameterControl inline :s="s" :values="inlineDraft.values" :frequencies="frequencies"
+                  :model-value="inlineValue(s)" @update:model-value="v=>setInline(s,v)" @commit="applyInline"/>
+              </td>
+              <td><el-button link type="primary" :aria-label="'重置 '+s.id" :title="'默认值 · '+defaultLabel(s)" @click="reset(s)">重置</el-button></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </section>
-  </Teleport>
+    </TableFrame>
+    <div v-if="inlineChanges.size&&!opened" class="adjusted-status">
+      <span v-if="checkError" role="alert">{{checkError}}</span>
+      <small v-else class="muted">{{checking?'正在校验参数…':'修改尚未生效，移开焦点后校验。'}}</small>
+      <el-button link type="primary" @click="discardChanges">放弃修改</el-button>
+    </div>
+  </section>
   <el-dialog v-model="opened" :title="'配置'+title" class="parameter-dialog" width="min(1060px, 96vw)" align-center append-to-body destroy-on-close :close-on-click-modal="false">
     <div class="param-mode-row">
     <el-radio-group :model-value="mode" aria-label="参数编辑方式" class="parameter-mode" @update:model-value="switchMode">

@@ -5,6 +5,7 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy.linalg import hadamard
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 from threadpoolctl import threadpool_limits
 
@@ -31,6 +32,19 @@ def test_wide_vif_matches_independent_regressions(singular):
     if singular:
         assert actual[1] > 1e14 and actual[-4] > 1e14
         assert np.isnan(actual[-1])
+
+
+def test_wide_vif_preserves_information_between_rank_cutoffs():
+    # 正交列 x、y、z。新增列与 x 的微小差值仍提供 y + z，故 y 的辅助回归 R² 约为 1/2。
+    basis = hadamard(128)
+    x, y, z = basis[:, 1], basis[:, 2], basis[:, 32]
+    design = np.column_stack([basis[:, :32], x + 2.0**-46 * (y + z)])
+    with threadpool_limits(1), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        actual = LogisticRegression()._compute_vif(design)
+        expected = [variance_inflation_factor(design, i) for i in range(design.shape[1])]
+    assert 1.9 < expected[2] < 2.1
+    np.testing.assert_allclose(actual, expected, rtol=1e-8, equal_nan=True)
 
 
 def test_shared_vif_for_many_identical_columns_preserves_estimable_columns():

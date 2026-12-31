@@ -20,6 +20,16 @@ function inOrder(nodes,...tags){
   assert.deepEqual(found,tags)
 }
 
+test('数据探索在目标变量下方使用统一的运行参数栏，字段布局不另设入口',()=>{
+  const board=descendants(template('App')).find(n=>n.tag==='ExploreFieldBoard')
+  const settings=elements(board).find(n=>n.props.some(p=>p.name==='slot'&&p.arg?.content==='settings'))
+  inOrder(elements(settings),'TargetConfig','OptionalParameters')
+  const parameters=descendants(board).filter(n=>n.tag==='OptionalParameters')
+  assert.equal(parameters.length,1)
+  assert.ok(parameters[0].props.some(p=>p.name==='context'&&p.value.content==='explore'))
+  assert.ok(!parameters[0].props.some(p=>['row-editor','title'].includes(p.name)))
+})
+
 test('分析页的运行区在设置和预览之后，跟踪和结果按顺序追加',()=>{
   const app=descendants(template('App'))
   const board=app.find(n=>n.tag==='ExploreFieldBoard')

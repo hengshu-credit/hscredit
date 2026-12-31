@@ -548,12 +548,9 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
                 <ExploreAxisSettings :key="field" :field="field" :kind="kindOf(field)" :format="chosenFormat(formatsFor(field),formats.get(field))" :options="axisSettings.get(field)" :bins="histBins" :freq="timeFreq" @apply="axisSettings.set(field,$event)"/>
               </template>
               <template #combinations><div v-if="combinations.length" class="combination-formats"><strong>交叉图形</strong><label v-for="p in combinations" :key="p.key">{{p.name}} <el-select class="compact-choice" :aria-label="p.name+'的布局图形'" :model-value="chosenFormat(p.choices,pairFormats.get(p.key))" @update:model-value="pairFormats.set(p.key,$event)" size="small" :empty-values="[null, undefined]"><el-option v-for="[id,label] in p.choices" :key="id" :value="id" :label="label"/></el-select></label></div></template>
-              <template #actions>
-                <OptionalParameters context="explore" @pending="explorePending=$event" row-editor inline-target="#explore-adjusted-parameters" title="基础字段统计参数" :specs="exploreOptions" :values="exploreConfig" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams" @apply="applyExploreOptions"/>
-              </template>
               <template #settings>
                 <TargetConfig :config="summaryTarget" :dataset="selected"/>
-                <div id="explore-adjusted-parameters"></div>
+                <OptionalParameters context="explore" @pending="explorePending=$event" :specs="exploreOptions" :values="exploreConfig" :extensions="scopeOptions(catalog.parameters,'explore')" v-model:overrides="summaryParams" @apply="applyExploreOptions"/>
               </template>
               <p v-if="previewError" role="alert">字段预览失败：{{previewError}} <el-button link @click="previewRetry++">重试</el-button></p>
               <div v-if="!fieldView&&!previewError" class="panel board-placeholder" role="status"><el-icon><DataAnalysis/></el-icon>{{previewLoading?'正在读取所选字段的分布…':'将字段放入分析位置后，在这里查看分布图。'}}</div>
@@ -606,7 +603,6 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',pollTasks);
 </template>
 
 <style scoped>
-#explore-adjusted-parameters:empty{display:none}
 .asset-targets .muted{font-size:var(--font-caption);font-weight:400;overflow-wrap:anywhere}
 .asset-targets .target-statistics{margin-bottom:0}
 .asset-targets [role=alert]{color:var(--danger)}

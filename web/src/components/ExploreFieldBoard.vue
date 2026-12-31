@@ -52,7 +52,7 @@ function drop(event,key){
     <FieldContentPicker v-if="picker" v-model="picker" :fields="active==='group'?columns.filter(canGroup):columns" :selected="value(active)" :confirm-label="'选为'+activeRole.name" @select="name=>place(active,name)"/>
     <div class="board-main">
       <section class="panel field-layout" aria-label="字段布局">
-        <header><h2>字段布局</h2><div class="board-actions"><slot name="actions"/></div></header>
+        <h2>字段布局</h2>
         <p class="muted board-hint">选择一个字段可预览分布，选择两至三个字段可查看交叉分析。已选字段可拖动换位。点击「运行分析」生成报告。</p>
         <div class="field-shelves">
           <div v-for="role in roles" :key="role.key" class="field-shelf" :class="{active:active===role.key,hovered:over===role.key,filled:value(role.key)}"
@@ -79,8 +79,8 @@ function drop(event,key){
 </template>
 
 <style scoped>
-.field-layout header,.board-actions{display:flex;align-items:center;justify-content:space-between;gap:8px}.field-layout h2{margin:0}
-.board-main{min-width:0}.board-actions{flex-wrap:wrap}.board-hint{margin:6px 0 12px}
+.field-layout h2{margin:0}
+.board-main{min-width:0}.board-hint{margin:6px 0 12px}
 .field-shelves{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:8px}
 .field-shelf{display:flex;flex-wrap:wrap;align-content:start;align-items:center;min-width:0;border:1px dashed var(--border);border-radius:var(--radius);color:var(--text)}
 .shelf-display{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:0 10px 8px}.shelf-display :deep(.compact-choice){flex:1;min-width:0}.shelf-display :deep(.el-button){flex:none}
